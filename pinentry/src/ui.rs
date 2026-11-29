@@ -443,7 +443,7 @@ fn moves(screen: &Screen) -> bool {
     matches!(screen.anchor, Anchor::Countdown { .. })
         || matches!(
             screen.body,
-            Body::Spinner | Body::Devices(_) | Body::Closing(_)
+            Body::Spinner | Body::FieldSpinner | Body::Devices(_) | Body::Closing(_)
         )
         || screen.badge == Some(Badge::Replug)
 }
@@ -869,7 +869,18 @@ fn body(
         Body::Pin { error, .. } => pin_field(theme, elapsed, typed, *error && field_error, cx),
         Body::TryAgain => try_again(theme, cx).into_any_element(),
         Body::Command(command) => command_box(theme, command).into_any_element(),
-        Body::Spinner => spinner(theme, elapsed).into_any_element(),
+        Body::Spinner => div()
+            .mt(theme.px(28.))
+            .child(spinner(theme, elapsed))
+            .into_any_element(),
+        Body::FieldSpinner => div()
+            .mt(theme.px(28.))
+            .h(theme.px(52.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(spinner(theme, elapsed))
+            .into_any_element(),
         Body::Devices(count) => devices(theme, elapsed, *count).into_any_element(),
         Body::Tries(left) => tries(theme, *left).into_any_element(),
         Body::Tiles { glyphs, more } => tiles(theme, elapsed, glyphs, *more).into_any_element(),
@@ -1150,7 +1161,7 @@ fn pin_field(
 fn spinner(theme: &Theme, elapsed: Duration) -> impl IntoElement {
     let (accent, scale) = (theme.accent, theme.scale);
     let start = phase(elapsed, Duration::from_secs(1), Duration::ZERO);
-    div().mt(theme.px(28.)).size(theme.px(20.)).child(
+    div().size(theme.px(20.)).child(
         canvas(
             |_, _, _| (),
             move |bounds, (), window, _| {

@@ -202,6 +202,8 @@ VARIANTS: list[tuple[str, dict, list[dict], str]] = [
     ("no-key-unknown", {"name": "no-key", "key": FOX, "security_key": None}, [], ""),
     ("no-key-loading", {"name": "no-key", "key": None, "security_key": None}, [], ""),
     ("wrong-key", {"name": "wrong-key", "key": FOX, "security_key": DESK, "other": NANO}, [], ""),
+    ("any-key", {"name": "any-key", "keys": [FOX, OCTOPUS], "security_keys": [DESK, NANO]}, [], ""),
+    ("any-key-unnamed", {"name": "any-key", "keys": [FOX, OCTOPUS], "security_keys": []}, [], ""),
     ("wrong-key-other-unnamed", {"name": "wrong-key", "key": FOX, "security_key": DESK, "other": None}, [], ""),
     ("replug", {"name": "replug", "key": FOX, "security_key": DESK, "tries_left": 5}, [], ""),
     ("replug-tries-unknown", {"name": "replug", "key": FOX, "security_key": DESK, "tries_left": None}, [], ""),

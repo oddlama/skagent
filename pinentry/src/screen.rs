@@ -202,6 +202,9 @@ pub enum Body {
     Command(&'static str),
     /// A spinner: waiting for a YubiKey.
     Spinner,
+    /// A spinner in the room the PIN field takes, which then takes its
+    /// place without moving what is above it.
+    FieldSpinner,
     /// One blinking YubiKey per plugged-in key, and how many.
     Devices(usize),
     /// Tries left out of [`TOTAL_TRIES`], as dots and a caption.
@@ -610,7 +613,7 @@ fn finding(key: &Key, request: &Request) -> Screen {
         announcement: format!("{}, {}", key.label, subtitle.text()),
         title: key.label.clone(),
         subtitle,
-        body: Body::Spinner,
+        body: Body::FieldSpinner,
         close: Close::Cancel,
         lingers: None,
     }

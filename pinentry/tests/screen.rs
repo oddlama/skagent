@@ -160,7 +160,8 @@ fn finding_the_key_is_the_pin_screen_with_a_spinner() -> Result<()> {
     let pin = screen("pin")?;
     ensure!(finding.anchor == pin.anchor, "{:?}", finding.anchor);
     ensure!(finding.title == pin.title && finding.subtitle == pin.subtitle);
-    ensure!(finding.body == Body::Spinner, "{:?}", finding.body);
+    // In the field's room: what is above doesn't move when it comes.
+    ensure!(finding.body == Body::FieldSpinner, "{:?}", finding.body);
     ensure!(finding.badge.is_none() && finding.close == Close::Cancel);
     ensure!(finding.lingers.is_none(), "not a final screen");
     Ok(())
