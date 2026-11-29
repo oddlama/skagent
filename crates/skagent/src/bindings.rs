@@ -337,6 +337,34 @@ impl Bindings {
             .and_then(|binding| binding.pairing.as_ref())
     }
 
+    /// What `devices` have to answer for every bound key to be placed or
+    /// routed: whether YubiKey serials are needed, and the pairings to
+    /// prove, each once, for the bound keys whose plug-in isn't among them.
+    #[must_use]
+    pub fn needed_by_all(&self, devices: &[DeviceIdentity]) -> (bool, Vec<PairingCredential>) {
+        let away: Vec<&Binding> = self
+            .entries
+            .values()
+            .filter(|binding| {
+                !binding
+                    .device
+                    .as_ref()
+                    .is_some_and(|device| devices.contains(device))
+            })
+            .collect();
+        let serials = away.iter().any(|binding| binding.serial.is_some());
+        let mut pairings: Vec<PairingCredential> = Vec::new();
+        for pairing in away.iter().filter_map(|binding| binding.pairing.as_ref()) {
+            if !pairings
+                .iter()
+                .any(|known| known.public_key == pairing.public_key)
+            {
+                pairings.push(pairing.clone());
+            }
+        }
+        (serials, pairings)
+    }
+
     /// `key`'s binding, if its plug-in isn't among `devices`.
     fn away(&self, key: Option<&CredentialKey>, devices: &[DeviceIdentity]) -> Option<&Binding> {
         key.and_then(|key| self.entries.get(&key.digest()))

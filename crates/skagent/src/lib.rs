@@ -21,6 +21,7 @@ pub mod device;
 pub mod display;
 pub mod frames;
 pub mod hardening;
+pub mod hotplug;
 pub mod identities;
 mod loading;
 pub mod logging;

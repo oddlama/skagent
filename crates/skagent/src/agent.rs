@@ -178,9 +178,15 @@ impl SkAgent {
         self.shared.signer.caching_pending().await;
     }
 
+    /// A security key was plugged in, or access to one granted: learns what
+    /// placing and routing keys needs from it, before a request does.
+    pub async fn plugged_in(&self) {
+        self.shared.signer.learn_devices().await;
+    }
+
     /// Removes identities whose `ssh-add -t` lifetime ended (with their PINs
     /// and device bindings), and drops cached PINs whose own lifetime or idle
-    /// timeout ended.
+    /// timeout ended, and those of security keys that were unplugged.
     pub async fn expire(&self) {
         let (state, _now) = self.shared.state_now().await;
         drop(state);

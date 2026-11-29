@@ -1389,6 +1389,12 @@ impl Signer {
         self.router.presence(keys).await
     }
 
+    /// Learns about the security keys just plugged in what placing and
+    /// routing the bound keys needs, see `Router::learn`.
+    pub async fn learn_devices(&self) {
+        self.router.learn().await;
+    }
+
     /// Pairs with the security key `routed`, right after a PIN the user
     /// typed worked on it (trust on first use, see `pairing.rs`): finds
     /// skagent's pairing credential there, or creates one, which takes one

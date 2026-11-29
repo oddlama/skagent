@@ -13,6 +13,7 @@ use crate::agent::SkAgent;
 use crate::bindings::{Bindings, default_bindings_path};
 use crate::cli::{SecretMemory, ServeArgs, SocketArgs};
 use crate::config::{self, Config};
+use crate::hotplug;
 use crate::identities::{IdentityStore, default_keys_path};
 use crate::logind;
 use crate::notify::Notifier;
@@ -455,6 +456,7 @@ where
         }
         result = age_served => result,
         result = sweep_expired(agent.clone()) => result,
+        () = watch_plugs(agent.clone()) => Ok(()),
         result = logind::watch(agent.clone()) => result,
         result = shutdown => result,
     };
@@ -491,6 +493,40 @@ async fn sweep_expired(agent: SkAgent) -> Result<()> {
         interval.tick().await;
         agent.expire().await;
     }
+}
+
+/// Acts on security keys being plugged in and unplugged as it happens:
+/// learns what placing keys needs from a new one, and drops the PINs of
+/// one that went away. Without inotify that waits for a request and for
+/// the sweep instead; the agent keeps serving either way. Never returns.
+async fn watch_plugs(agent: SkAgent) {
+    let watched: Result<std::convert::Infallible> = async {
+        let mut watcher = hotplug::Watcher::new(Path::new(hotplug::DEV))?;
+        tracing::debug!(directory = hotplug::DEV, "watching for security keys");
+        loop {
+            let changes = watcher.next().await?;
+            tracing::debug!(
+                plugged_in = changes.appeared,
+                unplugged = changes.gone,
+                "security keys changed"
+            );
+            if changes.gone {
+                agent.expire().await;
+            }
+            if changes.appeared {
+                agent.plugged_in().await;
+            }
+        }
+    }
+    .await;
+    let Err(error) = watched;
+    tracing::warn!(
+        error = %format!("{error:#}"),
+        "not watching for security keys: a request finds out about a new one itself, and the \
+         PINs of an unplugged one are dropped within {} s",
+        SWEEP_INTERVAL.as_secs()
+    );
+    std::future::pending::<()>().await;
 }
 
 /// SIGINT and SIGTERM handlers, installed up front.

@@ -456,7 +456,8 @@ pkgs.testers.runNixOSTest {
         stop_agent("skagent-secretmem")
 
     with subtest("pinentry asks, shows errors, and its PIN is cached too"):
-        start_agent("skagent-pinentry", "--pinentry /run/current-system/sw/bin/test-pinentry")
+        # At debug level: the unplug below is to be seen noticed.
+        start_agent("skagent-pinentry", "--pinentry /run/current-system/sw/bin/test-pinentry --log skagent=debug")
         expect_prompt()
         expect_cached()
         commands = machine.succeed("cat ${pinentryLog}")
@@ -474,15 +475,24 @@ pkgs.testers.runNixOSTest {
     with subtest("an unplugged key's PIN is dropped, a replugged key gets none"):
         machine.succeed("systemctl stop testkey")
         machine.wait_until_fails("fido2-token -L | grep -F 'test key one' >/dev/null")
-        # The 15 s sweep notices the unplug without waiting for a request.
+        # Noticed as it happens (the node leaving /dev), not at the 15 s sweep.
         retry(
             lambda _last_try: "dropped the cached PINs of unplugged security keys" in journal("skagent-pinentry"),
-            timeout_seconds=25,
+            timeout_seconds=5,
         )
+        assert "unplugged=true" in journal("skagent-pinentry"), "the unplug wasn't noticed by the watcher"
         # Same serial, like a real replug: recognized without selection, but
         # the cached PIN stays behind with the old plug-in.
+        read = journal("skagent-pinentry").count("read the security key's serial")
         machine.succeed("${startTestkey "testkey-replugged" "test key one"} --serial 12345678")
         machine.wait_until_succeeds("fido2-token -L | grep -F 'test key one' >/dev/null")
+        # Its serial is read as it is plugged in, before a request asks.
+        retry(
+            lambda _last_try: journal("skagent-pinentry").count("read the security key's serial") > read,
+            timeout_seconds=5,
+        )
+        reads = [line for line in journal("skagent-pinentry").splitlines() if "read the security key's serial" in line]
+        assert "serial=12345678" in reads[-1], reads
         # The virtual key lost its credentials with the restart, so the
         # signature fails either way; what matters is that the PIN was asked
         # for instead of being sent to the new device.

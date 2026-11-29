@@ -183,6 +183,37 @@ fn serials_are_only_needed_when_the_plug_in_is_gone() {
     );
 }
 
+/// What a plug-in is asked as soon as it appears: what any bound key away
+/// from its plug-in needs, each pairing once, and nothing for keys at hand.
+#[test]
+fn a_plug_in_is_asked_what_every_bound_key_needs() {
+    let mut bindings = Bindings::default();
+    assert_eq!(
+        bindings.needed_by_all(&[device(2)]),
+        (false, Vec::new()),
+        "nothing bound"
+    );
+    bindings.bind(&work(), device(1), Some(DESK), Some(pairing()));
+    bindings.bind(&personal(), device(1), Some(DESK), Some(pairing()));
+    assert_eq!(
+        bindings.needed_by_all(&[device(1)]),
+        (false, Vec::new()),
+        "both at hand"
+    );
+    assert_eq!(
+        bindings.needed_by_all(&[device(11)]),
+        (true, vec![pairing()]),
+        "replugged: the serial, and the one pairing once"
+    );
+    let mut unpaired = Bindings::default();
+    unpaired.bind(&work(), device(3), None, None);
+    assert_eq!(
+        unpaired.needed_by_all(&[device(2)]),
+        (false, Vec::new()),
+        "nothing to tell it by"
+    );
+}
+
 #[test]
 fn removing_one_binding_leaves_the_other_alone() {
     let mut bindings = Bindings::default();

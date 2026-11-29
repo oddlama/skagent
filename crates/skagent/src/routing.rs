@@ -45,6 +45,11 @@ const PLUG_IN_POLL: Duration = Duration::from_millis(250);
 /// busy with another request had their serial read when they were opened.
 const SERIAL_LOCK_WAIT: Duration = Duration::from_millis(100);
 
+/// Longest wait for another request to finish learning about a plug-in
+/// (its serial, its pairing proof). A working key answers within a few
+/// hundred milliseconds; one that hangs isn't waited for longer.
+const LEARN_WAIT: Duration = Duration::from_secs(2);
+
 /// Longest wait for a busy security key or credential. A request ahead can
 /// hold a key for a PIN prompt (60 s) plus a touch (35 s); this lets one such
 /// request finish, but stops requests from piling up behind an unresponsive
@@ -178,6 +183,10 @@ pub(crate) struct Router {
     serials: Arc<Serials>,
     proofs: Arc<Proofs>,
     devices: KeyedLocks<DeviceIdentity>,
+    /// Held while a plug-in's serial is read or it is challenged: whoever
+    /// wants to know the same waits for the answer instead of going on
+    /// without it, so keys are placed the same way whoever asked first.
+    learning: KeyedLocks<DeviceIdentity>,
     pub credentials: KeyedLocks<CredentialKey>,
     /// Readers are assertions; a writer is touch selection across devices.
     access: Arc<RwLock<()>>,
@@ -239,6 +248,29 @@ impl Router {
         on_wait: Option<OnWait>,
     ) -> Result<RoutedDevice> {
         self.route_key(None, ticket, "", on_select, on_wait).await
+    }
+
+    /// Reads what the connected devices have to answer for every bound key
+    /// to be placed or routed (serials, pairing proofs), as soon as they are
+    /// plugged in: a request then finds it known. Asks nothing that is known
+    /// already.
+    pub async fn learn(&self) {
+        let candidates = match connected().await {
+            Ok(candidates) => candidates,
+            Err(error) => {
+                tracing::debug!(error = %format!("{error:#}"), "can't list security keys to learn about them");
+                return;
+            }
+        };
+        self.serials.retain(&candidates);
+        self.proofs.retain(&candidates);
+        let (needs_serials, pairings) = self.bindings.lock().await.needed_by_all(&candidates);
+        if needs_serials {
+            self.learn_serials(&candidates).await;
+        }
+        for pairing in &pairings {
+            self.prove(pairing, &candidates).await;
+        }
     }
 
     /// Where each of `keys` is right now, to list the ones on a plugged-in
@@ -333,6 +365,17 @@ impl Router {
             if self.proofs.get(identity, &pairing.public_key) != Proof::Unknown {
                 continue;
             }
+            let Ok(_learning) = self
+                .learning
+                .lock_within(identity.clone(), LEARN_WAIT)
+                .await
+            else {
+                continue;
+            };
+            // Answered while this waited.
+            if self.proofs.get(identity, &pairing.public_key) != Proof::Unknown {
+                continue;
+            }
             let Ok(operation) = self
                 .devices
                 .lock_within(identity.clone(), SERIAL_LOCK_WAIT)
@@ -369,6 +412,17 @@ impl Router {
     /// Reads the serials of new plug-ins, each under its device lock.
     async fn learn_serials(&self, candidates: &[DeviceIdentity]) {
         for identity in candidates {
+            if self.serials.known(identity) {
+                continue;
+            }
+            let Ok(_learning) = self
+                .learning
+                .lock_within(identity.clone(), LEARN_WAIT)
+                .await
+            else {
+                continue;
+            };
+            // Read while this waited.
             if self.serials.known(identity) {
                 continue;
             }

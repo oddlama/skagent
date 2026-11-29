@@ -440,7 +440,7 @@ pkgs.testers.runNixOSTest {
     with subtest("an unplugged security key ends a batch, also while nobody asks"):
         def replug() -> None:
             unplug()
-            # The sweep notices it within 15 s, without a request.
+            # Noticed as the key's node leaves /dev, without a request.
             retry(lambda _last_try: kept_keys("skagent") == 0, timeout_seconds=40)
             plug_in()
         interrupted(replug, "the security key was unplugged", 1)
@@ -453,7 +453,7 @@ pkgs.testers.runNixOSTest {
         unplug()
         before = (prompts(), touches())
         alice_ok("touch ~/go")
-        # The request finds the key gone and waits for it to be plugged in.
+        # The batch ended with the unplug; the request waits for the key.
         retry(lambda _last_try: ended("skagent", "the security key was unplugged") == was + 1, timeout_seconds=10)
         assert kept_keys("skagent") == 0
         machine.succeed("test ! -e /home/alice/status")
