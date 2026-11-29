@@ -306,6 +306,23 @@ pkgs.testers.runNixOSTest {
         retry(lambda _last_try: kept_keys("skagent") == 0, timeout_seconds=5)
         untouched("f1.age", "after the batch")
 
+    with subtest("a batch for a number of files refuses those after the last"):
+        alice_ok("skagent forget --socket ${socket}")
+        before = (prompts(), touches())
+        touch()
+        refused = journal("skagent").count("the batch decrypted the files it was started for")
+        status, out = alice("skagent batch --files 2 -- ./decrypt-all f1.age f2.age f3.age")
+        assert status != 0 and decrypted(out) == ["file-1", "file-2"], (status, out)
+        assert "the batch decrypted the files it was started for (skagent batch --files)" in out, out
+        # The third took no touch: refused, not asked.
+        expect(before, 1, 1, "two files of a batch for two")
+        assert 'to decrypt up to 2 files "./decrypt-all f1.age f2.age f3.age" asks for,' in last_prompt(), last_prompt()
+        assert journal("skagent").count("the batch decrypted the files it was started for") == refused + 1
+        retry(lambda _last_try: kept_keys("skagent") == 0, timeout_seconds=5)
+        number = notification_of("./decrypt-all f1.age f2.age f3.age")
+        ending = [line for line in notified() if line.startswith(f"notify {number} ")][-1]
+        assert ending.endswith("| Ended: 2 of 2 files decrypted. The command's further ones are refused."), ending
+
     with subtest("the tool exits like its command, and runs nothing without a batch"):
         status, out = alice("skagent batch -- sh -c 'exit 7'")
         assert status == 7, (status, out)

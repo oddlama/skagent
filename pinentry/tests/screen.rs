@@ -398,6 +398,7 @@ fn a_batch_is_named_wherever_the_user_agrees_to_it() {
     let request = || Request::Batch {
         command: "agenix rekey".to_owned(),
         seconds: 600,
+        files: None,
     };
     let said = "Decrypt files for 10 min · agenix rekey";
     assert_eq!(request_subtitle(&request()).text(), said);
@@ -435,6 +436,25 @@ fn a_batch_is_named_wherever_the_user_agrees_to_it() {
     });
     assert_eq!(done.title, "Batch started");
     assert_eq!(done.subtitle.text(), said);
+}
+
+/// A batch for a number of files says how many, the first one included:
+/// the user agrees to that many with the touch.
+#[test]
+fn a_batch_for_a_number_of_files_says_how_many() {
+    let request = |files| Request::Batch {
+        command: "agenix rekey".to_owned(),
+        seconds: 600,
+        files,
+    };
+    assert_eq!(
+        request_subtitle(&request(Some(30))).text(),
+        "Decrypt up to 30 files for 10 min · agenix rekey"
+    );
+    assert_eq!(
+        request_subtitle(&request(Some(1))).text(),
+        "Decrypt 1 file for 10 min · agenix rekey"
+    );
 }
 
 #[test]
@@ -557,6 +577,7 @@ fn failures_are_worded_for_what_was_asked() {
     let batch = || Request::Batch {
         command: "agenix rekey".to_owned(),
         seconds: 600,
+        files: None,
     };
     for (reason, request, title, subtitle) in [
         (

@@ -47,7 +47,7 @@ use tokio::sync::{Mutex, MutexGuard, OwnedMutexGuard};
 use zeroize::Zeroize as _;
 
 use crate::age::{AgeIdentities, AgeIdentity, MAX_IDENTITIES, NotChosen};
-use crate::batch::{BatchId, Member, Served};
+use crate::batch::{BatchId, Member, Membership, Served, UsedUp};
 use crate::bindings::{NotPluggedIn, Presence};
 use crate::cancel::Hangup;
 use crate::destination::{self, Bound, Destination, SESSION_BIND_EXTENSION, SessionBindings};
@@ -619,11 +619,24 @@ impl AgentSession {
                     name: peer.started_by().map(|name| Signer::shown_program(&name)),
                 };
                 // Without a pidfd nobody is proven anybody's descendant.
-                let member = match peer.pidfd() {
+                let membership = match peer.pidfd() {
                     Some(pinned) => self.shared.signer.batch_of(peer.pid(), pinned).await,
                     None => None,
                 };
-                self.unwrap(&request, by, member).await
+                match membership {
+                    Some(Membership::UsedUp { id, files }) => {
+                        tracing::warn!(
+                            batch = %id,
+                            files,
+                            "refused to decrypt: the batch decrypted the files it was started for"
+                        );
+                        UnwrapReply::Refused(Refusal::UsedUp)
+                    }
+                    Some(Membership::Running(member)) => {
+                        self.unwrap(&request, by, Some(member)).await
+                    }
+                    None => self.unwrap(&request, by, None).await,
+                }
             }
             Err(reason) => {
                 tracing::warn!(reason = %format!("{reason:#}"), "refused to decrypt");
@@ -867,6 +880,13 @@ impl AgentSession {
                 );
                 Some(UnwrapReply::Refused(Refusal::AnotherIdentity))
             }
+            Ok(Served::UsedUp) => {
+                tracing::warn!(
+                    batch = %member.id,
+                    "refused to decrypt: the batch decrypted the files it was started for"
+                );
+                Some(UnwrapReply::Refused(Refusal::UsedUp))
+            }
             Err(error) => {
                 tracing::warn!(
                     reason = %format!("{error:#}"),
@@ -1076,7 +1096,10 @@ impl AgentSession {
                 .open_batch(
                     (tool_pid, tool),
                     command,
-                    Duration::from_secs(u64::from(request.seconds)),
+                    (
+                        Duration::from_secs(u64::from(request.seconds)),
+                        request.files.map(u64::from),
+                    ),
                 )
                 .await?
         };
@@ -1085,6 +1108,7 @@ impl AgentSession {
             batch = %opened.id,
             command = %opened.command,
             seconds,
+            files = opened.allowed,
             pid = tool_pid,
             "opened a batch: the first decryption its command asks for takes the PIN and a \
              touch, the following ones neither"
@@ -1099,7 +1123,13 @@ impl AgentSession {
         }));
         Ok(Extension {
             name: BATCH_EXTENSION.to_owned(),
-            details: Unparsed::from(BatchReply { seconds }.encode()),
+            details: Unparsed::from(
+                BatchReply {
+                    seconds,
+                    files: request.files,
+                }
+                .encode(),
+            ),
         })
     }
 
@@ -1243,6 +1273,12 @@ fn refusal_of(error: &anyhow::Error, ticket: &SigningTicket) -> Refusal {
     let not_plugged_in = error
         .chain()
         .any(|cause| cause.downcast_ref::<NotPluggedIn>().is_some());
+    if error
+        .chain()
+        .any(|cause| cause.downcast_ref::<UsedUp>().is_some())
+    {
+        return Refusal::UsedUp;
+    }
     match error_kind(error) {
         Some(ErrorKind::Cancelled) => Refusal::Cancelled,
         Some(ErrorKind::TouchTimeout) => Refusal::TimedOut,

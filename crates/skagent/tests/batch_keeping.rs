@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use skagent::ancestry::{Proc, Processes as _};
-use skagent::batch::{Ended, Opened, Served};
+use skagent::batch::{Ended, Membership, Opened, Served};
 use skagent::device::DeviceIdentity;
 use skagent::pin_cache::CredentialKey;
 use skagent::signer::Signer;
@@ -24,7 +24,7 @@ fn myself() -> Result<(u32, OwnedFd)> {
 
 async fn open(signer: &Signer) -> Result<Opened> {
     signer
-        .open_batch(myself()?, "a command".to_owned(), Duration::ZERO)
+        .open_batch(myself()?, "a command".to_owned(), (Duration::ZERO, None))
         .await
 }
 
@@ -102,7 +102,9 @@ async fn nothing_is_kept_before_lock_and_sleep_are_watched() -> Result<()> {
     ensure!(keep(&signer, &opened, plugged_in()?).await?);
     ensure!(signer.kept_seeds().await == 1);
     ensure!(served(&signer, &opened).await?);
-    ensure!(opened.progress.borrow().files == 2);
+    // The file of the request before counts, kept or not: it was the
+    // batch's, as its prompt said.
+    ensure!(opened.progress.borrow().files == 3);
 
     // Watching ends: the seed goes with the PINs.
     signer.set_caching_available(false).await;
@@ -242,10 +244,9 @@ async fn members_are_found_once_something_can_be_kept_for_them() -> Result<()> {
         "a batch without monitoring"
     );
     signer.set_caching_available(true).await;
-    let member = signer
-        .batch_of(pid, &pinned)
-        .await
-        .context("not a member")?;
+    let Some(Membership::Running(member)) = signer.batch_of(pid, &pinned).await else {
+        bail!("not a member");
+    };
     ensure!(member.id == opened.id && member.command == "a command");
     ensure!(member.remaining <= opened.lasts && member.remaining > Duration::from_mins(9));
 

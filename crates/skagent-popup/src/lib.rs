@@ -315,6 +315,11 @@ pub enum Request {
         command: String,
         /// How long the batch lasts at most.
         seconds: u64,
+        /// How many files it decrypts at most (`skagent batch --files`), the
+        /// first one included. A popup has to say it with the batch: it is
+        /// part of what the user agrees to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        files: Option<u64>,
     },
     /// Creating an age identity on a security key: the PIN, a touch for the
     /// credential and one more to read its recipient. The [`Key`] of the

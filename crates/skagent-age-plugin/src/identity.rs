@@ -201,6 +201,7 @@ const fn ends_the_run(refusal: Refusal) -> bool {
         | Refusal::TimedOut
         | Refusal::Locked
         | Refusal::NotAllowed
+        | Refusal::UsedUp
         | Refusal::Failed => true,
         // Another identity may fit.
         Refusal::NoIdentity | Refusal::AnotherIdentity | Refusal::Ambiguous => false,

@@ -88,6 +88,18 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
+    /// A number of files that may follow at the end: present, and not zero,
+    /// or absent.
+    fn files(&mut self) -> Result<Option<u32>> {
+        if self.0.is_empty() {
+            return Ok(None);
+        }
+        let bytes: [u8; 4] = self.take(4)?.try_into().context("no number of files")?;
+        let files = u32::from_be_bytes(bytes);
+        ensure!(files > 0, "a batch for no files");
+        Ok(Some(files))
+    }
+
     fn end(self) -> Result<()> {
         ensure!(
             self.0.is_empty(),
@@ -161,6 +173,11 @@ pub struct BatchRequest {
     /// The command the batch is for, to show to the user. At most
     /// [`MAX_COMMAND_BYTES`] of UTF-8.
     pub command: String,
+    /// How many files the batch decrypts at most (`skagent batch --files`).
+    /// Only sent when given, at the end: an agent that doesn't know it
+    /// refuses the request for the bytes after its end, instead of opening
+    /// a batch without the limit.
+    pub files: Option<u32>,
 }
 
 impl BatchRequest {
@@ -176,9 +193,13 @@ impl BatchRequest {
             "a command of {} bytes; at most {MAX_COMMAND_BYTES} are shown",
             self.command.len()
         );
+        ensure!(self.files != Some(0), "a batch for no files");
         let mut out = vec![VERSION];
         out.extend_from_slice(&self.seconds.to_be_bytes());
         put_string(&mut out, self.command.as_bytes())?;
+        if let Some(files) = self.files {
+            out.extend_from_slice(&files.to_be_bytes());
+        }
         Ok(out)
     }
 
@@ -200,10 +221,12 @@ impl BatchRequest {
         let command = std::str::from_utf8(command)
             .context("the command isn't UTF-8")?
             .to_owned();
+        let files = reader.files()?;
         reader.end()?;
         Ok(Self {
             seconds: u32::from_be_bytes(seconds),
             command,
+            files,
         })
     }
 }
@@ -213,6 +236,10 @@ impl BatchRequest {
 pub struct BatchReply {
     /// How long the batch lasts at most.
     pub seconds: u32,
+    /// How many files it decrypts at most: what the request asked for, said
+    /// back so the tool knows the agent keeps to it. Absent when the request
+    /// gave none.
+    pub files: Option<u32>,
 }
 
 impl BatchReply {
@@ -221,6 +248,9 @@ impl BatchReply {
     pub fn encode(&self) -> Vec<u8> {
         let mut out = vec![VERSION];
         out.extend_from_slice(&self.seconds.to_be_bytes());
+        if let Some(files) = self.files {
+            out.extend_from_slice(&files.to_be_bytes());
+        }
         out
     }
 
@@ -233,9 +263,11 @@ impl BatchReply {
         let mut reader = Reader(details);
         reader.version()?;
         let seconds: [u8; 4] = reader.take(4)?.try_into().context("no duration")?;
+        let files = reader.files()?;
         reader.end()?;
         Ok(Self {
             seconds: u32::from_be_bytes(seconds),
+            files,
         })
     }
 }
@@ -319,6 +351,9 @@ pub enum Refusal {
     /// This connection may not ask: not skagent's plugin, or through a
     /// forwarded agent while that is switched off.
     NotAllowed,
+    /// The batch the asking process belongs to decrypted the files it was
+    /// started for (`skagent batch --files`).
+    UsedUp,
     /// Anything else; the agent's log says what. Also any code this version
     /// doesn't know.
     Failed,
@@ -334,6 +369,7 @@ impl Refusal {
             Self::AnotherIdentity => 5,
             Self::Ambiguous => 6,
             Self::NotAllowed => 7,
+            Self::UsedUp => 8,
             Self::Failed => 255,
         }
     }
@@ -347,6 +383,7 @@ impl Refusal {
             5 => Self::AnotherIdentity,
             6 => Self::Ambiguous,
             7 => Self::NotAllowed,
+            8 => Self::UsedUp,
             _ => Self::Failed,
         }
     }
@@ -373,6 +410,10 @@ impl Refusal {
             }
             Self::NotAllowed => {
                 "skagent doesn't take age requests on this connection (see its log for the reason)"
+            }
+            Self::UsedUp => {
+                "skagent: the batch decrypted the files it was started for (skagent batch \
+                 --files); this one is refused"
             }
             Self::Failed => "skagent couldn't decrypt; its log says why",
         }

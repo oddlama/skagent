@@ -431,6 +431,9 @@ does nowhere else. So a batch is bounded:
 - **It ends early** when you lock the screen, the machine goes to sleep, you
   unplug the security key, press Stop or run `skagent forget`. What the
   command decrypts after that takes a touch per file again.
+- **It can be for a number of files:** `skagent batch --files 30 -- …`
+  decrypts 30 at most, the first one included, and the prompt says so. The
+  command's further files are refused.
 
 Batches need Linux 6.5 or newer. [`docs/age.md`](docs/age.md) shows the
 settings for agenix-rekey.

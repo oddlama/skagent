@@ -396,6 +396,7 @@ fn a_batch_is_a_request_kind_of_its_own() -> Result<()> {
             request: Request::Batch {
                 command: "agenix rekey".to_owned(),
                 seconds: 600,
+                files: None,
             },
             security_key: None,
             timeout_ms: 15_000,
@@ -414,6 +415,19 @@ fn a_batch_is_a_request_kind_of_its_own() -> Result<()> {
         decode_message(older.trim_end()).is_err(),
         "decoded as a decryption"
     );
+    // A number of files goes with the batch, when there is one.
+    let counted = text.replace(r#""seconds":600}"#, r#""seconds":600,"files":30}"#);
+    let Message::Show { state, .. } = decode_message(counted.trim_end())? else {
+        bail!("not a state");
+    };
+    let State::Touch {
+        request: Request::Batch { files, .. },
+        ..
+    } = *state
+    else {
+        bail!("not a batch's touch");
+    };
+    ensure!(files == Some(30), "{files:?}");
     Ok(())
 }
 

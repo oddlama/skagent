@@ -85,8 +85,11 @@ def forwarded(host: dict, via: dict | None = None) -> dict:
     return {"kind": "decrypt", "by": {"kind": "forwarded", "host": host, "via": via}}
 
 
-def batch(command: str, seconds: int = 600) -> dict:
-    return {"kind": "batch", "command": command, "seconds": seconds}
+def batch(command: str, seconds: int = 600, files: int | None = None) -> dict:
+    request = {"kind": "batch", "command": command, "seconds": seconds}
+    if files is not None:
+        request["files"] = files
+    return request
 
 
 GITHUB = login(named("github.com"))
@@ -213,6 +216,7 @@ VARIANTS: list[tuple[str, dict, list[dict], str]] = [
     # A batch: named with the PIN and with every touch.
     ("batch-pin", pin(IDENTITY, REKEY), [], ""),
     ("batch-touch", touch(IDENTITY, REKEY), [], ""),
+    ("batch-touch-files", touch(IDENTITY, batch("agenix rekey", files=30)), [], ""),
     ("batch-touch-again", touch(IDENTITY, REKEY, again=True), [], ""),
     ("batch-long-command", touch(IDENTITY, batch("nix run .#deploy -- --all-hosts --rekey", 90)), [], ""),
     ("batch-started", signed(IDENTITY, REKEY), [], ""),

@@ -388,13 +388,24 @@ pub fn request_subtitle(request: &Request) -> Subtitle {
         Request::Sign { namespace } if namespace == "git" => Subtitle::muted("Git signature"),
         Request::Sign { namespace } => Subtitle::muted(format!("Signature for \"{namespace}\"")),
         Request::Create => Subtitle::muted("Create an age identity"),
-        Request::Batch { command, seconds } => Subtitle {
-            spans: vec![
-                Span::text(format!("Decrypt files for {}", about(*seconds))),
-                Span::text(format!(" · {command}")),
-            ],
-            tone: Tone::Muted,
-        },
+        Request::Batch {
+            command,
+            seconds,
+            files,
+        } => {
+            let files = match files {
+                Some(1) => "1 file".to_owned(),
+                Some(files) => format!("up to {files} files"),
+                None => "files".to_owned(),
+            };
+            Subtitle {
+                spans: vec![
+                    Span::text(format!("Decrypt {files} for {}", about(*seconds))),
+                    Span::text(format!(" · {command}")),
+                ],
+                tone: Tone::Muted,
+            }
+        }
         Request::Decrypt { by } => {
             let mut spans = vec![Span::text("Decrypt a file")];
             match by {

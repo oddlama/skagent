@@ -475,7 +475,7 @@ Extension messages of the ssh-agent protocol, so forwarding carries them:
 
 ## batches
 
-`skagent batch [--for 5m] -- command…`
+`skagent batch [--for 5m] [--files N] -- command…`
 
 1. The command line tool connects to the local socket and sends
    `age-batch@skagent`. The agent keeps a pidfd of that peer (`SO_PEERPIDFD`,
@@ -487,8 +487,9 @@ Extension messages of the ssh-agent protocol, so forwarding carries them:
    limits and isn't hardened, because the command would inherit that; it
    holds nothing secret.
 3. The first decryption a member asks for is an ordinary one: PIN, touch. The
-   prompt says that it starts a batch, for which command and for how long
-   (what is left of the batch's time). The seed stays, in `memfd_secret`
+   prompt says that it starts a batch, for which command, for how long
+   (what is left of the batch's time) and, with `--files`, for how many
+   files. The seed stays, in `memfd_secret`
    memory where the kernel has it, else in locked memory.
 4. Further requests of members need no PIN and no touch: expand the seed,
    decapsulate, wipe the expanded keys. Members that ask while another one
@@ -502,10 +503,25 @@ Extension messages of the ssh-agent protocol, so forwarding carries them:
      sweep),
    - anything evicts PINs: lock, sleep, logind outage, `skagent forget`,
      `ssh-add -D`, `ssh-add -x`,
-   - the user presses Stop in the batch's notification.
+   - the user presses Stop in the batch's notification,
+   - with `--files N`, it decrypted N files.
 
    It ends for good: the command's further files take a touch each, and the
-   PIN where it was evicted. A new `skagent batch` starts a new one.
+   PIN where it was evicted. A new `skagent batch` starts a new one. After
+   its last file a batch for N files refuses its members instead, until its
+   tool is gone: N is what the user agreed to, so the command gets no file
+   more, with a touch or without (`Refusal::UsedUp`, which age shows).
+7. **Counting.** Every file key handed to a member counts: the first, whose
+   touch started the batch, and those from the kept seed. It is counted
+   under the signer's state lock, before it leaves: from the seed in
+   `Batches::unwrap`, after a touch in `Batches::count` (in `keep_seed`,
+   whether the seed is kept or not). Files asked for at once can't go past
+   N: one that took a touch while another member's took the last is
+   refused. A stanza that opens nothing doesn't count. The number goes to
+   the agent at the end of `age-batch@skagent`, only when given, so an
+   agent that doesn't know it refuses the request for the bytes after its
+   end instead of opening a batch without it; the agent says it back, and
+   the tool insists.
 6. Nothing is kept while PINs can't be cached (no logind to watch lock and
    sleep): a batch's requests are ordinary ones then, and say so.
 
@@ -533,9 +549,10 @@ the threat model already has.
   wrapper around age like agenix-rekey's `ageWrapper` is passed over), for a
   forwarded one the host.
 - **Popup:** the request kinds `decrypt` (with who asks), `batch` (with the
-  command and the time) and `create`, shown in the states of a signature:
-  "Decrypt a file · agenix", "Decrypted", "Decrypt files for 10 min · agenix
-  rekey", "Batch started", "Create an age identity", "Created". A batch is
+  command, the time and the number of files, if given) and `create`, shown
+  in the states of a signature: "Decrypt a file · agenix", "Decrypted",
+  "Decrypt files for 10 min · agenix rekey", "Decrypt up to 30 files for 10
+  min · agenix rekey", "Batch started", "Create an age identity", "Created". A batch is
   named with the PIN and with every touch, also where the touch screen would
   show the YubiKey's name: after a cached PIN the touch is all the user
   agrees with. A failure is worded for what was asked ("Couldn't decrypt",
@@ -547,8 +564,8 @@ the threat model already has.
 - **A running batch** is shown by a desktop notification, not by the popup:
   the popup is an overlay that takes the keyboard, and a batch runs for
   minutes. The notification appears once the batch keeps a seed, names the
-  command, counts the files in place and says how long the batch lasts at
-  most. Its button stops the batch. If the batch ends before its command is
+  command, counts the files in place ("12 of 30 files" with `--files`) and
+  says how long the batch lasts at most. Its button stops the batch. If the batch ends before its command is
   done, the notification says why; else it goes with the batch. With any
   prompt, also with `--no-touch-notification`. Without a notification
   service, `skagent forget` stops a batch.

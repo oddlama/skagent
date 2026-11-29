@@ -407,7 +407,7 @@ async fn the_ssh_agent_socket_answers_no_age_request() -> Result<()> {
     for (name, details) in [
         (LIST_EXTENSION, wire::simple_request()),
         (NEW_EXTENSION, wire::new_request(false)),
-        (BATCH_EXTENSION, batch_request(0)?),
+        (BATCH_EXTENSION, batch_request(0, None)?),
     ] {
         ensure!(
             Running::ask(&agent.ssh, name, details).await?.is_none(),
@@ -450,7 +450,7 @@ async fn with_age_forwarding_the_ssh_agent_socket_decrypts_and_nothing_more() ->
     for (name, details) in [
         (LIST_EXTENSION, wire::simple_request()),
         (NEW_EXTENSION, wire::new_request(false)),
-        (BATCH_EXTENSION, batch_request(0)?),
+        (BATCH_EXTENSION, batch_request(0, None)?),
     ] {
         ensure!(
             Running::ask(&agent.ssh, name, details).await?.is_none(),
@@ -479,10 +479,11 @@ async fn with_age_forwarding_the_ssh_agent_socket_decrypts_and_nothing_more() ->
 
 /// The details of a request for a batch of `seconds` (zero: as long as
 /// allowed) for the command `agenix rekey`.
-fn batch_request(seconds: u32) -> Result<Vec<u8>> {
+fn batch_request(seconds: u32, files: Option<u32>) -> Result<Vec<u8>> {
     BatchRequest {
         seconds,
         command: "agenix rekey".to_owned(),
+        files,
     }
     .encode()
 }
@@ -490,18 +491,28 @@ fn batch_request(seconds: u32) -> Result<Vec<u8>> {
 /// Asks for a batch on `client`'s connection: how long it lasts, or `None`
 /// if the agent refused.
 async fn open_batch(client: &mut Client<UnixStream>, seconds: u32) -> Result<Option<u32>> {
+    Ok(open_batch_for(client, seconds, None)
+        .await?
+        .map(|reply| reply.seconds))
+}
+
+/// Asks for a batch of `files` files at most: the agent's reply, or `None`
+/// if it refused.
+async fn open_batch_for(
+    client: &mut Client<UnixStream>,
+    seconds: u32,
+    files: Option<u32>,
+) -> Result<Option<BatchReply>> {
     let reply = client
         .extension(Extension {
             name: BATCH_EXTENSION.to_owned(),
-            details: Unparsed::from(batch_request(seconds)?),
+            details: Unparsed::from(batch_request(seconds, files)?),
         })
         .await;
     match reply {
         Ok(Some(extension)) => {
             ensure!(extension.name == BATCH_EXTENSION);
-            Ok(Some(
-                BatchReply::decode(extension.details.as_ref())?.seconds,
-            ))
+            Ok(Some(BatchReply::decode(extension.details.as_ref())?))
         }
         Ok(None) => bail!("a batch was answered with a bare success"),
         Err(_) => Ok(None),
@@ -551,6 +562,13 @@ async fn the_command_line_gets_a_batch_that_lasts_as_long_as_its_connection() ->
         open_batch(&mut longer, 6000).await? == Some(600),
         "longer than allowed"
     );
+    // A number of files is said back: the tool knows the agent keeps to it.
+    let mut counted = Running::client(&agent.age).await?;
+    let reply = open_batch_for(&mut counted, 0, Some(30))
+        .await?
+        .context("no batch for 30 files")?;
+    ensure!(reply.files == Some(30) && reply.seconds == 600, "{reply:?}");
+    drop(counted);
     batches_running(&agent, 3).await?;
     ensure!(
         agent.agent.signer().kept_seeds().await == 0,

@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use skagent::ancestry::{Pinned, Processes};
-use skagent::batch::{Batches, Ended, MAX_BATCHES, Notice, Opened, Progress, Served};
+use skagent::batch::{
+    Batches, Ended, MAX_BATCHES, Member, Membership, Notice, Opened, Progress, Served, UsedUp,
+};
 use skagent::device::DeviceIdentity;
 use skagent::pin_cache::CredentialKey;
 use skagent_age::{FileKey, Recipient, Seed, Stanza};
@@ -72,21 +74,48 @@ fn process(pid: u32) -> (u32, u64) {
     (pid, u64::from(pid).saturating_add(100))
 }
 
-/// Whether the process `pid` is a member of a batch, and of which command's.
-fn member_of(batches: &mut Batches<Table>, pid: u32, now: Instant) -> Option<String> {
+/// The running batch the process `pid` is a member of.
+fn running_member(batches: &mut Batches<Table>, pid: u32, now: Instant) -> Option<Member> {
     let (pid, pin) = process(pid);
-    batches
-        .member(Pinned { pid, pin: &pin }, now)
-        .map(|member| member.command)
+    match batches.member(Pinned { pid, pin: &pin }, now)? {
+        Membership::Running(member) => Some(member),
+        Membership::UsedUp { .. } => None,
+    }
+}
+
+/// Whether the process `pid` is a member of a running batch, and of which
+/// command's.
+fn member_of(batches: &mut Batches<Table>, pid: u32, now: Instant) -> Option<String> {
+    running_member(batches, pid, now).map(|member| member.command)
+}
+
+/// Whether the process `pid` is a member of a batch that decrypted its
+/// files, and how many those were.
+fn used_up_for(batches: &mut Batches<Table>, pid: u32, now: Instant) -> Option<u64> {
+    let (pid, pin) = process(pid);
+    match batches.member(Pinned { pid, pin: &pin }, now)? {
+        Membership::UsedUp { files, .. } => Some(files),
+        Membership::Running(_) => None,
+    }
 }
 
 const LIMIT: Duration = Duration::from_mins(10);
 
 fn open(batches: &mut Batches<Table>, tool: u32, now: Instant) -> Result<Opened> {
+    open_for(batches, tool, None, now)
+}
+
+/// A batch of `tool` for `files` files at most.
+fn open_for(
+    batches: &mut Batches<Table>,
+    tool: u32,
+    files: Option<u64>,
+    now: Instant,
+) -> Result<Opened> {
     batches.open(
         process(tool),
         format!("command of {tool}"),
-        Duration::ZERO,
+        (Duration::ZERO, files),
         now,
     )
 }
@@ -110,8 +139,11 @@ fn file_for(seed: &Seed, byte: u8) -> Result<(FileKey, Stanza)> {
     Ok((file_key, stanza))
 }
 
-/// Keeps the seed `byte` for the credential `byte`, derived on `device(1)`.
+/// Counts the file the request that derived the seed `byte` decrypted, and
+/// keeps that seed for the credential `byte`, derived on `device(1)`, as
+/// the agent does.
 fn keep(batches: &mut Batches<Table>, opened: &Opened, byte: u8, now: Instant) -> Result<bool> {
+    batches.count(opened.id).map_err(anyhow::Error::new)?;
     let seed = seed(byte)?;
     let recipient = seed.recipient()?;
     batches.keep(
@@ -119,7 +151,6 @@ fn keep(batches: &mut Batches<Table>, opened: &Opened, byte: u8, now: Instant) -
         credential(byte),
         (&seed, recipient),
         device(1),
-        true,
         now,
     )
 }
@@ -154,12 +185,22 @@ fn a_batch_lasts_what_was_asked_but_never_longer_than_allowed() -> Result<()> {
     let now = Instant::now();
     let mut batches = Batches::new(Table::usual(), LIMIT);
     ensure!(batches.limit() == LIMIT && batches.is_empty());
-    let whole = batches.open(process(10), "a".to_owned(), Duration::ZERO, now)?;
+    let whole = batches.open(process(10), "a".to_owned(), (Duration::ZERO, None), now)?;
     ensure!(whole.lasts == LIMIT && whole.deadline == later(now, 600)?);
     ensure!(whole.command == "a");
-    let shorter = batches.open(process(10), "b".to_owned(), Duration::from_mins(1), now)?;
+    let shorter = batches.open(
+        process(10),
+        "b".to_owned(),
+        (Duration::from_mins(1), None),
+        now,
+    )?;
     ensure!(shorter.lasts == Duration::from_mins(1) && shorter.deadline == later(now, 60)?);
-    let longer = batches.open(process(10), "c".to_owned(), Duration::from_hours(2), now)?;
+    let longer = batches.open(
+        process(10),
+        "c".to_owned(),
+        (Duration::from_hours(2), None),
+        now,
+    )?;
     ensure!(longer.lasts == LIMIT, "longer than allowed");
     ensure!(whole.id != shorter.id && shorter.id != longer.id);
     ensure!(batches.len() == 3 && batches.running() == 3 && batches.seeds() == 0);
@@ -167,7 +208,7 @@ fn a_batch_lasts_what_was_asked_but_never_longer_than_allowed() -> Result<()> {
     // A process that is gone gets none, nor does anyone with a limit of zero.
     ensure!(
         batches
-            .open((50, 150), "gone".to_owned(), Duration::ZERO, now)
+            .open((50, 150), "gone".to_owned(), (Duration::ZERO, None), now)
             .is_err()
     );
     batches.set_limit(Duration::ZERO);
@@ -221,10 +262,7 @@ fn members_are_what_the_tool_started() -> Result<()> {
     ensure!(member_of(&mut batches, 1, now).is_none());
 
     // How long the batch still lasts is told with it.
-    let (pid, pin) = process(30);
-    let member = batches
-        .member(Pinned { pid, pin: &pin }, later(now, 100)?)
-        .context("a member")?;
+    let member = running_member(&mut batches, 30, later(now, 100)?).context("a member")?;
     ensure!(member.id == opened.id && member.remaining == Duration::from_secs(500));
 
     // Of two batches around a process, the inner one is its own.
@@ -263,6 +301,7 @@ fn the_seed_of_the_first_request_serves_the_following() -> Result<()> {
     ensure!(batches.seeds() == 1);
     let told = Progress {
         files: 1,
+        allowed: None,
         keeps: true,
         ended: None,
     };
@@ -525,25 +564,25 @@ fn closing_a_batch_drops_its_seed_and_tells_how_it_went() -> Result<()> {
 
 #[test]
 fn the_notification_of_a_batch_says_what_it_does_and_how_it_ended() {
-    let running = Notice::running("agenix rekey", 37, Duration::from_millis(540_001));
+    let running = Notice::running("agenix rekey", (37, None), Duration::from_millis(540_001));
     assert_eq!(running.summary, "skagent batch: agenix rekey");
     assert_eq!(
         running.body,
         "37 files decrypted without a touch. Ends with the command, or in 10 minutes at most."
     );
     assert!(
-        Notice::running("x", 1, LIMIT)
+        Notice::running("x", (1, None), LIMIT)
             .body
             .starts_with("1 file decrypted")
     );
     // The first file may have been for somebody else.
     assert!(
-        Notice::running("x", 0, LIMIT)
+        Notice::running("x", (0, None), LIMIT)
             .body
             .starts_with("No file decrypted")
     );
 
-    let ended = Notice::ended("agenix rekey", 37, Ended::Unplugged);
+    let ended = Notice::ended("agenix rekey", (37, None), Ended::Unplugged);
     assert_eq!(ended.summary, running.summary);
     assert_eq!(
         ended.body,
@@ -557,9 +596,145 @@ fn the_notification_of_a_batch_says_what_it_does_and_how_it_ended() {
         Ended::ToolGone,
     ] {
         assert!(
-            Notice::ended("x", 1, reason)
+            Notice::ended("x", (1, None), reason)
                 .body
                 .starts_with(&format!("Ended: {reason}. 1 file "))
         );
     }
+}
+
+/// A batch for a number of files counts the first one, which took the
+/// touch, and those served from its seed, and ends with the last.
+#[test]
+fn a_batch_for_a_number_of_files_ends_with_the_last() -> Result<()> {
+    let now = Instant::now();
+    let mut batches = Batches::new(Table::usual(), LIMIT);
+    let opened = open_for(&mut batches, 10, Some(3), now)?;
+    ensure!(opened.allowed == Some(3) && opened.progress.borrow().allowed == Some(3));
+    ensure!(
+        running_member(&mut batches, 30, now)
+            .context("a member")?
+            .allowed
+            == Some(3)
+    );
+    let (_, stanza) = file_for(&seed(7)?, 1)?;
+    ensure!(keep(&mut batches, &opened, 7, now)?);
+    // A file for somebody else opens nothing, and doesn't count.
+    let (_, foreign) = file_for(&seed(8)?, 2)?;
+    ensure!(matches!(
+        ask(&mut batches, &opened, 7, None, &foreign, now)?,
+        Served::FileKey(None)
+    ));
+    ensure!(matches!(
+        ask(&mut batches, &opened, 7, None, &stanza, now)?,
+        Served::FileKey(Some(_))
+    ));
+    ensure!(opened.progress.borrow().ended.is_none());
+    ensure!(matches!(
+        ask(&mut batches, &opened, 7, None, &stanza, now)?,
+        Served::FileKey(Some(_))
+    ));
+    // The third was the last: nothing kept, and nothing served after it.
+    let told = *opened.progress.borrow();
+    ensure!(
+        told.files == 3 && told.ended == Some(Ended::UsedUp) && !told.keeps,
+        "{told:?}"
+    );
+    ensure!(batches.seeds() == 0 && batches.running() == 0);
+    ensure!(matches!(
+        ask(&mut batches, &opened, 7, None, &stanza, now)?,
+        Served::UsedUp
+    ));
+    ensure!(
+        batches.count(opened.id) == Err(UsedUp),
+        "a touched file counted past the last"
+    );
+    Ok(())
+}
+
+/// The members of a batch that decrypted its files are refused, not
+/// served as strangers with a touch, as long as its tool runs.
+#[test]
+fn a_used_up_batch_keeps_its_members_to_refuse_them() -> Result<()> {
+    let now = Instant::now();
+    let table = Table::usual();
+    let mut batches = Batches::new(table.clone(), LIMIT);
+    let opened = open_for(&mut batches, 10, Some(1), now)?;
+    // The one file it is for: counted, and its seed isn't kept.
+    ensure!(
+        !keep(&mut batches, &opened, 7, now)?,
+        "kept a seed after the last file"
+    );
+    ensure!(batches.seeds() == 0);
+    ensure!(used_up_for(&mut batches, 30, now) == Some(1));
+    ensure!(member_of(&mut batches, 30, now).is_none());
+    ensure!(
+        used_up_for(&mut batches, 40, now).is_none(),
+        "an outsider is refused"
+    );
+    // Its time running out changes nothing about that.
+    ensure!(used_up_for(&mut batches, 30, later(now, 601)?) == Some(1));
+    // A batch that ended otherwise has no members.
+    let stopped = open(&mut batches, 20, now)?;
+    ensure!(batches.end(stopped.id, Ended::Stopped));
+    ensure!(
+        used_up_for(&mut batches, 30, now) == Some(1),
+        "the outer one refuses"
+    );
+    table.exit(30);
+    table.exit(20);
+    table.exit(10);
+    ensure!(batches.close(opened.id) == Some((1, Some(Ended::UsedUp))));
+    Ok(())
+}
+
+/// Files asked for at once can't go past the number: a file that took a
+/// touch while another member's took the last one isn't handed out.
+#[test]
+fn files_asked_for_at_once_dont_go_past_the_number() -> Result<()> {
+    let now = Instant::now();
+    let mut batches = Batches::new(Table::usual(), LIMIT);
+    let opened = open_for(&mut batches, 10, Some(2), now)?;
+    ensure!(keep(&mut batches, &opened, 7, now)?);
+    let (_, stanza) = file_for(&seed(7)?, 1)?;
+    // Meanwhile another member is at the security key for identity 8.
+    ensure!(matches!(
+        ask(&mut batches, &opened, 7, None, &stanza, now)?,
+        Served::FileKey(Some(_))
+    ));
+    ensure!(batches.count(opened.id) == Err(UsedUp));
+    ensure!(opened.progress.borrow().files == 2);
+    Ok(())
+}
+
+#[test]
+fn a_batch_for_no_files_isnt_opened() -> Result<()> {
+    let mut batches = Batches::new(Table::usual(), LIMIT);
+    ensure!(open_for(&mut batches, 10, Some(0), Instant::now()).is_err());
+    ensure!(batches.is_empty());
+    Ok(())
+}
+
+#[test]
+fn the_notification_of_a_batch_for_a_number_of_files_counts_down() {
+    let running = Notice::running("agenix rekey", (12, Some(30)), LIMIT);
+    assert_eq!(
+        running.body,
+        "12 of 30 files decrypted without a touch. Ends with the command, after its last \
+         file, or in 10 minutes at most."
+    );
+    assert!(
+        Notice::running("x", (0, Some(1)), LIMIT)
+            .body
+            .starts_with("0 of 1 file decrypted")
+    );
+    assert_eq!(
+        Notice::ended("agenix rekey", (30, Some(30)), Ended::UsedUp).body,
+        "Ended: 30 of 30 files decrypted. The command's further ones are refused."
+    );
+    assert!(
+        Notice::ended("x", (3, Some(30)), Ended::TimeUp)
+            .body
+            .starts_with("Ended: its time is up. 3 of 30 files decrypted;")
+    );
 }

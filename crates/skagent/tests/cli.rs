@@ -284,6 +284,22 @@ fn a_batch_runs_a_command_with_whatever_arguments() -> Result<()> {
 }
 
 #[test]
+fn a_batch_may_be_for_a_number_of_files() -> Result<()> {
+    ensure!(batch(&["--", "true"])?.files.is_none());
+    let args = batch(&["--files", "30", "--for", "5m", "--", "agenix", "rekey"])?;
+    ensure!(args.files == Some(30) && args.command == ["agenix", "rekey"]);
+    // The command's own `--files` is the command's.
+    ensure!(batch(&["agenix", "--files", "2"])?.files.is_none());
+    ensure!(
+        batch(&["--files", "0", "--", "true"]).is_err(),
+        "a batch for no files"
+    );
+    ensure!(batch(&["--files", "-1", "--", "true"]).is_err());
+    ensure!(batch(&["--files", "x", "--", "true"]).is_err());
+    Ok(())
+}
+
+#[test]
 fn batches_last_ten_minutes_unless_the_agent_is_told_otherwise() -> Result<()> {
     ensure!(DEFAULT_BATCH_LIFETIME == Duration::from_mins(10));
     ensure!(serve(&[])?.batch_lifetime == DEFAULT_BATCH_LIFETIME);

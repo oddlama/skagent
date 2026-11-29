@@ -62,6 +62,12 @@ pub struct BatchArgs {
     #[arg(long = "for", value_name = "DURATION", value_parser = parse_batch_duration)]
     pub lasting: Option<Duration>,
 
+    /// How many files the batch decrypts at most, the first one (which
+    /// takes the touch) included. The prompt says so; the command's further
+    /// decryptions are refused.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+    pub files: Option<u32>,
+
     /// The command to run, with its arguments.
     #[arg(
         required = true,

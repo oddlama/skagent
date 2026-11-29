@@ -163,6 +163,7 @@ fn an_unwrap_reply_is_a_file_key_no_match_or_a_reason() -> Result<()> {
         Refusal::AnotherIdentity,
         Refusal::Ambiguous,
         Refusal::NotAllowed,
+        Refusal::UsedUp,
         Refusal::Failed,
     ] {
         let details = UnwrapReply::Refused(refusal).encode();
@@ -319,6 +320,7 @@ fn a_batch_is_asked_for_with_a_duration_and_the_command_to_show() -> Result<()> 
     let request = BatchRequest {
         seconds: 300,
         command: "agenix rekey".to_owned(),
+        files: None,
     };
     let details = request.encode()?;
     ensure!(details.len() == 1 + 4 + 4 + 12);
@@ -336,11 +338,13 @@ fn a_batch_is_asked_for_with_a_duration_and_the_command_to_show() -> Result<()> 
     let limit = BatchRequest {
         seconds: 0,
         command: "x".repeat(MAX_COMMAND_BYTES),
+        files: None,
     };
     ensure!(BatchRequest::decode(&limit.encode()?)? == limit);
     let too_long = BatchRequest {
         seconds: 0,
         command: "x".repeat(MAX_COMMAND_BYTES + 1),
+        files: None,
     };
     ensure!(too_long.encode().is_err());
     // What a client that doesn't check sends: too long, or not text.
@@ -356,11 +360,63 @@ fn a_batch_is_asked_for_with_a_duration_and_the_command_to_show() -> Result<()> 
         "not UTF-8"
     );
 
-    let reply = BatchReply { seconds: 600 };
+    let reply = BatchReply {
+        seconds: 600,
+        files: None,
+    };
     ensure!(reply.encode() == [1, 0, 0, 2, 0x58]);
     ensure!(BatchReply::decode(&reply.encode())? == reply);
     ensure!(
         BatchReply::decode(&[1, 0, 0, 2]).is_err() && BatchReply::decode(&[2, 0, 0, 2, 0]).is_err()
     );
+    Ok(())
+}
+
+/// A number of files comes last, and only when given: an agent that
+/// doesn't know it refuses the request for the bytes after its end instead
+/// of opening a batch without the limit.
+#[test]
+fn a_batch_for_a_number_of_files_says_so_at_the_end() -> Result<()> {
+    let without = BatchRequest {
+        seconds: 300,
+        command: "agenix rekey".to_owned(),
+        files: None,
+    };
+    let with = BatchRequest {
+        files: Some(30),
+        ..without.clone()
+    };
+    let details = with.encode()?;
+    ensure!(details.len() == without.encode()?.len() + 4);
+    ensure!(details.ends_with(&[0, 0, 0, 30]));
+    ensure!(BatchRequest::decode(&details)? == with);
+    for length in without.encode()?.len() + 1..details.len() {
+        ensure!(
+            BatchRequest::decode(details.get(..length).context("cut")?).is_err(),
+            "{length}"
+        );
+    }
+    let mut longer = details.clone();
+    longer.push(0);
+    ensure!(BatchRequest::decode(&longer).is_err(), "trailing byte");
+    let none = BatchRequest {
+        files: Some(0),
+        ..without.clone()
+    };
+    ensure!(none.encode().is_err(), "encoded a batch for no files");
+    let mut zero = without.encode()?;
+    zero.extend_from_slice(&[0, 0, 0, 0]);
+    ensure!(
+        BatchRequest::decode(&zero).is_err(),
+        "decoded a batch for no files"
+    );
+
+    let reply = BatchReply {
+        seconds: 600,
+        files: Some(30),
+    };
+    ensure!(reply.encode() == [1, 0, 0, 2, 0x58, 0, 0, 0, 30]);
+    ensure!(BatchReply::decode(&reply.encode())? == reply);
+    ensure!(BatchReply::decode(&[1, 0, 0, 2, 0x58, 0, 0, 0, 0]).is_err());
     Ok(())
 }

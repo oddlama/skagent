@@ -12,7 +12,7 @@ use tokio::sync::watch;
 
 use super::{Caching, Signer, SigningTicket, still_plugged_in};
 use crate::ancestry::Pinned;
-use crate::batch::{BatchId, Ended, Member, Notice, Opened, Progress, Served};
+use crate::batch::{BatchId, Ended, Membership, Notice, Opened, Progress, Served};
 use crate::device::DeviceIdentity;
 use crate::notify::{Answer, Notifier, Standing};
 use crate::pin_cache::CredentialKey;
@@ -86,10 +86,10 @@ impl Indicator {
             return;
         };
         let notice = match now.ended {
-            Some(reason) => Notice::ended(&self.command, now.files, reason),
+            Some(reason) => Notice::ended(&self.command, (now.files, now.allowed), reason),
             None => Notice::running(
                 &self.command,
-                now.files,
+                (now.files, now.allowed),
                 self.deadline.saturating_duration_since(Instant::now()),
             ),
         };
@@ -143,20 +143,23 @@ impl Signer {
     }
 
     /// Opens a batch for the process `tool` (its pid and a pidfd of it), to
-    /// last `asked` (zero: as long as allowed).
+    /// last `asked` (zero: as long as allowed) and decrypt `allowed` files
+    /// at most if given.
     ///
     /// # Errors
     ///
-    /// Returns an error if there are no batches, too many, or the tool is
-    /// gone.
+    /// Returns an error if there are no batches, too many, the tool is gone
+    /// or `allowed` is zero.
     pub async fn open_batch(
         &self,
         tool: (u32, OwnedFd),
         command: String,
-        asked: Duration,
+        (asked, allowed): (Duration, Option<u64>),
     ) -> Result<Opened> {
         let mut state = self.state.lock().await;
-        state.batches.open(tool, command, asked, Instant::now())
+        state
+            .batches
+            .open(tool, command, (asked, allowed), Instant::now())
     }
 
     /// Forgets the batch `id`, whose tool closed its connection. Returns
@@ -172,23 +175,28 @@ impl Signer {
         self.state.lock().await.batches.end(id, reason)
     }
 
-    /// The running batch the process `pid`, pinned by `peer`, is a member
-    /// of. None while PINs can't be cached: what a batch keeps is worth more
-    /// than a PIN, and is kept under the same conditions.
-    pub async fn batch_of(&self, pid: u32, peer: &OwnedFd) -> Option<Member> {
+    /// The batch the process `pid`, pinned by `peer`, is a member of. A
+    /// running one not while PINs can't be cached: what a batch keeps is
+    /// worth more than a PIN, and is kept under the same conditions. One
+    /// that decrypted its files refuses its members whatever is cached.
+    pub async fn batch_of(&self, pid: u32, peer: &OwnedFd) -> Option<Membership> {
         let mut state = self.state.lock().await;
-        if state.batches.running() == 0 {
+        if state.batches.is_empty() {
             return None;
         }
-        if state.caching != Caching::Available {
-            tracing::info!(
-                "not using a batch: lock and sleep events aren't watched, so nothing is kept"
-            );
-            return None;
-        }
-        state
+        let caching = state.caching;
+        match state
             .batches
-            .member(Pinned { pid, pin: peer }, Instant::now())
+            .member(Pinned { pid, pin: peer }, Instant::now())?
+        {
+            Membership::Running(_) if caching != Caching::Available => {
+                tracing::info!(
+                    "not using a batch: lock and sleep events aren't watched, so nothing is kept"
+                );
+                None
+            }
+            membership => Some(membership),
+        }
     }
 
     /// Unwraps the file key of `stanzas` with the seed the batch `id` keeps
@@ -214,12 +222,15 @@ impl Signer {
     /// on `device`, for the batch `id`. Not after anything evicted PINs
     /// since the request was authorized, not while PINs can't be cached, and
     /// not if the security key was unplugged meanwhile. `decrypted`: whether
-    /// the request decrypted a file. Returns whether the seed is kept.
+    /// the request decrypted a file, which is counted first. Returns whether
+    /// the seed is kept.
     ///
     /// # Errors
     ///
-    /// Returns an error if the request was revoked, or there's no memory to
-    /// keep the seed in.
+    /// Returns an error if the request was revoked, there's no memory to
+    /// keep the seed in, or the batch decrypted the files it was started for
+    /// meanwhile ([`crate::batch::UsedUp`]): the file key isn't to be handed
+    /// out then.
     pub async fn keep_seed(
         &self,
         id: BatchId,
@@ -233,17 +244,16 @@ impl Signer {
         // No awaits from here on: nothing evicts between the checks and the
         // keeping.
         ticket.check()?;
+        // Counted before it is handed out, and refused past the last one.
+        if decrypted {
+            state.batches.count(id).map_err(anyhow::Error::new)?;
+        }
         if state.caching != Caching::Available || !still_plugged_in(&device) {
             return Ok(false);
         }
-        state.batches.keep(
-            id,
-            key,
-            (seed, recipient),
-            device,
-            decrypted,
-            Instant::now(),
-        )
+        state
+            .batches
+            .keep(id, key, (seed, recipient), device, Instant::now())
     }
 
     /// How many seeds batches keep.

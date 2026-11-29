@@ -65,6 +65,8 @@ pub(crate) struct Offer {
     command: String,
     /// How long the batch still lasts at most.
     seconds: u64,
+    /// How many files it decrypts at most, if it was started with a number.
+    files: Option<u64>,
 }
 
 impl Offer {
@@ -77,13 +79,19 @@ impl Offer {
                 .remaining
                 .as_secs()
                 .saturating_add(u64::from(member.remaining.subsec_nanos() > 0)),
+            files: member.allowed,
         }
     }
 
     /// In a sentence: "decrypt the files … asks for …".
     fn purpose(&self) -> String {
+        let files = match self.files {
+            Some(1) => "the file".to_owned(),
+            Some(files) => format!("up to {files} files"),
+            None => "the files".to_owned(),
+        };
         format!(
-            "decrypt the files \"{}\" asks for, without another touch, for up to {} (a batch)",
+            "decrypt {files} \"{}\" asks for, without another touch, for up to {} (a batch)",
             display::shown(&self.command, MAX_COMMAND_CHARS),
             display::about(self.seconds)
         )
@@ -154,6 +162,7 @@ impl Job for DeriveJob {
             Some(offer) => Request::Batch {
                 command: offer.command.clone(),
                 seconds: offer.seconds,
+                files: offer.files,
             },
             None => Request::Decrypt {
                 by: self.by.clone(),

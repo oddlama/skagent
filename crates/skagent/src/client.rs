@@ -217,24 +217,35 @@ impl Batch {
 
 /// Asks the agent for a batch for this process: decryptions asked for by
 /// its descendants take one touch together. `lasting`: how long at most
-/// (`None`: as long as the agent allows). `command`: what the batch is for,
-/// shown to the user.
+/// (`None`: as long as the agent allows). `files`: how many files at most
+/// (`None`: no number). `command`: what the batch is for, shown to the
+/// user.
 ///
 /// # Errors
 ///
-/// Returns an error if the agent can't be reached, opens no batch, or
-/// answers something else.
-pub async fn open_batch(socket: &Path, lasting: Option<Duration>, command: &str) -> Result<Batch> {
+/// Returns an error if the agent can't be reached, opens no batch, answers
+/// something else, or doesn't say it keeps to `files`.
+pub async fn open_batch(
+    socket: &Path,
+    (lasting, files): (Option<Duration>, Option<u32>),
+    command: &str,
+) -> Result<Batch> {
     let seconds = u32::try_from(lasting.unwrap_or_default().as_secs())
         .context("the batch's duration is too long")?;
     let request = BatchRequest {
         seconds,
         command: command.to_owned(),
+        files,
     };
     let mut connection = age_connection(socket).await?;
     let details =
         age_request_on(&mut connection, socket, BATCH_EXTENSION, request.encode()?).await?;
     let reply = BatchReply::decode(&details)?;
+    ensure!(
+        reply.files == files,
+        "the agent opened a batch for {:?} files, not the {files:?} asked for",
+        reply.files
+    );
     Ok(Batch {
         _connection: connection,
         lasts: Duration::from_secs(u64::from(reply.seconds)),

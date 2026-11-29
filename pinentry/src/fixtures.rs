@@ -62,6 +62,7 @@ fn batch() -> Request {
     Request::Batch {
         command: "agenix rekey".to_owned(),
         seconds: 600,
+        files: None,
     }
 }
 

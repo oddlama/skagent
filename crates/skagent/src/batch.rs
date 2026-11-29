@@ -11,9 +11,15 @@
 //!   memory where the kernel has it, and further files of members need
 //!   neither.
 //! - A batch ends for good: once its time is up, its tool is gone, the
-//!   security key a seed came from is unplugged, PINs are evicted or the
-//!   user stops it, it serves nothing and keeps nothing any more. Its seeds
-//!   are wiped right then (`SecretBuffer`).
+//!   security key a seed came from is unplugged, PINs are evicted, the user
+//!   stops it, or it decrypted the files it was started for
+//!   (`skagent batch --files`), it serves nothing and keeps nothing any
+//!   more. Its seeds are wiped right then (`SecretBuffer`).
+//! - A batch with a number of files counts every file it hands a member,
+//!   the first one (which took the touch) included, under the same lock
+//!   that serves them, so files asked for at once can't go past it. After
+//!   the last one its members are refused, also what would take a touch,
+//!   until its tool is gone.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -56,6 +62,9 @@ pub enum Ended {
     PinsEvicted,
     /// Its tool is gone.
     ToolGone,
+    /// It decrypted the files it was started for. Its members are refused
+    /// from then on.
+    UsedUp,
 }
 
 impl fmt::Display for Ended {
@@ -66,6 +75,7 @@ impl fmt::Display for Ended {
             Self::Unplugged => "the security key was unplugged",
             Self::PinsEvicted => "PINs were dropped (lock, sleep or a request to forget them)",
             Self::ToolGone => "its command is gone",
+            Self::UsedUp => "it decrypted the files it was started for",
         })
     }
 }
@@ -75,6 +85,8 @@ impl fmt::Display for Ended {
 pub struct Progress {
     /// Files decrypted for it so far.
     pub files: u64,
+    /// How many it decrypts at most, if it was started with a number.
+    pub allowed: Option<u64>,
     /// It keeps a seed: files are decrypted without a touch.
     pub keeps: bool,
     /// Set once it is over.
@@ -103,19 +115,37 @@ impl Notice {
         }
     }
 
-    /// For a batch that decrypts for `command` without a touch, and has
-    /// `remaining` left at most.
+    /// "3 files", or "3 of 30 files" for a batch of `allowed` files.
+    fn count(files: u64, allowed: Option<u64>) -> String {
+        match allowed {
+            Some(1) => format!("{files} of 1 file"),
+            Some(allowed) => format!("{files} of {allowed} files"),
+            None => Self::files(files),
+        }
+    }
+
+    /// For a batch that decrypts for `command` without a touch, has
+    /// `remaining` left at most, and `allowed` files if it was started with
+    /// a number.
     #[must_use]
-    pub fn running(command: &str, files: u64, remaining: Duration) -> Self {
+    pub fn running(
+        command: &str,
+        (files, allowed): (u64, Option<u64>),
+        remaining: Duration,
+    ) -> Self {
         // Never less than what is left.
         let seconds = remaining
             .as_secs()
             .saturating_add(u64::from(remaining.subsec_nanos() > 0));
+        let ends = match allowed {
+            Some(_) => "with the command, after its last file",
+            None => "with the command",
+        };
         Self {
             summary: Self::summary(command),
             body: format!(
-                "{} decrypted without a touch. Ends with the command, or in {} at most.",
-                Self::files(files),
+                "{} decrypted without a touch. Ends {ends}, or in {} at most.",
+                Self::count(files, allowed),
                 display::about(seconds)
             ),
         }
@@ -123,13 +153,20 @@ impl Notice {
 
     /// For a batch that ended for `reason` before its command was done.
     #[must_use]
-    pub fn ended(command: &str, files: u64, reason: Ended) -> Self {
+    pub fn ended(command: &str, (files, allowed): (u64, Option<u64>), reason: Ended) -> Self {
+        let body = match reason {
+            Ended::UsedUp => format!(
+                "Ended: {} decrypted. The command's further ones are refused.",
+                Self::count(files, allowed)
+            ),
+            reason => format!(
+                "Ended: {reason}. {} decrypted; the command's further ones take a touch each.",
+                Self::count(files, allowed)
+            ),
+        };
         Self {
             summary: Self::summary(command),
-            body: format!(
-                "Ended: {reason}. {} decrypted; the command's further ones take a touch each.",
-                Self::files(files)
-            ),
+            body,
         }
     }
 }
@@ -141,6 +178,8 @@ pub struct Opened {
     pub id: BatchId,
     /// How long it lasts at most.
     pub lasts: Duration,
+    /// How many files it decrypts at most, if it was started with a number.
+    pub allowed: Option<u64>,
     /// When that is.
     pub deadline: Instant,
     /// The command it is for, as shown.
@@ -158,10 +197,40 @@ pub struct Member {
     pub command: String,
     /// How long the batch still lasts at most.
     pub remaining: Duration,
+    /// How many files it decrypts at most, if it was started with a number.
+    pub allowed: Option<u64>,
     /// Held while a member derives a seed for the batch, so the others wait
     /// for it instead of asking for touches of their own.
     pub turn: Arc<tokio::sync::Mutex<()>>,
 }
+
+/// Which batch a process belongs to.
+#[derive(Debug, Clone)]
+pub enum Membership {
+    /// A running batch.
+    Running(Member),
+    /// A batch that decrypted the files it was started for: the request is
+    /// refused.
+    UsedUp {
+        /// The batch.
+        id: BatchId,
+        /// How many files it was for.
+        files: u64,
+    },
+}
+
+/// A batch decrypted the files it was started for: whatever its members ask
+/// is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UsedUp;
+
+impl fmt::Display for UsedUp {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("the batch decrypted the files it was started for")
+    }
+}
+
+impl std::error::Error for UsedUp {}
 
 /// What a batch did with a member's request.
 #[derive(Debug)]
@@ -174,6 +243,9 @@ pub enum Served {
     /// Nothing is kept for the identity, yet or any more: the request is an
     /// ordinary one.
     NotKept,
+    /// The batch decrypted the files it was started for: the request is
+    /// refused.
+    UsedUp,
 }
 
 /// The seed of one identity, kept by one batch.
@@ -192,6 +264,7 @@ struct Batch<P> {
     ended: Option<Ended>,
     seeds: HashMap<CredentialKey, Kept>,
     files: u64,
+    allowed: Option<u64>,
     turn: Arc<tokio::sync::Mutex<()>>,
     progress: watch::Sender<Progress>,
 }
@@ -212,9 +285,20 @@ impl<P> Batch<P> {
     fn tell(&self) {
         self.progress.send_replace(Progress {
             files: self.files,
+            allowed: self.allowed,
             keeps: !self.seeds.is_empty(),
             ended: self.ended,
         });
+    }
+
+    /// Counts one more file handed out, ending the batch with its last.
+    fn counted(&mut self) {
+        self.files = self.files.saturating_add(1);
+        if self.allowed.is_some_and(|allowed| self.files >= allowed) {
+            self.end(Ended::UsedUp);
+        } else {
+            self.tell();
+        }
     }
 }
 
@@ -261,23 +345,25 @@ impl<T: Processes> Batches<T> {
     }
 
     /// Opens a batch for the process `tool` (its pid, and what pins it), to
-    /// last `asked` (zero: as long as allowed) but no longer than the limit.
+    /// last `asked` (zero: as long as allowed) but no longer than the limit,
+    /// and to decrypt `allowed` files at most if given.
     ///
     /// # Errors
     ///
     /// Returns an error if there are no batches (a limit of zero) or too
-    /// many, or the tool is gone.
+    /// many, the tool is gone, or `allowed` is zero.
     pub fn open(
         &mut self,
         (tool_pid, tool): (u32, T::Pinned),
         command: String,
-        asked: Duration,
+        (asked, allowed): (Duration, Option<u64>),
         now: Instant,
     ) -> Result<Opened> {
         ensure!(
             !self.limit.is_zero(),
             "batches are turned off (--batch-lifetime 0)"
         );
+        ensure!(allowed != Some(0), "a batch for no files");
         ensure!(
             self.by_id.len() < MAX_BATCHES,
             "{MAX_BATCHES} batches are open already"
@@ -299,7 +385,10 @@ impl<T: Processes> Batches<T> {
             .next
             .checked_add(1)
             .context("no batch numbers are left")?;
-        let (progress, shown) = watch::channel(Progress::default());
+        let (progress, shown) = watch::channel(Progress {
+            allowed,
+            ..Progress::default()
+        });
         self.by_id.insert(
             id,
             Batch {
@@ -310,6 +399,7 @@ impl<T: Processes> Batches<T> {
                 ended: None,
                 seeds: HashMap::new(),
                 files: 0,
+                allowed,
                 turn: Arc::default(),
                 progress,
             },
@@ -317,6 +407,7 @@ impl<T: Processes> Batches<T> {
         Ok(Opened {
             id,
             lasts,
+            allowed,
             deadline,
             command,
             progress: shown,
@@ -386,14 +477,15 @@ impl<T: Processes> Batches<T> {
         }
     }
 
-    /// The running batch `peer` is a member of at `now`: the newest one
-    /// whose tool it provably descends from.
-    pub fn member(&mut self, peer: Pinned<'_, T::Pinned>, now: Instant) -> Option<Member> {
+    /// The batch `peer` is a member of at `now`: the newest running one, or
+    /// used up, whose tool it provably descends from.
+    pub fn member(&mut self, peer: Pinned<'_, T::Pinned>, now: Instant) -> Option<Membership> {
         for (id, batch) in self.by_id.iter_mut().rev() {
-            if batch.ended.is_some() {
+            let used_up = batch.ended == Some(Ended::UsedUp);
+            if batch.ended.is_some() && !used_up {
                 continue;
             }
-            if now >= batch.deadline {
+            if !used_up && now >= batch.deadline {
                 batch.end(Ended::TimeUp);
                 continue;
             }
@@ -402,13 +494,20 @@ impl<T: Processes> Batches<T> {
                 pin: &batch.tool,
             };
             match descends(&self.processes, peer, tool) {
+                Ok(()) if used_up => {
+                    return Some(Membership::UsedUp {
+                        id: *id,
+                        files: batch.files,
+                    });
+                }
                 Ok(()) => {
-                    return Some(Member {
+                    return Some(Membership::Running(Member {
                         id: *id,
                         command: batch.command.clone(),
                         remaining: batch.deadline.saturating_duration_since(now),
+                        allowed: batch.allowed,
                         turn: Arc::clone(&batch.turn),
-                    });
+                    }));
                 }
                 Err(NotProven::AncestorGone) => {
                     batch.end(Ended::ToolGone);
@@ -441,6 +540,9 @@ impl<T: Processes> Batches<T> {
         let Some(batch) = self.by_id.get_mut(&id) else {
             return Ok(Served::NotKept);
         };
+        if batch.ended == Some(Ended::UsedUp) {
+            return Ok(Served::UsedUp);
+        }
         if let Some(reason) = Self::overdue(&self.processes, batch, now, &present) {
             batch.end(reason);
             return Ok(Served::NotKept);
@@ -458,16 +560,40 @@ impl<T: Processes> Batches<T> {
             .unwrap(stanzas)
             .context("unwrapping with a batch's seed")?;
         if file_key.is_some() {
-            batch.files = batch.files.saturating_add(1);
-            batch.tell();
+            batch.counted();
         }
         Ok(Served::FileKey(file_key))
     }
 
+    /// Counts a file that a member of the batch `id` decrypted with a touch,
+    /// before its file key is handed out: the first file of an identity,
+    /// whose touch started the batch.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UsedUp`] if the batch decrypted the files it was started
+    /// for meanwhile: the file key isn't to be handed out. A batch that is
+    /// gone or ended otherwise doesn't count it, and the request was an
+    /// ordinary one.
+    pub fn count(&mut self, id: BatchId) -> Result<(), UsedUp> {
+        let Some(batch) = self.by_id.get_mut(&id) else {
+            return Ok(());
+        };
+        match batch.ended {
+            Some(Ended::UsedUp) => Err(UsedUp),
+            Some(_) => Ok(()),
+            None => {
+                batch.counted();
+                Ok(())
+            }
+        }
+    }
+
     /// Keeps `seed`, which a member's request just derived on `device` for
     /// the credential `key`, for the batch `id`'s further requests. Not if
-    /// the batch is over at `now`. `decrypted`: whether that request
-    /// decrypted a file, which counts. Returns whether the seed is kept.
+    /// the batch is over at `now`. The file that request decrypted, if any,
+    /// was counted before ([`Batches::count`]). Returns whether the seed is
+    /// kept.
     ///
     /// # Errors
     ///
@@ -478,7 +604,6 @@ impl<T: Processes> Batches<T> {
         key: CredentialKey,
         (seed, recipient): (&Seed, Recipient),
         device: DeviceIdentity,
-        decrypted: bool,
         now: Instant,
     ) -> Result<bool> {
         let Some(batch) = self.by_id.get_mut(&id) else {
@@ -502,9 +627,6 @@ impl<T: Processes> Batches<T> {
                 device,
             },
         );
-        if decrypted {
-            batch.files = batch.files.saturating_add(1);
-        }
         batch.tell();
         Ok(true)
     }
