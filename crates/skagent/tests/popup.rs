@@ -65,6 +65,7 @@ fn pin_state() -> State {
         key: key(),
         request: Request::Sign {
             namespace: "git".to_owned(),
+            by: None,
         },
         security_key: None,
         mistake: None,

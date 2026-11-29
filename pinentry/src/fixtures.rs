@@ -73,6 +73,11 @@ fn github() -> Request {
             name: "github.com".to_owned(),
         },
         via: None,
+        by: Some(skagent_popup::Caller {
+            program: "git".to_owned(),
+            destination: Some("git@github.com".to_owned()),
+            ..skagent_popup::Caller::default()
+        }),
     }
 }
 
@@ -197,6 +202,7 @@ fn queue() -> (State, Vec<Queued>) {
         key: fox(),
         request: Request::Sign {
             namespace: "git".to_owned(),
+            by: None,
         },
         security_key: Some(desk()),
         mistake: None,

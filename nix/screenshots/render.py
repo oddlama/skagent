@@ -69,12 +69,23 @@ JUMP_KEY = host_key("SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU")
 TARGET_KEY = host_key("SHA256:Zx0RsvKWz3HmC1Kcn+eGqvPG2Zf3M2JfXw5Yk8kq2aA")
 
 
-def login(host: dict, via: dict | None = None) -> dict:
-    return {"kind": "login", "user": "git", "host": host, "via": via}
+def login(host: dict, via: dict | None = None, by: dict | None = None) -> dict:
+    request = {"kind": "login", "user": "git", "host": host, "via": via}
+    if by is not None:
+        request["by"] = by
+    return request
 
 
-def sign(namespace: str) -> dict:
-    return {"kind": "sign", "namespace": namespace}
+def sign(namespace: str, by: dict | None = None) -> dict:
+    request = {"kind": "sign", "namespace": namespace}
+    if by is not None:
+        request["by"] = by
+    return request
+
+
+def caller(program: str, **known: str) -> dict:
+    """Who asks for a signature: the program, and `started_by`, `destination`, `directory` or `shared` where known."""
+    return {"program": program, **known}
 
 
 def decrypt(name: str | None) -> dict:
@@ -157,6 +168,10 @@ VARIANTS: list[tuple[str, dict, list[dict], str]] = [
     ("pin-host-key", pin(request=login(JUMP_KEY)), [], ""),
     ("pin-unverified-host", pin(request=login(UNVERIFIED)), [], ""),
     ("pin-git", pin(request=GIT), [], ""),
+    ("pin-from-ssh", pin(request=login(JUMP_KEY, by=caller("ssh", destination="jump"))), [], ""),
+    ("pin-from-editor", pin(request=login(named("github.com"), by=caller("git", started_by="code", destination="git@github.com"))), [], ""),
+    ("touch-git-signature", touch(request=sign("git", by=caller("git", directory="~/projects/skagent"))), [], ""),
+    ("pin-shared-connection", pin(request=login(JUMP_KEY, by=caller("ssh", shared="alice@jump:22"))), [], ""),
     ("pin-sshsig-file", pin(request=sign("file")), [], ""),
     ("pin-unknown-request", pin(request={"kind": "unknown"}), [], ""),
     ("pin-no-emoji", pin(a_key=key(None, "deploy-prod")), [], ""),

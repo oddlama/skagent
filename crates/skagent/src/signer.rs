@@ -27,7 +27,9 @@ use skagent_fido::{
     AgeCredential, AssertRequest, ErrorKind, PairingCredential, ResidentCredential, Statement,
     error_kind,
 };
-use skagent_popup::{Failure, Host, Key, Mistake, Queued, Request, SecurityKey, State as Shown};
+use skagent_popup::{
+    Caller, Failure, Host, Key, Mistake, Queued, Request, SecurityKey, State as Shown,
+};
 use skagent_secret::SecretBuffer;
 use ssh_agent_lib::ssh_key::{Algorithm, Signature};
 use tokio::sync::{Mutex, watch};
@@ -45,6 +47,7 @@ use crate::display::{self, MAX_COMMENT_CHARS};
 use crate::identities::SkIdentity;
 use crate::loading::PreparedLoad;
 use crate::notify::{Notification, Notifier};
+use crate::peer;
 use crate::pin_cache::{
     CachePolicy, CredentialKey, KeyPinPolicy, Lookup, Miss, PinCache, policy_for,
 };
@@ -293,6 +296,8 @@ struct SignJob<'a> {
     identity: &'a SkIdentity,
     data: &'a [u8],
     purpose: &'a Purpose,
+    /// Who asks, as the process list tells.
+    caller: Option<&'a Caller>,
     credential: CredentialKey,
     popup_key: Key,
     described: String,
@@ -313,7 +318,7 @@ impl Job for SignJob<'_> {
     }
 
     fn popup_request(&self) -> Request {
-        popup_request(self.purpose)
+        popup_request(self.purpose, self.caller)
     }
 
     fn described(&self) -> &str {
@@ -325,7 +330,10 @@ impl Job for SignJob<'_> {
     }
 
     fn purpose(&self) -> String {
-        self.purpose.to_string()
+        match self.caller {
+            Some(caller) => format!("{} (asked by {})", self.purpose, peer::described(caller)),
+            None => self.purpose.to_string(),
+        }
     }
 
     fn needs_pin(&self) -> bool {
@@ -976,12 +984,13 @@ impl Signer {
         identity: &SkIdentity,
         data: &[u8],
         ticket: SigningTicket,
-        purpose: &Purpose,
+        (purpose, caller): (&Purpose, Option<&Caller>),
     ) -> Result<Signature> {
         let job = SignJob {
             identity,
             data,
             purpose,
+            caller,
             credential: credential_key(identity),
             popup_key: self.popup_key(identity),
             described: self.describe(identity),
@@ -2037,7 +2046,7 @@ fn failure(error: &anyhow::Error, kind: Option<ErrorKind>) -> Failure {
 }
 
 /// What a signature is for, as the popup shows it.
-fn popup_request(purpose: &Purpose) -> Request {
+fn popup_request(purpose: &Purpose, caller: Option<&Caller>) -> Request {
     let host = |destination: &Destination| match destination {
         Destination::Named(name) => Host::Named { name: name.clone() },
         Destination::HostKey(fingerprint) => Host::HostKey {
@@ -2054,9 +2063,11 @@ fn popup_request(purpose: &Purpose) -> Request {
             user: user.clone(),
             host: host(destination),
             via: forwarded_to.as_ref().map(host),
+            by: caller.cloned(),
         },
         Purpose::SignData { namespace } => Request::Sign {
             namespace: namespace.clone(),
+            by: caller.cloned(),
         },
         Purpose::Unknown => Request::Unknown,
     }

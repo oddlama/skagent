@@ -4,9 +4,9 @@
 
 use anyhow::{Result, bail, ensure};
 use skagent_popup::{
-    Failure, Host, Intent, Key, Message, Mistake, Queued, Request, Requester, SecurityKey, State,
-    VERSION, cancel_line, decode_message, encode_message, parse_intent, pin_line, ready_line,
-    retry_line, shown_line,
+    Caller, Failure, Host, Intent, Key, Message, Mistake, Queued, Request, Requester, SecurityKey,
+    State, VERSION, cancel_line, decode_message, encode_message, parse_intent, pin_line,
+    ready_line, retry_line, shown_line,
 };
 
 fn key() -> Key {
@@ -36,6 +36,12 @@ fn messages_are_single_json_lines_and_round_trip() -> Result<()> {
                 },
                 via: Some(Host::HostKey {
                     fingerprint: "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU".to_owned(),
+                }),
+                by: Some(Caller {
+                    program: "git".to_owned(),
+                    started_by: Some("code".to_owned()),
+                    destination: Some("git@github.com".to_owned()),
+                    ..Caller::default()
                 }),
             },
             security_key: Some(SecurityKey {
@@ -160,6 +166,7 @@ fn every_state() -> Vec<State> {
     };
     let request = || Request::Sign {
         namespace: "git".to_owned(),
+        by: None,
     };
     vec![
         State::Finding {
@@ -383,6 +390,30 @@ fn creating_an_identity_is_a_request_kind_of_its_own() -> Result<()> {
     let text = String::from_utf8(encode_message(&message)?)?;
     ensure!(text.contains(r#""request":{"kind":"create"}"#), "{text}");
     ensure!(decode_message(text.trim_end())? == message);
+    Ok(())
+}
+
+/// Who asks for a signature is sent with what is signed, only what is
+/// known of it, and not at all when nothing is.
+#[test]
+fn who_asks_goes_with_the_request_when_known() -> Result<()> {
+    let sign = |by| Request::Sign {
+        namespace: "git".to_owned(),
+        by,
+    };
+    let text = serde_json::to_string(&sign(None))?;
+    ensure!(text == r#"{"kind":"sign","namespace":"git"}"#, "{text}");
+    let caller = Caller {
+        program: "git".to_owned(),
+        directory: Some("~/projects/skagent".to_owned()),
+        ..Caller::default()
+    };
+    let text = serde_json::to_string(&sign(Some(caller.clone())))?;
+    ensure!(
+        text == r#"{"kind":"sign","namespace":"git","by":{"program":"git","directory":"~/projects/skagent"}}"#,
+        "{text}"
+    );
+    ensure!(serde_json::from_str::<Request>(&text)? == sign(Some(caller)));
     Ok(())
 }
 

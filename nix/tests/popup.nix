@@ -175,7 +175,12 @@ pkgs.testers.runNixOSTest {
         assert "serial = 12345678" in remembered and "pairing-key = " in remembered, remembered
         pairing_key = next(line for line in remembered.splitlines() if line.startswith("pairing-key"))
         assert pin_state["key"] == {"emoji": "🦊", "label": "github-work", "fingerprint": fingerprint}, pin_state
-        assert pin_state["request"] == {"kind": "sign", "namespace": "test"}, pin_state
+        # Who asks: ssh-keygen, run by the service manager, in /.
+        assert pin_state["request"] == {
+            "kind": "sign",
+            "namespace": "test",
+            "by": {"program": "ssh-keygen", "directory": "/"},
+        }, pin_state
         assert pin_state["security_key"] == {"name": "Desk 5C NFC"}, pin_state
         assert pin_state["mistake"] is None, pin_state
         assert touch_state["again"] is False and touch_state["timeout_ms"] > 0, touch_state

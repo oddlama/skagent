@@ -5,10 +5,10 @@
 use anyhow::{Context as _, Result, ensure};
 use skagent_pinentry::fixtures::{NAMES, fixture};
 use skagent_pinentry::screen::{
-    Anchor, Badge, Body, Close, Glyph, Screen, Tone, about, glyph, request_subtitle,
+    Anchor, Badge, Body, Close, Glyph, Screen, Tone, about, caller_line, glyph, request_subtitle,
     short_fingerprint, tries_left,
 };
-use skagent_popup::{Failure, Host, Key, Request, Requester, SecurityKey, State};
+use skagent_popup::{Caller, Failure, Host, Key, Request, Requester, SecurityKey, State};
 
 fn screen(name: &str) -> Result<Screen> {
     let (state, _) = fixture(name).with_context(|| format!("no fixture {name}"))?;
@@ -161,6 +161,81 @@ fn finding_the_key_is_the_pin_screen_with_a_spinner() -> Result<()> {
     Ok(())
 }
 
+/// Who asks is said on a line of its own, where the user decides: with
+/// the PIN and the touch, not with the result.
+#[test]
+fn who_asks_for_a_signature_is_said_apart() -> Result<()> {
+    let git = Caller {
+        program: "git".to_owned(),
+        started_by: Some("code".to_owned()),
+        destination: Some("git@github.com".to_owned()),
+        ..Caller::default()
+    };
+    assert_eq!(
+        caller_line(&git),
+        "from git (started by code) · git@github.com"
+    );
+    let signing = Caller {
+        program: "git".to_owned(),
+        directory: Some("~/projects/skagent".to_owned()),
+        ..Caller::default()
+    };
+    assert_eq!(caller_line(&signing), "from git · in ~/projects/skagent");
+    let shared = Caller {
+        program: "ssh".to_owned(),
+        shared: Some("alice@host:22".to_owned()),
+        ..Caller::default()
+    };
+    assert_eq!(
+        caller_line(&shared),
+        "from a shared ssh connection · alice@host:22"
+    );
+
+    let (pin, _) = fixture("pin").context("the PIN fixture")?;
+    let State::Pin { request, .. } = &pin else {
+        anyhow::bail!("not a PIN state");
+    };
+    let said = Some("from git · git@github.com".to_owned());
+    for name in ["finding", "pin", "touch"] {
+        ensure!(
+            screen(name)?.caller == said,
+            "{name}: {:?}",
+            screen(name)?.caller
+        );
+    }
+    // The subtitle stays what the agent verified.
+    ensure!(screen("pin")?.subtitle.text() == "github.com");
+    ensure!(
+        screen("done")?.caller.is_none(),
+        "the result names who asked"
+    );
+    ensure!(screen("failed")?.caller.is_none());
+    // Without a caller, no line.
+    let Request::Login {
+        user, host, via, ..
+    } = request.clone()
+    else {
+        anyhow::bail!("not a login");
+    };
+    let anonymous = Screen::of(&State::Pin {
+        key: Key {
+            emoji: None,
+            label: "k".to_owned(),
+            fingerprint: String::new(),
+        },
+        request: Request::Login {
+            user,
+            host,
+            via,
+            by: None,
+        },
+        security_key: None,
+        mistake: None,
+    });
+    ensure!(anonymous.caller.is_none());
+    Ok(())
+}
+
 #[test]
 fn subtitles_name_what_is_signed() {
     let named = |name: &str| Host::Named {
@@ -170,6 +245,7 @@ fn subtitles_name_what_is_signed() {
         user: "git".to_owned(),
         host,
         via,
+        by: None,
     };
     let fingerprint = "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU".to_owned();
     let cases = [
@@ -186,12 +262,14 @@ fn subtitles_name_what_is_signed() {
         (
             Request::Sign {
                 namespace: "git".to_owned(),
+                by: None,
             },
             "Git signature",
         ),
         (
             Request::Sign {
                 namespace: "file".to_owned(),
+                by: None,
             },
             "Signature for \"file\"",
         ),
@@ -634,6 +712,7 @@ fn failures_are_worded_for_what_was_asked() {
             Failure::Refused,
             Request::Sign {
                 namespace: "git".to_owned(),
+                by: None,
             },
             "Couldn't sign",
             "Desk 5C NFC refused to sign",

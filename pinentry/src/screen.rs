@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use skagent_popup::{Failure, Host, Key, Request, Requester, SecurityKey, State};
+use skagent_popup::{Caller, Failure, Host, Key, Request, Requester, SecurityKey, State};
 
 /// PIN tries a YubiKey starts with: the dots of the re-plug screen.
 pub const TOTAL_TRIES: u32 = 8;
@@ -33,6 +33,9 @@ pub struct Screen {
     pub title: String,
     /// What it's for, or what went wrong.
     pub subtitle: Subtitle,
+    /// Who asks for a signature, on a line of its own under the subtitle:
+    /// what the process list says, apart from what the agent verified.
+    pub caller: Option<String>,
     /// The bottom slot.
     pub body: Body,
     /// The ✕ button.
@@ -241,6 +244,18 @@ impl Screen {
     /// The screen for `state`.
     #[must_use]
     pub fn of(state: &State) -> Self {
+        let mut screen = Self::without_caller(state);
+        // Who asks goes where the user decides: with the PIN and the touch.
+        if let State::Finding { request, .. }
+        | State::Pin { request, .. }
+        | State::Touch { request, .. } = state
+        {
+            screen.caller = caller(request).map(caller_line);
+        }
+        screen
+    }
+
+    fn without_caller(state: &State) -> Self {
         match state {
             State::Finding { key, request } => finding(key, request),
             State::Pin {
@@ -370,6 +385,45 @@ fn name_or(security_key: Option<&SecurityKey>, fallback: &str) -> String {
     security_key.map_or_else(|| fallback.to_owned(), |key| key.name.clone())
 }
 
+/// Who asks for `request`, if the agent could tell.
+fn caller(request: &Request) -> Option<&Caller> {
+    match request {
+        Request::Login { by, .. } | Request::Sign { by, .. } => by.as_ref(),
+        _ => None,
+    }
+}
+
+/// Who asks, as its line says it: "from git (started by code) ·
+/// git@github.com", "from git · in ~/projects/skagent", "from a shared
+/// ssh connection · alice@host:22".
+#[must_use]
+pub fn caller_line(caller: &Caller) -> String {
+    if let Some(shared) = &caller.shared {
+        return format!("from a shared ssh connection · {shared}");
+    }
+    let started_by = caller
+        .started_by
+        .as_ref()
+        .map(|started_by| format!(" (started by {started_by})"));
+    let destination = caller
+        .destination
+        .as_ref()
+        .map(|destination| format!(" · {destination}"));
+    let directory = caller
+        .directory
+        .as_ref()
+        .map(|directory| format!(" · in {directory}"));
+    [
+        Some(format!("from {}", caller.program)),
+        started_by,
+        destination,
+        directory,
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 /// What a request is for, as a subtitle.
 #[must_use]
 pub fn request_subtitle(request: &Request) -> Subtitle {
@@ -385,8 +439,10 @@ pub fn request_subtitle(request: &Request) -> Subtitle {
                 tone: Tone::Muted,
             }
         }
-        Request::Sign { namespace } if namespace == "git" => Subtitle::muted("Git signature"),
-        Request::Sign { namespace } => Subtitle::muted(format!("Signature for \"{namespace}\"")),
+        Request::Sign { namespace, .. } if namespace == "git" => Subtitle::muted("Git signature"),
+        Request::Sign { namespace, .. } => {
+            Subtitle::muted(format!("Signature for \"{namespace}\""))
+        }
         Request::Create => Subtitle::muted("Create an age identity"),
         Request::Batch {
             command,
@@ -524,6 +580,7 @@ fn pin(
         (subtitle, announcement)
     };
     Screen {
+        caller: None,
         anchor,
         badge: None,
         title,
@@ -543,6 +600,7 @@ fn pin(
 fn finding(key: &Key, request: &Request) -> Screen {
     let subtitle = request_subtitle(request);
     Screen {
+        caller: None,
         anchor: Anchor::key(key, Tint::Key),
         badge: None,
         announcement: format!("{}, {}", key.label, subtitle.text()),
@@ -560,6 +618,7 @@ fn pair(security_key: Option<&SecurityKey>, timeout_ms: u64) -> Screen {
         name_or(security_key, "your security key")
     );
     Screen {
+        caller: None,
         anchor: Anchor::Countdown {
             glyph: None,
             duration: Duration::from_millis(timeout_ms),
@@ -583,6 +642,7 @@ fn signed(key: &Key, request: &Request) -> Screen {
         Request::Login { .. } | Request::Sign { .. } | Request::Unknown => "Signed",
     };
     Screen {
+        caller: None,
         anchor: Anchor::key(key, Tint::Key),
         badge: Some(Badge::Done),
         title: title.to_owned(),
@@ -596,6 +656,7 @@ fn signed(key: &Key, request: &Request) -> Screen {
 
 fn locked(security_key: Option<&SecurityKey>) -> Screen {
     Screen {
+        caller: None,
         anchor: Anchor::Device {
             tint: Tint::Error,
             contact: Contact::Outline,
@@ -615,6 +676,7 @@ fn locked(security_key: Option<&SecurityKey>) -> Screen {
 
 fn new_pin(security_key: Option<&SecurityKey>) -> Screen {
     Screen {
+        caller: None,
         anchor: Anchor::device(),
         badge: Some(Badge::Pencil),
         title: "Set a new PIN first".to_owned(),
@@ -631,6 +693,7 @@ fn new_pin(security_key: Option<&SecurityKey>) -> Screen {
 
 fn timeout(key: Option<&Key>, security_key: Option<&SecurityKey>) -> Screen {
     Screen {
+        caller: None,
         anchor: key.map_or_else(Anchor::device, |key| Anchor::key(key, Tint::Key)),
         badge: Some(Badge::Clock),
         title: "Timed out".to_owned(),
@@ -682,6 +745,7 @@ fn touch(
         (false, None) => request_subtitle(request),
     };
     Screen {
+        caller: None,
         anchor: Anchor::Countdown {
             glyph: Some(glyph(key)),
             duration: Duration::from_millis(timeout_ms),
@@ -714,6 +778,7 @@ fn select(key: Option<&Key>, devices: usize, timeout_ms: u64) -> Screen {
         Duration::from_millis(timeout_ms)
     };
     Screen {
+        caller: None,
         anchor: Anchor::Countdown {
             glyph: key.map(glyph),
             duration,
@@ -736,6 +801,7 @@ fn loaded(security_key: Option<&SecurityKey>, keys: &[Key]) -> Screen {
         format!("Loaded {} keys", keys.len())
     };
     Screen {
+        caller: None,
         anchor: Anchor::device(),
         badge: Some(Badge::Done),
         announcement: title.clone(),
@@ -755,6 +821,7 @@ fn loaded(security_key: Option<&SecurityKey>, keys: &[Key]) -> Screen {
 
 fn waiting(anchor: Anchor, badge: Badge, title: String, subtitle: Subtitle) -> Screen {
     Screen {
+        caller: None,
         anchor,
         badge: Some(badge),
         announcement: format!("{title}, {}", subtitle.text()),
@@ -794,6 +861,7 @@ fn replug(key: Option<&Key>, security_key: Option<&SecurityKey>, tries: Option<u
         },
     };
     Screen {
+        caller: None,
         anchor,
         badge: Some(Badge::Replug),
         title: "Unplug and reinsert".to_owned(),
@@ -873,6 +941,7 @@ fn failed(
         Doing::Loading => "Couldn't load keys",
     };
     Screen {
+        caller: None,
         anchor: key.map_or_else(Anchor::device, |key| Anchor::key(key, Tint::Key)),
         badge: Some(Badge::Failed),
         title: title.to_owned(),

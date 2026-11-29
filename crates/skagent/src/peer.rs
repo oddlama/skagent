@@ -11,6 +11,11 @@
 //! shows for processes this user may inspect: the plugin and the command
 //! line stay dumpable for it. Where the kernel has pidfds for peers (Linux
 //! 6.5), the pid is checked to still be the peer's afterwards.
+//!
+//! The ssh-agent socket answers anyone of the user's; who asks for a
+//! signature is only shown ([`Client::caller`]): the program, what started
+//! it, where ssh connects or where the program runs. All of it is what the
+//! processes say about themselves, a hint for the user and nothing more.
 
 use std::fs;
 use std::io;
@@ -19,7 +24,10 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
+use skagent_popup::Caller;
 use tokio::net::UnixStream;
+
+use crate::display;
 
 /// The plugin's file name: what age looks for in `PATH` for identities of
 /// the plugin `skagent`.
@@ -306,4 +314,205 @@ pub fn requester(client: &str, above: &[&str]) -> String {
         Some(starter) if !LAUNCHERS.contains(starter) => (*starter).to_owned(),
         _ => client.to_owned(),
     }
+}
+
+/// How many processes above the client are looked at for who asks.
+const CHAIN: usize = 4;
+
+/// Longest program name shown.
+const MAX_PROGRAM_CHARS: usize = 64;
+
+/// Longest destination or directory shown.
+const MAX_PLACE_CHARS: usize = 128;
+
+/// The options of OpenSSH's `ssh` that take a value (its `getopt` string,
+/// `ssh.c`).
+const SSH_OPTIONS_WITH_VALUES: &[u8] = b"bceilmopBDEFIJLOPQRSwW";
+
+/// The process that connected to the ssh-agent socket, pinned where the
+/// kernel can: who asks for a signature is read from it when it asks. A
+/// connection lives as long as an `ssh` session.
+#[derive(Debug)]
+pub struct Client {
+    pid: u32,
+    /// Refers to the client while the connection is open, where the kernel
+    /// has pidfds for peers.
+    pidfd: Option<OwnedFd>,
+}
+
+impl Client {
+    /// The peer of `stream`, if the kernel says who it is.
+    #[must_use]
+    pub fn of(stream: &UnixStream) -> Option<Self> {
+        let pid = stream
+            .peer_cred()
+            .ok()?
+            .pid()
+            .and_then(|pid| u32::try_from(pid).ok())
+            .filter(|&pid| pid > 0)?;
+        let pidfd = skagent_fds::peer_pidfd(stream.as_fd()).ok().flatten();
+        Some(Self { pid, pidfd })
+    }
+
+    /// Who asks, as the process list tells: the program, and what started
+    /// it unless that was a shell. `data`: whether data is signed (then
+    /// where the program runs is told), else it is a login (where ssh
+    /// connects). `None` if the client is gone, or its pid can't be read.
+    #[must_use]
+    pub fn caller(&self, data: bool) -> Option<Caller> {
+        let (client, parent) = process(self.pid)?;
+        let command_line = fs::read(proc_path(self.pid, "cmdline")).unwrap_or_default();
+        let shared = (client == "ssh")
+            .then(|| shared_connection(&command_line))
+            .flatten();
+        let caller = if let Some(shared) = shared {
+            Caller {
+                program: client,
+                shared: Some(display::plain(&shared, MAX_PLACE_CHARS)),
+                ..Caller::default()
+            }
+        } else {
+            let mut chain = vec![(client, self.pid)];
+            let mut next = parent;
+            for _ in 0..CHAIN {
+                let Some((name, above)) = process(next) else {
+                    break;
+                };
+                chain.push((name, next));
+                next = above;
+            }
+            let names: Vec<&str> = chain.iter().map(|(name, _)| name.as_str()).collect();
+            let (asking, started) = asked_by(&names);
+            let (program, program_pid) = chain.get(asking)?;
+            let ssh = names.first().is_some_and(|name| *name == "ssh");
+            let home = std::env::var_os("HOME").map(PathBuf::from);
+            Caller {
+                program: display::plain(program, MAX_PROGRAM_CHARS),
+                started_by: started
+                    .and_then(|index| chain.get(index))
+                    .map(|(name, _)| display::plain(name, MAX_PROGRAM_CHARS)),
+                destination: (!data && ssh)
+                    .then(|| ssh_destination(&command_line))
+                    .flatten()
+                    .map(|destination| display::plain(&destination, MAX_PLACE_CHARS)),
+                directory: data
+                    .then(|| fs::read_link(proc_path(*program_pid, "cwd")).ok())
+                    .flatten()
+                    .map(|directory| {
+                        display::plain(&home_relative(&directory, home.as_deref()), MAX_PLACE_CHARS)
+                    }),
+                shared: None,
+            }
+        };
+        // What was read about the pid was about the client only if it still
+        // exists: a pid is handed out again once its process is gone.
+        if let Some(pidfd) = &self.pidfd
+            && skagent_fds::has_exited(pidfd).unwrap_or(true)
+        {
+            return None;
+        }
+        Some(caller)
+    }
+}
+
+/// Which process of `chain` (the client, its parent, that one's parent…)
+/// asks, and which one started it: the client's starter unless that is a
+/// shell or the like (then the client itself), and that one's starter
+/// unless it is a shell. Wrappers are passed over.
+#[must_use]
+pub fn asked_by(chain: &[&str]) -> (usize, Option<usize>) {
+    let starter = |from: usize| {
+        chain
+            .iter()
+            .enumerate()
+            .skip(from)
+            .find(|(_, name)| !WRAPPERS.contains(name))
+            .filter(|(_, name)| !LAUNCHERS.contains(name))
+            .map(|(index, _)| index)
+    };
+    let asking = starter(1).unwrap_or(0);
+    (asking, starter(asking.saturating_add(1)))
+}
+
+/// Where `ssh` was told to connect, from its command line
+/// (`/proc/<pid>/cmdline`, arguments ending in NUL): the first argument
+/// that is no option nor an option's value.
+#[must_use]
+pub fn ssh_destination(command_line: &[u8]) -> Option<String> {
+    let mut arguments = command_line
+        .split(|byte| *byte == 0)
+        .skip(1)
+        .filter(|argument| !argument.is_empty());
+    while let Some(argument) = arguments.next() {
+        if argument == b"--" {
+            return arguments
+                .next()
+                .map(|destination| String::from_utf8_lossy(destination).into_owned());
+        }
+        match argument.split_first() {
+            Some((b'-', letters)) if !letters.is_empty() => {
+                let mut rest = letters;
+                while let Some((letter, after)) = rest.split_first() {
+                    if SSH_OPTIONS_WITH_VALUES.contains(letter) {
+                        // `-p22`, or `-p 22`.
+                        if after.is_empty() {
+                            arguments.next();
+                        }
+                        break;
+                    }
+                    rest = after;
+                }
+            }
+            _ => return Some(String::from_utf8_lossy(argument).into_owned()),
+        }
+    }
+    None
+}
+
+/// The control socket an `ssh` that shares its connection serves, from its
+/// command line: once in the background it calls itself
+/// `ssh: <control path> [mux]`. Just the file's name.
+#[must_use]
+pub fn shared_connection(command_line: &[u8]) -> Option<String> {
+    let title = command_line.split(|byte| *byte == 0).next()?;
+    let title = String::from_utf8_lossy(title);
+    let path = title
+        .trim_end()
+        .strip_prefix("ssh: ")?
+        .strip_suffix(" [mux]")?;
+    let name = Path::new(path).file_name()?.to_string_lossy().into_owned();
+    Some(name)
+}
+
+/// `path`, with `home` (if it is in there) as `~`.
+#[must_use]
+pub fn home_relative(path: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(inside) if inside.as_os_str().is_empty() => "~".to_owned(),
+        Some(inside) => format!("~/{}", inside.display()),
+        None => path.display().to_string(),
+    }
+}
+
+/// `caller` in words, for text prompts and the log: "git, started by code,
+/// for git@github.com", "a shared ssh connection (alice@host:22)".
+#[must_use]
+pub fn described(caller: &Caller) -> String {
+    if let Some(shared) = &caller.shared {
+        return format!("a shared ssh connection ({shared})");
+    }
+    let mut text = caller.program.clone();
+    if let Some(started_by) = &caller.started_by {
+        text.push_str(", started by ");
+        text.push_str(started_by);
+    }
+    if let Some(destination) = &caller.destination {
+        text.push_str(", for ");
+        text.push_str(destination);
+    }
+    if let Some(directory) = &caller.directory {
+        text.push_str(", in ");
+        text.push_str(directory);
+    }
+    text
 }

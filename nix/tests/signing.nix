@@ -180,7 +180,8 @@ pkgs.testers.runNixOSTest {
     with subtest("a notification asks for each touch and is closed afterwards"):
         shown = touch_notifications()
         assert len(shown) == 3, notifications()
-        assert all(body == 'alice@virtual: sign "test" data' for _, body in shown), shown
+        # What is signed, and who asks: ssh-keygen, run by alice's shell in her home.
+        assert all(body == 'alice@virtual: sign "test" data (asked by ssh-keygen, in ~)' for _, body in shown), shown
         for number, _ in shown:
             retry(lambda _last_try: f"close {number}\n" in notifications(), timeout_seconds=5)
 

@@ -290,11 +290,17 @@ pub enum Request {
         host: Host,
         /// The first host the agent was forwarded to, for forwarded requests.
         via: Option<Host>,
+        /// Who asks, as far as the process list tells.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<Caller>,
     },
     /// An SSHSIG signature (`ssh-keygen -Y sign`, git commits and tags).
     Sign {
         /// What kind of data, e.g. `git` or `file`.
         namespace: String,
+        /// Who asks, as far as the process list tells.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<Caller>,
     },
     /// Decrypting an age file. The [`Key`] of the state is then an age
     /// identity: its label, and its recipient cut short where an SSH key has
@@ -327,6 +333,34 @@ pub enum Request {
     Create,
     /// Data of no known kind.
     Unknown,
+}
+
+/// Who asks for a signature: what the process list says about the program
+/// on the other end of the agent's socket. A hint, nothing the agent can
+/// verify (a program names itself); a popup shows it apart from the
+/// request, which the agent checked.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Caller {
+    /// The program that asked: `git` for `git push` from a shell, `ssh`
+    /// for `ssh` itself.
+    pub program: String,
+    /// What started that program, unless it was a shell or the like:
+    /// `code` for git run by an editor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<String>,
+    /// For a login: where ssh was told to connect, as typed (`xyz`,
+    /// `git@github.com`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
+    /// For data signed: the program's working directory, the home directory
+    /// as `~` (the repository a commit is signed in).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory: Option<String>,
+    /// The request came through a connection ssh shares between its
+    /// sessions (`ControlMaster`): the file name of its control socket.
+    /// Who opened that connection, the process list doesn't tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared: Option<String>,
 }
 
 /// Who asks for a decryption.

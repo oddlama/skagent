@@ -50,13 +50,15 @@ use crate::age::{AgeIdentities, AgeIdentity, MAX_IDENTITIES, NotChosen};
 use crate::batch::{BatchId, Member, Membership, Served, UsedUp};
 use crate::bindings::{NotPluggedIn, Presence};
 use crate::cancel::Hangup;
-use crate::destination::{self, Bound, Destination, SESSION_BIND_EXTENSION, SessionBindings};
+use crate::destination::{
+    self, Bound, Destination, Purpose, SESSION_BIND_EXTENSION, SessionBindings,
+};
 use crate::display::{self, MAX_COMMAND_CHARS};
 use crate::frames::BoundedStream;
 use crate::identities::{
     AcceptedConstraints, IdentityStore, Origin, SkIdentity, evaluate_constraints,
 };
-use crate::peer::{OwnPrograms, Peer, Program};
+use crate::peer::{self, Client, OwnPrograms, Peer, Program};
 use crate::popup::cancelled_in_popup;
 use crate::signer::{Derived, LastWord, Offer, Signer, SigningTicket, decryption_purpose};
 use crate::socket::PeerCheckedListener;
@@ -258,6 +260,7 @@ impl Agent<PeerCheckedListener> for SkAgent {
             hangup,
             bindings: SessionBindings::default(),
             channel: Channel::Ssh,
+            client: Client::of(socket.get_ref()),
             batch: None,
         }
     }
@@ -307,6 +310,7 @@ impl Agent<PeerCheckedListener> for AgeSocket {
             hangup,
             bindings: SessionBindings::default(),
             channel,
+            client: None,
             batch: None,
         }
     }
@@ -334,6 +338,9 @@ pub struct AgentSession {
     bindings: SessionBindings,
     /// The socket it came in on.
     channel: Channel,
+    /// Who connected to the ssh-agent socket, to show who asks for a
+    /// signature.
+    client: Option<Client>,
     /// The batch this connection asked for (`skagent batch`), which lasts
     /// as long as the connection at most.
     batch: Option<OpenBatch>,
@@ -499,18 +506,27 @@ impl AgentSession {
             &self.bindings,
             &request.data,
         )?;
+        // Who asks: a hint for the prompts, from the process list.
+        let caller = self
+            .client
+            .as_ref()
+            .and_then(|client| client.caller(!matches!(purpose, Purpose::Login { .. })));
         // Only the device work is cut short when the client leaves; finding
         // the identity above (which reaps expired ones) always completes.
         let signature = Hangup::unless_closed(
             self.hangup.as_ref(),
-            self.shared
-                .signer
-                .sign(&identity, &request.data, ticket, &purpose),
+            self.shared.signer.sign(
+                &identity,
+                &request.data,
+                ticket,
+                (&purpose, caller.as_ref()),
+            ),
         )
         .await?;
         tracing::info!(
             fingerprint = %identity.fingerprint(),
             comment = %identity.comment(),
+            by = caller.as_ref().map(peer::described),
             %purpose,
             "signed"
         );
@@ -743,7 +759,7 @@ impl AgentSession {
                 .await;
             match unwrapped {
                 Ok(Unwrapped::Reply(reply)) => return reply,
-                Ok(Unwrapped::Another(last_word)) => another = Some(last_word),
+                Ok(Unwrapped::Another(last_word)) => another = Some(*last_word),
                 Err(error) => {
                     let refusal = refusal_of(&error, &ticket);
                     tracing::warn!(
@@ -939,7 +955,7 @@ impl AgentSession {
                 last_word.failed(Failure::NotForIdentity);
                 Ok(Unwrapped::Reply(UnwrapReply::NoMatch))
             }
-            Ok(Opened::AnotherIdentity) => Ok(Unwrapped::Another(last_word)),
+            Ok(Opened::AnotherIdentity) => Ok(Unwrapped::Another(Box::new(last_word))),
             Err(error) => {
                 last_word.failed(Failure::Other);
                 Err(error)
@@ -1261,7 +1277,7 @@ enum Unwrapped {
     Reply(UnwrapReply),
     /// The security key's answer made it another identity than the one the
     /// request names. Its popup is still open, without a last word.
-    Another(LastWord),
+    Another(Box<LastWord>),
 }
 
 /// Why a decryption that failed with `error` is refused, as far as the

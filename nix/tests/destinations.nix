@@ -138,8 +138,9 @@ pkgs.testers.runNixOSTest {
         assert "target" in alice(ssh("target", "hostname"))
         assert touches() == before + 2, "every login needs a touch"
         assert prompts().count("Enter PIN") == 1, prompts()
-        # The host comes from the session binding, verified by its host key.
-        assert f'to log in as "alice" to the host with key {jump_key}, then touch' in prompts(), prompts()
+        # The host comes from the session binding, verified by its host key;
+        # who asks and where it said it connects, from the process list.
+        assert f'to log in as "alice" to the host with key {jump_key} (asked by ssh, for jump), then touch' in prompts(), prompts()
         assert "bound the connection to an SSH session" in journal("skagent")
         assert signed(f'log in as "alice" to the host with key {target_key}') == 1
 

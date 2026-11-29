@@ -7,8 +7,10 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, ensure};
 use skagent::peer::{
-    FileId, OwnPrograms, PLUGIN_BINARY, Peer, Program, completed_name, parse_stat, requester,
+    Client, FileId, OwnPrograms, PLUGIN_BINARY, Peer, Program, asked_by, completed_name, described,
+    home_relative, parse_stat, requester, shared_connection, ssh_destination,
 };
+use skagent_popup::Caller;
 use tokio::net::UnixStream;
 
 #[test]
@@ -195,4 +197,164 @@ fn a_name_the_process_list_cut_is_completed_from_the_command_line() {
         completed_name("fifteen-letters", &[0xff, 0xfe, 0]),
         "fifteen-letters"
     );
+}
+
+/// A command line as `/proc/<pid>/cmdline` has it.
+fn command_line(arguments: &[&str]) -> Vec<u8> {
+    arguments
+        .iter()
+        .flat_map(|argument| argument.bytes().chain([0]))
+        .collect()
+}
+
+#[test]
+fn where_ssh_connects_is_its_first_argument_that_isnt_an_option() {
+    let destination = |arguments: &[&str]| ssh_destination(&command_line(arguments));
+    assert_eq!(destination(&["ssh", "xyz"]).as_deref(), Some("xyz"));
+    assert_eq!(
+        destination(&["ssh", "-p", "2222", "-l", "root", "host", "uptime"]).as_deref(),
+        Some("host")
+    );
+    assert_eq!(
+        destination(&["ssh", "-p2222", "host"]).as_deref(),
+        Some("host")
+    );
+    assert_eq!(
+        destination(&["ssh", "-vvvA", "alice@host"]).as_deref(),
+        Some("alice@host")
+    );
+    assert_eq!(
+        destination(&["ssh", "-o", "ProxyJump=jump", "-J", "jump", "host"]).as_deref(),
+        Some("host")
+    );
+    assert_eq!(
+        destination(&["ssh", "-oBatchMode=yes", "host"]).as_deref(),
+        Some("host")
+    );
+    // git runs ssh like this.
+    assert_eq!(
+        destination(&[
+            "/usr/bin/ssh",
+            "-T",
+            "-o",
+            "SendEnv=GIT_PROTOCOL",
+            "git@github.com",
+            "git-upload-pack 'a/b.git'"
+        ])
+        .as_deref(),
+        Some("git@github.com")
+    );
+    assert_eq!(destination(&["ssh", "--", "-odd"]).as_deref(), Some("-odd"));
+    assert_eq!(
+        destination(&["ssh", "-W", "target:22", "jump"]).as_deref(),
+        Some("jump")
+    );
+    assert_eq!(destination(&["ssh"]), None);
+    assert_eq!(destination(&["ssh", "-p"]), None);
+}
+
+#[test]
+fn a_connection_ssh_shares_is_told_by_its_title() {
+    let title = |title: &[u8]| shared_connection(title);
+    assert_eq!(
+        title(b"ssh: /home/alice/.ssh/cm/alice@host:22 [mux]\0\0\0").as_deref(),
+        Some("alice@host:22")
+    );
+    assert_eq!(
+        title(b"ssh: /run/user/1000/ssh-8f2c [mux]   ").as_deref(),
+        Some("ssh-8f2c")
+    );
+    assert_eq!(title(&command_line(&["ssh", "host"])), None);
+    assert_eq!(title(b"ssh: something else"), None);
+}
+
+#[test]
+fn who_asks_is_what_started_ssh_unless_that_was_a_shell() {
+    // From a terminal: ssh itself.
+    assert_eq!(asked_by(&["ssh", "zsh", "kitty"]), (0, None));
+    assert_eq!(asked_by(&["ssh-keygen", "bash", "su"]), (0, None));
+    // git, from a terminal or from an editor.
+    assert_eq!(asked_by(&["ssh", "git", "zsh", "kitty"]), (1, None));
+    assert_eq!(
+        asked_by(&["ssh-keygen", "git", "code", "systemd"]),
+        (1, Some(2))
+    );
+    // A shell between them hides git: only what is sure is said.
+    assert_eq!(asked_by(&["ssh", "sh", "git"]), (0, None));
+    // Wrappers are passed over.
+    assert_eq!(asked_by(&["ssh", "ageWrapper", "agenix", "zsh"]), (2, None));
+    // Nothing above it, or the service manager.
+    assert_eq!(asked_by(&["ssh"]), (0, None));
+    assert_eq!(asked_by(&["ssh", "systemd"]), (0, None));
+}
+
+#[test]
+fn the_home_directory_is_shown_as_a_tilde() {
+    let home = Some(Path::new("/home/alice"));
+    assert_eq!(
+        home_relative(Path::new("/home/alice/projects/x"), home),
+        "~/projects/x"
+    );
+    assert_eq!(home_relative(Path::new("/home/alice"), home), "~");
+    assert_eq!(
+        home_relative(Path::new("/home/alicesmith"), home),
+        "/home/alicesmith"
+    );
+    assert_eq!(home_relative(Path::new("/srv/repo"), home), "/srv/repo");
+    assert_eq!(home_relative(Path::new("/srv/repo"), None), "/srv/repo");
+}
+
+#[test]
+fn who_asks_is_said_in_words_for_prompts_and_the_log() {
+    let git = Caller {
+        program: "git".to_owned(),
+        started_by: Some("code".to_owned()),
+        destination: Some("git@github.com".to_owned()),
+        ..Caller::default()
+    };
+    assert_eq!(described(&git), "git, started by code, for git@github.com");
+    let signing = Caller {
+        program: "ssh-keygen".to_owned(),
+        directory: Some("~/docs".to_owned()),
+        ..Caller::default()
+    };
+    assert_eq!(described(&signing), "ssh-keygen, in ~/docs");
+    let shared = Caller {
+        program: "ssh".to_owned(),
+        shared: Some("alice@host:22".to_owned()),
+        ..Caller::default()
+    };
+    assert_eq!(
+        described(&shared),
+        "a shared ssh connection (alice@host:22)"
+    );
+}
+
+/// The process on the other end of a connection is this test, started by
+/// whatever runs it: where it runs is read when data is signed, and nothing
+/// of ssh's is made up for a program that isn't ssh.
+#[tokio::test]
+async fn a_client_is_read_from_the_process_list() -> Result<()> {
+    let (one, _other) = UnixStream::pair()?;
+    let client = Client::of(&one).context("no peer credentials")?;
+    let caller = client.caller(true).context("this process is gone")?;
+    ensure!(!caller.program.is_empty(), "{caller:?}");
+    let directory = caller
+        .directory
+        .as_deref()
+        .context("no working directory")?;
+    ensure!(
+        directory.starts_with('~') || directory.starts_with('/'),
+        "{caller:?}"
+    );
+    ensure!(
+        caller.destination.is_none() && caller.shared.is_none(),
+        "{caller:?}"
+    );
+    let login = client.caller(false).context("this process is gone")?;
+    ensure!(
+        login.directory.is_none() && login.destination.is_none(),
+        "{login:?}"
+    );
+    Ok(())
 }

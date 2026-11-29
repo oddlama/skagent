@@ -85,6 +85,13 @@ protocol is the `skagent-popup` crate, shared with the popup.
   after showing the final state for a moment. A popup that left meanwhile
   isn't handed on: the next request starts a new one. A popup that doesn't
   start, exits or sends garbage cancels the request it serves.
+- **Who asks** goes with a signature's request (`by`: the program, what
+  started it unless that was a shell, where ssh was told to connect or where
+  the program runs, or a shared connection's socket), read from the process
+  list. The popup shows it on a line of its own under the request, with the
+  PIN and the touch: "from git (started by code) · git@github.com", "from
+  git · in ~/projects/skagent". A program names itself, so it is a hint,
+  kept apart from the request the agent verified.
 - **The first state comes at once.** A request shows `finding` (the PIN
   screen with a spinner where the field goes) as soon as it has the popup,
   before the agent looks for the security key and reads its retry counter:
