@@ -11,7 +11,7 @@ use clap::Parser as _;
 use skagent::cli::{AgeCommand, AgeSocketArgs, CheckConfigArgs, Cli, Command};
 use skagent::config::Config;
 use skagent::serve::Activated;
-use skagent::{batch_tool, client, hardening, logging, output, serve, socket};
+use skagent::{batch_tool, client, git_signing, hardening, logging, output, serve, socket};
 use skagent_age::Recipient;
 
 fn main() -> ExitCode {
@@ -40,7 +40,7 @@ fn run(cli: Cli, color: bool) -> Result<ExitCode> {
     // it runs would inherit it.
     match cli.command {
         Command::Batch(_) => {}
-        Command::Age(_) => hardening::disable_core_dumps()?,
+        Command::Age(_) | Command::GitSigningKey(_) => hardening::disable_core_dumps()?,
         Command::Serve(_) | Command::Forget(_) | Command::Load(_) | Command::CheckConfig(_) => {
             hardening::harden_process()?;
         }
@@ -57,7 +57,8 @@ fn run(cli: Cli, color: bool) -> Result<ExitCode> {
         | Command::Load(_)
         | Command::CheckConfig(_)
         | Command::Age(_)
-        | Command::Batch(_) => Activated::default(),
+        | Command::Batch(_)
+        | Command::GitSigningKey(_) => Activated::default(),
     };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -90,6 +91,12 @@ fn run(cli: Cli, color: bool) -> Result<ExitCode> {
             Ok(())
         }
         Command::CheckConfig(args) => check_config(&args),
+        Command::GitSigningKey(args) => {
+            let socket = serve::socket_path(args.socket)?;
+            let key = runtime.block_on(git_signing::key_at_hand(&socket, &args.keys))?;
+            writeln!(io::stdout(), "{}", git_signing::for_git(&key))
+                .context("writing the key for git")
+        }
         Command::Age(args) => age(&runtime, args.command),
     }
     .map(|()| ExitCode::SUCCESS)

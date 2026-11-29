@@ -245,6 +245,11 @@
                 package = config.packages.default;
                 testkey = config.packages.testkey;
               };
+              vm-git-signing = import ./nix/tests/git-signing.nix {
+                inherit pkgs;
+                package = config.packages.default;
+                testkey = config.packages.testkey;
+              };
               vm-signing = import ./nix/tests/signing.nix {
                 inherit pkgs;
                 package = config.packages.default;

@@ -281,6 +281,14 @@ impl Bindings {
         }
     }
 
+    /// The serial of the YubiKey `key` is bound to, if it reported one.
+    #[must_use]
+    pub fn serial_of(&self, key: &CredentialKey) -> Option<u32> {
+        self.entries
+            .get(&key.digest())
+            .and_then(|binding| binding.serial)
+    }
+
     /// Whether skagent knows where `key` lives.
     #[must_use]
     pub fn knows(&self, key: &CredentialKey) -> bool {

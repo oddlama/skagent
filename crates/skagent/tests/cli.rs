@@ -23,7 +23,8 @@ fn serve(args: &[&str]) -> Result<ServeArgs> {
         | Command::Load(_)
         | Command::CheckConfig(_)
         | Command::Age(_)
-        | Command::Batch(_) => {
+        | Command::Batch(_)
+        | Command::GitSigningKey(_) => {
             bail!("not parsed as serve")
         }
     }
@@ -342,5 +343,28 @@ fn the_batch_tool_exits_like_its_command() -> Result<()> {
 fn age_files_are_decrypted_for_forwarded_agents_only_on_request() -> Result<()> {
     ensure!(!serve(&[])?.age_forwarding);
     ensure!(serve(&["--age-forwarding"])?.age_forwarding);
+    Ok(())
+}
+
+#[test]
+fn the_git_signing_key_takes_keys_or_reads_them_from_git() -> Result<()> {
+    let parsed = Cli::try_parse_from(["skagent", "git-signing-key"])?;
+    let Command::GitSigningKey(args) = parsed.command else {
+        bail!("not parsed as git-signing-key");
+    };
+    ensure!(args.keys.is_empty() && args.socket.socket.is_none());
+    let parsed = Cli::try_parse_from([
+        "skagent",
+        "git-signing-key",
+        "--socket",
+        "/run/skagent.sock",
+        "SHA256:abc",
+        "key::sk-ssh-ed25519@openssh.com AAAA",
+    ])?;
+    let Command::GitSigningKey(args) = parsed.command else {
+        bail!("not parsed as git-signing-key");
+    };
+    ensure!(args.keys == ["SHA256:abc", "key::sk-ssh-ed25519@openssh.com AAAA"]);
+    ensure!(args.socket.socket.as_deref() == Some(Path::new("/run/skagent.sock")));
     Ok(())
 }

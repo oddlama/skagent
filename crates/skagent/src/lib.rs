@@ -9,6 +9,7 @@
 pub mod age;
 pub mod agent;
 pub mod ancestry;
+pub mod at_hand;
 pub mod batch;
 pub mod batch_tool;
 pub mod bindings;
@@ -20,6 +21,7 @@ pub mod destination;
 pub mod device;
 pub mod display;
 pub mod frames;
+pub mod git_signing;
 pub mod hardening;
 pub mod hotplug;
 pub mod identities;

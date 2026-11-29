@@ -175,6 +175,16 @@ pub enum State {
         /// The YubiKey that is plugged in instead.
         other: Option<SecurityKey>,
     },
+    /// None of several security keys is plugged in, and any of them will
+    /// do: the one to sign a git commit with (`skagent git-signing-key`).
+    /// Moves on by itself once one appears.
+    AnyKey {
+        /// The SSH keys any of which will do, in the order they are asked
+        /// for.
+        keys: Vec<Key>,
+        /// The YubiKeys known to hold them, in that order, each once.
+        security_keys: Vec<SecurityKey>,
+    },
     /// No security key is plugged in. Moves on by itself once one appears.
     NoKey {
         /// The SSH key, unless loading.
@@ -243,6 +253,7 @@ impl State {
             Self::Signed { .. } => "signed",
             Self::Loaded { .. } => "loaded",
             Self::WrongKey { .. } => "wrong-key",
+            Self::AnyKey { .. } => "any-key",
             Self::NoKey { .. } => "no-key",
             Self::Replug { .. } => "replug",
             Self::Locked { .. } => "locked",

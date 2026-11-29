@@ -47,6 +47,7 @@ use tokio::sync::{Mutex, MutexGuard, OwnedMutexGuard};
 use zeroize::Zeroize as _;
 
 use crate::age::{AgeIdentities, AgeIdentity, MAX_IDENTITIES, NotChosen};
+use crate::at_hand::{KEY_AT_HAND_EXTENSION, KeyAtHandReply, KeyAtHandRequest};
 use crate::batch::{BatchId, Member, Membership, Served, UsedUp};
 use crate::bindings::{NotPluggedIn, Presence};
 use crate::cancel::Hangup;
@@ -75,11 +76,12 @@ pub const LOAD_KEYS_EXTENSION: &str = "load-resident-keys@skagent";
 const QUERY_EXTENSION: &str = "query";
 
 /// What `query` answers on the ssh-agent socket.
-const SUPPORTED_EXTENSIONS: [&str; 4] = [
+const SUPPORTED_EXTENSIONS: [&str; 5] = [
     QUERY_EXTENSION,
     SESSION_BIND_EXTENSION,
     FORGET_PINS_EXTENSION,
     LOAD_KEYS_EXTENSION,
+    KEY_AT_HAND_EXTENSION,
 ];
 
 /// What `query` answers on the socket for age requests.
@@ -531,6 +533,62 @@ impl AgentSession {
             "signed"
         );
         Ok(signature)
+    }
+
+    /// Answers `key-at-hand@skagent`: which of the keys asked about is on a
+    /// plugged-in security key, waiting for one if none is.
+    async fn key_at_hand(&self, details: &[u8]) -> Result<Extension> {
+        // Through a forwarded agent, another machine could make a prompt to
+        // plug in a security key appear here.
+        ensure!(
+            !self.bindings.is_remote(),
+            "only on request from this machine, not through a forwarded agent"
+        );
+        let request = KeyAtHandRequest::decode(details)
+            .context("decoding the request for the key at hand")?;
+        let (candidates, ticket) = {
+            let (mut state, now) = self.shared.state_now().await;
+            ensure!(state.lock.is_none(), "the agent is locked");
+            let mut candidates: Vec<SkIdentity> = Vec::new();
+            for key in &request.keys {
+                let Some(identity) = state.identities.find(key, now) else {
+                    continue;
+                };
+                if self.visible(identity).is_ok()
+                    && !candidates.iter().any(|known| known.matches(key))
+                {
+                    candidates.push(identity.clone());
+                }
+            }
+            ensure!(
+                !candidates.is_empty(),
+                "none of the {} keys asked about is in the agent",
+                request.keys.len()
+            );
+            (candidates, self.shared.signer.ticket())
+        };
+        // Waiting for a plug-in ends when the client leaves.
+        let chosen = Hangup::unless_closed(
+            self.hangup.as_ref(),
+            self.shared.signer.key_at_hand(&candidates, &ticket),
+        )
+        .await?;
+        let identity = candidates.get(chosen).context("the key chosen")?;
+        tracing::debug!(
+            fingerprint = %identity.fingerprint(),
+            comment = %identity.comment(),
+            asked = request.keys.len(),
+            "answered with the key at hand"
+        );
+        Ok(Extension {
+            name: KEY_AT_HAND_EXTENSION.to_owned(),
+            details: Unparsed::from(
+                KeyAtHandReply {
+                    key: identity.key_data(),
+                }
+                .encode()?,
+            ),
+        })
     }
 
     async fn load_resident(&self, details: &[u8]) -> Result<Extension> {
@@ -1445,6 +1503,13 @@ impl Session for AgentSession {
                 .await
                 .map(Some)
                 .map_err(|reason| refuse("loading resident keys", &reason));
+        }
+        if extension.name == KEY_AT_HAND_EXTENSION {
+            return self
+                .key_at_hand(extension.details.as_ref())
+                .await
+                .map(Some)
+                .map_err(|reason| refuse("finding the key at hand", &reason));
         }
         tracing::debug!(name = %extension.name, "unsupported extension");
         Err(AgentError::Failure)

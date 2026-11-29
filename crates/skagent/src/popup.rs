@@ -57,9 +57,9 @@ pub const CLOSE_TIMEOUT: Duration = LONGEST_LINGER.saturating_add(Duration::from
 pub const SHOW_TIMEOUT: Duration = LONGEST_LINGER.saturating_add(Duration::from_secs(5));
 
 /// How long a popup stays after its last request ended, for a request that
-/// follows at once to go on in the same window, like the next hop of
-/// `ssh -J`. Without it, a second window would open while the first fades
-/// out.
+/// follows at once to go on in the same window: the signature after
+/// `skagent git-signing-key` chose its key, the next hop of `ssh -J`.
+/// Without it, a second window would open while the first fades out.
 pub const KEEP_OPEN: Duration = Duration::from_secs(1);
 
 /// Intents buffered between the reader and the session.

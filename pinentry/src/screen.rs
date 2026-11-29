@@ -315,6 +315,10 @@ impl Screen {
                     key.label
                 )),
             ),
+            State::AnyKey {
+                keys,
+                security_keys,
+            } => any_key(keys, security_keys),
             State::NoKey { key, security_key } => no_key(key.as_ref(), security_key.as_ref()),
             State::Replug {
                 key,
@@ -831,6 +835,32 @@ fn waiting(anchor: Anchor, badge: Badge, title: String, subtitle: Subtitle) -> S
         close: Close::Cancel,
         lingers: None,
     }
+}
+
+/// "A", "A or B", "A, B or C".
+#[must_use]
+pub fn one_of(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [only] => (*only).to_owned(),
+        [rest @ .., last] => format!("{} or {last}", rest.join(", ")),
+    }
+}
+
+fn any_key(keys: &[Key], security_keys: &[SecurityKey]) -> Screen {
+    let subtitle = if security_keys.is_empty() {
+        let labels: Vec<&str> = keys.iter().map(|key| key.label.as_str()).collect();
+        format!("One holding {}", one_of(&labels))
+    } else {
+        let names: Vec<&str> = security_keys.iter().map(|key| key.name.as_str()).collect();
+        one_of(&names)
+    };
+    waiting(
+        Anchor::device(),
+        Badge::Plug,
+        "Plug in a security key".to_owned(),
+        Subtitle::muted(subtitle),
+    )
 }
 
 fn no_key(key: Option<&Key>, security_key: Option<&SecurityKey>) -> Screen {

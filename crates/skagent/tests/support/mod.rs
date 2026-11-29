@@ -33,10 +33,15 @@ pub struct RunningAgent {
 
 impl RunningAgent {
     pub async fn start(socket: &Path) -> Result<Self> {
+        Self::start_with(socket, SkAgent::default()).await
+    }
+
+    /// `agent`, served at `socket`.
+    pub async fn start_with(socket: &Path, agent: SkAgent) -> Result<Self> {
         let (shutdown, shutdown_received) = oneshot::channel::<()>();
         let path = socket.to_owned();
         let task = tokio::spawn(async move {
-            serve_until(Listening::Bind(path), SkAgent::default(), async move {
+            serve_until(Listening::Bind(path), agent, async move {
                 shutdown_received
                     .await
                     .context("shutdown sender dropped before signalling")

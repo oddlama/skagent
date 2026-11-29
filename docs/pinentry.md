@@ -59,7 +59,7 @@ protocol is the `skagent-popup` crate, shared with the popup.
   features and the scale. Until the first state arrives it shows nothing.
 - **Agent → popup:** `{"type":"show","seq":N,"waiting":W,"state":{"name":…}}`
   replaces what is shown; `{"type":"queue","waiting":W}` says how many other
-  requests wait. States: `finding`, `select`, `pin`, `load-pin`, `touch`, `signed`,
+  requests wait. States: `finding`, `select`, `pin`, `load-pin`, `touch`, `any-key`, `signed`,
   `loaded`, `replug`, `locked`, `new-pin`, `timeout`, `failed`, with the key
   (emoji, label, fingerprint), the request (login with host and `via`, SSHSIG
   namespace, unknown), the YubiKey's name and, after a wrong PIN, the tries
@@ -80,7 +80,8 @@ protocol is the `skagent-popup` crate, shared with the popup.
   to the end; others wait (up to 2 minutes) and see the count. The first
   request starts the popup; when one ends while others wait, the popup stays
   for the next one. Otherwise it stays for a second, for a request that
-  follows at once (the next hop of `ssh -J`), instead of a second window opening while
+  follows at once (the signature after `skagent git-signing-key` chose its
+  key, the next hop of `ssh -J`), instead of a second window opening while
   the first fades out; then the agent closes its stdin and the popup exits
   after showing the final state for a moment. A popup that left meanwhile
   isn't handed on: the next request starts a new one. A popup that doesn't

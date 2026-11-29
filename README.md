@@ -338,6 +338,38 @@ resident key without a file, write it once with
 
 </details>
 
+### Signing git commits with any of your keys
+
+git signs with one key, the one in `user.signingKey`. With a key on each of
+two YubiKeys (a backup, say), let skagent pick the one that is plugged in:
+
+```ini
+[gpg]
+    format = ssh
+[gpg "ssh"]
+    defaultKeyCommand = skagent git-signing-key
+    allowedSignersFile = ~/.config/git/allowed_signers
+[skagent]
+    signingKey = SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ
+    signingKey = SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU
+```
+
+and no `user.signingKey`. git then signs with the first of these keys whose
+security key is plugged in. With neither plugged in, skagent asks you to plug
+in one of them, and git waits. A key is its fingerprint as `ssh-add -l` shows
+it, `key::` and the public key, or a `.pub` file.
+
+A repository can list keys of its own, in its `.git/config` or through an
+`includeIf`. git adds those to the ones in `~/.gitconfig`; an empty value
+first (`git config --add skagent.signingKey ""`) starts the list anew.
+
+Add both keys to your forge as signing keys, and to `allowed_signers`:
+
+```
+you@example.com namespaces="git" sk-ssh-ed25519@openssh.com AAAA… work
+you@example.com namespaces="git" sk-ssh-ed25519@openssh.com AAAA… backup
+```
+
 ### Pairing
 
 The first time you sign with a security key, skagent asks for one more touch

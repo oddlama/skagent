@@ -5,8 +5,8 @@
 use anyhow::{Context as _, Result, ensure};
 use skagent_pinentry::fixtures::{NAMES, fixture};
 use skagent_pinentry::screen::{
-    Anchor, Badge, Body, Close, Glyph, Screen, Tone, about, caller_line, glyph, request_subtitle,
-    short_fingerprint, tries_left,
+    Anchor, Badge, Body, Close, Glyph, Screen, Tone, about, caller_line, glyph, one_of,
+    request_subtitle, short_fingerprint, tries_left,
 };
 use skagent_popup::{Caller, Failure, Host, Key, Request, Requester, SecurityKey, State};
 
@@ -55,6 +55,11 @@ fn every_screen_says_what_the_design_says() -> Result<()> {
             "wrong-key",
             "Plug in Desk 5C NFC",
             "Keychain 5 Nano doesn't hold github-work",
+        ),
+        (
+            "any-key",
+            "Plug in a security key",
+            "Desk 5C NFC or Keychain 5 Nano",
         ),
         ("nokey-known", "Plug in Desk 5C NFC", "It holds github-work"),
         (
@@ -234,6 +239,30 @@ fn who_asks_for_a_signature_is_said_apart() -> Result<()> {
     });
     ensure!(anonymous.caller.is_none());
     Ok(())
+}
+
+#[test]
+fn any_of_several_keys_is_asked_for_by_name() {
+    assert_eq!(one_of(&[]), "");
+    assert_eq!(one_of(&["A"]), "A");
+    assert_eq!(one_of(&["A", "B"]), "A or B");
+    assert_eq!(one_of(&["A", "B", "C"]), "A, B or C");
+    // Without names of YubiKeys, the keys they hold.
+    let unnamed = Screen::of(&State::AnyKey {
+        keys: vec![
+            work_key(),
+            Key {
+                emoji: None,
+                label: "backup-sign".to_owned(),
+                fingerprint: String::new(),
+            },
+        ],
+        security_keys: Vec::new(),
+    });
+    assert_eq!(unnamed.title, "Plug in a security key");
+    assert_eq!(unnamed.subtitle.text(), "One holding work or backup-sign");
+    assert_eq!(unnamed.body, Body::Spinner);
+    assert_eq!(unnamed.close, Close::Cancel);
 }
 
 #[test]

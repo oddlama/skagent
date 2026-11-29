@@ -3,7 +3,7 @@
 use skagent_popup::{Failure, Key, Mistake, Queued, Request, SecurityKey, State};
 
 /// The screens of design B+, by name.
-pub const NAMES: [&str; 21] = [
+pub const NAMES: [&str; 22] = [
     "finding",
     "pin",
     "wrong-pin",
@@ -17,6 +17,7 @@ pub const NAMES: [&str; 21] = [
     "load-pin",
     "load-done",
     "wrong-key",
+    "any-key",
     "nokey-known",
     "nokey-unknown",
     "replug",
@@ -156,6 +157,10 @@ fn waiting(name: &str) -> Option<State> {
             key: fox(),
             security_key: Some(desk()),
             other: Some(named("Keychain 5 Nano")),
+        },
+        "any-key" => State::AnyKey {
+            keys: vec![fox(), key("🐙", "github-sign")],
+            security_keys: vec![desk(), named("Keychain 5 Nano")],
         },
         "nokey-known" | "nokey-unknown" => State::NoKey {
             key: Some(fox()),

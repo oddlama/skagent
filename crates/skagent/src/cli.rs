@@ -47,6 +47,24 @@ pub enum Command {
     /// the PIN and a touch, the following ones neither, until the command
     /// is done or the time is up. E.g. `skagent batch -- agenix rekey`.
     Batch(BatchArgs),
+    /// Print the key git should sign with: the first of `skagent.signingKey`
+    /// in git's configuration whose security key is plugged in, waiting for
+    /// one if none is. For `git config gpg.ssh.defaultKeyCommand`.
+    GitSigningKey(GitSigningKeyArgs),
+}
+
+/// Arguments of `skagent git-signing-key`.
+#[derive(Debug, Args)]
+pub struct GitSigningKeyArgs {
+    /// Where the agent listens.
+    #[command(flatten)]
+    pub socket: SocketArgs,
+
+    /// The keys to choose from, in order: `key::<public key>`, a public key,
+    /// a fingerprint (`SHA256:…`) or a `.pub` file. Without them, the values
+    /// of `skagent.signingKey` in git's configuration.
+    #[arg(value_name = "KEY")]
+    pub keys: Vec<String>,
 }
 
 /// Arguments of `skagent batch`.

@@ -1398,6 +1398,99 @@ impl Signer {
         self.router.presence(keys).await
     }
 
+    /// Which of `identities` (in the order the user prefers them) is at
+    /// hand, see [`crate::at_hand::choose`]. If none is, asks for one to be
+    /// plugged in (in the popup, else with a notification) and takes the
+    /// first that comes. Returns its index. The popup closes a moment later
+    /// unless the signature that follows takes it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if none is plugged in within the plug-in timeout,
+    /// the user cancels in the popup, or `ticket` is revoked.
+    pub async fn key_at_hand(
+        &self,
+        identities: &[SkIdentity],
+        ticket: &SigningTicket,
+    ) -> Result<usize> {
+        let keys: Vec<CredentialKey> = identities.iter().map(credential_key).collect();
+        let started = Instant::now();
+        let mut session: Option<PopupSession> = None;
+        // Held to keep the notification open until this returns.
+        let mut _notification: Option<Notification> = None;
+        let mut asked = false;
+        loop {
+            let presence = self.presence(&keys).await;
+            let connected = self.router.any_connected().await;
+            if let Some(index) = crate::at_hand::choose(&presence, connected) {
+                tracing::debug!(
+                    index,
+                    elapsed_ms = ticket.elapsed_ms(),
+                    "found the key at hand"
+                );
+                return Ok(index);
+            }
+            if started.elapsed() >= self.router.plug_in_timeout {
+                bail!(
+                    "none of the security keys holding the {} keys asked about was plugged in \
+                     within {} s",
+                    keys.len(),
+                    self.router.plug_in_timeout.as_secs()
+                );
+            }
+            if !asked {
+                asked = true;
+                tracing::info!(
+                    keys = keys.len(),
+                    "waiting for a security key holding one of the keys asked about"
+                );
+                let popup_keys: Vec<Key> = identities
+                    .iter()
+                    .map(|identity| self.popup_key(identity))
+                    .collect();
+                let names: Vec<SecurityKey> = {
+                    let bindings = self.router.bindings().await;
+                    let mut names: Vec<SecurityKey> = Vec::new();
+                    for serial in keys.iter().filter_map(|key| bindings.serial_of(key)) {
+                        let name = self.config.yubikey_name(serial);
+                        if !names.iter().any(|known| known.name == name) {
+                            names.push(SecurityKey { name });
+                        }
+                    }
+                    names
+                };
+                let queued = Queued {
+                    key: popup_keys.first().cloned(),
+                };
+                session = self.popup_session(ticket, queued).await?;
+                if let Some(session) = session.as_mut() {
+                    show_best_effort(
+                        session,
+                        Shown::AnyKey {
+                            keys: popup_keys,
+                            security_keys: names,
+                        },
+                    );
+                } else if let Some(notifier) = &self.notifier {
+                    let labels: Vec<String> = identities
+                        .iter()
+                        .map(|identity| shown_name(identity, self.label(identity)))
+                        .collect();
+                    _notification = Some(notifier.show(
+                        "Plug in a security key",
+                        &format!("One holding {}", labels.join(" or ")),
+                    ));
+                }
+            }
+            tokio::select! {
+                biased;
+                () = ticket.revoked() => bail!("cancelled by PIN eviction or key removal while waiting for a security key"),
+                () = popup_cancelled(session.as_mut()) => return Err(anyhow::Error::new(CancelledInPopup)),
+                () = tokio::time::sleep(crate::routing::PLUG_IN_POLL) => {}
+            }
+        }
+    }
+
     /// Learns about the security keys just plugged in what placing and
     /// routing the bound keys needs, see `Router::learn`.
     pub async fn learn_devices(&self) {

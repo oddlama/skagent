@@ -77,7 +77,7 @@ for line in sys.stdin:
             say(f"PIN {seq} {escaped(next_pin())}")
     elif name == "touch" and os.path.exists(path("cancel-touch")):
         say(f"CANCEL {seq}")
-    elif name in ("no-key", "wrong-key"):
+    elif name in ("no-key", "wrong-key", "any-key"):
         if os.path.exists(path("cancel-wait")):
             say(f"CANCEL {seq}")
     elif name == "timeout":

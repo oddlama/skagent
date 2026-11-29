@@ -39,7 +39,7 @@ pub(crate) type OnSelect =
 pub(crate) type OnWait = Box<dyn FnMut(Missing) + Send>;
 
 /// How often a request waiting for its security key looks for it.
-const PLUG_IN_POLL: Duration = Duration::from_millis(250);
+pub(crate) const PLUG_IN_POLL: Duration = Duration::from_millis(250);
 
 /// How long reading a new plug-in's serial waits for the device. Devices
 /// busy with another request had their serial read when they were opened.
@@ -248,6 +248,13 @@ impl Router {
         on_wait: Option<OnWait>,
     ) -> Result<RoutedDevice> {
         self.route_key(None, ticket, "", on_select, on_wait).await
+    }
+
+    /// Whether any security key is plugged in.
+    pub async fn any_connected(&self) -> bool {
+        connected()
+            .await
+            .is_ok_and(|candidates| !candidates.is_empty())
     }
 
     /// Reads what the connected devices have to answer for every bound key

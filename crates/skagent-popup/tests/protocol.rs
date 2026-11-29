@@ -173,6 +173,10 @@ fn every_state() -> Vec<State> {
             key: key(),
             request: request(),
         },
+        State::AnyKey {
+            keys: vec![key()],
+            security_keys: desk().into_iter().collect(),
+        },
         State::Select {
             key: Some(key()),
             devices: 2,
@@ -245,7 +249,7 @@ fn every_state() -> Vec<State> {
 #[test]
 fn state_names_are_the_ones_on_the_wire() -> Result<()> {
     let states = every_state();
-    ensure!(states.len() == 15, "a state is missing from the test");
+    ensure!(states.len() == 16, "a state is missing from the test");
     for state in states {
         let name = state.name();
         let text = String::from_utf8(encode_message(&Message::Show {

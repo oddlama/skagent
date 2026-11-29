@@ -1,0 +1,216 @@
+# `skagent git-signing-key` as git's gpg.ssh.defaultKeyCommand: of two SSH
+# keys on two security keys, git signs with the first of skagent.signingKey
+# that is plugged in, and asks in the popup for either when none is. The
+# signature then goes on in the same popup.
+{
+  pkgs,
+  package,
+  testkey,
+}:
+let
+  common = import ./common.nix { inherit pkgs; };
+  pin = "246810";
+  dir = "/run/skagent-alice";
+  socket = "${dir}/agent.sock";
+  popupLog = "${dir}/log";
+  # Where alice's git finds the agent, for the key and for the signature.
+  environment = "SKAGENT_SOCKET=${socket} SSH_AUTH_SOCK=${socket}";
+in
+pkgs.testers.runNixOSTest {
+  name = "skagent-git-signing";
+
+  nodes.machine = {
+    imports = [ common.virtualKeyMachine ];
+    environment.systemPackages = [
+      package
+      testkey
+      common.fakePopup
+      common.testAskpass
+      pkgs.git
+      pkgs.libfido2
+      pkgs.openssh
+    ];
+    security.polkit.enable = true;
+    users.users.alice.isNormalUser = true;
+  };
+
+  testScript = ''
+    import json
+    import shlex
+
+    def alice(command: str) -> tuple[int, str]:
+        return machine.execute(f"su - alice -c {shlex.quote('export ${environment}; ' + command)} 2>&1")
+
+    def alice_ok(command: str) -> str:
+        status, out = alice(command)
+        assert status == 0, f"{command!r} exited {status}: {out}"
+        return out
+
+    def journal(unit: str) -> str:
+        return machine.succeed(f"journalctl -u {unit} --no-pager -o cat")
+
+    def touches(key: str) -> int:
+        return journal(f"key-{key}").count('touch requested operation="getAssertion"')
+
+    def touch(key: str) -> None:
+        machine.succeed(f"touch /run/{key}-touch")
+
+    def unplug(key: str) -> None:
+        machine.succeed(f"touch /run/{key}-unplugged")
+        machine.wait_until_fails(f"fido2-token -L | grep -F '{key} key' >/dev/null", timeout=10)
+
+    def plug_in(key: str) -> None:
+        machine.succeed(f"rm -f /run/{key}-unplugged")
+        machine.wait_until_succeeds(f"fido2-token -L | grep -F '{key} key' >/dev/null", timeout=10)
+
+    def popup_log() -> list[str]:
+        return machine.succeed("cat ${popupLog} 2>/dev/null || true").splitlines()
+
+    def shown(since: int) -> list[dict]:
+        lines = popup_log()[since:]
+        messages = [json.loads(line) for line in lines if line.startswith("{")]
+        return [message["state"] for message in messages if message["type"] == "show"]
+
+    def names(since: int) -> list[str]:
+        return [state["name"] for state in shown(since)]
+
+    def closed() -> None:
+        retry(lambda _last_try: popup_log()[-1:] == ["exit"], timeout_seconds=10)
+
+    def commit(repo: str = "repo") -> tuple[int, str]:
+        return alice(f"cd ~/{repo} && date +%s%N >> file && git add file && git commit -q -S -m change")
+
+    def signed_with(repo: str = "repo") -> str:
+        """The fingerprint the last commit was signed with, which git found good."""
+        out = alice_ok(f"cd ~/{repo} && git log -1 --format='%G? %GK'").split()
+        assert out[0] == "G", out
+        return out[1]
+
+    def fingerprint(key: str) -> str:
+        return alice_ok(f"ssh-keygen -lf ~/{key}.pub").split()[1]
+
+    machine.wait_for_unit("multi-user.target")
+    machine.succeed("install -d -m 0700 -o alice -g users ${dir}")
+    for key, serial in [("work", 11111111), ("personal", 22222222)]:
+        machine.succeed(
+            f"systemd-run --unit key-{key} --setenv SKAGENT_TESTKEY_PIN=${pin}"
+            f" ${testkey}/bin/skagent-testkey --touch file --touch-file /run/{key}-touch"
+            f" --name '{key} key' --serial {serial} --unplugged-file /run/{key}-unplugged"
+        )
+        machine.wait_until_succeeds(f"fido2-token -L | grep -F '{key} key' >/dev/null")
+
+    with subtest("an SSH key on each security key, both in the agent and bound to their keys"):
+        for key in ["work", "personal"]:
+            device = machine.succeed(f"fido2-token -L | grep -F '{key} key' | cut -d: -f1").strip()
+            touch(key)
+            alice_ok(
+                "SSH_ASKPASS=test-askpass SSH_ASKPASS_REQUIRE=force SKAGENT_TEST_ANSWER=${pin}"
+                f" ssh-keygen -q -t ed25519-sk -O resident -O verify-required -O device={device}"
+                f" -O application=ssh:{key} -N ''' -C {key} -f ~/{key}"
+            )
+        alice_ok("umask 077 && echo ${pin} > ${dir}/pin")
+        alice_ok(
+            "printf '[security-keys.11111111]\\nname = \"Work YubiKey\"\\n"
+            "[security-keys.22222222]\\nname = \"Personal YubiKey\"\\n' > ${dir}/config.toml"
+        )
+        machine.succeed(
+            "systemd-run --unit skagent --uid alice --setenv SKAGENT_TEST_POPUP_DIR=${dir}"
+            " ${package}/bin/skagent serve --no-pairing --log skagent=debug --socket ${socket}"
+            " --config ${dir}/config.toml --plug-in-timeout 20s"
+            " --popup /run/current-system/sw/bin/fake-popup"
+        )
+        machine.wait_for_file("${socket}")
+        retry(lambda _last_try: "machine sleeps (logind)" in journal("skagent"), timeout_seconds=10)
+        alice_ok("ssh-add ~/work ~/personal")
+        # A signature with each, the other one unplugged, binds each to its
+        # YubiKey's serial and caches its PIN.
+        alice_ok("echo hello > ~/message")
+        for key, other in [("work", "personal"), ("personal", "work")]:
+            unplug(other)
+            touch(key)
+            alice_ok(f"ssh-keygen -Y sign -f ~/{key}.pub -n test ~/message && rm ~/message.sig")
+            plug_in(other)
+        closed()
+
+    with subtest("a repository whose commits git signs with skagent's choice"):
+        alice_ok(
+            "git config --global user.name alice && git config --global user.email alice@example.com"
+            " && git config --global gpg.format ssh"
+            " && git config --global gpg.ssh.defaultKeyCommand 'skagent git-signing-key'"
+            " && git config --global gpg.ssh.allowedSignersFile ~/allowed_signers"
+            f" && git config --global --add skagent.signingKey {fingerprint('work')}"
+            " && git config --global --add skagent.signingKey \"key::$(cat ~/personal.pub)\""
+            " && for key in work personal; do"
+            "   echo \"alice@example.com namespaces=\\\"git\\\" $(cat ~/$key.pub)\" >> ~/allowed_signers; done"
+            " && git init -q ~/repo && git init -q ~/own"
+        )
+
+    with subtest("with both plugged in, the first one listed signs"):
+        before = (touches("work"), touches("personal"))
+        touch("work")
+        status, out = commit()
+        assert status == 0, out
+        assert signed_with() == fingerprint("work")
+        assert (touches("work"), touches("personal")) == (before[0] + 1, before[1]), "touched the wrong key"
+        closed()
+
+    with subtest("with the first one unplugged, the second signs, without being waited for"):
+        unplug("work")
+        mark = len(popup_log())
+        touch("personal")
+        status, out = commit()
+        assert status == 0, out
+        assert signed_with() == fingerprint("personal")
+        closed()
+        assert "any-key" not in names(mark), names(mark)
+        plug_in("work")
+
+    with subtest("with neither plugged in, the popup asks for either, and the signature goes on in it"):
+        unplug("work")
+        unplug("personal")
+        mark = len(popup_log())
+        alice_ok("rm -f ~/status ~/out")
+        machine.succeed(
+            "su - alice -c " + shlex.quote(
+                "export ${environment}; cd ~/repo && date +%s%N >> file && git add file"
+                " && git commit -q -S -m change > ~/out 2>&1; echo $? > ~/status"
+            ) + " >/dev/null 2>&1 &"
+        )
+        retry(lambda _last_try: "any-key" in names(mark), timeout_seconds=10)
+        asked = shown(mark)[names(mark).index("any-key")]
+        assert [key["label"] for key in asked["keys"]] == ["work", "personal"], asked
+        assert [key["name"] for key in asked["security_keys"]] == ["Work YubiKey", "Personal YubiKey"], asked
+        touch("personal")
+        plug_in("personal")
+        machine.wait_for_file("/home/alice/status")
+        assert machine.succeed("cat /home/alice/status").strip() == "0", machine.succeed("cat /home/alice/out")
+        assert signed_with() == fingerprint("personal")
+        closed()
+        # The PIN went with the unplug, so the replugged key asks for it.
+        assert names(mark) == ["any-key", "finding", "pin", "touch", "signed"], names(mark)
+        assert popup_log()[mark:].count("start") == 1, "a second popup opened for the signature"
+        plug_in("work")
+
+    with subtest("a repository lists keys of its own"):
+        # The empty value drops the user's list: only personal is left.
+        alice_ok(
+            "cd ~/own && git config --add skagent.signingKey '''"
+            " && git config --add skagent.signingKey \"key::$(cat ~/personal.pub)\""
+        )
+        touch("personal")
+        status, out = commit("own")
+        assert status == 0, out
+        assert signed_with("own") == fingerprint("personal")
+        closed()
+
+    with subtest("cancelled in the popup, the commit isn't signed"):
+        unplug("work")
+        unplug("personal")
+        alice_ok("touch ${dir}/cancel-wait")
+        status, out = commit()
+        assert status != 0 and "defaultKeyCommand failed" in out, out
+        assert "cancelled in the popup" in journal("skagent")
+        alice_ok("rm ${dir}/cancel-wait")
+        closed()
+  '';
+}

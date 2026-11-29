@@ -7,6 +7,7 @@ mod support;
 use anyhow::{Context as _, Result, ensure};
 use signature::Signer as _;
 use skagent::agent::{FORGET_PINS_EXTENSION, LOAD_KEYS_EXTENSION};
+use skagent::at_hand::{KEY_AT_HAND_EXTENSION, KeyAtHandRequest};
 use skagent::destination::{RESTRICT_DESTINATION_CONSTRAINT, SESSION_BIND_EXTENSION};
 use ssh_agent_lib::agent::Session as _;
 use ssh_agent_lib::client::Client;
@@ -110,6 +111,7 @@ async fn bindings_are_verified_and_query_lists_the_extensions() -> Result<()> {
         SESSION_BIND_EXTENSION,
         LOAD_KEYS_EXTENSION,
         FORGET_PINS_EXTENSION,
+        KEY_AT_HAND_EXTENSION,
     ] {
         ensure!(
             supported.iter().any(|extension| extension == name),
@@ -220,5 +222,56 @@ async fn forget_and_load_are_refused_through_ssh_connections() -> Result<()> {
             .await?
             .is_none()
     );
+    agent.stop().await
+}
+
+/// Which key is at hand is answered on request from this machine only:
+/// through a forwarded agent, another machine could make a prompt to plug
+/// in a security key appear here. Locally the same request is taken on:
+/// with no security key anywhere, the agent waits for one.
+#[tokio::test]
+async fn the_key_at_hand_is_refused_through_ssh_connections() -> Result<()> {
+    let dir = tempfile::tempdir().context("creating temp dir")?;
+    let signer =
+        skagent::signer::Signer::default().with_plug_in_timeout(std::time::Duration::from_secs(10));
+    let agent = RunningAgent::start_with(
+        &dir.path().join("agent.sock"),
+        skagent::agent::SkAgent::new(signer),
+    )
+    .await?;
+    let mut local = agent.client().await?;
+    local.add_identity(add_sk(7, "signing")?).await?;
+    let request = || -> Result<Extension> {
+        Ok(Extension {
+            name: KEY_AT_HAND_EXTENSION.to_owned(),
+            details: Unparsed::from(
+                KeyAtHandRequest {
+                    keys: vec![sk_key_data(7)],
+                }
+                .encode()?,
+            ),
+        })
+    };
+
+    let mut forwarded = agent.client().await?;
+    forwarded
+        .extension(bind_request(1, b"session", true)?)
+        .await?;
+    let refused = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        forwarded.extension(request()?),
+    )
+    .await
+    .context("a forwarded request waited instead of being refused")?;
+    ensure!(refused.is_err(), "answered through a forwarded agent");
+
+    let mut waiting = agent.client().await?;
+    let taken = tokio::time::timeout(
+        std::time::Duration::from_millis(300),
+        waiting.extension(request()?),
+    )
+    .await;
+    ensure!(taken.is_err(), "refused or answered locally: {taken:?}");
+    drop(waiting);
     agent.stop().await
 }
