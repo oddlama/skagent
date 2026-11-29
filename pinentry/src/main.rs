@@ -228,8 +228,16 @@ async fn serve(
                 );
                 if popup.is_none() {
                     let (style, fonts) = (style.clone(), fonts.clone());
+                    let opening = std::time::Instant::now();
                     match cx.update(|cx| open(cx, Answers::Agent, mode, style, fonts, renderer)) {
-                        Ok(opened) => popup = Some(opened),
+                        Ok(opened) => {
+                            tracing::debug!(
+                                duration_ms = u64::try_from(opening.elapsed().as_millis())
+                                    .unwrap_or(u64::MAX),
+                                "opened the window"
+                            );
+                            popup = Some(opened);
+                        }
                         Err(error) => {
                             tracing::error!(error = %format!("{error:#}"), "{NOT_SHOWN}");
                             cx.update(|cx| cx.quit());

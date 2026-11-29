@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use skagent_popup::style::Style;
@@ -179,6 +179,7 @@ impl Popup {
             first_seq: self.seq.load(Ordering::SeqCst),
             popup: Arc::clone(self),
             guard,
+            started: Instant::now(),
         })
     }
 
@@ -226,9 +227,19 @@ pub struct PopupSession {
     /// States of this request have this sequence number or a higher one;
     /// answers to earlier ones are stale.
     first_seq: u64,
+    /// When the request started, for the times logged with its states.
+    started: Instant,
 }
 
 impl PopupSession {
+    /// Logs the times of this session's states from `started`, when its
+    /// request started, instead of from when it got the popup.
+    #[must_use]
+    pub fn timed_from(mut self, started: Instant) -> Self {
+        self.started = started;
+        self
+    }
+
     /// Starts the popup unless it is running already.
     ///
     /// # Errors
@@ -289,6 +300,7 @@ impl PopupSession {
             lines: running.lines.downgrade(),
             shown: running.shown.clone(),
             broken: Arc::clone(&running.broken),
+            started: self.started,
         })
     }
 
@@ -414,6 +426,8 @@ pub struct Shower {
     shown: watch::Receiver<u64>,
     /// Set when the popup didn't show a state in time.
     broken: Arc<AtomicBool>,
+    /// When the request started, for the times logged with its states.
+    started: Instant,
 }
 
 impl Shower {
@@ -436,7 +450,14 @@ impl Shower {
         let patience = self.popup.shows_within;
         let mut shown = self.shown.clone();
         match tokio::time::timeout(patience, shown.wait_for(|latest| *latest >= seq)).await {
-            Ok(Ok(_)) => Ok(()),
+            Ok(Ok(_)) => {
+                tracing::debug!(
+                    seq,
+                    elapsed_ms = crate::logging::millis(self.started.elapsed()),
+                    "the popup shows the state"
+                );
+                Ok(())
+            }
             Ok(Err(_closed)) => bail!("the popup exited before it showed the request"),
             Err(_elapsed) => {
                 self.broken.store(true, Ordering::SeqCst);
@@ -459,6 +480,12 @@ impl Shower {
     /// Returns an error if the popup exited.
     pub fn show(&self, state: State) -> Result<u64> {
         let seq = self.popup.next_seq();
+        tracing::debug!(
+            seq,
+            state = state.name(),
+            elapsed_ms = crate::logging::millis(self.started.elapsed()),
+            "sending the popup a state"
+        );
         let line = encode_message(&Message::Show {
             seq,
             waiting: self.popup.waiting(),

@@ -1,6 +1,7 @@
 //! Log setup with a hard redaction rule for the protocol library.
 
 use std::io;
+use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use tracing::Level;
@@ -36,6 +37,13 @@ pub fn init(filter: &str, ansi: bool) -> Result<()> {
         )
         .try_init()
         .context("installing the global log subscriber")
+}
+
+/// `elapsed` in whole milliseconds, for the `elapsed_ms` and `duration_ms`
+/// fields of events.
+#[must_use]
+pub fn millis(elapsed: Duration) -> u64 {
+    u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Whether an event must never be logged: anything more verbose than `info`

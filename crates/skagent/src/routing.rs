@@ -345,10 +345,12 @@ impl Router {
             // The device lock goes along, as for serials.
             let asked = tokio::task::spawn_blocking(move || {
                 let _operation = operation;
+                let started = Instant::now();
                 let proof = challenge(&identity, &serials, &pairing);
                 tracing::debug!(
                     device = identity.path(),
                     ?proof,
+                    duration_ms = crate::logging::millis(started.elapsed()),
                     "asked for skagent's pairing"
                 );
                 match proof {
@@ -383,7 +385,14 @@ impl Router {
             // release it while the worker still talks to the device.
             let read = tokio::task::spawn_blocking(move || {
                 let _operation = operation;
-                serials.of(&identity);
+                let started = Instant::now();
+                let serial = serials.of(&identity);
+                tracing::debug!(
+                    device = identity.path(),
+                    serial,
+                    duration_ms = crate::logging::millis(started.elapsed()),
+                    "read the security key's serial"
+                );
             })
             .await;
             if let Err(error) = read {
@@ -608,7 +617,14 @@ async fn within_queue_timeout<T>(wait: impl std::future::Future<Output = T>) -> 
 
 async fn connected() -> Result<Vec<DeviceIdentity>> {
     tokio::task::spawn_blocking(|| {
-        hid_devices()?
+        let started = Instant::now();
+        let devices = hid_devices()?;
+        tracing::trace!(
+            devices = devices.len(),
+            duration_ms = crate::logging::millis(started.elapsed()),
+            "listed the security keys"
+        );
+        devices
             .into_iter()
             .map(|device| DeviceIdentity::of(&device.path))
             .collect()

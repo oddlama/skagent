@@ -467,6 +467,7 @@ impl AgentSession {
     }
 
     async fn sign_with(&self, request: &SignRequest) -> Result<Signature> {
+        tracing::debug!("signature request received");
         let PublicCredential::Key(key) = &request.credential else {
             bail!("certificates are never held by this agent");
         };
@@ -661,6 +662,11 @@ impl AgentSession {
         by: Requester,
         member: Option<Member>,
     ) -> UnwrapReply {
+        tracing::debug!(
+            names_identity = request.identity.recipient().is_some(),
+            batch = member.is_some(),
+            "decryption request received"
+        );
         let named = request.identity.recipient();
         // A member's turn is held to the end: the members that asked
         // meanwhile then find the seed this request left for the batch,
@@ -1257,7 +1263,13 @@ impl Session for AgentSession {
                 .collect()
         };
         // Not under the state lock: placing the keys may ask the devices.
+        let started = Instant::now();
         let ordered = self.shared.signer.present_first(visible).await;
+        tracing::debug!(
+            keys = ordered.len(),
+            duration_ms = crate::logging::millis(started.elapsed()),
+            "listed the keys, those on a plugged-in security key first"
+        );
         Ok(ordered.iter().map(SkIdentity::identity).collect())
     }
 

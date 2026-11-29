@@ -97,9 +97,24 @@ pub struct SigningTicket {
     all: watch::Receiver<()>,
     /// Closed (sender dropped) when this credential's identity is removed.
     credential: Option<watch::Receiver<()>>,
+    /// When the request was authorized: how long its steps took is logged
+    /// from here (debug).
+    issued: Instant,
 }
 
 impl SigningTicket {
+    /// When the request was authorized.
+    #[must_use]
+    pub fn issued(&self) -> Instant {
+        self.issued
+    }
+
+    /// Milliseconds since the request was authorized, for logs.
+    #[must_use]
+    pub fn elapsed_ms(&self) -> u64 {
+        crate::logging::millis(self.issued.elapsed())
+    }
+
     /// Refuses a request authorized before an eviction that covers it.
     ///
     /// # Errors
@@ -582,6 +597,7 @@ impl Signer {
         SigningTicket {
             all: self.invalidation.subscribe(),
             credential: None,
+            issued: Instant::now(),
         }
     }
 
@@ -606,6 +622,7 @@ impl Signer {
         SigningTicket {
             all: self.invalidation.subscribe(),
             credential: Some(credential),
+            issued: Instant::now(),
         }
     }
 
@@ -1009,12 +1026,22 @@ impl Signer {
             let queued = Queued {
                 key: Some(job.popup_key()),
             };
-            self.popup_session(&ticket, queued).await?
+            let session = self.popup_session(&ticket, queued).await?;
+            if session.is_some() {
+                tracing::debug!(elapsed_ms = ticket.elapsed_ms(), "the popup is ready");
+            }
+            session
         };
         let mut security_key = None;
         let done = self
             .run_on_device(job, &ticket, session.as_mut(), &mut security_key)
             .await;
+        tracing::debug!(
+            elapsed_ms = ticket.elapsed_ms(),
+            succeeded = done.is_ok(),
+            "{} ended",
+            job.doing()
+        );
         match done {
             Ok(done) => Ok((
                 done,
@@ -1054,7 +1081,7 @@ impl Signer {
         let mut session = tokio::select! {
             biased;
             () = ticket.revoked() => bail!("request cancelled by PIN eviction or key removal while waiting for the popup"),
-            session = popup.session(QUEUE_TIMEOUT, queued) => session?,
+            session = popup.session(QUEUE_TIMEOUT, queued) => session?.timed_from(ticket.issued()),
         };
         tokio::select! {
             biased;
@@ -1096,6 +1123,11 @@ impl Signer {
             }
         };
         *security_key = self.security_key(&routed);
+        tracing::debug!(
+            elapsed_ms = ticket.elapsed_ms(),
+            by_touch = routed.selected_by_touch,
+            "found the security key"
+        );
         tracing::info!(
             key = %job.described(),
             security_key = %self.device_name(&routed),
@@ -1171,6 +1203,12 @@ impl Signer {
             kept,
         } = round;
         let (mut routed, retries) = read_retries(routed, job.needs_pin()).await?;
+        if retries.is_some() {
+            tracing::debug!(
+                elapsed_ms = ticket.elapsed_ms(),
+                "read the PIN retry counter"
+            );
+        }
         let source = match (kept, retries) {
             (Some(kept), _) => kept,
             (None, Some(retries)) => {
