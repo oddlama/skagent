@@ -334,7 +334,7 @@ pkgs.testers.runNixOSTest {
         wait_for_state(mark, "signed")
         finished("first")
         closed()
-        assert states(mark) == ["pin", "touch", "pair", "signed"], states(mark)
+        assert states(mark) == ["finding", "pin", "touch", "pair", "signed"], states(mark)
         assert logged(mark, "cancelled seq="), popup_lines()
         assert "pairing declined in the popup" in journal("skagent")
         out = alice_ok("ssh-keygen -Y verify -f ~/allowed -I alice -n git -s ~/first.sig < ~/first")
@@ -356,7 +356,7 @@ pkgs.testers.runNixOSTest {
         touch()
         finished("wrong")
         closed()
-        assert states(mark) == ["pin", "pin", "touch", "signed"], states(mark)
+        assert states(mark) == ["finding", "pin", "pin", "touch", "signed"], states(mark)
         assert "pin retries: 8" in tries(), "the right PIN didn't reset the counter"
 
     with subtest("Escape cancels without sending a PIN"):
@@ -368,7 +368,7 @@ pkgs.testers.runNixOSTest {
         type_keys("1357 -k Escape")
         finished("cancelled", success=False)
         closed()
-        assert states(mark) == ["pin"], states(mark)
+        assert states(mark) == ["finding", "pin"], states(mark)
         assert logged(mark, "cancelled seq="), popup_lines()
         assert not logged(mark, "sent the PIN"), popup_lines()
         assert "cancelled in the popup" in journal("skagent")
@@ -416,7 +416,7 @@ pkgs.testers.runNixOSTest {
         assert screenshot("failed") > 0.8, "the popup isn't showing"
         finished("missing", success=False)
         closed()
-        assert (states(mark)[0], states(mark)[-1]) == ("pin", "failed"), states(mark)
+        assert (states(mark)[:2], states(mark)[-1]) == (["finding", "pin"], "failed"), states(mark)
         assert "the popup didn't exit after its last request" not in journal("skagent")
         alice_ok("SSH_AUTH_SOCK=${socket} ssh-add -d ~/missing.pub")
 

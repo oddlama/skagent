@@ -96,6 +96,10 @@ AGENIX = decrypt("agenix")
 REKEY = batch("agenix rekey")
 
 
+def finding(a_key: dict = FOX, request: dict = GITHUB) -> dict:
+    return {"name": "finding", "key": a_key, "request": request}
+
+
 def pin(a_key: dict = FOX, request: dict = GITHUB, security_key: dict | None = DESK, tries: int | None = None) -> dict:
     mistake = None if tries is None else {"tries_left": tries}
     return {"name": "pin", "key": a_key, "request": request, "security_key": security_key, "mistake": mistake}
@@ -142,6 +146,8 @@ SEVEN = [FOX, OCTOPUS, SATELLITE, key(None, "deploy-staging"), key("🦉", "nigh
 # Every variant: its name, the state, the requests waiting behind it, and
 # what to type into it. In the order of the sheets.
 VARIANTS: list[tuple[str, dict, list[dict], str]] = [
+    ("finding", finding(), [], ""),
+    ("finding-agenix", finding(a_key=IDENTITY, request=AGENIX), [], ""),
     ("pin", pin(), [], ""),
     ("pin-typed", pin(), [], "12345"),
     ("pin-via-jump", pin(request=login(named("github.com"), named("jump"))), [], ""),

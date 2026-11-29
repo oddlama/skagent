@@ -162,6 +162,10 @@ fn every_state() -> Vec<State> {
         namespace: "git".to_owned(),
     };
     vec![
+        State::Finding {
+            key: key(),
+            request: request(),
+        },
         State::Select {
             key: Some(key()),
             devices: 2,
@@ -234,7 +238,7 @@ fn every_state() -> Vec<State> {
 #[test]
 fn state_names_are_the_ones_on_the_wire() -> Result<()> {
     let states = every_state();
-    ensure!(states.len() == 14, "a state is missing from the test");
+    ensure!(states.len() == 15, "a state is missing from the test");
     for state in states {
         let name = state.name();
         let text = String::from_utf8(encode_message(&Message::Show {

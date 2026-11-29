@@ -21,24 +21,28 @@ const SOON: Duration = Duration::from_secs(5);
 /// state that it is shown (not with `dir/blind`, and with `dir/slow` only
 /// after 400 ms), answers PIN states with `1234%` (sent escaped) and
 /// timeouts with RETRY or, if `dir/cancel` exists, cancels them and touch
-/// states.
+/// states. With `dir/leave` it exits after its first state, like a popup
+/// the user closed.
 fn fake_popup(dir: &Path) -> Result<PathBuf> {
     let dir = dir.display();
+    let version = skagent_popup::VERSION;
     support::executable_script(
         Path::new(&dir.to_string()),
         "popup",
         &format!(
             r#"echo "$*" > {dir}/args
+echo $$ > {dir}/pid
 echo start >> {dir}/log
 [ -e {dir}/exit ] && exit 1
-if [ -e {dir}/old-version ]; then echo "READY 1"; else echo "READY 2"; fi
+if [ -e {dir}/old-version ]; then echo "READY 1"; else echo "READY {version}"; fi
 while IFS= read -r line; do
   printf '%s\n' "$line" >> {dir}/log
   seq=$(printf '%s\n' "$line" | sed -n 's/.*"seq":\([0-9]*\).*/\1/p')
   case "$line" in
     *'"type":"show"'*)
       if [ -e {dir}/slow ]; then sleep 0.4; fi
-      if [ ! -e {dir}/blind ]; then echo "SHOWN $seq"; fi ;;
+      if [ ! -e {dir}/blind ]; then echo "SHOWN $seq"; fi
+      if [ -e {dir}/leave ]; then break; fi ;;
   esac
   case "$line" in
     *'"name":"pin"'*)
@@ -106,6 +110,31 @@ async fn log_until(dir: &Path, done: impl Fn(&str) -> bool) -> Result<String> {
     })
     .await
     .with_context(|| format!("the popup log never got there: {}", log(dir)))
+}
+
+/// Waits until the fake popup last started in `dir` has exited: its log
+/// says so a moment before.
+async fn exited(dir: &Path) -> Result<()> {
+    let pid = std::fs::read_to_string(dir.join("pid"))?;
+    let stat = PathBuf::from(format!("/proc/{}/stat", pid.trim()));
+    tokio::time::timeout(SOON, async {
+        loop {
+            // Gone, or a zombie nobody waited for yet.
+            match std::fs::read_to_string(&stat) {
+                Err(_) => return,
+                Ok(text)
+                    if text
+                        .rsplit_once(')')
+                        .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')) =>
+                {
+                    return;
+                }
+                Ok(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
+        }
+    })
+    .await
+    .context("the popup didn't exit")
 }
 
 fn popup(dir: &Path) -> Result<Arc<Popup>> {
@@ -305,6 +334,72 @@ async fn waiting_requests_reuse_the_popup_and_the_last_one_closes_it() -> Result
 
     drop(second);
     log_until(dir.path(), |text| text.ends_with("exit\n")).await?;
+    Ok(())
+}
+
+/// A request that follows right after another goes on in its window,
+/// instead of a second one opening while the first fades out.
+#[tokio::test]
+async fn a_request_right_after_another_goes_on_in_the_same_popup() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let popup = popup(dir.path())?;
+    let mut first = popup.session(SOON, queued()).await?;
+    first.start().await?;
+    first.show_visibly(touch_state()).await?;
+    drop(first);
+    let mut second = popup.session(SOON, queued()).await?;
+    second.start().await?;
+    second.show_visibly(pin_state()).await?;
+    let text = log(dir.path());
+    ensure!(
+        text.matches("start").count() == 1 && !text.contains("exit"),
+        "{text}"
+    );
+    drop(second);
+    log_until(dir.path(), |text| text.ends_with("exit\n")).await?;
+    Ok(())
+}
+
+/// The last request's popup stays a moment for one that may follow, and
+/// is closed after it.
+#[tokio::test]
+async fn the_popup_closes_a_moment_after_its_last_request() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let popup = popup(dir.path())?;
+    let mut session = popup.session(SOON, queued()).await?;
+    session.start().await?;
+    session.show_visibly(touch_state()).await?;
+    let ended = std::time::Instant::now();
+    drop(session);
+    log_until(dir.path(), |text| text.ends_with("exit\n")).await?;
+    let kept = ended.elapsed();
+    ensure!(
+        kept >= skagent::popup::KEEP_OPEN.saturating_sub(Duration::from_millis(50)),
+        "closed after {} ms",
+        kept.as_millis()
+    );
+    Ok(())
+}
+
+/// A popup that went away while it was kept open (the user closed it) isn't
+/// handed to the next request: that one starts a new popup.
+#[tokio::test]
+async fn a_kept_popup_that_left_is_started_again() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("leave"), "")?;
+    let popup = popup(dir.path())?;
+    let mut first = popup.session(SOON, queued()).await?;
+    first.start().await?;
+    first.show_visibly(touch_state()).await?;
+    drop(first);
+    log_until(dir.path(), |text| text.ends_with("exit\n")).await?;
+    exited(dir.path()).await?;
+    std::fs::remove_file(dir.path().join("leave"))?;
+    let mut second = popup.session(SOON, queued()).await?;
+    second.start().await?;
+    second.show_visibly(pin_state()).await?;
+    let text = log(dir.path());
+    ensure!(text.matches("start").count() == 2, "{text}");
     Ok(())
 }
 

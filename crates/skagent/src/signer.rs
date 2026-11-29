@@ -1026,9 +1026,18 @@ impl Signer {
             let queued = Queued {
                 key: Some(job.popup_key()),
             };
-            let session = self.popup_session(&ticket, queued).await?;
-            if session.is_some() {
+            let mut session = self.popup_session(&ticket, queued).await?;
+            if let Some(session) = session.as_mut() {
                 tracing::debug!(elapsed_ms = ticket.elapsed_ms(), "the popup is ready");
+                // On the screen while the security key is looked for: the
+                // window opens meanwhile, which can take a GPU's wake-up.
+                show_best_effort(
+                    session,
+                    Shown::Finding {
+                        key: job.popup_key(),
+                        request: job.popup_request(),
+                    },
+                );
             }
             session
         };

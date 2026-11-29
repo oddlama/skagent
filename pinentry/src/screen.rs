@@ -242,6 +242,7 @@ impl Screen {
     #[must_use]
     pub fn of(state: &State) -> Self {
         match state {
+            State::Finding { key, request } => finding(key, request),
             State::Pin {
                 key,
                 request,
@@ -522,6 +523,22 @@ fn pin(
         },
         close: Close::Cancel,
         announcement,
+        lingers: None,
+    }
+}
+
+/// The PIN screen without the field, which fades in where the spinner is
+/// once the agent found the security key, unless the touch follows.
+fn finding(key: &Key, request: &Request) -> Screen {
+    let subtitle = request_subtitle(request);
+    Screen {
+        anchor: Anchor::key(key, Tint::Key),
+        badge: None,
+        announcement: format!("{}, {}", key.label, subtitle.text()),
+        title: key.label.clone(),
+        subtitle,
+        body: Body::Spinner,
+        close: Close::Cancel,
         lingers: None,
     }
 }

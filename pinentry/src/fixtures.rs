@@ -3,7 +3,8 @@
 use skagent_popup::{Failure, Key, Mistake, Queued, Request, SecurityKey, State};
 
 /// The screens of design B+, by name.
-pub const NAMES: [&str; 20] = [
+pub const NAMES: [&str; 21] = [
+    "finding",
     "pin",
     "wrong-pin",
     "touch",
@@ -88,6 +89,10 @@ pub fn fixture(name: &str) -> Option<(State, Vec<Queued>)> {
 /// The screens of a signature and of loading.
 fn signing(name: &str) -> Option<State> {
     Some(match name {
+        "finding" => State::Finding {
+            key: fox(),
+            request: github(),
+        },
         "pin" | "wrong-pin" => State::Pin {
             key: fox(),
             request: github(),

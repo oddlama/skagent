@@ -56,6 +56,12 @@ pub const CLOSE_TIMEOUT: Duration = LONGEST_LINGER.saturating_add(Duration::from
 /// machine. Nothing is at stake while waiting: no key blinks yet.
 pub const SHOW_TIMEOUT: Duration = LONGEST_LINGER.saturating_add(Duration::from_secs(5));
 
+/// How long a popup stays after its last request ended, for a request that
+/// follows at once to go on in the same window, like the next hop of
+/// `ssh -J`. Without it, a second window would open while the first fades
+/// out.
+pub const KEEP_OPEN: Duration = Duration::from_secs(1);
+
 /// Intents buffered between the reader and the session.
 const INTENT_QUEUE: usize = 16;
 
@@ -120,6 +126,8 @@ pub struct Popup {
     arrivals: AtomicU64,
     /// How long a state may take to be on the screen.
     shows_within: Duration,
+    /// How long the popup stays after its last request, see [`KEEP_OPEN`].
+    keeps_open: Duration,
 }
 
 impl Popup {
@@ -134,7 +142,16 @@ impl Popup {
             seq: AtomicU64::new(1),
             arrivals: AtomicU64::new(0),
             shows_within: SHOW_TIMEOUT,
+            keeps_open: KEEP_OPEN,
         }
+    }
+
+    /// The same popup, staying `keeps_open` after its last request instead
+    /// of [`KEEP_OPEN`]; zero closes it at once.
+    #[must_use]
+    pub fn keeping_open(mut self, keeps_open: Duration) -> Self {
+        self.keeps_open = keeps_open;
+        self
     }
 
     /// The same popup, taken for broken once a state isn't on the screen
@@ -247,6 +264,14 @@ impl PopupSession {
     /// Returns an error if the popup can't be started or doesn't say it's
     /// ready in time.
     pub async fn start(&mut self) -> Result<()> {
+        // Kept open after the last request, and gone meanwhile: the user
+        // closed it, or it ended by itself.
+        if let Some(running) = self.guard.as_mut()
+            && !running.alive()
+            && let Some(gone) = self.guard.take()
+        {
+            gone.kill();
+        }
         if self.guard.is_none() {
             let running = Running::start(&self.popup)
                 .await
@@ -408,12 +433,48 @@ impl Drop for PopupSession {
             }
             return;
         }
-        // A request that starts waiting after this check starts a new popup.
-        if self.popup.waiting.borrow().is_empty()
-            && let Some(running) = self.guard.take()
-        {
-            running.close();
+        if self.popup.waiting.borrow().is_empty() {
+            self.close_soon();
         }
+    }
+}
+
+impl PopupSession {
+    /// Closes the popup once it was kept open for [`Popup::keeping_open`]
+    /// without a request taking it. One that starts waiting meanwhile gets
+    /// it; one that comes later starts a new popup.
+    fn close_soon(&mut self) {
+        let runtime = match tokio::runtime::Handle::try_current() {
+            Ok(runtime) if !self.popup.keeps_open.is_zero() => runtime,
+            // Shutting down, or not to be kept: closed now.
+            _ => {
+                if let Some(running) = self.guard.take() {
+                    running.close();
+                }
+                return;
+            }
+        };
+        if self.guard.is_none() {
+            return;
+        }
+        let arrived = self.popup.arrivals.load(Ordering::SeqCst);
+        let popup = Arc::clone(&self.popup);
+        drop(runtime.spawn(async move {
+            tokio::time::sleep(popup.keeps_open).await;
+            // A request that came meanwhile has the popup, or had it and
+            // left it to be closed after its own end.
+            let Ok(mut current) = Arc::clone(&popup.current).try_lock_owned() else {
+                return;
+            };
+            if popup.arrivals.load(Ordering::SeqCst) != arrived
+                || !popup.waiting.borrow().is_empty()
+            {
+                return;
+            }
+            if let Some(running) = current.take() {
+                running.close();
+            }
+        }));
     }
 }
 
@@ -576,6 +637,11 @@ impl Running {
             broken: Arc::default(),
             queue,
         })
+    }
+
+    /// Whether the popup process still runs.
+    fn alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
     }
 
     /// Ends the popup at once: it showed nothing when it was told to, so

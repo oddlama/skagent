@@ -38,8 +38,8 @@ pub mod style;
 
 /// The protocol version in `READY`. Changes that alter the meaning of a
 /// message bump it; new optional fields don't. Version 2 has `SHOWN`,
-/// which the agent waits for.
-pub const VERSION: u32 = 2;
+/// which the agent waits for; version 3 the state [`State::Finding`].
+pub const VERSION: u32 = 3;
 
 /// The longest a popup keeps a final state up after the agent closed its
 /// input: a failure stays that long, to be read. The agent waits this long
@@ -89,6 +89,16 @@ pub struct Queued {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "name", rename_all = "kebab-case")]
 pub enum State {
+    /// A request's first state, while the agent looks for the security key
+    /// and asks it how many PIN tries are left: the popup opens at once,
+    /// and what the request is about is on the screen before the PIN field
+    /// or the touch follows. Nothing waits for it to be shown.
+    Finding {
+        /// The SSH key, or the age identity.
+        key: Key,
+        /// What is asked.
+        request: Request,
+    },
     /// The key has never been used and several security keys are plugged
     /// in: each one blinks, and the user touches the one holding the key.
     /// Without a key: choosing the security key to load resident keys from.
@@ -224,6 +234,7 @@ impl State {
     #[must_use]
     pub fn name(&self) -> &'static str {
         match self {
+            Self::Finding { .. } => "finding",
             Self::Select { .. } => "select",
             Self::Pin { .. } => "pin",
             Self::LoadPin { .. } => "load-pin",

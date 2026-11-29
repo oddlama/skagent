@@ -59,7 +59,7 @@ protocol is the `skagent-popup` crate, shared with the popup.
   features and the scale. Until the first state arrives it shows nothing.
 - **Agent → popup:** `{"type":"show","seq":N,"waiting":W,"state":{"name":…}}`
   replaces what is shown; `{"type":"queue","waiting":W}` says how many other
-  requests wait. States: `select`, `pin`, `load-pin`, `touch`, `signed`,
+  requests wait. States: `finding`, `select`, `pin`, `load-pin`, `touch`, `signed`,
   `loaded`, `replug`, `locked`, `new-pin`, `timeout`, `failed`, with the key
   (emoji, label, fingerprint), the request (login with host and `via`, SSHSIG
   namespace, unknown), the YubiKey's name and, after a wrong PIN, the tries
@@ -79,9 +79,20 @@ protocol is the `skagent-popup` crate, shared with the popup.
 - **Session.** A request takes the popup before any device lock and keeps it
   to the end; others wait (up to 2 minutes) and see the count. The first
   request starts the popup; when one ends while others wait, the popup stays
-  for the next one, otherwise the agent closes its stdin and the popup exits
-  after showing the final state for a moment. A popup that doesn't start,
-  exits or sends garbage cancels the request it serves.
+  for the next one. Otherwise it stays for a second, for a request that
+  follows at once (the next hop of `ssh -J`), instead of a second window opening while
+  the first fades out; then the agent closes its stdin and the popup exits
+  after showing the final state for a moment. A popup that left meanwhile
+  isn't handed on: the next request starts a new one. A popup that doesn't
+  start, exits or sends garbage cancels the request it serves.
+- **The first state comes at once.** A request shows `finding` (the PIN
+  screen with a spinner where the field goes) as soon as it has the popup,
+  before the agent looks for the security key and reads its retry counter:
+  the window opens meanwhile, and opening it can take a GPU's wake-up.
+  Nothing waits for it to be seen. States swap in place: what looks the same
+  as on the screen before stays, the rest fades in (180 ms), so the field
+  takes the spinner's place while the key, its name and the request stay. A
+  window's first state fades in whole.
 - **Every request goes through the popup** while it's configured: its touch
   and result states replace the desktop notification. Requests run one after
   the other; signing on two keys at once becomes sequential.

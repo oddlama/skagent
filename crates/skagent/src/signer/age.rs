@@ -393,6 +393,15 @@ impl Signer {
             key: Some(key.clone()),
         };
         let mut session = self.popup_session(&ticket, queued).await?;
+        if let Some(session) = session.as_mut() {
+            super::show_best_effort(
+                session,
+                Shown::Finding {
+                    key: key.clone(),
+                    request: Request::Create,
+                },
+            );
+        }
         let mut security_key = None;
         let created = self
             .create_on_device(

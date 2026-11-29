@@ -488,7 +488,7 @@ pkgs.testers.runNixOSTest {
         lines = machine.succeed("cat ${popupLog}").splitlines()
         shown = [json.loads(line) for line in lines if line.startswith("{")]
         states = [message["state"] for message in shown if message["type"] == "show"]
-        assert [state["name"] for state in states] == ["pin", "touch", "signed"], states
+        assert [state["name"] for state in states] == ["finding", "pin", "touch", "signed"], states
         for state in states:
             request = state["request"]
             assert (request["kind"], request["command"]) == ("batch", "./decrypt-all f1.age f2.age"), state

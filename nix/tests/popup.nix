@@ -165,8 +165,10 @@ pkgs.testers.runNixOSTest {
         touch()
         finished("first")
         closed()
-        assert names(mark) == ["pin", "touch", "pair", "signed"], names(mark)
-        pin_state, touch_state, pair_state, _ = shown(mark)
+        assert names(mark) == ["finding", "pin", "touch", "pair", "signed"], names(mark)
+        finding, pin_state, touch_state, pair_state, _ = shown(mark)
+        # At once, while the key is looked for: what the PIN prompt then asks.
+        assert (finding["key"], finding["request"]) == (pin_state["key"], pin_state["request"]), finding
         assert pair_state["security_key"] == {"name": "Desk 5C NFC"}, pair_state
         assert 'operation="makeCredential" rp_id="skagent:pairing"' in journal("testkey")
         remembered = alice_ok("cat ~/.local/state/skagent/bindings.toml")
@@ -195,7 +197,7 @@ pkgs.testers.runNixOSTest {
         touch()
         sign_ok()
         closed()
-        assert names(mark) == ["touch", "signed"], names(mark)
+        assert names(mark) == ["finding", "touch", "signed"], names(mark)
 
     with subtest("a popup that shows nothing: the key isn't asked, the request fails, the popup is replaced"):
         # It takes the states and nobody sees them, like a popup whose window
@@ -206,12 +208,12 @@ pkgs.testers.runNixOSTest {
         # A touch is on offer the whole time.
         touch()
         start_sign("blind")
-        retry(lambda _last_try: names(mark) == ["touch"], timeout_seconds=10)
+        retry(lambda _last_try: names(mark) == ["finding", "touch"], timeout_seconds=10)
         machine.succeed("pgrep -x fake-popup")
         finished("blind", success=False)
         assert touches() == requested, "the key was asked for a touch nobody was told about"
         machine.succeed("test -e ${touchFile}")
-        assert names(mark)[0] == "touch" and "signed" not in names(mark), names(mark)
+        assert names(mark)[:2] == ["finding", "touch"] and "signed" not in names(mark), names(mark)
         assert "the popup didn't show the request within 10 s; nothing was asked of the security key" in journal("skagent")
         assert "the popup didn't say that the request is on the screen" in journal("skagent")
         # Killed, not asked to leave, and not kept for the next request.
@@ -221,7 +223,7 @@ pkgs.testers.runNixOSTest {
         mark = len(popup_log())
         sign_ok()
         closed()
-        assert names(mark) == ["touch", "signed"], names(mark)
+        assert names(mark) == ["finding", "touch", "signed"], names(mark)
         assert popup_log()[mark:].count("start") == 1
 
     with subtest("a wrong PIN is asked for again in the same popup"):
@@ -231,8 +233,8 @@ pkgs.testers.runNixOSTest {
         touch()
         sign_ok()
         closed()
-        assert names(mark) == ["pin", "pin", "touch", "signed"], names(mark)
-        first, again = shown(mark)[:2]
+        assert names(mark) == ["finding", "pin", "pin", "touch", "signed"], names(mark)
+        first, again = shown(mark)[1:3]
         assert first["mistake"] is None and again["mistake"] == {"tries_left": 7}, (first, again)
         assert popup_log()[mark:].count("start") == 1
         assert "pin retries: 8" in tries(), "the right PIN didn't reset the counter"
@@ -244,7 +246,7 @@ pkgs.testers.runNixOSTest {
         status, out = sign()
         assert status != 0, out
         closed()
-        assert names(mark) == ["pin"], names(mark)
+        assert names(mark) == ["finding", "pin"], names(mark)
         assert "cancelled in the popup" in journal("skagent")
         assert "pin retries: 8" in tries()
         alice_ok("rm ${dir}/cancel-pin")
@@ -259,14 +261,14 @@ pkgs.testers.runNixOSTest {
         status, out = sign()
         assert status != 0, out
         closed()
-        assert names(mark) == ["touch"], names(mark)
+        assert names(mark) == ["finding", "touch"], names(mark)
         retry(lambda _last_try: journal("testkey").count("outcome=Cancelled") == cancelled + 1, timeout_seconds=5)
         alice_ok("rm ${dir}/cancel-touch")
         mark = len(popup_log())
         touch()
         sign_ok()
         closed()
-        assert names(mark) == ["touch", "signed"], "the PIN was dropped"
+        assert names(mark) == ["finding", "touch", "signed"], "the PIN was dropped"
 
     with subtest("requests wait for the popup and reuse it"):
         mark = len(popup_log())
@@ -282,7 +284,7 @@ pkgs.testers.runNixOSTest {
         finished("queued-one")
         finished("queued-two")
         closed()
-        assert names(mark) == ["touch", "signed", "touch", "signed"], names(mark)
+        assert names(mark) == ["finding", "touch", "signed", "finding", "touch", "signed"], names(mark)
         assert popup_log()[mark:].count("start") == 1, "the popup was started again"
         assert popup_log()[mark:].count("exit") == 1, "the popup closed in between"
 
@@ -297,8 +299,8 @@ pkgs.testers.runNixOSTest {
         touch()
         finished("timed-out")
         closed()
-        assert names(mark) == ["touch", "timeout", "touch", "signed"], names(mark)
-        assert shown(mark)[1]["security_key"] == {"name": "Desk 5C NFC"}, shown(mark)
+        assert names(mark) == ["finding", "touch", "timeout", "touch", "signed"], names(mark)
+        assert shown(mark)[2]["security_key"] == {"name": "Desk 5C NFC"}, shown(mark)
         alice_ok("rm ${dir}/retry")
 
     with subtest("with two keys plugged in, the popup shows the selection, then a second touch"):
@@ -319,8 +321,8 @@ pkgs.testers.runNixOSTest {
         touch()
         finished("selected")
         closed()
-        assert names(mark) == ["select", "pin", "touch", "signed"], names(mark)
-        select, _, touch_state, _ = shown(mark)
+        assert names(mark) == ["finding", "select", "pin", "touch", "signed"], names(mark)
+        _, select, _, touch_state, _ = shown(mark)
         assert select["devices"] == 2 and select["timeout_ms"] == 30000, select
         assert select["key"]["label"] == "github-work", select
         assert touch_state["again"] is True, touch_state
@@ -334,26 +336,26 @@ pkgs.testers.runNixOSTest {
         sign_ok()
         closed()
         # A new plug-in: its PIN is asked for again, but no key is selected.
-        assert names(mark) == ["pin", "touch", "signed"], names(mark)
+        assert names(mark) == ["finding", "pin", "touch", "signed"], names(mark)
         assert touches("select") == selections, "selected by touch"
-        assert shown(mark)[1]["again"] is False, shown(mark)
+        assert shown(mark)[2]["again"] is False, shown(mark)
 
     with subtest("a request waits for its YubiKey, asking for it by name"):
         unplug("popup key", "${unpluggedFile}")
         mark = len(popup_log())
         start_sign("waiting")
         retry(lambda _last_try: "wrong-key" in names(mark), timeout_seconds=10)
-        wrong = shown(mark)[0]
+        wrong = shown(mark)[1]
         assert wrong["security_key"] == {"name": "Desk 5C NFC"} and wrong["other"] is None, wrong
         assert wrong["key"]["label"] == "github-work", wrong
         unplug("other key", "${otherUnpluggedFile}")
         retry(lambda _last_try: "no-key" in names(mark), timeout_seconds=10)
-        assert shown(mark)[1]["security_key"] == {"name": "Desk 5C NFC"}, shown(mark)
+        assert shown(mark)[2]["security_key"] == {"name": "Desk 5C NFC"}, shown(mark)
         touch()
         plug_in("popup key", "${unpluggedFile}")
         finished("waiting")
         closed()
-        assert names(mark) == ["wrong-key", "no-key", "pin", "touch", "signed"], names(mark)
+        assert names(mark) == ["finding", "wrong-key", "no-key", "pin", "touch", "signed"], names(mark)
         plug_in("other key", "${otherUnpluggedFile}")
 
     with subtest("cancelling in the popup ends the wait"):
@@ -363,7 +365,7 @@ pkgs.testers.runNixOSTest {
         status, out = sign()
         assert status != 0, out
         closed()
-        assert names(mark) == ["wrong-key"], names(mark)
+        assert names(mark) == ["finding", "wrong-key"], names(mark)
         alice_ok("rm ${dir}/cancel-wait")
 
     with subtest("a request gives up when its YubiKey isn't plugged in in time"):
@@ -375,7 +377,7 @@ pkgs.testers.runNixOSTest {
         assert status != 0, out
         assert 19 < waited < 30, f"waited {waited:.1f} s, not the 20 s plug-in timeout"
         closed()
-        assert names(mark) == ["no-key", "failed"], names(mark)
+        assert names(mark) == ["finding", "no-key", "failed"], names(mark)
         failed = shown(mark)[-1]
         assert failed["reason"] == "not-plugged-in", failed
         assert failed["security_key"] == {"name": "Desk 5C NFC"}, failed
@@ -389,7 +391,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed("systemctl stop hung-up")
         closed()
         assert time.monotonic() - started < 10, "kept waiting after the client left"
-        assert names(mark) == ["no-key"], names(mark)
+        assert names(mark) == ["finding", "no-key"], names(mark)
 
     with subtest("which YubiKey holds a key is remembered across agent restarts"):
         remembered = alice_ok("cat ~/.local/state/skagent/bindings.toml")
@@ -403,12 +405,12 @@ pkgs.testers.runNixOSTest {
         mark = len(popup_log())
         start_sign("remembered")
         retry(lambda _last_try: "no-key" in names(mark), timeout_seconds=10)
-        assert shown(mark)[0]["security_key"] == {"name": "Desk 5C NFC"}, shown(mark)
+        assert shown(mark)[1]["security_key"] == {"name": "Desk 5C NFC"}, shown(mark)
         touch()
         plug_in("popup key", "${unpluggedFile}")
         finished("remembered")
         closed()
-        assert names(mark) == ["no-key", "pin", "touch", "signed"], names(mark)
+        assert names(mark) == ["finding", "no-key", "pin", "touch", "signed"], names(mark)
         plug_in("other key", "${otherUnpluggedFile}")
 
     with subtest("on another machine, the pairing is found without a touch"):
@@ -425,7 +427,7 @@ pkgs.testers.runNixOSTest {
         touch()
         sign_ok()
         closed()
-        assert names(mark) == ["pin", "touch", "signed"], names(mark)
+        assert names(mark) == ["finding", "pin", "touch", "signed"], names(mark)
         assert touches() == requested + 1, "paired with a touch again"
         assert "found skagent's pairing on the security key" in journal("skagent")
         # The same credential, found rather than replaced.
@@ -445,14 +447,14 @@ pkgs.testers.runNixOSTest {
         touch()
         sign_ok()
         closed()
-        assert names(mark) == ["pin", "touch", "signed"], names(mark)
+        assert names(mark) == ["finding", "pin", "touch", "signed"], names(mark)
         # Swapped for the fake: refused before any PIN.
         unplug("popup key", "${unpluggedFile}")
         mark = len(popup_log())
         status, out = sign()
         assert status != 0, out
         closed()
-        assert names(mark) == ["failed"], names(mark)
+        assert names(mark) == ["finding", "failed"], names(mark)
         failed = shown(mark)[-1]
         assert failed["reason"] == "unrecognized", failed
         assert failed["security_key"] == {"name": "Desk 5C NFC"}, failed
@@ -481,7 +483,7 @@ pkgs.testers.runNixOSTest {
         status, out = alice("SSH_AUTH_SOCK=${socket} ssh-keygen -Y sign -f ~/id_other.pub -n test ~/other")
         assert status != 0, out
         closed()
-        assert names(mark)[0] == "pin" and names(mark)[-1] == "failed", names(mark)
+        assert names(mark)[:2] == ["finding", "pin"] and names(mark)[-1] == "failed", names(mark)
         failed = shown(mark)[-1]
         assert failed["reason"] == "not-on-key", failed
         assert failed["security_key"] == {"name": "Desk 5C NFC"}, failed
@@ -499,7 +501,7 @@ pkgs.testers.runNixOSTest {
         alice_ok("rm ${dir}/hold-pin")
         finished("unplugged", success=False)
         closed()
-        assert names(mark) == ["pin", "failed"], names(mark)
+        assert names(mark) == ["finding", "pin", "failed"], names(mark)
         assert shown(mark)[-1]["reason"] == "unplugged", shown(mark)
 
     with subtest("a popup that fails to start fails the request, not the agent"):

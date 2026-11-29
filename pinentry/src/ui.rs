@@ -38,6 +38,12 @@ struct Shown {
     seq: u64,
     screen: Screen,
     since: Instant,
+    /// The screen it replaced, if any: what looks the same stays as it
+    /// is while the rest fades in, so states swap in place (design B+).
+    /// The PIN field takes the spinner's place while the key, its name and
+    /// what is asked stay. A window's first screen fades in whole, card
+    /// included.
+    before: Option<Screen>,
 }
 
 /// The popup's one view.
@@ -170,10 +176,12 @@ impl Popup {
         if let Some(pin) = self.pin.as_mut() {
             pin.clear();
         }
+        let before = self.shown.take().map(|shown| shown.screen);
         self.shown = Some(Shown {
             seq,
             screen,
             since: Instant::now(),
+            before,
         });
     }
 
@@ -326,6 +334,14 @@ impl Render for Popup {
         }
         let screen = &shown.screen;
         let typed = self.pin.as_ref().map_or(0, PinInput::chars);
+        let before = shown.before.as_ref();
+        let fade = |same: &dyn Fn(&Screen) -> bool| {
+            if before.is_some_and(same) {
+                1.
+            } else {
+                fraction(elapsed, CROSSFADE)
+            }
+        };
         let content = div()
             .size_full()
             .relative()
@@ -336,13 +352,17 @@ impl Render for Popup {
             .border_1()
             .border_color(theme.border)
             .rounded(theme.px(24.))
-            .opacity(fraction(elapsed, CROSSFADE))
+            .opacity(fade(&|_| true))
             // Every screen is one block, centred: anchor, title, subtitle and
             // whatever comes below them.
             .justify_center()
             .p(theme.px(24.))
-            .child(anchor(screen, &theme, elapsed))
-            .child(
+            .child(part(
+                fade(&|before| before.anchor == screen.anchor && before.badge == screen.badge),
+                anchor(screen, &theme, elapsed),
+            ))
+            .child(part(
+                fade(&|before| before.title == screen.title),
                 div()
                     .mt(theme.px(title_gap(screen)))
                     .max_w(theme.px(LINE))
@@ -353,10 +373,21 @@ impl Render for Popup {
                     .text_ellipsis()
                     .line_clamp(2)
                     .child(screen.title.clone()),
-            )
-            .child(subtitle(screen, &theme))
-            .child(body(screen, &theme, elapsed, typed, self.field_error, cx))
-            .children(close_button(screen, &theme, cx))
+            ))
+            .child(part(
+                fade(&|before| before.subtitle == screen.subtitle),
+                subtitle(screen, &theme),
+            ))
+            .child(part(
+                fade(&|before| before.body == screen.body),
+                body(screen, &theme, elapsed, typed, self.field_error, cx),
+            ))
+            .children(close_button(
+                screen,
+                &theme,
+                fade(&|before| before.close == screen.close),
+                cx,
+            ))
             .children(queue_pill(&self.waiting, &theme));
         root.child(content)
     }
@@ -387,6 +418,18 @@ impl Popup {
             let _gone = this.update(cx, |popup, _| popup.shown_said = Some(seq));
         });
     }
+}
+
+/// One part of the card at `opacity`: as wide as the card's content, so a
+/// part that fills it (the PIN field) still does, and centred in it.
+fn part(opacity: f32, element: impl IntoElement) -> gpui::Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .opacity(opacity)
+        .child(element)
 }
 
 /// Whether the screen keeps moving (not just an intro).
@@ -1107,11 +1150,17 @@ fn spinner(theme: &Theme, elapsed: Duration) -> impl IntoElement {
     )
 }
 
-fn close_button(screen: &Screen, theme: &Theme, cx: &mut Context<Popup>) -> Option<AnyElement> {
+fn close_button(
+    screen: &Screen,
+    theme: &Theme,
+    opacity: f32,
+    cx: &mut Context<Popup>,
+) -> Option<AnyElement> {
     screen.close.label()?;
     Some(
         div()
             .id("close")
+            .opacity(opacity)
             .absolute()
             .top(theme.px(10.))
             .right(theme.px(10.))

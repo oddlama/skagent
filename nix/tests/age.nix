@@ -497,9 +497,11 @@ pkgs.testers.runNixOSTest {
             retry(lambda _last_try: popup_log()[-1:] == ["exit"], timeout_seconds=10)
             assert popup_log()[mark:].count("start") == 1, popup_log()[mark:]
             sequences.append(outcome(mark))
+        # Shown at once while the key is looked for, and not again for a
+        # second identity tried in the same popup.
         assert sorted(sequences) == [
-            [("touch", False), ("signed", "decrypt")],
-            [("touch", False), ("touch", True), ("signed", "decrypt")],
+            [("finding", "decrypt"), ("touch", False), ("signed", "decrypt")],
+            [("finding", "decrypt"), ("touch", False), ("touch", True), ("signed", "decrypt")],
         ], sequences
 
         # A file for another identity of the key: the key does its part,
@@ -508,7 +510,7 @@ pkgs.testers.runNixOSTest {
         status, out, taken = touched_as_asked("age -d -i ~/id.txt ~/second.age")
         assert status != 0 and "for-the-second" not in out and taken == 1, (out, taken)
         retry(lambda _last_try: popup_log()[-1:] == ["exit"], timeout_seconds=10)
-        assert outcome(mark) == [("touch", False), ("failed", "not-for-identity")], outcome(mark)
+        assert outcome(mark) == [("finding", "decrypt"), ("touch", False), ("failed", "not-for-identity")], outcome(mark)
 
         # An identity no security key here holds. On a fresh machine the two
         # of this key could each be it: both are tried, and known afterwards.
@@ -521,7 +523,12 @@ pkgs.testers.runNixOSTest {
         status, out, taken = touched_as_asked("age -d -i ~/foreign.txt ~/foreign.age")
         assert status != 0 and "for-someone-else" not in out and taken == 2, (out, taken)
         retry(lambda _last_try: popup_log()[-1:] == ["exit"], timeout_seconds=10)
-        assert outcome(mark) == [("touch", False), ("touch", True), ("failed", "another-identity")], outcome(mark)
+        assert outcome(mark) == [
+            ("finding", "decrypt"),
+            ("touch", False),
+            ("touch", True),
+            ("failed", "another-identity"),
+        ], outcome(mark)
         assert sorted(alice_ok("skagent age list").split()) == sorted([recipient, second])
         # From then on such a request is refused before the key is asked.
         mark = len(popup_log())

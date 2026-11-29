@@ -19,6 +19,7 @@ fn screen(name: &str) -> Result<Screen> {
 #[test]
 fn every_screen_says_what_the_design_says() -> Result<()> {
     let expected = [
+        ("finding", "github-work", "github.com"),
         ("pin", "github-work", "github.com"),
         ("wrong-pin", "github-work", "Wrong PIN · 6 tries left"),
         ("touch", "Touch your YubiKey", "Desk 5C NFC"),
@@ -142,6 +143,21 @@ fn badges_and_buttons_follow_the_design() -> Result<()> {
         Anchor::Countdown { pulse: false, .. }
     ));
     ensure!(screen("failed")?.lingers.is_some() && screen("done")?.lingers.is_some());
+    Ok(())
+}
+
+/// While the agent looks for the security key, the popup already shows
+/// the PIN screen's picture and words: only the spinner gives way to the
+/// field, so a quick request doesn't flicker.
+#[test]
+fn finding_the_key_is_the_pin_screen_with_a_spinner() -> Result<()> {
+    let finding = screen("finding")?;
+    let pin = screen("pin")?;
+    ensure!(finding.anchor == pin.anchor, "{:?}", finding.anchor);
+    ensure!(finding.title == pin.title && finding.subtitle == pin.subtitle);
+    ensure!(finding.body == Body::Spinner, "{:?}", finding.body);
+    ensure!(finding.badge.is_none() && finding.close == Close::Cancel);
+    ensure!(finding.lingers.is_none(), "not a final screen");
     Ok(())
 }
 
