@@ -49,7 +49,7 @@ Crates:
 - `skagent-age`, `skagent-age-plugin`: age's post-quantum recipient for a derived key, and age's plugin protocol in front of the agent; see [`age.md`](age.md). No unsafe code.
 - `skagent-fds`: descriptors crossing `exec`. Adopts the sockets systemd passes (`LISTEN_PID` must name the agent, at most two listening unix stream sockets told apart by their names, made close-on-exec, taken before the runtime opens descriptors), and gets a pidfd of a connection's peer (`SO_PEERPIDFD`). Spawned prompts get stdio only: before exec the child marks everything above stderr close-on-exec (`close_range`, `CLOSE_RANGE_CLOEXEC`), because libfido2 opens hidraw without `O_CLOEXEC` and pinentry would otherwise inherit an open security key.
 
-Why libfido2 and not a pure Rust CTAP stack: OpenSSH signs with exactly the libfido2 assertion semantics (raw client data, `ssh:` rp ids, credProtect), and libfido2 handles hidraw, pcsc and all PIN protocol versions. Matching OpenSSH byte for byte is the point.
+Why libfido2 and not a pure Rust CTAP stack: OpenSSH signs with exactly the libfido2 assertion semantics (raw client data, `ssh:` rp ids, credProtect), and libfido2 handles the HID transport and all PIN protocol versions. Finding the devices skagent does itself, from sysfs (`skagent-fido/src/hidraw.rs`): libfido2's device list also asks pcscd for `pcsc://` readers skagent never uses, and on a machine where pcscd starts on demand and exits when idle, that cost up to a second before a request. Matching OpenSSH byte for byte is the point.
 
 ## multiple keys
 

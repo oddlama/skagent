@@ -62,6 +62,7 @@ unsafe fn owned_string(pointer: *const std::ffi::c_char) -> String {
 }
 
 /// One entry of the device list, copied out of libfido2.
+#[cfg(not(target_os = "linux"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListedDevice {
     pub path: String,
@@ -69,7 +70,9 @@ pub struct ListedDevice {
     pub product: String,
 }
 
-/// Lists up to `max` devices.
+/// Lists up to `max` devices. Not on Linux, where the manifest would also ask
+/// pcscd (see `hidraw.rs`).
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn list_devices(max: usize) -> Result<Vec<ListedDevice>, FidoError> {
     init();
     // SAFETY: allocates an array of `max` empty entries, or returns null.

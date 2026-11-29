@@ -66,13 +66,18 @@
           projectName = "workspace";
           crateOutputs = lib.filterAttrs (name: _: name != projectName) config.nci.outputs;
 
+          # skagent opens `/dev/hidraw*` devices only and finds them in sysfs
+          # itself: libfido2's PC/SC transport would only pull pcsclite into
+          # the closure (and the standalone plugin's initrds).
+          libfido2 = pkgs.libfido2.override { withPcsclite = false; };
+
           fidoBuildInputs = {
             nativeBuildInputs = [
               pkgs.pkg-config
               pkgs.rustPlatform.bindgenHook
             ];
             buildInputs = [
-              pkgs.libfido2
+              libfido2
               pkgs.openssl
               pkgs.zlib
             ];
@@ -321,7 +326,7 @@
               config.treefmt.build.wrapper
               # ssh-add / ssh-keygen to poke at a running agent
               pkgs.openssh
-              pkgs.libfido2
+              libfido2
               pkgs.pkg-config
             ]
             # skagent-pinentry's own workspace in pinentry/.

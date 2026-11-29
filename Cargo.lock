@@ -2197,6 +2197,7 @@ dependencies = [
  "libfido2-sys",
  "rustix",
  "skagent-secret",
+ "tempfile",
 ]
 
 [[package]]

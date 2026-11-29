@@ -25,7 +25,7 @@ works as is.
 | `skagent/src/logind.rs` | logind lock, `LockedHint`, `PrepareForSleep` and sleep delay inhibitor over D-Bus | a native watcher, see below |
 | `skagent/src/notify.rs` | `org.freedesktop.Notifications` | none for now: without a session bus it's a no-op already |
 | `skagent/src/device.rs` | `/dev/hidrawN`: device number, inode and change time | libfido2's `ioreg://<registry entry ID>` path |
-| `skagent-fido/src/lib.rs` | only `/dev/hidraw*` devices | only `ioreg://` devices |
+| `skagent-fido/src/lib.rs` | only `/dev/hidraw*` devices, found in sysfs (`hidraw.rs`) | only `ioreg://` devices, from libfido2's manifest (kept for other systems in `raw.rs`) |
 | `skagent-fido/src/raw.rs` | concurrent `fido_dev_cancel`, argued for `hid_linux.c` | the same call, with a new argument for `hid_osx.c` |
 | `skagent/src/socket.rs` | default `$XDG_RUNTIME_DIR/skagent.sock` | a per-user directory, see decisions |
 | | `renameat2(RENAME_NOREPLACE)` | portable: rustix maps it to `renameatx_np(RENAME_EXCL)` |

@@ -1,5 +1,5 @@
-//! Safe wrapper over the parts of libfido2 skagent needs: list devices, read
-//! the PIN retry counter, get one assertion, list resident credentials,
+//! Safe wrapper over the parts of libfido2 skagent needs: find devices (on
+//! Linux from sysfs, [`hidraw`]), read the PIN retry counter, get one assertion, list resident credentials,
 //! create and use skagent's pairing credential, and create age credentials
 //! and derive their secrets.
 //!
@@ -14,6 +14,7 @@
 
 mod age;
 mod error;
+pub mod hidraw;
 mod pairing;
 #[allow(unsafe_code)]
 mod raw;
@@ -33,11 +34,12 @@ use skagent_secret::SecretBuffer;
 pub use crate::error::{ErrorKind, FidoError};
 
 /// Most devices listed at once.
+#[cfg(not(target_os = "linux"))]
 const MAX_DEVICES: usize = 16;
 
-/// Device paths of USB HID authenticators on Linux. libfido2 >= 1.13 also
-/// lists CCID (`pcsc://...`) and NFC devices, so a YubiKey shows up twice;
-/// only the HID entry is used.
+/// Device paths of USB HID authenticators on Linux. Only these are used:
+/// libfido2 also knows CCID (`pcsc://...`) and NFC devices, where a YubiKey
+/// would show up a second time.
 pub const HIDRAW_PREFIX: &str = "/dev/hidraw";
 
 /// How long one device operation may block, touch included. A YubiKey gives up
@@ -119,14 +121,31 @@ pub struct DeviceInfo {
     pub product: String,
 }
 
-/// The connected USB HID FIDO devices.
+/// The connected USB HID FIDO devices. On Linux read from sysfs
+/// ([`hidraw::list`]), without libfido2 and without opening any device.
 ///
 /// # Errors
 ///
-/// Returns an error if libfido2 can't enumerate devices, or if
+/// Returns an error if the devices can't be listed, or if
 /// [`DEBUG_VARIABLE`] is set.
 pub fn hid_devices() -> Result<Vec<DeviceInfo>> {
     ensure_debug_off()?;
+    #[cfg(target_os = "linux")]
+    {
+        hidraw::list(
+            std::path::Path::new(hidraw::SYSFS_CLASS),
+            std::path::Path::new(hidraw::DEV),
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        libfido2_devices()
+    }
+}
+
+/// The devices libfido2 lists, with the HID ones kept.
+#[cfg(not(target_os = "linux"))]
+fn libfido2_devices() -> Result<Vec<DeviceInfo>> {
     let listed = raw::list_devices(MAX_DEVICES).map_err(anyhow::Error::new)?;
     Ok(listed
         .into_iter()
