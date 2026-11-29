@@ -313,7 +313,8 @@ pkgs.testers.runNixOSTest {
         # screen, faded in, and not before.
         wait_for(lambda: journal("testkey").count(asking) > asked_before)
         happened = together()
-        showing = next(n for n, line in enumerate(happened) if 'state="touch"' in line)
+        # The popup's own line: the agent logs sending it too.
+        showing = next(n for n, line in enumerate(happened) if "skagent_pinentry" in line and 'state="touch"' in line)
         number = re.search(r"showing seq=(\d+)", happened[showing])
         assert number, happened[showing]
         said = next(n for n, line in enumerate(happened) if f"shown seq={number.group(1)}" in line)
