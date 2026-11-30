@@ -8,6 +8,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, anyhow};
 use skagent::agent::SkAgent;
 use skagent::serve::{Listening, serve_until};
+use skagent::signer::Signer;
 use ssh_agent_lib::client::Client;
 use ssh_agent_lib::proto::{AddIdentity, PrivateCredential};
 use ssh_agent_lib::ssh_key::private::{
@@ -31,9 +32,16 @@ pub struct RunningAgent {
     task: JoinHandle<Result<()>>,
 }
 
+/// An agent with the default settings that finds no security key: a test
+/// never reaches one plugged into the machine running it.
+#[must_use]
+pub fn agent() -> SkAgent {
+    SkAgent::new(Signer::default().without_security_keys())
+}
+
 impl RunningAgent {
     pub async fn start(socket: &Path) -> Result<Self> {
-        Self::start_with(socket, SkAgent::default()).await
+        Self::start_with(socket, agent()).await
     }
 
     /// `agent`, served at `socket`.

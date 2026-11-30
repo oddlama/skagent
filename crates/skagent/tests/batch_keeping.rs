@@ -88,7 +88,7 @@ async fn served(signer: &Signer, opened: &Opened) -> Result<bool> {
 
 #[tokio::test]
 async fn nothing_is_kept_before_lock_and_sleep_are_watched() -> Result<()> {
-    let signer = Signer::default();
+    let signer = Signer::default().without_security_keys();
     let opened = open(&signer).await?;
     ensure!(
         !keep(&signer, &opened, plugged_in()?).await?,
@@ -121,7 +121,7 @@ async fn nothing_is_kept_before_lock_and_sleep_are_watched() -> Result<()> {
 
 #[tokio::test]
 async fn a_seed_from_a_security_key_that_is_gone_is_not_kept() -> Result<()> {
-    let signer = Signer::default();
+    let signer = Signer::default().without_security_keys();
     signer.set_caching_available(true).await;
     let opened = open(&signer).await?;
     ensure!(
@@ -136,7 +136,7 @@ async fn a_seed_from_a_security_key_that_is_gone_is_not_kept() -> Result<()> {
 
 #[tokio::test]
 async fn a_request_from_before_an_eviction_leaves_no_seed() -> Result<()> {
-    let signer = Signer::default();
+    let signer = Signer::default().without_security_keys();
     signer.set_caching_available(true).await;
     let before = signer.ticket();
     signer.forget_all().await;
@@ -160,7 +160,7 @@ async fn a_request_from_before_an_eviction_leaves_no_seed() -> Result<()> {
 
 #[tokio::test]
 async fn every_eviction_of_pins_wipes_the_seeds() -> Result<()> {
-    let signer = Signer::default();
+    let signer = Signer::default().without_security_keys();
     signer.set_caching_available(true).await;
     for eviction in 0..4 {
         let opened = open(&signer).await?;
@@ -185,7 +185,7 @@ async fn every_eviction_of_pins_wipes_the_seeds() -> Result<()> {
 
 #[tokio::test]
 async fn stopping_and_closing_a_batch_wipe_its_seed() -> Result<()> {
-    let signer = Signer::default();
+    let signer = Signer::default().without_security_keys();
     signer.set_caching_available(true).await;
     let opened = open(&signer).await?;
     ensure!(keep(&signer, &opened, plugged_in()?).await?);
@@ -232,7 +232,7 @@ async fn members_are_found_once_something_can_be_kept_for_them() -> Result<()> {
     let pid = child.0.id();
     let pinned = Proc.pin(pid).context("a pidfd of the child")?;
 
-    let signer = Signer::default();
+    let signer = Signer::default().without_security_keys();
     ensure!(
         signer.batch_of(pid, &pinned).await.is_none(),
         "a member of no batch"
@@ -260,8 +260,11 @@ async fn members_are_found_once_something_can_be_kept_for_them() -> Result<()> {
 
 #[tokio::test(start_paused = true)]
 async fn the_watcher_ends_a_batch_when_its_time_is_up() -> Result<()> {
-    let signer =
-        std::sync::Arc::new(Signer::default().with_batch_lifetime(Duration::from_secs(30)));
+    let signer = std::sync::Arc::new(
+        Signer::default()
+            .without_security_keys()
+            .with_batch_lifetime(Duration::from_secs(30)),
+    );
     signer.set_caching_available(true).await;
     let opened = open(&signer).await?;
     ensure!(opened.lasts == Duration::from_secs(30));

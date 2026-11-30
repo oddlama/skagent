@@ -5,7 +5,6 @@
 mod support;
 
 use anyhow::{Context as _, Result, ensure};
-use skagent::agent::SkAgent;
 use skagent::client;
 use skagent::serve::{Listening, serve_until};
 use ssh_agent_lib::agent::Session as _;
@@ -93,7 +92,7 @@ async fn second_agent_on_the_same_socket_is_refused() -> Result<()> {
     let socket = dir.path().join("agent.sock");
     let agent = RunningAgent::start(&socket).await?;
 
-    let second = serve_until(Listening::Bind(socket.clone()), SkAgent::default(), async {
+    let second = serve_until(Listening::Bind(socket.clone()), support::agent(), async {
         Ok(())
     })
     .await;
@@ -125,7 +124,7 @@ async fn an_activated_socket_is_served_and_left_in_place() -> Result<()> {
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let served = tokio::spawn(serve_until(
         Listening::Activated(passed),
-        SkAgent::default(),
+        support::agent(),
         async move { stopped.await.context("stop sender dropped") },
     ));
     client::forget_pins(&socket)

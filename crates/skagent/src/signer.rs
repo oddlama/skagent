@@ -53,7 +53,9 @@ use crate::pin_cache::{
 };
 use crate::popup::{CancelledInPopup, Popup, PopupSession, cancelled_in_popup};
 use crate::prompt::{PinPrompt, PinRequest};
-use crate::routing::{OnSelect, OnWait, QUEUE_TIMEOUT, RoutedDevice, Router, SELECTION_TIMEOUT};
+use crate::routing::{
+    DeviceSource, OnSelect, OnWait, QUEUE_TIMEOUT, RoutedDevice, Router, SELECTION_TIMEOUT,
+};
 
 /// Length of an Ed25519 signature.
 const ED25519_SIGNATURE_BYTES: usize = 64;
@@ -623,6 +625,15 @@ impl Signer {
     #[must_use]
     pub fn with_plug_in_timeout(mut self, timeout: Duration) -> Self {
         self.router.plug_in_timeout = timeout;
+        self
+    }
+
+    /// The same signer, finding no security key ever: for tests, which must
+    /// not reach one that happens to be plugged into the machine running
+    /// them.
+    #[must_use]
+    pub fn without_security_keys(mut self) -> Self {
+        self.router.source = DeviceSource::Nowhere;
         self
     }
 

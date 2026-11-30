@@ -232,8 +232,9 @@ async fn forget_and_load_are_refused_through_ssh_connections() -> Result<()> {
 #[tokio::test]
 async fn the_key_at_hand_is_refused_through_ssh_connections() -> Result<()> {
     let dir = tempfile::tempdir().context("creating temp dir")?;
-    let signer =
-        skagent::signer::Signer::default().with_plug_in_timeout(std::time::Duration::from_secs(10));
+    let signer = skagent::signer::Signer::default()
+        .without_security_keys()
+        .with_plug_in_timeout(std::time::Duration::from_secs(10));
     let agent = RunningAgent::start_with(
         &dir.path().join("agent.sock"),
         skagent::agent::SkAgent::new(signer),

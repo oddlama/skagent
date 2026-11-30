@@ -55,7 +55,12 @@ impl Running {
     /// An agent with both sockets, knowing `identities`: credentials
     /// numbered by a byte, with or without a known recipient.
     async fn start(taken_for: TakenFor, identities: &[(u8, bool)]) -> Result<Self> {
-        Self::start_with(taken_for, identities, Signer::default()).await
+        Self::start_with(
+            taken_for,
+            identities,
+            Signer::default().without_security_keys(),
+        )
+        .await
     }
 
     /// [`Running::start`], with the agent using `signer`.
@@ -725,7 +730,9 @@ async fn whatever_evicts_pins_ends_batches() -> Result<()> {
 
 #[tokio::test]
 async fn batches_can_be_turned_off() -> Result<()> {
-    let signer = Signer::default().with_batch_lifetime(Duration::ZERO);
+    let signer = Signer::default()
+        .without_security_keys()
+        .with_batch_lifetime(Duration::ZERO);
     let agent = Running::start_with(TakenFor::Agent, &[(1, true)], signer).await?;
     let mut tool = Running::client(&agent.age).await?;
     ensure!(
@@ -735,7 +742,9 @@ async fn batches_can_be_turned_off() -> Result<()> {
     ensure!(open_batch(&mut tool, 60).await?.is_none());
     agent.stop().await?;
 
-    let signer = Signer::default().with_batch_lifetime(Duration::from_secs(30));
+    let signer = Signer::default()
+        .without_security_keys()
+        .with_batch_lifetime(Duration::from_secs(30));
     let agent = Running::start_with(TakenFor::Agent, &[(1, true)], signer).await?;
     let mut tool = Running::client(&agent.age).await?;
     if peers_are_pinned()? {

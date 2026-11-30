@@ -194,6 +194,19 @@ pub(crate) struct Router {
     pub notifier: Option<Arc<Notifier>>,
     /// How long a request waits for its security key to be plugged in.
     pub plug_in_timeout: Duration,
+    /// Where security keys are looked for.
+    pub source: DeviceSource,
+}
+
+/// Where the router looks for security keys.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DeviceSource {
+    /// The ones plugged into this machine.
+    #[default]
+    System,
+    /// Nowhere: there are none. For tests, which must not reach a security
+    /// key that happens to be plugged into the machine running them.
+    Nowhere,
 }
 
 /// These locks travel with the open device into blocking workers. Dropping an
@@ -252,7 +265,7 @@ impl Router {
 
     /// Whether any security key is plugged in.
     pub async fn any_connected(&self) -> bool {
-        connected()
+        self.connected()
             .await
             .is_ok_and(|candidates| !candidates.is_empty())
     }
@@ -262,7 +275,7 @@ impl Router {
     /// plugged in: a request then finds it known. Asks nothing that is known
     /// already.
     pub async fn learn(&self) {
-        let candidates = match connected().await {
+        let candidates = match self.connected().await {
             Ok(candidates) => candidates,
             Err(error) => {
                 tracing::debug!(error = %format!("{error:#}"), "can't list security keys to learn about them");
@@ -293,7 +306,7 @@ impl Router {
         if !known {
             return unknown;
         }
-        let candidates = match connected().await {
+        let candidates = match self.connected().await {
             Ok(candidates) => candidates,
             Err(error) => {
                 tracing::debug!(error = %format!("{error:#}"), "can't list security keys to order keys");
@@ -346,7 +359,7 @@ impl Router {
     /// The connected devices, with the serials and pairing proofs resolving
     /// `key` needs.
     async fn candidates(&self, key: Option<&CredentialKey>) -> Result<Vec<DeviceIdentity>> {
-        let candidates = connected().await?;
+        let candidates = self.connected().await?;
         self.serials.retain(&candidates);
         self.proofs.retain(&candidates);
         let (needs_serials, pairing) = {
@@ -676,6 +689,17 @@ async fn within_queue_timeout<T>(wait: impl std::future::Future<Output = T>) -> 
         .map_err(|_elapsed| busy(QUEUE_TIMEOUT))
 }
 
+impl Router {
+    /// The security keys plugged in, as far as [`Router::source`] tells.
+    async fn connected(&self) -> Result<Vec<DeviceIdentity>> {
+        match self.source {
+            DeviceSource::System => connected().await,
+            DeviceSource::Nowhere => Ok(Vec::new()),
+        }
+    }
+}
+
+/// The security keys plugged into this machine.
 async fn connected() -> Result<Vec<DeviceIdentity>> {
     tokio::task::spawn_blocking(|| {
         let started = Instant::now();

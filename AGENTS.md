@@ -60,7 +60,7 @@ nix build                # release binary
 
 ## tests
 
-- `crates/skagent/tests/*.rs`: Rust tests, which also run inside every nix package build (a failing test fails `nix build`).
+- `crates/skagent/tests/*.rs`: Rust tests, which also run inside every nix package build (a failing test fails `nix build`). They build their agents with `support::agent()` or `Signer::default().without_security_keys()`, so a security key plugged into the machine running them is never reached: the nix sandbox has none, a desktop may.
 - `nix/tests/agent.nix` (`checks.vm-agent`): the release binary as a transient systemd unit in a NixOS VM, driven by stock `ssh-add`. Build one VM test alone with `nix build -L .#checks.x86_64-linux.vm-agent`. Keys remembered across a restart, except with `-t` or added again with `-h`, and forgotten by `-d` and `-D`.
 - `nix/tests/signing.nix` (`checks.vm-signing`): signing with the virtual key, sshd `verify-required`, touch/PIN counting, retry/device guards, expiry, pinentry, eviction during prompts/assertions, logind lock/sleep/outage handling, cancellation on forget and on client hangup, unplug eviction as the node leaves `/dev`, a replug's serial read before any request. Suspend uses real logind but replaces systemd-suspend's kernel action with a short sleep.
 - `nix/tests/destinations.nix` (`checks.vm-destinations`): three VMs (client, jump, target). `ssh-add -K` into skagent, agent forwarding over two hops, prompts naming the verified host, `ssh-add -h` constraints (direct, forwarded, refused beyond the last allowed hop), no remote `skagent load`. A key added through the forwarded agent isn't remembered.
