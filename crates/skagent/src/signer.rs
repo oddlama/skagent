@@ -1521,7 +1521,12 @@ impl Signer {
                     show_best_effort(
                         session,
                         Shown::Failed {
-                            key: candidates.first().map(|candidate| candidate.popup.clone()),
+                            // Any of them would have done: none is shown as
+                            // the one missing.
+                            key: match candidates {
+                                [only] => Some(only.popup.clone()),
+                                _ => None,
+                            },
                             security_key: None,
                             reason: Failure::NotPluggedIn,
                             request: Some(request),
@@ -1545,14 +1550,11 @@ impl Signer {
                 );
                 let names: Vec<SecurityKey> = {
                     let bindings = self.router.bindings().await;
-                    let mut names: Vec<SecurityKey> = Vec::new();
-                    for serial in keys.iter().filter_map(|key| bindings.serial_of(key)) {
-                        let name = self.config.yubikey_name(serial);
-                        if !names.iter().any(|known| known.name == name) {
-                            names.push(SecurityKey { name });
-                        }
-                    }
-                    names
+                    let serials: Vec<Option<u32>> =
+                        keys.iter().map(|key| bindings.serial_of(key)).collect();
+                    crate::at_hand::names_of_all(&serials, |serial| SecurityKey {
+                        name: self.config.yubikey_name(serial),
+                    })
                 };
                 if session.is_none() {
                     let queued = Queued {
@@ -1569,6 +1571,7 @@ impl Signer {
                                 .map(|candidate| candidate.popup.clone())
                                 .collect(),
                             security_keys: names,
+                            request: Some(request.clone()),
                         },
                     );
                 } else if let Some(notifier) = &self.notifier {

@@ -50,6 +50,7 @@ FOX = key("🦊", "github-work")
 OCTOPUS = key("🐙", "github-sign")
 SATELLITE = key("🛰️", "deploy-prod")
 IDENTITY = {"emoji": None, "label": "age identity", "fingerprint": "age1pq1x34nzs…fzv49zc0k"}
+OTHER_IDENTITY = {"emoji": None, "label": "age identity", "fingerprint": "age1pq1m3qr47…pgcsy20p3"}
 NEW_IDENTITY = {"emoji": None, "label": "New age identity", "fingerprint": ""}
 DESK = {"name": "Desk 5C NFC"}
 NANO = {"name": "Keychain 5 Nano"}
@@ -202,8 +203,21 @@ VARIANTS: list[tuple[str, dict, list[dict], str]] = [
     ("no-key-unknown", {"name": "no-key", "key": FOX, "security_key": None}, [], ""),
     ("no-key-loading", {"name": "no-key", "key": None, "security_key": None}, [], ""),
     ("wrong-key", {"name": "wrong-key", "key": FOX, "security_key": DESK, "other": NANO}, [], ""),
-    ("any-key", {"name": "any-key", "keys": [FOX, OCTOPUS], "security_keys": [DESK, NANO]}, [], ""),
-    ("any-key-unnamed", {"name": "any-key", "keys": [FOX, OCTOPUS], "security_keys": []}, [], ""),
+    ("any-key", {"name": "any-key", "keys": [FOX, OCTOPUS], "security_keys": [DESK, NANO], "request": GIT}, [], ""),
+    ("any-key-unnamed", {"name": "any-key", "keys": [FOX, OCTOPUS], "security_keys": [], "request": GIT}, [], ""),
+    ("any-key-age", {"name": "any-key", "keys": [IDENTITY, OTHER_IDENTITY], "security_keys": [], "request": AGENIX}, [], ""),
+    # YubiKeys without a name of their own: the longest subtitle two keys get.
+    (
+        "any-key-serials",
+        {
+            "name": "any-key",
+            "keys": [IDENTITY, OTHER_IDENTITY],
+            "security_keys": [{"name": "YubiKey 28 461 937"}, {"name": "YubiKey 30 805 412"}],
+            "request": REKEY,
+        },
+        [],
+        "",
+    ),
     ("wrong-key-other-unnamed", {"name": "wrong-key", "key": FOX, "security_key": DESK, "other": None}, [], ""),
     ("replug", {"name": "replug", "key": FOX, "security_key": DESK, "tries_left": 5}, [], ""),
     ("replug-tries-unknown", {"name": "replug", "key": FOX, "security_key": DESK, "tries_left": None}, [], ""),
@@ -217,6 +231,7 @@ VARIANTS: list[tuple[str, dict, list[dict], str]] = [
     ("failed-no-pin", failed("no-pin"), [], ""),
     ("failed-not-plugged-in", failed("not-plugged-in"), [], ""),
     ("failed-not-plugged-in-unknown", failed("not-plugged-in", security_key=None), [], ""),
+    ("failed-not-plugged-in-any", failed("not-plugged-in", a_key=None, security_key=None, request=GIT), [], ""),
     ("failed-duplicate", failed("duplicate"), [], ""),
     ("failed-unrecognized", failed("unrecognized"), [], ""),
     ("failed-other", failed("other"), [], ""),

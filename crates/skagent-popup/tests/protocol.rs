@@ -176,6 +176,7 @@ fn every_state() -> Vec<State> {
         State::AnyKey {
             keys: vec![key()],
             security_keys: desk().into_iter().collect(),
+            request: Some(request()),
         },
         State::Select {
             key: Some(key()),
@@ -262,6 +263,35 @@ fn state_names_are_the_ones_on_the_wire() -> Result<()> {
             "{name}: {text}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn any_key_says_what_for_unless_the_agent_doesnt() -> Result<()> {
+    let line = |request: &str| {
+        format!(
+            r#"{{"type":"show","seq":1,"waiting":[],"state":{{"name":"any-key","keys":[],"security_keys":[]{request}}}}}"#
+        )
+    };
+    let any_key = |request| Message::Show {
+        seq: 1,
+        waiting: Vec::new(),
+        state: Box::new(State::AnyKey {
+            keys: Vec::new(),
+            security_keys: Vec::new(),
+            request,
+        }),
+    };
+    let signature = Request::Sign {
+        namespace: "git".to_owned(),
+        by: None,
+    };
+    let said = line(r#","request":{"kind":"sign","namespace":"git"}"#);
+    ensure!(decode_message(&said)? == any_key(Some(signature.clone())));
+    ensure!(String::from_utf8(encode_message(&any_key(Some(signature)))?)?.trim_end() == said);
+    // Without it, nothing is said and nothing is sent.
+    ensure!(decode_message(&line(""))? == any_key(None));
+    ensure!(String::from_utf8(encode_message(&any_key(None))?)?.trim_end() == line(""));
     Ok(())
 }
 

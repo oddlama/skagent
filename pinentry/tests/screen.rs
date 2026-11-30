@@ -204,18 +204,15 @@ fn who_asks_for_a_signature_is_said_apart() -> Result<()> {
     let said = Some("from git · git@github.com".to_owned());
     for name in ["finding", "pin", "touch"] {
         ensure!(
-            screen(name)?.caller == said,
+            screen(name)?.note == said,
             "{name}: {:?}",
-            screen(name)?.caller
+            screen(name)?.note
         );
     }
     // The subtitle stays what the agent verified.
     ensure!(screen("pin")?.subtitle.text() == "github.com");
-    ensure!(
-        screen("done")?.caller.is_none(),
-        "the result names who asked"
-    );
-    ensure!(screen("failed")?.caller.is_none());
+    ensure!(screen("done")?.note.is_none(), "the result names who asked");
+    ensure!(screen("failed")?.note.is_none());
     // Without a caller, no line.
     let Request::Login {
         user, host, via, ..
@@ -238,7 +235,7 @@ fn who_asks_for_a_signature_is_said_apart() -> Result<()> {
         security_key: None,
         mistake: None,
     });
-    ensure!(anonymous.caller.is_none());
+    ensure!(anonymous.note.is_none());
     Ok(())
 }
 
@@ -259,11 +256,77 @@ fn any_of_several_keys_is_asked_for_by_name() {
             },
         ],
         security_keys: Vec::new(),
+        request: Some(Request::Sign {
+            namespace: "git".to_owned(),
+            by: None,
+        }),
     });
     assert_eq!(unnamed.title, "Plug in a security key");
     assert_eq!(unnamed.subtitle.text(), "One holding work or backup-sign");
+    // What for, on the line under it.
+    assert_eq!(unnamed.note.as_deref(), Some("Git signature"));
     assert_eq!(unnamed.body, Body::Spinner);
     assert_eq!(unnamed.close, Close::Cancel);
+}
+
+#[test]
+fn any_of_several_age_identities_is_asked_for_once() {
+    let identity = |fingerprint: &str| Key {
+        emoji: None,
+        label: "age identity".to_owned(),
+        fingerprint: fingerprint.to_owned(),
+    };
+    let state = |security_keys: Vec<SecurityKey>| State::AnyKey {
+        keys: vec![identity("age1pq1aaaa…"), identity("age1pq1bbbb…")],
+        security_keys,
+        request: Some(Request::Decrypt {
+            by: Requester::Program {
+                name: Some("age".to_owned()),
+            },
+        }),
+    };
+    let unnamed = Screen::of(&state(Vec::new()));
+    assert_eq!(unnamed.subtitle.text(), "One holding age identity");
+    assert_eq!(unnamed.note.as_deref(), Some("Decrypt a file · age"));
+    assert!(unnamed.announcement.ends_with(", Decrypt a file · age"));
+    let named = Screen::of(&state(vec![
+        SecurityKey {
+            name: "Desk 5C NFC".to_owned(),
+        },
+        SecurityKey {
+            name: "Keychain 5 Nano".to_owned(),
+        },
+    ]));
+    assert_eq!(named.subtitle.text(), "Desk 5C NFC or Keychain 5 Nano");
+    // From an agent that doesn't say what for, no line.
+    let unsaid = Screen::of(&State::AnyKey {
+        keys: vec![identity("age1pq1aaaa…")],
+        security_keys: Vec::new(),
+        request: None,
+    });
+    assert_eq!(unsaid.note, None);
+}
+
+#[test]
+fn none_of_several_keys_coming_is_said_for_the_request() {
+    let failed = |request: Request| {
+        Screen::of(&State::Failed {
+            key: None,
+            security_key: None,
+            reason: Failure::NotPluggedIn,
+            request: Some(request),
+        })
+    };
+    let signature = failed(Request::Sign {
+        namespace: "git".to_owned(),
+        by: None,
+    });
+    assert_eq!(signature.title, "Couldn't sign");
+    assert_eq!(signature.subtitle.text(), "No security key was plugged in");
+    let decryption = failed(Request::Decrypt {
+        by: Requester::Program { name: None },
+    });
+    assert_eq!(decryption.title, "Couldn't decrypt");
 }
 
 #[test]

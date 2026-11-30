@@ -93,6 +93,12 @@ protocol is the `skagent-popup` crate, shared with the popup.
   PIN and the touch: "from git (started by code) · git@github.com", "from
   git · in ~/projects/skagent". A program names itself, so it is a hint,
   kept apart from the request the agent verified.
+- **Any of several keys** (`any-key`, for a git signature or an age line
+  naming several identities): the subtitle names the YubiKeys, if every
+  key's is known, else the keys they hold, each label once ("One holding
+  age identity"); the line under it says what for ("Git signature",
+  "Decrypt a file · age"). If none comes in time, `failed` names no key:
+  any would have done.
 - **The first state comes at once.** A request shows `finding` (the PIN
   screen with a spinner where the field goes) as soon as it has the popup,
   before the agent looks for the security key and reads its retry counter:

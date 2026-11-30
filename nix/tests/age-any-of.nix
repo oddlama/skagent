@@ -188,6 +188,8 @@ pkgs.testers.runNixOSTest {
         assert names(mark) == ["any-key", "failed"], names(mark)
         failed = shown(mark)[-1]
         assert failed["reason"] == "not-plugged-in" and failed["request"]["kind"] == "decrypt", failed
+        # Either would have done: neither is shown as the one missing.
+        assert failed["key"] is None, failed
         assert "none of the 2 security keys asked for was plugged in within 20 s" in journal("skagent")
 
     with subtest("with neither plugged in, the popup asks for either, and the decryption goes on in it"):
@@ -197,6 +199,7 @@ pkgs.testers.runNixOSTest {
         retry(lambda _last_try: "any-key" in names(mark), timeout_seconds=10)
         asked = shown(mark)[names(mark).index("any-key")]
         assert [key["name"] for key in asked["security_keys"]] == ["YubiKey 11 111 111", "YubiKey 22 222 222"], asked
+        assert asked["request"] == {"kind": "decrypt", "by": {"kind": "program", "name": "age"}}, asked
         plug_in("backup")
         retry(lambda _last_try: touches("backup") > before, timeout_seconds=20)
         touch("backup")

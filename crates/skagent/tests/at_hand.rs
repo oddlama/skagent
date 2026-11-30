@@ -4,7 +4,7 @@
 #![forbid(unsafe_code)]
 
 use anyhow::{Context as _, Result, ensure};
-use skagent::at_hand::{KeyAtHandReply, KeyAtHandRequest, MAX_KEYS, choose};
+use skagent::at_hand::{KeyAtHandReply, KeyAtHandRequest, MAX_KEYS, choose, names_of_all};
 use skagent::bindings::Presence;
 use skagent::git_signing::{Wanted, for_git, listed, resolved, wanted};
 use ssh_agent_lib::ssh_key::public::KeyData;
@@ -127,4 +127,20 @@ fn an_empty_value_starts_the_list_anew() {
     assert_eq!(listed("SHA256:a\nSHA256:b\n\nSHA256:c\n"), ["SHA256:c"]);
     assert_eq!(listed("SHA256:a\n\n"), Vec::<String>::new());
     assert_eq!(listed(""), Vec::<String>::new());
+}
+
+#[test]
+fn security_keys_are_named_only_if_all_are_known() {
+    let name = |serial: u32| format!("YubiKey {serial}");
+    assert_eq!(
+        names_of_all(&[Some(1), Some(2), Some(1)], name),
+        ["YubiKey 1", "YubiKey 2"],
+        "each once, in order"
+    );
+    // Two keys on one YubiKey, under one name.
+    assert_eq!(names_of_all(&[Some(1), Some(1)], name), ["YubiKey 1"]);
+    // One unknown: naming the other would leave it out.
+    assert_eq!(names_of_all(&[Some(1), None], name), Vec::<String>::new());
+    assert_eq!(names_of_all(&[None, Some(2)], name), Vec::<String>::new());
+    assert_eq!(names_of_all(&[], name), Vec::<String>::new());
 }

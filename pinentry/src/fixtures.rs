@@ -161,6 +161,10 @@ fn waiting(name: &str) -> Option<State> {
         "any-key" => State::AnyKey {
             keys: vec![fox(), key("🐙", "github-sign")],
             security_keys: vec![desk(), named("Keychain 5 Nano")],
+            request: Some(Request::Sign {
+                namespace: "git".to_owned(),
+                by: None,
+            }),
         },
         "nokey-known" | "nokey-unknown" => State::NoKey {
             key: Some(fox()),

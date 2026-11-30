@@ -126,6 +126,24 @@ pub fn choose(presence: &[Presence], connected: bool) -> Option<usize> {
         })
 }
 
+/// The names of the security keys holding the keys asked for, whose
+/// serials are `serials` (in the order the keys are asked for), each once,
+/// named by `name`. None unless every key's serial is known: the names of
+/// some would read as if only those would do.
+pub fn names_of_all<N: PartialEq>(serials: &[Option<u32>], name: impl Fn(u32) -> N) -> Vec<N> {
+    let mut names: Vec<N> = Vec::new();
+    for serial in serials {
+        let Some(serial) = serial else {
+            return Vec::new();
+        };
+        let this = name(*serial);
+        if !names.contains(&this) {
+            names.push(this);
+        }
+    }
+    names
+}
+
 fn encoded(key: &KeyData) -> Result<Vec<u8>> {
     let mut blob = Vec::new();
     key.encode(&mut blob)

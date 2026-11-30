@@ -180,6 +180,7 @@ pkgs.testers.runNixOSTest {
         asked = shown(mark)[names(mark).index("any-key")]
         assert [key["label"] for key in asked["keys"]] == ["work", "personal"], asked
         assert [key["name"] for key in asked["security_keys"]] == ["Work YubiKey", "Personal YubiKey"], asked
+        assert asked["request"] == {"kind": "sign", "namespace": "git"}, asked
         touch("personal")
         plug_in("personal")
         machine.wait_for_file("/home/alice/status")
@@ -220,7 +221,7 @@ pkgs.testers.runNixOSTest {
         closed()
         assert names(mark) == ["any-key", "failed"], names(mark)
         failed = shown(mark)[-1]
-        assert failed["reason"] == "not-plugged-in", failed
+        assert failed["reason"] == "not-plugged-in" and failed["key"] is None, failed
         assert failed["request"] == {"kind": "sign", "namespace": "git"}, failed
         assert "none of the 2 security keys asked for was plugged in within 20 s" in journal("skagent")
   '';

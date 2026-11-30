@@ -33,9 +33,11 @@ pub struct Screen {
     pub title: String,
     /// What it's for, or what went wrong.
     pub subtitle: Subtitle,
-    /// Who asks for a signature, on a line of its own under the subtitle:
-    /// what the process list says, apart from what the agent verified.
-    pub caller: Option<String>,
+    /// A smaller line of its own under the subtitle: who asks for a
+    /// signature, as the process list says, apart from what the agent
+    /// verified; or, where the subtitle names the security keys asked
+    /// for, what they are asked for.
+    pub note: Option<String>,
     /// The bottom slot.
     pub body: Body,
     /// The ✕ button.
@@ -253,7 +255,7 @@ impl Screen {
         | State::Pin { request, .. }
         | State::Touch { request, .. } = state
         {
-            screen.caller = caller(request).map(caller_line);
+            screen.note = caller(request).map(caller_line);
         }
         screen
     }
@@ -321,7 +323,8 @@ impl Screen {
             State::AnyKey {
                 keys,
                 security_keys,
-            } => any_key(keys, security_keys),
+                request,
+            } => any_key(keys, security_keys, request.as_ref()),
             State::NoKey { key, security_key } => no_key(key.as_ref(), security_key.as_ref()),
             State::Replug {
                 key,
@@ -587,7 +590,7 @@ fn pin(
         (subtitle, announcement)
     };
     Screen {
-        caller: None,
+        note: None,
         anchor,
         badge: None,
         title,
@@ -607,7 +610,7 @@ fn pin(
 fn finding(key: &Key, request: &Request) -> Screen {
     let subtitle = request_subtitle(request);
     Screen {
-        caller: None,
+        note: None,
         anchor: Anchor::key(key, Tint::Key),
         badge: None,
         announcement: format!("{}, {}", key.label, subtitle.text()),
@@ -625,7 +628,7 @@ fn pair(security_key: Option<&SecurityKey>, timeout_ms: u64) -> Screen {
         name_or(security_key, "your security key")
     );
     Screen {
-        caller: None,
+        note: None,
         anchor: Anchor::Countdown {
             glyph: None,
             duration: Duration::from_millis(timeout_ms),
@@ -649,7 +652,7 @@ fn signed(key: &Key, request: &Request) -> Screen {
         Request::Login { .. } | Request::Sign { .. } | Request::Unknown => "Signed",
     };
     Screen {
-        caller: None,
+        note: None,
         anchor: Anchor::key(key, Tint::Key),
         badge: Some(Badge::Done),
         title: title.to_owned(),
@@ -663,7 +666,7 @@ fn signed(key: &Key, request: &Request) -> Screen {
 
 fn locked(security_key: Option<&SecurityKey>) -> Screen {
     Screen {
-        caller: None,
+        note: None,
         anchor: Anchor::Device {
             tint: Tint::Error,
             contact: Contact::Outline,
@@ -683,7 +686,7 @@ fn locked(security_key: Option<&SecurityKey>) -> Screen {
 
 fn new_pin(security_key: Option<&SecurityKey>) -> Screen {
     Screen {
-        caller: None,
+        note: None,
         anchor: Anchor::device(),
         badge: Some(Badge::Pencil),
         title: "Set a new PIN first".to_owned(),
@@ -700,7 +703,7 @@ fn new_pin(security_key: Option<&SecurityKey>) -> Screen {
 
 fn timeout(key: Option<&Key>, security_key: Option<&SecurityKey>) -> Screen {
     Screen {
-        caller: None,
+        note: None,
         anchor: key.map_or_else(Anchor::device, |key| Anchor::key(key, Tint::Key)),
         badge: Some(Badge::Clock),
         title: "Timed out".to_owned(),
@@ -752,7 +755,7 @@ fn touch(
         (false, None) => request_subtitle(request),
     };
     Screen {
-        caller: None,
+        note: None,
         anchor: Anchor::Countdown {
             glyph: Some(glyph(key)),
             duration: Duration::from_millis(timeout_ms),
@@ -785,7 +788,7 @@ fn select(key: Option<&Key>, devices: usize, timeout_ms: u64) -> Screen {
         Duration::from_millis(timeout_ms)
     };
     Screen {
-        caller: None,
+        note: None,
         anchor: Anchor::Countdown {
             glyph: key.map(glyph),
             duration,
@@ -808,7 +811,7 @@ fn loaded(security_key: Option<&SecurityKey>, keys: &[Key]) -> Screen {
         format!("Loaded {} keys", keys.len())
     };
     Screen {
-        caller: None,
+        note: None,
         anchor: Anchor::device(),
         badge: Some(Badge::Done),
         announcement: title.clone(),
@@ -828,7 +831,7 @@ fn loaded(security_key: Option<&SecurityKey>, keys: &[Key]) -> Screen {
 
 fn waiting(anchor: Anchor, badge: Badge, title: String, subtitle: Subtitle) -> Screen {
     Screen {
-        caller: None,
+        note: None,
         anchor,
         badge: Some(badge),
         announcement: format!("{title}, {}", subtitle.text()),
@@ -850,20 +853,34 @@ pub fn one_of(names: &[&str]) -> String {
     }
 }
 
-fn any_key(keys: &[Key], security_keys: &[SecurityKey]) -> Screen {
+/// The subtitle names the security keys, or else the keys they hold, each
+/// label once (every age identity is "age identity"); the note says what
+/// for.
+fn any_key(keys: &[Key], security_keys: &[SecurityKey], request: Option<&Request>) -> Screen {
     let subtitle = if security_keys.is_empty() {
-        let labels: Vec<&str> = keys.iter().map(|key| key.label.as_str()).collect();
+        let mut labels: Vec<&str> = Vec::new();
+        for key in keys {
+            if !labels.contains(&key.label.as_str()) {
+                labels.push(&key.label);
+            }
+        }
         format!("One holding {}", one_of(&labels))
     } else {
         let names: Vec<&str> = security_keys.iter().map(|key| key.name.as_str()).collect();
         one_of(&names)
     };
-    waiting(
+    let mut screen = waiting(
         Anchor::device(),
         Badge::Plug,
         "Plug in a security key".to_owned(),
         Subtitle::muted(subtitle),
-    )
+    );
+    if let Some(request) = request {
+        let note = request_subtitle(request).text();
+        screen.announcement = format!("{}, {note}", screen.announcement);
+        screen.note = Some(note);
+    }
+    screen
 }
 
 fn no_key(key: Option<&Key>, security_key: Option<&SecurityKey>) -> Screen {
@@ -894,7 +911,7 @@ fn replug(key: Option<&Key>, security_key: Option<&SecurityKey>, tries: Option<u
         },
     };
     Screen {
-        caller: None,
+        note: None,
         anchor,
         badge: Some(Badge::Replug),
         title: "Unplug and reinsert".to_owned(),
@@ -927,7 +944,7 @@ fn failed(
     let doing = match (request, key) {
         (Some(Request::Decrypt { .. } | Request::Batch { .. }), _) => Doing::Decrypting,
         (Some(Request::Create), _) => Doing::Creating,
-        (_, Some(_)) => Doing::Signing,
+        (Some(Request::Login { .. } | Request::Sign { .. }), _) | (_, Some(_)) => Doing::Signing,
         (_, None) => Doing::Loading,
     };
     let name = name_or(security_key, "Your security key");
@@ -974,7 +991,7 @@ fn failed(
         Doing::Loading => "Couldn't load keys",
     };
     Screen {
-        caller: None,
+        note: None,
         anchor: key.map_or_else(Anchor::device, |key| Anchor::key(key, Tint::Key)),
         badge: Some(Badge::Failed),
         title: title.to_owned(),

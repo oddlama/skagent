@@ -378,10 +378,10 @@ impl Render for Popup {
                 fade(&|before| before.subtitle == screen.subtitle),
                 subtitle(screen, &theme),
             ))
-            .children(screen.caller.as_ref().map(|caller| {
+            .children(screen.note.as_ref().map(|note| {
                 part(
-                    fade(&|before| before.caller == screen.caller),
-                    caller_line(caller, &theme),
+                    fade(&|before| before.note == screen.note),
+                    note_line(note, &theme),
                 )
             }))
             .child(part(
@@ -827,11 +827,9 @@ fn subtitle(screen: &Screen, theme: &Theme) -> impl IntoElement {
     }
 }
 
-/// A piece of a subtitle. Only the `last` text gives way to a long line
-/// (`… · via` a long host name): fingerprints and the text before them
-/// keep their width.
-/// Who asks, under the subtitle: smaller, one line, cut with an ellipsis.
-fn caller_line(caller: &str, theme: &Theme) -> impl IntoElement {
+/// The note under the subtitle (who asks, or what for): smaller, one line,
+/// cut with an ellipsis.
+fn note_line(note: &str, theme: &Theme) -> impl IntoElement {
     div()
         .mt(theme.px(6.))
         .max_w(theme.px(LINE))
@@ -840,9 +838,12 @@ fn caller_line(caller: &str, theme: &Theme) -> impl IntoElement {
         .text_center()
         .text_ellipsis()
         .line_clamp(1)
-        .child(caller.to_owned())
+        .child(note.to_owned())
 }
 
+/// A piece of a subtitle. Only the `last` text gives way to a long line
+/// (`… · via` a long host name): fingerprints and the text before them
+/// keep their width.
 fn span_element(span: &Span, last: bool, theme: &Theme) -> impl IntoElement {
     let text = div().child(span.text.clone());
     if span.mono {

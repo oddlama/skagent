@@ -176,14 +176,21 @@ pub enum State {
         other: Option<SecurityKey>,
     },
     /// None of several security keys is plugged in, and any of them will
-    /// do: the one to sign a git commit with (`skagent git-signing-key`).
-    /// Moves on by itself once one appears.
+    /// do: the one to sign a git commit with (`skagent git-signing-key`),
+    /// or to decrypt a file for an identity line naming several. Moves on
+    /// by itself once one appears.
     AnyKey {
-        /// The SSH keys any of which will do, in the order they are asked
-        /// for.
+        /// The keys (SSH keys or age identities) any of which will do, in
+        /// the order they are asked for. Their labels may repeat: every age
+        /// identity is "age identity".
         keys: Vec<Key>,
-        /// The YubiKeys known to hold them, in that order, each once.
+        /// The YubiKeys known to hold them, in that order, each once. Empty
+        /// unless every key's is known: some names alone would leave the
+        /// others out.
         security_keys: Vec<SecurityKey>,
+        /// What they are asked for. Absent from an agent that doesn't say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<Request>,
     },
     /// No security key is plugged in. Moves on by itself once one appears.
     NoKey {
@@ -226,7 +233,8 @@ pub enum State {
     },
     /// Anything else went wrong. Final.
     Failed {
-        /// The SSH key, unless loading.
+        /// The key (SSH key or age identity), unless loading, or any of
+        /// several would have done.
         key: Option<Key>,
         /// The YubiKey, if it reports a serial.
         security_key: Option<SecurityKey>,
