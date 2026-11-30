@@ -344,15 +344,19 @@ impl Signer {
         by: Requester,
         batch: Option<Offer>,
     ) -> (Key, Request) {
-        let request = match batch {
+        (popup_key(identity), Self::age_request(by, batch))
+    }
+
+    /// How the popup names a decryption for `by`, or for a batch.
+    pub(crate) fn age_request(by: Requester, batch: Option<Offer>) -> Request {
+        match batch {
             Some(offer) => Request::Batch {
                 command: offer.command,
                 seconds: offer.seconds,
                 files: offer.files,
             },
             None => Request::Decrypt { by },
-        };
-        (popup_key(identity), request)
+        }
     }
 
     /// Authorizes a request for the age identity `identity`, see

@@ -979,9 +979,13 @@ impl AgentSession {
             let before = tries.another.take();
             let touched = before.as_ref().is_some_and(LastWord::touched);
             let follows = before.and_then(LastWord::into_session);
+            // What the popup says if no key comes: a decryption, or a batch.
+            let asked = Signer::age_request(by.clone(), member.as_ref().map(Offer::of));
             let picked = Hangup::unless_closed(
                 self.hangup.as_ref(),
-                self.shared.signer.any_at_hand(&pool, &waiting, follows),
+                self.shared
+                    .signer
+                    .any_at_hand(&pool, &waiting, follows, asked),
             )
             .await;
             let (identity, session) = match picked {

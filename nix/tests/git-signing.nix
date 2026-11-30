@@ -212,5 +212,16 @@ pkgs.testers.runNixOSTest {
         assert "cancelled in the popup" in journal("skagent")
         alice_ok("rm ${dir}/cancel-wait")
         closed()
+
+    with subtest("with neither coming in time, the popup says so, and the commit isn't signed"):
+        mark = len(popup_log())
+        status, out = commit()
+        assert status != 0 and "defaultKeyCommand failed" in out, out
+        closed()
+        assert names(mark) == ["any-key", "failed"], names(mark)
+        failed = shown(mark)[-1]
+        assert failed["reason"] == "not-plugged-in", failed
+        assert failed["request"] == {"kind": "sign", "namespace": "git"}, failed
+        assert "none of the 2 security keys asked for was plugged in within 20 s" in journal("skagent")
   '';
 }

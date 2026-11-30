@@ -1456,7 +1456,13 @@ impl Signer {
                 label: shown_name(identity, self.label(identity)),
             })
             .collect();
-        let (index, _session) = self.any_at_hand(&candidates, ticket, None).await?;
+        let signature = Request::Sign {
+            namespace: "git".to_owned(),
+            by: None,
+        };
+        let (index, _session) = self
+            .any_at_hand(&candidates, ticket, None, signature)
+            .await?;
         Ok(index)
     }
 
@@ -1465,7 +1471,8 @@ impl Signer {
     /// be plugged in, in the popup (`follows`, the popup of a request this
     /// one goes on from, else a new one) or with a notification, and takes
     /// the first that comes. Returns its index, and the popup if it was
-    /// asked in one.
+    /// asked in one. `request`: what it is for, which the popup says if none
+    /// comes in time.
     ///
     /// # Errors
     ///
@@ -1476,6 +1483,7 @@ impl Signer {
         candidates: &[Candidate],
         ticket: &SigningTicket,
         follows: Option<PopupSession>,
+        request: Request,
     ) -> Result<(usize, Option<PopupSession>)> {
         let keys: Vec<CredentialKey> = candidates
             .iter()
@@ -1498,10 +1506,24 @@ impl Signer {
                 return Ok((index, session));
             }
             if started.elapsed() >= self.router.plug_in_timeout {
-                bail!(
-                    "none of the {} security keys asked for was plugged in within {} s",
-                    keys.len(),
-                    self.router.plug_in_timeout.as_secs()
+                if let Some(session) = session.as_mut() {
+                    show_best_effort(
+                        session,
+                        Shown::Failed {
+                            key: candidates.first().map(|candidate| candidate.popup.clone()),
+                            security_key: None,
+                            reason: Failure::NotPluggedIn,
+                            request: Some(request),
+                        },
+                    );
+                }
+                // Told as a timeout: nobody plugged one in.
+                return Err(
+                    anyhow::Error::new(NotPluggedIn { serial: None }).context(format!(
+                        "none of the {} security keys asked for was plugged in within {} s",
+                        keys.len(),
+                        self.router.plug_in_timeout.as_secs()
+                    )),
                 );
             }
             if !asked {

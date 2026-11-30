@@ -178,9 +178,19 @@ pkgs.testers.runNixOSTest {
         touch_states = [state for state in shown(mark) if state["name"] == "touch"]
         assert [state["again"] for state in touch_states] == [False, True], touch_states
 
-    with subtest("with neither plugged in, the popup asks for either, and the decryption goes on in it"):
+    with subtest("with neither plugged in and none coming in time, the popup says so, and age does"):
         unplug("work")
         unplug("backup")
+        mark = len(popup_log())
+        status, out = alice("age -d -i ~/any.txt ~/both.age")
+        assert status != 0 and "nobody answered in time" in out, out
+        closed()
+        assert names(mark) == ["any-key", "failed"], names(mark)
+        failed = shown(mark)[-1]
+        assert failed["reason"] == "not-plugged-in" and failed["request"]["kind"] == "decrypt", failed
+        assert "none of the 2 security keys asked for was plugged in within 20 s" in journal("skagent")
+
+    with subtest("with neither plugged in, the popup asks for either, and the decryption goes on in it"):
         mark = len(popup_log())
         before = touches("backup")
         background("age -d -i ~/any.txt ~/both.age")
