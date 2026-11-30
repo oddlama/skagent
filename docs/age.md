@@ -51,6 +51,35 @@ runs rage or age with the plugins' directories appended to `PATH`:
 `vm-age` runs these calls with rage and with age: `-e -i` next to an
 `age1pq1…` key, and `-d -i`.
 
+**With a security key and its backup,** make the master identity one file
+from `skagent age identity --any` (or `skagent age identity RECIPIENT…`,
+naming both), which names the identities of both keys in one line:
+
+```nix
+age.rekey = {
+  masterIdentities = [ ./skagent-identity.pub ]; # `skagent age identity --any`
+  extraEncryptionPubkeys = [ "age1pq1…" ]; # an offline key, if you keep one
+  agePlugins = [ pkgs.age skagent ];
+};
+```
+
+- **One file, not one per key:** agenix-rekey passes every master identity
+  with its own `-i`, and age and rage stop at the first line that fails: with
+  a file per key, its key unplugged ends `agenix edit` and `agenix rekey`.
+  One line naming both decrypts with whichever is plugged in, or asks for
+  either.
+- **In full, not `--short`:** agenix-rekey encrypts to the file with `-e -i`,
+  which a line of hashes refuses. In full, it encrypts to both keys.
+- **No `pubkey` for it:** with one, agenix-rekey encrypts to that recipient
+  instead of the file's, and the other key is left out.
+  `AGENIX_REKEY_PRIMARY_IDENTITY` needs that `pubkey`, so it doesn't apply;
+  the line's own order says which key is tried first.
+
+`vm-age-any-of` runs these calls: `-e -i` with the line next to an offline
+`age1pq1…` key (a stanza for each of the three), and
+`skagent batch -- …` decrypting three files with `-d -i` and only the backup
+key plugged in, for one touch.
+
 ### tried with agenix-rekey
 
 agenix-rekey itself (`87e5d5f`, rage 0.12.1, age 1.3.2 for `age-plugin-pq`)

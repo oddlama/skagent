@@ -219,6 +219,34 @@ pkgs.testers.runNixOSTest {
         assert status != 0 and "encrypt to their recipients with -r" in out, out
         closed()
 
+    with subtest("agenix-rekey's calls, with one master identity file naming both keys"):
+        # What agenix-rekey's ageWrapper runs (nix/lib.nix) for a master
+        # identity file that is neither age-plugin-yubikey's nor
+        # age-plugin-fido2-hmac's: `-e -i` with it and every
+        # extraEncryptionPubkeys to encrypt, `-d -i` to decrypt.
+        alice_ok("age-keygen -pq -o ~/offline.key 2>/dev/null")
+        offline = alice_ok("age-keygen -y ~/offline.key").strip()
+        wrapper = (
+            "#!/bin/sh\n"
+            f'if [ "$1" = encrypt ]; then shift; exec rage -e -i ~/any.txt -r {offline} "$@"; fi\n'
+            'shift; exec rage -d -i ~/any.txt "$@"\n'
+        )
+        alice_ok(f"printf %s {shlex.quote(wrapper)} > ~/ageWrapper && chmod +x ~/ageWrapper")
+        for n in range(3):
+            alice_ok(f"echo secret-{n} | ~/ageWrapper encrypt -o ~/secret-{n}.age")
+            # The two security keys and the offline key.
+            stanzas = int(alice_ok(f"grep -a -c '^-> mlkem768x25519 ' ~/secret-{n}.age").strip())
+            assert stanzas == 3, stanzas
+        assert "secret-0" in alice_ok("age -d -i ~/offline.key ~/secret-0.age")
+        # `skagent batch -- agenix rekey` with the backup key alone: one touch.
+        unplug("work")
+        status, out, given = touched_as_asked(
+            "skagent batch -- sh -c 'for n in 0 1 2; do ~/ageWrapper decrypt ~/secret-$n.age || exit 1; done'"
+        )
+        assert status == 0 and given == ["backup"], (out, given)
+        assert all(f"secret-{n}" in out for n in range(3)), out
+        plug_in("work")
+
     with subtest("no PIN reaches the journal"):
         assert "${pin}" not in journal("skagent")
   '';
