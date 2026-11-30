@@ -226,15 +226,31 @@ fn age_identities_are_created_listed_and_written_out() -> Result<()> {
     ensure!(matches!(age(&["list"])?, AgeCommand::List(ref socket) if socket.age_socket.is_none()));
     ensure!(matches!(
         age(&["identity"])?,
-        AgeCommand::Identity {
-            recipient: None,
-            ..
-        }
+        AgeCommand::Identity { ref recipients, any: false, short: false, .. }
+            if recipients.is_empty()
     ));
     ensure!(matches!(
         age(&["identity", "age1pq1example"])?,
-        AgeCommand::Identity { recipient: Some(ref recipient), .. } if recipient == "age1pq1example"
+        AgeCommand::Identity { ref recipients, .. } if recipients == &["age1pq1example"]
     ));
+    // Several keys: given, or every one the agent knows; in full or short.
+    ensure!(matches!(
+        age(&["identity", "--short", "age1pq1a", "age1pq1b"])?,
+        AgeCommand::Identity { ref recipients, short: true, any: false, .. }
+            if recipients == &["age1pq1a", "age1pq1b"]
+    ));
+    ensure!(matches!(
+        age(&["identity", "--any", "--short"])?,
+        AgeCommand::Identity {
+            any: true,
+            short: true,
+            ..
+        }
+    ));
+    ensure!(
+        age(&["identity", "--any", "age1pq1a"]).is_err(),
+        "--any and recipients"
+    );
     // Nothing takes a PIN, and `age` alone does nothing.
     ensure!(age(&[]).is_err());
     ensure!(age(&["new", "--pin", "123456"]).is_err());

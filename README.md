@@ -434,6 +434,12 @@ Every file takes one touch, and the PIN if it isn't cached.
   can't be copied. If you reset the key, block its PIN or lose it, files
   without another recipient are gone. A second security key or an offline
   `age-keygen -pq` key works.
+- **Decrypting with whichever key is plugged in:** encrypt to both keys
+  (`age -r` twice), and decrypt with one identity line that names both:
+  `skagent age identity --any > ~/keys.txt`. age then uses the key at hand,
+  and asks for either if neither is. `--short` names the keys by hashes, a
+  line of about 80 characters instead of 4000; such a line decrypts but
+  doesn't encrypt, so encrypt to the recipients with `-r`.
 - **How it works:** the security key keeps a secret that never leaves it.
   skagent derives the age key from the key's answer each time, uses it for
   that one file and wipes it. [`docs/age.md`](docs/age.md) has the details and

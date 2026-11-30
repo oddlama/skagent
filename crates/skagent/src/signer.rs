@@ -253,6 +253,9 @@ pub(crate) struct LastWord {
     key: Key,
     request: Request,
     security_key: Option<SecurityKey>,
+    /// A security key was touched for the request: one that goes on from
+    /// it asks to touch once more.
+    touched: bool,
 }
 
 impl LastWord {
@@ -286,9 +289,43 @@ impl LastWord {
     }
 
     /// The popup, for a request that follows this one at once.
-    fn into_session(self) -> Option<PopupSession> {
+    pub(crate) fn into_session(self) -> Option<PopupSession> {
         self.session
     }
+
+    /// A request's popup (if any) that is still open for `key` and
+    /// `request`, whose last word comes later. `touched`: whether a
+    /// security key was touched for the request already.
+    pub(crate) fn open(
+        session: Option<PopupSession>,
+        key: Key,
+        request: Request,
+        touched: bool,
+    ) -> Self {
+        Self {
+            session,
+            key,
+            request,
+            security_key: None,
+            touched,
+        }
+    }
+
+    /// Whether a security key was touched for the request.
+    pub(crate) fn touched(&self) -> bool {
+        self.touched
+    }
+}
+
+/// One of several keys, any of which will do (see [`Signer::any_at_hand`]).
+#[derive(Debug, Clone)]
+pub(crate) struct Candidate {
+    /// Its credential.
+    pub key: CredentialKey,
+    /// How the popup shows it.
+    pub popup: Key,
+    /// How a notification names it.
+    pub label: String,
 }
 
 /// A signature with an SSH key.
@@ -1068,6 +1105,7 @@ impl Signer {
                     key: job.popup_key(),
                     request: job.popup_request(),
                     security_key,
+                    touched: true,
                 },
             )),
             Err(error) => {
@@ -1399,23 +1437,52 @@ impl Signer {
     }
 
     /// Which of `identities` (in the order the user prefers them) is at
-    /// hand, see [`crate::at_hand::choose`]. If none is, asks for one to be
-    /// plugged in (in the popup, else with a notification) and takes the
-    /// first that comes. Returns its index. The popup closes a moment later
+    /// hand, see [`Signer::any_at_hand`]. The popup closes a moment later
     /// unless the signature that follows takes it.
     ///
     /// # Errors
     ///
-    /// Returns an error if none is plugged in within the plug-in timeout,
-    /// the user cancels in the popup, or `ticket` is revoked.
+    /// Returns an error where [`Signer::any_at_hand`] does.
     pub async fn key_at_hand(
         &self,
         identities: &[SkIdentity],
         ticket: &SigningTicket,
     ) -> Result<usize> {
-        let keys: Vec<CredentialKey> = identities.iter().map(credential_key).collect();
+        let candidates: Vec<Candidate> = identities
+            .iter()
+            .map(|identity| Candidate {
+                key: credential_key(identity),
+                popup: self.popup_key(identity),
+                label: shown_name(identity, self.label(identity)),
+            })
+            .collect();
+        let (index, _session) = self.any_at_hand(&candidates, ticket, None).await?;
+        Ok(index)
+    }
+
+    /// Which of `candidates` (in the order they are preferred) is at hand,
+    /// see [`crate::at_hand::choose`]. If none is, asks for any of them to
+    /// be plugged in, in the popup (`follows`, the popup of a request this
+    /// one goes on from, else a new one) or with a notification, and takes
+    /// the first that comes. Returns its index, and the popup if it was
+    /// asked in one.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if none is plugged in within the plug-in timeout,
+    /// the user cancels in the popup, or `ticket` is revoked.
+    pub(crate) async fn any_at_hand(
+        &self,
+        candidates: &[Candidate],
+        ticket: &SigningTicket,
+        follows: Option<PopupSession>,
+    ) -> Result<(usize, Option<PopupSession>)> {
+        let keys: Vec<CredentialKey> = candidates
+            .iter()
+            .map(|candidate| candidate.key.clone())
+            .collect();
         let started = Instant::now();
-        let mut session: Option<PopupSession> = None;
+        let mut session = follows;
         // Held to keep the notification open until this returns.
         let mut _notification: Option<Notification> = None;
         let mut asked = false;
@@ -1428,12 +1495,11 @@ impl Signer {
                     elapsed_ms = ticket.elapsed_ms(),
                     "found the key at hand"
                 );
-                return Ok(index);
+                return Ok((index, session));
             }
             if started.elapsed() >= self.router.plug_in_timeout {
                 bail!(
-                    "none of the security keys holding the {} keys asked about was plugged in \
-                     within {} s",
+                    "none of the {} security keys asked for was plugged in within {} s",
                     keys.len(),
                     self.router.plug_in_timeout.as_secs()
                 );
@@ -1442,12 +1508,8 @@ impl Signer {
                 asked = true;
                 tracing::info!(
                     keys = keys.len(),
-                    "waiting for a security key holding one of the keys asked about"
+                    "waiting for a security key holding one of the keys asked for"
                 );
-                let popup_keys: Vec<Key> = identities
-                    .iter()
-                    .map(|identity| self.popup_key(identity))
-                    .collect();
                 let names: Vec<SecurityKey> = {
                     let bindings = self.router.bindings().await;
                     let mut names: Vec<SecurityKey> = Vec::new();
@@ -1459,22 +1521,27 @@ impl Signer {
                     }
                     names
                 };
-                let queued = Queued {
-                    key: popup_keys.first().cloned(),
-                };
-                session = self.popup_session(ticket, queued).await?;
+                if session.is_none() {
+                    let queued = Queued {
+                        key: candidates.first().map(|candidate| candidate.popup.clone()),
+                    };
+                    session = self.popup_session(ticket, queued).await?;
+                }
                 if let Some(session) = session.as_mut() {
                     show_best_effort(
                         session,
                         Shown::AnyKey {
-                            keys: popup_keys,
+                            keys: candidates
+                                .iter()
+                                .map(|candidate| candidate.popup.clone())
+                                .collect(),
                             security_keys: names,
                         },
                     );
                 } else if let Some(notifier) = &self.notifier {
-                    let labels: Vec<String> = identities
+                    let labels: Vec<&str> = candidates
                         .iter()
-                        .map(|identity| shown_name(identity, self.label(identity)))
+                        .map(|candidate| candidate.label.as_str())
                         .collect();
                     _notification = Some(notifier.show(
                         "Plug in a security key",

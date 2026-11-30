@@ -1,7 +1,9 @@
 //! `recipient-v1`: wrapping file keys, for `age -e -i` with an identity of
-//! ours. An identity names its recipient, so this needs neither the agent
-//! nor the security key: it is what stock age does for the `age1pq1…`
-//! recipient, and produces the same stanza.
+//! ours. An identity names its recipient, or several, so this needs neither
+//! the agent nor the security key: it is what stock age does for the
+//! `age1pq1…` recipient, and produces the same stanza. An identity that
+//! names a key only by its hash is refused: encrypting to fewer keys than it
+//! names would leave a file without a recipient it is thought to have.
 
 use std::io::{BufRead, Write};
 
@@ -18,27 +20,22 @@ use crate::ipc::{self, Message};
 struct Collected {
     /// How many recipients the client added. We have no recipient type.
     recipients: usize,
-    /// Each identity's recipient, or why there is none.
-    identities: Vec<Result<Recipient, String>>,
+    /// Each identity's recipients, or why there are none.
+    identities: Vec<Result<Vec<Recipient>, String>>,
     /// Each file key, or why it isn't one.
     file_keys: Vec<Result<FileKey, String>>,
     /// Whether the client understands labels.
     labels: bool,
 }
 
-fn recipient_of(arguments: &[String]) -> Result<Recipient, String> {
+fn recipients_of(arguments: &[String]) -> Result<Vec<Recipient>, String> {
     let [identity] = arguments else {
         return Err("add-identity takes one identity".to_owned());
     };
-    match identity.parse::<Identity>() {
-        Ok(Identity::Named(recipient)) => Ok(recipient),
-        Ok(Identity::AtHand) => Err(
-            "this identity names no recipient to encrypt to; use the identity file \
-             `skagent age identity` writes, or encrypt to the recipient with -r"
-                .to_owned(),
-        ),
-        Err(error) => Err(format!("{error:#}")),
-    }
+    identity
+        .parse::<Identity>()
+        .and_then(|identity| identity.recipients())
+        .map_err(|error| format!("{error:#}"))
 }
 
 fn collect(input: &mut impl BufRead) -> Result<Collected> {
@@ -48,7 +45,7 @@ fn collect(input: &mut impl BufRead) -> Result<Collected> {
         match message.tag.as_str() {
             "done" => return Ok(collected),
             "add-recipient" => collected.recipients = collected.recipients.saturating_add(1),
-            "add-identity" => collected.identities.push(recipient_of(&message.arguments)),
+            "add-identity" => collected.identities.push(recipients_of(&message.arguments)),
             "wrap-file-key" => collected
                 .file_keys
                 .push(FileKey::from_bytes(&message.body).map_err(|error| format!("{error:#}"))),
@@ -95,7 +92,7 @@ pub fn run(
     let mut recipients = Vec::new();
     for (position, identity) in collected.identities.into_iter().enumerate() {
         match identity {
-            Ok(recipient) => recipients.push(recipient),
+            Ok(named) => recipients.extend(named),
             Err(reason) => {
                 failed = true;
                 error(&["identity", &position.to_string()], &reason)?;

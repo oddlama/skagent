@@ -75,7 +75,7 @@ async fn served(signer: &Signer, opened: &Opened) -> Result<bool> {
         .unwrap_in_batch(
             opened.id,
             &credential(),
-            None,
+            &skagent_age::Identity::AtHand,
             std::slice::from_ref(&stanza),
         )
         .await?;

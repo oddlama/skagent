@@ -11,9 +11,11 @@ enum LongBech32 {}
 
 impl Checksum for LongBech32 {
     type MidstateRepr = <Bech32 as Checksum>::MidstateRepr;
-    /// Far above a recipient's 1959 characters. The checksum only detects
-    /// errors reliably in short strings; age accepts that, and so do we.
-    const CODE_LENGTH: usize = 8192;
+    /// Up to the 64 KiB line age reads an identity from: an identity can
+    /// name several recipients of almost 2000 characters each. The
+    /// checksum only detects errors reliably in short strings; age accepts
+    /// that, and so do we. age's decoder has no limit, rage's none either.
+    const CODE_LENGTH: usize = 1 << 17;
     const CHECKSUM_LENGTH: usize = <Bech32 as Checksum>::CHECKSUM_LENGTH;
     const GENERATOR_SH: [Self::MidstateRepr; 5] = <Bech32 as Checksum>::GENERATOR_SH;
     const TARGET_RESIDUE: Self::MidstateRepr = <Bech32 as Checksum>::TARGET_RESIDUE;

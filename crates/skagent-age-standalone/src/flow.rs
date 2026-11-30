@@ -26,7 +26,7 @@
 use std::io::{BufRead, Write};
 
 use anyhow::Result;
-use skagent_age::{FileKey, Identity, Recipient, Seed};
+use skagent_age::{Entry, FileKey, Identity, Seed};
 use skagent_age_plugin::identity::{self, File};
 use skagent_age_plugin::ipc::{self, Message, Secret};
 use skagent_fido::{AgeCredential, PIN_MAX_BYTES, PIN_MIN_BYTES};
@@ -222,7 +222,7 @@ fn derive<K: SecurityKey>(
     key: &mut K,
     pin: &mut SecretBuffer,
     credential: &AgeCredential,
-    (named, file): (&[Recipient], &File),
+    (named, file): (&[Entry], &File),
 ) -> Result<Derived, Stop> {
     let seed = loop {
         // For someone at a terminal; the prompt has said it already.
@@ -246,7 +246,8 @@ fn derive<K: SecurityKey>(
     if let Some(file_key) = seed.unwrap(&file.stanzas)? {
         return Ok(Derived::Opens(file_key));
     }
-    Ok(if named.contains(&seed.recipient()?) {
+    let recipient = seed.recipient()?;
+    Ok(if named.iter().any(|entry| entry.names(&recipient)) {
         Derived::Named
     } else {
         Derived::Unnamed
@@ -261,7 +262,7 @@ fn file_key<K: SecurityKey>(
     key: &mut K,
     pin: &mut SecretBuffer,
     credentials: &[AgeCredential],
-    (named, file): (&[Recipient], &File),
+    (named, file): (&[Entry], &File),
 ) -> Result<FileKey, Stop> {
     let mut is_named = false;
     for credential in credentials {
@@ -290,7 +291,7 @@ fn unwrap_files<K: SecurityKey>(
     input: &mut impl BufRead,
     output: &mut impl Write,
     find: impl FnOnce() -> Result<Found<K>>,
-    (named, files): (&[Recipient], &[File]),
+    (named, files): (&[Entry], &[File]),
 ) -> Result<(), Stop> {
     let mut key = match find().map_err(|error| told(&error))? {
         Found::One(key) => key,
@@ -363,7 +364,9 @@ pub fn run<K: SecurityKey>(
         let position = position.to_string();
         let about = ["identity", position.as_str()];
         match identity {
-            Ok(Identity::Named(recipient)) => named.push(recipient),
+            Ok(Identity::Named(recipient)) => named.push(Entry::Full(recipient)),
+            // Any of several: the key at hand is tried whichever it is.
+            Ok(Identity::AnyOf(entries)) => named.extend(entries),
             // Only this line is refused; the others may still fit.
             Ok(Identity::AtHand) => identity::error(input, output, &about, WITHOUT_DATA)?,
             Err(reason) => {

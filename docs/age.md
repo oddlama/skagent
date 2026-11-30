@@ -275,6 +275,45 @@ one request still yield one key.
 - **`skagent age identity`** prints an identity file: the string, and the
   recipient in a `# Recipient:` comment for people and for tools that read it.
   `skagent age list` prints the known identities.
+- **Any of several keys** (identity version 2): one line naming several
+  identities, any of which will do, for files encrypted to a key and its
+  backup. age and rage run a plugin once per identity line, in order, and an
+  `error` ends the decryption, so with a line per key a key that isn't
+  plugged in stopped everything ([`research/age.md`](research/age.md)). One
+  line for all of them is one run that takes whichever is at hand.
+  - **The string:** version byte 2, then one entry per key, in the order of
+    preference, read to the end: kind 1 and the recipient's 1216 bytes, or
+    kind 2 and its hash, the first 16 bytes of
+    SHA-256(`skagent/age/v2/recipient-hash` ‖ recipient). The label decides
+    every hashed identity: never change it. Kinds may be mixed. Nothing
+    after the last entry, no kind this code doesn't know, at least one
+    entry, at most 4096. About 2000 characters a key in full, 27 by hash:
+    age reads an identity line of up to 64 KiB (Go's `bufio.Scanner`), about
+    33 keys in full; rage has no limit, and neither has either's Bech32.
+  - **Decrypting:** the agent's identities the line could be
+    (`AgeIdentities::candidates`): those whose recipient it names, in its
+    order, then those whose recipient isn't known on this machine yet, which
+    only their derivation tells. For a batch's member, the seeds the batch
+    keeps first, without a touch. Then the first whose security key is
+    plugged in, a touch each, until one opens the file; an identity that
+    opens nothing, or turns out not to be named, hands its popup on ("Touch
+    once more"). With none of them plugged in, the popup asks for any of the
+    rest (`any-key`) and takes the first that comes, for the plug-in
+    timeout. A line none of whose keys is the agent's is answered with
+    nothing, like a line of version 1.
+  - **Encrypting:** a line that names every key in full is encrypted to all
+    of them by `age -e -i`, without the agent. A line with a hash is refused:
+    encrypting to fewer keys than a line names would leave a file without the
+    backup it is thought to have. Scripts encrypt to the recipients with
+    `age -r` and decrypt with identities.
+  - **Writing one:** `skagent age identity --any` names every identity the
+    agent knows the recipient of; `skagent age identity RECIPIENT…` the given
+    ones, in their order, also of keys never used on this machine. `--short`
+    names them by hashes. A `# Recipient:` comment names each.
+  - **Versions:** a single identity is still written as version 1, which
+    initrds read. An agent, plugin or standalone plugin from before version 2
+    refuses a line of it, which ends age's decryption: update them all before
+    using one.
 
 ## the plugin
 

@@ -14,8 +14,8 @@ use skagent_popup::{Host, Key, Mistake, Queued, Request, Requester, State as Sho
 use skagent_secret::SecretBuffer;
 
 use super::{
-    Caching, Job, LastWord, Signer, SigningTicket, TOUCH_TIMEOUT_HINT, Work, final_state,
-    popup_cancelled, read_retries, select_in_popup, show_best_effort, with_tries_left,
+    Caching, Candidate, Job, LastWord, Signer, SigningTicket, TOUCH_TIMEOUT_HINT, Work,
+    final_state, popup_cancelled, read_retries, select_in_popup, show_best_effort, with_tries_left,
 };
 use crate::age::AgeIdentity;
 use crate::batch::Member;
@@ -327,6 +327,34 @@ impl CreatedIdentity {
 }
 
 impl Signer {
+    /// `identity` as one of several keys a request can take (see
+    /// [`Signer::any_at_hand`]).
+    pub(crate) fn age_candidate(identity: &AgeIdentity) -> Candidate {
+        Candidate {
+            key: identity.key(),
+            popup: popup_key(identity),
+            label: describe(identity),
+        }
+    }
+
+    /// How the popup shows a decryption with `identity` for `by`, or for a
+    /// batch: its key and its request, for a popup that goes on to it.
+    pub(crate) fn age_popup(
+        identity: &AgeIdentity,
+        by: Requester,
+        batch: Option<Offer>,
+    ) -> (Key, Request) {
+        let request = match batch {
+            Some(offer) => Request::Batch {
+                command: offer.command,
+                seconds: offer.seconds,
+                files: offer.files,
+            },
+            None => Request::Decrypt { by },
+        };
+        (popup_key(identity), request)
+    }
+
     /// Authorizes a request for the age identity `identity`, see
     /// [`Signer::ticket_for`].
     pub async fn ticket_for_age(&self, identity: &AgeIdentity) -> SigningTicket {
@@ -369,7 +397,7 @@ impl Signer {
             popup_key: popup_key(identity),
             by,
             batch,
-            again: follows.is_some(),
+            again: follows.as_ref().is_some_and(LastWord::touched),
             described: describe(identity),
             policy: self.age_policy(),
         };

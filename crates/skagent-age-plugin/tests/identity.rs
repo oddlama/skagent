@@ -7,7 +7,7 @@ mod support;
 
 use anyhow::{Context as _, Result, ensure};
 use skagent_age::wire::{Refusal, UnwrapReply};
-use skagent_age::{FileKey, Identity, Recipient, STANZA_TYPE, Stanza};
+use skagent_age::{Entry, FileKey, Identity, Recipient, RecipientHash, STANZA_TYPE, Stanza};
 use skagent_age_plugin::identity;
 use skagent_age_plugin::ipc::Message;
 use support::{Scripted, ScriptedAgent, done, file_key, head, input, ok, output};
@@ -201,7 +201,19 @@ fn a_refusal_is_told_and_ends_the_run_unless_another_identity_may_fit() -> Resul
 fn an_identity_that_isnt_the_agents_is_answered_with_nothing() -> Result<()> {
     let (_, recipient) = support::identity(1)?;
     let (_, message) = stanza(&recipient, "0", 1)?;
-    let named = Identity::Named(recipient);
+    let named = Identity::Named(recipient.clone());
+    // Lines of several keys too.
+    let several = Identity::AnyOf(vec![Entry::Hashed(RecipientHash::of(&recipient))]);
+    for refusal in [Refusal::NoIdentity, Refusal::AnotherIdentity] {
+        let client = [add_identity(&several), message.clone(), done()];
+        let mut agent =
+            ScriptedAgent::answering(vec![Scripted::Reply(UnwrapReply::Refused(refusal))]);
+        let written = run(&client, &mut agent)?;
+        ensure!(
+            written.iter().map(head).collect::<Vec<_>>() == ["done"],
+            "several, {refusal:?}"
+        );
+    }
     for refusal in [Refusal::NoIdentity, Refusal::AnotherIdentity] {
         // A run of its own, as the clients start it.
         let client = [add_identity(&named), message.clone(), done()];

@@ -15,7 +15,7 @@ use skagent::batch::{
 };
 use skagent::device::DeviceIdentity;
 use skagent::pin_cache::CredentialKey;
-use skagent_age::{FileKey, Recipient, Seed, Stanza};
+use skagent_age::{Entry, FileKey, Identity, Recipient, RecipientHash, Seed, Stanza};
 
 /// Processes by pid: which one it is (never shared), and its parent's pid.
 #[derive(Clone, Default)]
@@ -165,10 +165,23 @@ fn ask(
     stanza: &Stanza,
     now: Instant,
 ) -> Result<Served> {
+    let identity = named.map_or(Identity::AtHand, |named| Identity::Named(named.clone()));
+    ask_for(batches, opened, byte, &identity, stanza, now)
+}
+
+/// [`ask`], for a request with `identity`.
+fn ask_for(
+    batches: &mut Batches<Table>,
+    opened: &Opened,
+    byte: u8,
+    identity: &Identity,
+    stanza: &Stanza,
+    now: Instant,
+) -> Result<Served> {
     batches.unwrap(
         opened.id,
         &credential(byte),
-        named,
+        identity,
         std::slice::from_ref(stanza),
         now,
         |_| true,
@@ -470,7 +483,7 @@ fn a_batch_is_over_when_the_security_key_is_unplugged() -> Result<()> {
     let served = batches.unwrap(
         opened.id,
         &credential(7),
-        None,
+        &Identity::AtHand,
         std::slice::from_ref(&stanza),
         now,
         |device| {
@@ -737,4 +750,29 @@ fn the_notification_of_a_batch_for_a_number_of_files_counts_down() {
             .body
             .starts_with("Ended: its time is up. 3 of 30 files decrypted;")
     );
+}
+
+/// A request whose identity names several keys is served from the seed of
+/// any of them, named in full or by its hash, and of no other.
+#[test]
+fn a_seed_serves_an_identity_of_several_keys_that_names_it() -> Result<()> {
+    let now = Instant::now();
+    let table = Table::usual();
+    let (mut batches, opened, stanza) = kept(&table, now)?;
+    let own = seed(7)?.recipient()?;
+    let other = seed(8)?.recipient()?;
+    let naming = Identity::AnyOf(vec![
+        Entry::Full(other.clone()),
+        Entry::Hashed(RecipientHash::of(&own)),
+    ]);
+    ensure!(matches!(
+        ask_for(&mut batches, &opened, 7, &naming, &stanza, now)?,
+        Served::FileKey(Some(_))
+    ));
+    let elsewhere = Identity::AnyOf(vec![Entry::Hashed(RecipientHash::of(&other))]);
+    ensure!(matches!(
+        ask_for(&mut batches, &opened, 7, &elsewhere, &stanza, now)?,
+        Served::AnotherIdentity
+    ));
+    Ok(())
 }

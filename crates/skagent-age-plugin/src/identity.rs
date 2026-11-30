@@ -182,16 +182,16 @@ fn ask_agent(
 }
 
 /// Whether the agent's `refusal` only says that `identity` isn't one of its
-/// own: it names a recipient, and the agent has no identity for that one, or
-/// found the security key to hold another. Such a line gets no `error`,
-/// which would keep the age client from trying the lines after it. Why
-/// nothing fit, the agent's log has (and its popup, after a touch).
+/// own: it names recipients (one, or several), and the agent has no
+/// identity for any of them, or found the security key to hold another.
+/// Such a line gets no `error`, which would keep the age client from trying
+/// the lines after it. Why nothing fit, the agent's log has (and its popup,
+/// after a touch).
 ///
 /// An identity without data (`-j skagent`) names nobody else's key: an agent
 /// that has none for it is told as the error it is.
-const fn names_another_key(identity: &Identity, refusal: Refusal) -> bool {
-    matches!(identity, Identity::Named(_))
-        && matches!(refusal, Refusal::NoIdentity | Refusal::AnotherIdentity)
+fn names_another_key(identity: &Identity, refusal: Refusal) -> bool {
+    identity.names_keys() && matches!(refusal, Refusal::NoIdentity | Refusal::AnotherIdentity)
 }
 
 /// Whether a refusal ends the whole run: nothing else would go better.

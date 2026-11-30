@@ -155,26 +155,49 @@ fn age(runtime: &tokio::runtime::Runtime, command: AgeCommand) -> Result<()> {
             }
             Ok(())
         }
-        AgeCommand::Identity { socket, recipient } => {
-            let recipient: Recipient = if let Some(recipient) = recipient {
-                recipient.parse()?
-            } else {
+        AgeCommand::Identity {
+            socket,
+            any,
+            short,
+            recipients,
+        } => {
+            let given: Vec<Recipient> = recipients
+                .iter()
+                .map(|recipient| recipient.parse())
+                .collect::<Result<_>>()?;
+            let file = if given.is_empty() {
                 let identities = runtime.block_on(client::age_list(&age_socket(socket)?))?;
-                let mut known = identities.into_iter().flatten();
-                match (known.next(), known.next()) {
-                    (Some(only), None) => only,
-                    (None, _) => bail!(
+                let unknown = identities
+                    .iter()
+                    .filter(|identity| identity.is_none())
+                    .count();
+                let known: Vec<Recipient> = identities.into_iter().flatten().collect();
+                if any && unknown > 0 {
+                    writeln!(
+                        io::stderr(),
+                        "{unknown} age identity(ies) aren't named: their recipients aren't known \
+                         on this machine until something was decrypted with them."
+                    )
+                    .context("writing the hint")?;
+                }
+                match (known.as_slice(), any || short) {
+                    ([], _) => bail!(
                         "skagent knows no age identity with its recipient yet; pass the \
                          recipient (age1pq1…)"
                     ),
-                    (Some(_), Some(_)) => bail!(
-                        "skagent knows several age identities; pass the recipient of the one \
-                         you mean (`skagent age list` prints them)"
+                    ([only], false) => client::identity_file(only),
+                    (_, false) => bail!(
+                        "skagent knows several age identities; pass the recipients of those you \
+                         mean (`skagent age list` prints them), or --any for all of them"
                     ),
+                    (_, true) => client::any_of_identity_file(&known, short)?,
                 }
+            } else if let ([only], false) = (given.as_slice(), short) {
+                client::identity_file(only)
+            } else {
+                client::any_of_identity_file(&given, short)?
             };
-            write!(stdout, "{}", client::identity_file(&recipient))
-                .context("writing the identity file")
+            write!(stdout, "{file}").context("writing the identity file")
         }
     }
 }

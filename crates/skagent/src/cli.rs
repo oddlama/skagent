@@ -123,16 +123,29 @@ pub enum AgeCommand {
     List(AgeSocketArgs),
     /// Print an identity file for `age -d -i`. It holds no secret: it names
     /// the identity by its recipient, which makes it usable for encrypting
-    /// too.
+    /// too. With several recipients, or `--any`, it names several keys:
+    /// age decrypts with whichever of them is plugged in.
     Identity {
-        /// Where the agent listens for age requests. Not needed with a
-        /// recipient.
+        /// Where the agent listens for age requests. Not needed with
+        /// recipients.
         #[command(flatten)]
         socket: AgeSocketArgs,
 
-        /// The identity's recipient (`age1pq1…`). Without it: the one
-        /// identity the agent knows.
-        recipient: Option<String>,
+        /// Name every identity the agent knows the recipient of, in its
+        /// order: decrypt with any of them.
+        #[arg(long, conflicts_with = "recipients")]
+        any: bool,
+
+        /// Name the keys by short hashes instead of their recipients: a line
+        /// of about 30 characters a key instead of 2000. `age -e -i` can't
+        /// encrypt to such a line; encrypt to the recipients with `age -r`.
+        #[arg(long)]
+        short: bool,
+
+        /// The recipients (`age1pq1…`), in the order to try their keys.
+        /// Without them: the one identity the agent knows.
+        #[arg(value_name = "RECIPIENT")]
+        recipients: Vec<String>,
     },
 }
 

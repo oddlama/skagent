@@ -9,7 +9,7 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, ensure};
 use skagent::age::{AgeIdentities, AgeIdentity, NotChosen, default_age_path};
-use skagent_age::{Recipient, Seed};
+use skagent_age::{Entry, Identity, Recipient, RecipientHash, Seed};
 use skagent_fido::AgeCredential;
 
 fn credential(byte: u8) -> Result<AgeCredential> {
@@ -144,6 +144,43 @@ fn a_named_request_takes_its_identity_or_one_that_could_be_it() -> Result<()> {
         .choose(Some(&recipient(3)?), |_| false)
         .map_err(anyhow::Error::new)?;
     ensure!(is(&chosen, 3));
+    Ok(())
+}
+
+/// An identity of several keys could be the agent's identities whose
+/// recipients it names, in its order, and those whose recipients aren't
+/// known yet; none whose recipient is known and not named.
+#[test]
+fn an_identity_of_several_keys_is_any_it_names_or_could_name() -> Result<()> {
+    let mut known = AgeIdentities::default();
+    known.found(&[
+        credential(1)?,
+        credential(2)?,
+        credential(3)?,
+        credential(4)?,
+    ]);
+    known.derived(&credential(1)?, &recipient(1)?);
+    known.derived(&credential(2)?, &recipient(2)?);
+    known.derived(&credential(3)?, &recipient(3)?);
+    // 4 isn't known yet.
+    let line = Identity::AnyOf(vec![
+        Entry::Hashed(RecipientHash::of(&recipient(3)?)),
+        Entry::Full(recipient(9)?),
+        Entry::Full(recipient(1)?),
+    ]);
+    let order: Vec<u8> = known
+        .candidates(&line)
+        .iter()
+        .filter_map(|identity| identity.credential().id().first().copied())
+        .collect();
+    ensure!(order == [3, 1, 4], "{order:?}");
+    let nobodys = Identity::AnyOf(vec![Entry::Full(recipient(9)?)]);
+    let order: Vec<bool> = known
+        .candidates(&nobodys)
+        .iter()
+        .map(|identity| is(identity, 4))
+        .collect();
+    ensure!(order == [true], "only the one not known yet could be it");
     Ok(())
 }
 

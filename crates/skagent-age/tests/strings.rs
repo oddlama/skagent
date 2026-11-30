@@ -7,7 +7,10 @@ mod support;
 use anyhow::{Context as _, Result, anyhow, ensure};
 use bech32::primitives::iter::Fe32IterExt as _;
 use bech32::{Bech32, Fe32, Hrp};
-use skagent_age::{Identity, PLUGIN_NAME, RECIPIENT_BYTES, Recipient};
+use skagent_age::{
+    Entry, Identity, MAX_ENTRIES, PLUGIN_NAME, RECIPIENT_BYTES, RECIPIENT_HASH_BYTES, Recipient,
+    RecipientHash, Seed,
+};
 
 #[test]
 fn the_specifications_example_identity_has_its_recipient() -> Result<()> {
@@ -113,7 +116,7 @@ fn a_named_identity_carries_its_recipient() -> Result<()> {
     ensure!(text.parse::<Identity>()? == identity);
     ensure!(identity.recipient() == Some(&recipient));
 
-    let data = identity.to_data();
+    let data = identity.to_data()?;
     ensure!(data.len() == RECIPIENT_BYTES.saturating_add(1));
     ensure!(data.first() == Some(&1), "version");
     ensure!(Identity::from_data(&data)? == identity);
@@ -123,13 +126,13 @@ fn a_named_identity_carries_its_recipient() -> Result<()> {
 #[test]
 fn identities_this_code_doesnt_know_are_refused() -> Result<()> {
     let recipient = support::spec_recipient()?;
-    let mut data = Identity::Named(recipient).to_data();
+    let mut data = Identity::Named(recipient).to_data()?;
 
     // A later version, with whatever it carries.
-    *data.first_mut().context("empty")? = 2;
+    *data.first_mut().context("empty")? = 3;
     let error = Identity::from_data(&data)
         .err()
-        .context("version 2 accepted")?;
+        .context("version 3 accepted")?;
     ensure!(format!("{error:#}").contains("newer"), "{error:#}");
     ensure!(Identity::from_data(&[0]).is_err(), "version 0");
 
@@ -177,5 +180,136 @@ fn the_prefix_ends_at_the_last_separator() -> Result<()> {
     let other = bech32::encode_upper::<Bech32>(longer, &[]).map_err(|error| anyhow!("{error}"))?;
     ensure!(other.starts_with("AGE-PLUGIN-SKAGENT-1QQ1"), "{other}");
     ensure!(other.parse::<Identity>().is_err(), "{other} accepted");
+    Ok(())
+}
+
+fn recipient(byte: u8) -> Result<Recipient> {
+    Seed::from_bytes(&[byte; 32])?.recipient()
+}
+
+/// The hash of the specification's example recipient,
+/// c36518da0335026626fe3d338a12b3fe.
+const EXAMPLE_HASH: [u8; 16] = [
+    0xc3, 0x65, 0x18, 0xda, 0x03, 0x35, 0x02, 0x66, 0x26, 0xfe, 0x3d, 0x33, 0x8a, 0x12, 0xb3, 0xfe,
+];
+
+/// The hash of a recipient decides every hashed identity: this one, of the
+/// specification's example, was computed apart (Python's hashlib) and must
+/// never change.
+#[test]
+fn a_recipients_hash_is_what_it_always_was() -> Result<()> {
+    let hash = RecipientHash::of(&support::spec_recipient()?);
+    ensure!(*hash.as_bytes() == EXAMPLE_HASH, "{hash:?}");
+    ensure!(RecipientHash::of(&recipient(1)?) != hash);
+    Ok(())
+}
+
+#[test]
+fn an_identity_of_several_keys_names_them_in_full_or_by_hash() -> Result<()> {
+    let (first, second, third) = (recipient(1)?, recipient(2)?, recipient(3)?);
+    let identity = Identity::AnyOf(vec![
+        Entry::Full(first.clone()),
+        Entry::Hashed(RecipientHash::of(&second)),
+    ]);
+    let data = identity.to_data()?;
+    ensure!(
+        data.len() == 1 + 1 + RECIPIENT_BYTES + 1 + RECIPIENT_HASH_BYTES,
+        "{}",
+        data.len()
+    );
+    ensure!(data.first() == Some(&2), "version");
+    ensure!(Identity::from_data(&data)? == identity);
+    let text = identity.to_string();
+    ensure!(text.starts_with("AGE-PLUGIN-SKAGENT-1") && text == text.to_uppercase());
+    ensure!(text.parse::<Identity>()? == identity);
+
+    // Which keys it asks for, and in which order.
+    ensure!(identity.accepts(&first) && identity.accepts(&second));
+    ensure!(!identity.accepts(&third));
+    ensure!(identity.position(&first) == Some(0) && identity.position(&second) == Some(1));
+    ensure!(identity.position(&third).is_none());
+    ensure!(identity.names_keys() && identity.recipient().is_none());
+    ensure!(Identity::AtHand.accepts(&third) && !Identity::AtHand.names_keys());
+
+    // Short: only hashes.
+    let short = Identity::AnyOf(vec![
+        Entry::Hashed(RecipientHash::of(&first)),
+        Entry::Hashed(RecipientHash::of(&second)),
+    ]);
+    ensure!(short.to_string().len() < 100, "{}", short.to_string().len());
+    Ok(())
+}
+
+/// Encrypting to an identity encrypts to every key it names, which it can
+/// only if it names them in full: never to fewer than it names.
+#[test]
+fn only_keys_named_in_full_are_encrypted_to() -> Result<()> {
+    let (first, second) = (recipient(1)?, recipient(2)?);
+    let full = Identity::AnyOf(vec![
+        Entry::Full(first.clone()),
+        Entry::Full(second.clone()),
+    ]);
+    ensure!(full.recipients()? == [first.clone(), second.clone()]);
+    ensure!(Identity::Named(first.clone()).recipients()? == std::slice::from_ref(&first));
+    let mixed = Identity::AnyOf(vec![
+        Entry::Full(first),
+        Entry::Hashed(RecipientHash::of(&second)),
+    ]);
+    let error = mixed.recipients().err().context("encrypted to a hash")?;
+    ensure!(format!("{error:#}").contains("-r"), "{error:#}");
+    ensure!(Identity::AtHand.recipients().is_err());
+    Ok(())
+}
+
+#[test]
+fn identities_of_several_keys_are_read_strictly() -> Result<()> {
+    let hash = RecipientHash::of(&recipient(1)?);
+    let entry = |kind: u8, bytes: &[u8]| [&[kind][..], bytes].concat();
+    let data = |entries: &[Vec<u8>]| [vec![2], entries.concat()].concat();
+    let hashed = entry(2, hash.as_bytes());
+    ensure!(Identity::from_data(&data(std::slice::from_ref(&hashed))).is_ok());
+    ensure!(Identity::from_data(&[2]).is_err(), "no keys");
+    ensure!(
+        Identity::from_data(&data(&[entry(3, hash.as_bytes())])).is_err(),
+        "an unknown kind of entry"
+    );
+    let cut = hashed.get(..hashed.len() - 1).context("cut")?.to_vec();
+    ensure!(
+        Identity::from_data(&data(&[cut])).is_err(),
+        "a hash cut short"
+    );
+    let full = entry(1, recipient(2)?.as_bytes());
+    let cut = full.get(..full.len() - 1).context("cut")?.to_vec();
+    ensure!(
+        Identity::from_data(&data(&[cut])).is_err(),
+        "a recipient cut short"
+    );
+    ensure!(
+        Identity::from_data(&data(&[entry(1, &[0; RECIPIENT_BYTES])])).is_err(),
+        "a recipient that isn't one"
+    );
+    let most = vec![hashed.clone(); MAX_ENTRIES];
+    ensure!(Identity::from_data(&data(&most)).is_ok());
+    let too_many = vec![hashed; MAX_ENTRIES + 1];
+    ensure!(Identity::from_data(&data(&too_many)).is_err(), "too many");
+    ensure!(Identity::AnyOf(Vec::new()).to_data().is_err(), "none");
+    Ok(())
+}
+
+/// age reads an identity from a line of up to 64 KiB: about 33 keys in
+/// full. The string of 30 fits and comes back as it was.
+#[test]
+fn a_long_identity_is_written_and_read() -> Result<()> {
+    let entries = (1..=30)
+        .map(|byte| recipient(byte).map(Entry::Full))
+        .collect::<Result<Vec<_>>>()?;
+    let identity = Identity::AnyOf(entries);
+    let text = identity.to_string();
+    ensure!(
+        text.len() > 50_000 && text.len() < 64 * 1024,
+        "{}",
+        text.len()
+    );
+    ensure!(text.parse::<Identity>()? == identity);
     Ok(())
 }

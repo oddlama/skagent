@@ -9,7 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use anyhow::{Context as _, Result, ensure};
-use skagent_age::Identity;
+use skagent_age::{Entry, Identity, RecipientHash};
 use skagent_age_plugin::ipc::Message;
 use skagent_age_standalone::flow::{self, FEWEST_TRIES};
 use skagent_age_standalone::key::Found;
@@ -366,6 +366,38 @@ fn an_identity_that_is_named_and_opens_nothing_isnt_the_end() -> Result<()> {
         "{:?}",
         ran.heads()
     );
+    ensure!(ran.error()? == "the file isn't encrypted to the identity on YubiKey 12345678");
+    Ok(())
+}
+
+/// A line of several keys, in full or by hash, opens the file with the key
+/// at hand, and counts as naming the key's identity when nothing opens.
+#[test]
+fn a_line_of_several_keys_is_read_by_its_entries() -> Result<()> {
+    let line = |answers: &[u8]| -> Result<Message> {
+        let entries = answers
+            .iter()
+            .map(|answer| Ok(Entry::Hashed(RecipientHash::of(&recipient(*answer)?))))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(add_identity(&Identity::AnyOf(entries)))
+    };
+    let file = |to: u8| -> Result<Vec<Message>> {
+        Ok(vec![
+            line(&[2, 1])?,
+            stanza(&recipient(to)?, "0", 1)?,
+            done(),
+        ])
+    };
+    let model = Model::holding(&[1]);
+    let ran = run(&with(file(1)?, &[typed(PIN), ok(), ok()]), &model)?;
+    ensure!(
+        ran.heads() == ["request-secret", "msg", "file-key 0", "done"],
+        "{:?}",
+        ran.heads()
+    );
+    // The key holds an identity the line names, and the file isn't for it.
+    let model = Model::holding(&[1]);
+    let ran = run(&with(file(9)?, &[typed(PIN), ok(), ok()]), &model)?;
     ensure!(ran.error()? == "the file isn't encrypted to the identity on YubiKey 12345678");
     Ok(())
 }

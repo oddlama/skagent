@@ -5,7 +5,7 @@
 mod support;
 
 use anyhow::{Context as _, Result, ensure};
-use skagent_age::{Identity, STANZA_TYPE, Stanza};
+use skagent_age::{Entry, Identity, RecipientHash, STANZA_TYPE, Stanza};
 use skagent_age_plugin::ipc::Message;
 use skagent_age_plugin::recipient;
 use support::{done, head, input, ok, output};
@@ -128,6 +128,64 @@ fn every_file_key_is_wrapped_for_every_identity_with_fresh_randomness() -> Resul
     encapsulated.sort();
     encapsulated.dedup();
     ensure!(encapsulated.len() == 4, "randomness was reused");
+    Ok(())
+}
+
+/// An identity of several keys named in full is encrypted to every one of
+/// them; one that names a key by its hash isn't encrypted to at all.
+#[test]
+fn an_identity_of_several_keys_is_encrypted_to_all_or_none() -> Result<()> {
+    let (first_seed, first) = support::identity(1)?;
+    let (second_seed, second) = support::identity(2)?;
+    let full = Identity::AnyOf(vec![
+        Entry::Full(first.clone()),
+        Entry::Full(second.clone()),
+    ]);
+    let client = [
+        add_identity(&full),
+        wrap(b"YELLOW SUBMARINE"),
+        done(),
+        ok(),
+        ok(),
+    ];
+    let written = run(&client)?;
+    let stanzas: Vec<_> = written
+        .iter()
+        .filter(|message| message.tag == "recipient-stanza")
+        .collect();
+    ensure!(stanzas.len() == 2, "{written:?}");
+    for (message, seed) in stanzas.iter().zip([&first_seed, &second_seed]) {
+        let file_key = seed
+            .unwrap(std::slice::from_ref(&stanza(message)?))?
+            .context("not for it")?;
+        ensure!(file_key.expose() == b"YELLOW SUBMARINE");
+    }
+
+    let hashed = Identity::AnyOf(vec![
+        Entry::Full(first),
+        Entry::Hashed(RecipientHash::of(&second)),
+    ]);
+    let client = [
+        add_identity(&hashed),
+        wrap(b"YELLOW SUBMARINE"),
+        done(),
+        ok(),
+    ];
+    let written = run(&client)?;
+    ensure!(
+        !written
+            .iter()
+            .any(|message| message.tag == "recipient-stanza"),
+        "encrypted to fewer keys than named"
+    );
+    let error = written
+        .iter()
+        .find(|message| message.tag == "error")
+        .context("no error")?;
+    ensure!(
+        String::from_utf8_lossy(&error.body).contains("-r"),
+        "{error:?}"
+    );
     Ok(())
 }
 

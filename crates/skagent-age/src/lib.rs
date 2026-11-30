@@ -34,7 +34,10 @@ mod stanza;
 pub mod wire;
 mod xwing;
 
-pub use identity::{Identity, PLUGIN_NAME};
+pub use identity::{
+    Entry, Identity, MAX_ENTRIES, PLUGIN_NAME, RECIPIENT_HASH_BYTES, RECIPIENT_HASH_LABEL,
+    RecipientHash,
+};
 pub use recipient::{RECIPIENT_BYTES, Recipient, WRAP_RANDOM_BYTES};
 pub use seed::{
     BATCH_SALT_LABEL, DEVICE_OUTPUT_BYTES, FILE_KEY_BYTES, FileKey, SEED_BYTES, Seed, batch_salt,

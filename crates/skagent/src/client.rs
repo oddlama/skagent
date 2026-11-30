@@ -1,6 +1,7 @@
 //! Talking to a running agent, for `skagent forget`, `skagent load` and
 //! `skagent age`.
 
+use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
 
@@ -9,7 +10,7 @@ use skagent_age::wire::{
     self, BATCH_EXTENSION, BatchReply, BatchRequest, LIST_EXTENSION, ListReply, NEW_EXTENSION,
     NewReply,
 };
-use skagent_age::{Identity, Recipient};
+use skagent_age::{Entry, Identity, Recipient, RecipientHash};
 use ssh_agent_lib::agent::Session as _;
 use ssh_agent_lib::client::Client;
 use ssh_agent_lib::error::AgentError;
@@ -263,4 +264,46 @@ pub fn identity_file(recipient: &Recipient) -> String {
          {}\n",
         Identity::Named(recipient.clone())
     )
+}
+
+/// The content of an identity file for any of `recipients`, in that order:
+/// `age -d -i` decrypts with whichever of their security keys is at hand.
+/// In full, `age -e -i` encrypts to all of them without the agent;
+/// `short` names them by hashes, which `age -e -i` refuses. The comments
+/// name the recipients for people.
+///
+/// # Errors
+///
+/// Returns an error for no recipients, or more than an identity names.
+pub fn any_of_identity_file(recipients: &[Recipient], short: bool) -> Result<String> {
+    ensure!(!recipients.is_empty(), "no recipients to name");
+    let entries = recipients
+        .iter()
+        .map(|recipient| {
+            if short {
+                Entry::Hashed(RecipientHash::of(recipient))
+            } else {
+                Entry::Full(recipient.clone())
+            }
+        })
+        .collect();
+    let identity = Identity::AnyOf(entries);
+    // Encoded first: a line that can't be written is an error, not a
+    // file without its identity.
+    let line = identity.to_data().map(|_| identity.to_string())?;
+    let mut file = String::from(
+        "# skagent age identity: no secret in here, the keys are on security keys.\n\
+         # Decrypts with whichever of these is plugged in, tried in this order:\n",
+    );
+    for recipient in recipients {
+        writeln!(file, "# Recipient: {recipient}").context("writing the identity file")?;
+    }
+    if short {
+        file.push_str(
+            "# It names them by hashes: encrypt to the recipients above with `age -r`.\n",
+        );
+    }
+    file.push_str(&line);
+    file.push('\n');
+    Ok(file)
 }

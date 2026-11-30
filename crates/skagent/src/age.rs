@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use serde::Deserialize;
-use skagent_age::Recipient;
+use skagent_age::{Identity, Recipient};
 use skagent_fido::{AGE_RP_ID, AgeCredential};
 
 use crate::pin_cache::CredentialKey;
@@ -212,6 +212,30 @@ impl AgeIdentities {
                 }
             }
         }
+    }
+
+    /// The identities that `identity` (one of several keys,
+    /// [`Identity::AnyOf`]) could be, in the order it prefers them: those
+    /// whose recipient it names, by where it names them, then those whose
+    /// recipient isn't known yet, which only their derivation tells, in the
+    /// order they were found.
+    #[must_use]
+    pub fn candidates(&self, identity: &Identity) -> Vec<AgeIdentity> {
+        let mut named: Vec<(usize, &AgeIdentity)> = self
+            .known
+            .iter()
+            .filter_map(|known| {
+                let position = identity.position(known.recipient.as_ref()?)?;
+                Some((position, known))
+            })
+            .collect();
+        named.sort_by_key(|(position, _)| *position);
+        named
+            .into_iter()
+            .map(|(_, known)| known)
+            .chain(self.known.iter().filter(|known| known.recipient.is_none()))
+            .cloned()
+            .collect()
     }
 
     fn position(&self, credential: &AgeCredential) -> Option<usize> {

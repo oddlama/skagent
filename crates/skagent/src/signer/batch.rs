@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use skagent_age::{Recipient, Seed, Stanza};
+use skagent_age::{Identity, Recipient, Seed, Stanza};
 use tokio::sync::watch;
 
 use super::{Caching, Signer, SigningTicket, still_plugged_in};
@@ -209,7 +209,7 @@ impl Signer {
         &self,
         id: BatchId,
         key: &CredentialKey,
-        named: Option<&Recipient>,
+        named: &Identity,
         stanzas: &[Stanza],
     ) -> Result<Served> {
         let mut state = self.state.lock().await;

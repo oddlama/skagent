@@ -31,7 +31,7 @@ use skagent_age::wire::{
     NewReply, Refusal, UNWRAP_EXTENSION, UnwrapReply, UnwrapRequest,
 };
 use skagent_age::{FileKey, Recipient, Seed};
-use skagent_fido::{AGE_USER_ID_BYTES, ErrorKind, error_kind};
+use skagent_fido::{AGE_USER_ID_BYTES, AgeCredential, ErrorKind, error_kind};
 use skagent_popup::{Failure, Host, Requester};
 use skagent_secret::SecretBuffer;
 use ssh_agent_lib::agent::{Agent, Session};
@@ -61,7 +61,9 @@ use crate::identities::{
 };
 use crate::peer::{self, Client, OwnPrograms, Peer, Program};
 use crate::popup::cancelled_in_popup;
-use crate::signer::{Derived, LastWord, Offer, Signer, SigningTicket, decryption_purpose};
+use crate::signer::{
+    Candidate, Derived, LastWord, Offer, Signer, SigningTicket, decryption_purpose,
+};
 use crate::socket::PeerCheckedListener;
 
 /// Agent protocol extension that drops all cached PINs and keeps the keys.
@@ -756,10 +758,13 @@ impl AgentSession {
         member: Option<Member>,
     ) -> UnwrapReply {
         tracing::debug!(
-            names_identity = request.identity.recipient().is_some(),
+            names_identity = request.identity.names_keys(),
             batch = member.is_some(),
             "decryption request received"
         );
+        if matches!(request.identity, skagent_age::Identity::AnyOf(_)) {
+            return self.unwrap_any_of(request, by, member).await;
+        }
         let named = request.identity.recipient();
         // A member's turn is held to the end: the members that asked
         // meanwhile then find the seed this request left for the batch,
@@ -818,6 +823,11 @@ impl AgentSession {
             match unwrapped {
                 Ok(Unwrapped::Reply(reply)) => return reply,
                 Ok(Unwrapped::Another(last_word)) => another = Some(*last_word),
+                // Only for identities of several keys, which don't come here.
+                Ok(Unwrapped::Nothing(last_word)) => {
+                    last_word.failed(Failure::NotForIdentity);
+                    return UnwrapReply::NoMatch;
+                }
                 Err(error) => {
                     let refusal = refusal_of(&error, &ticket);
                     tracing::warn!(
@@ -900,19 +910,175 @@ impl AgentSession {
         if let Some(reply) = self.unwrap_in_batch(member, identity, request).await {
             return Err(reply);
         }
-        // Another member may be at the security key right now. Only this
-        // wait ends when the client leaves.
-        let waiting = Arc::clone(&member.turn).lock_owned();
-        let turn = Hangup::unless_closed(self.hangup.as_ref(), async { Ok(waiting.await) })
-            .await
-            .map_err(|error| {
-                tracing::warn!(reason = %format!("{error:#}"), "refused to decrypt");
-                UnwrapReply::Refused(Refusal::Cancelled)
-            })?;
+        let turn = self.take_turn(member).await?;
         match self.unwrap_in_batch(member, identity, request).await {
             Some(reply) => Err(reply),
             None => Ok(turn),
         }
+    }
+
+    /// Waits for `member`'s turn to derive a seed for its batch: another
+    /// member may be at the security key right now. Only this wait ends
+    /// when the client leaves.
+    async fn take_turn(&self, member: &Member) -> Result<OwnedMutexGuard<()>, UnwrapReply> {
+        let waiting = Arc::clone(&member.turn).lock_owned();
+        Hangup::unless_closed(self.hangup.as_ref(), async { Ok(waiting.await) })
+            .await
+            .map_err(|error| {
+                tracing::warn!(reason = %format!("{error:#}"), "refused to decrypt");
+                UnwrapReply::Refused(Refusal::Cancelled)
+            })
+    }
+
+    /// Decrypts for `request`, whose identity names several keys, any of
+    /// which will do ([`skagent_age::Identity::AnyOf`]). The agent's
+    /// identities it could be ([`AgeIdentities::candidates`]): for a batch's
+    /// member those whose seed the batch keeps, without a touch; then the
+    /// first in its order whose security key is plugged in, a touch each,
+    /// until one opens the file; then any of the others, asked for in the
+    /// same popup and taken as it is plugged in. An identity that opens
+    /// nothing, or turns out not to be named, hands its popup on to the
+    /// next.
+    async fn unwrap_any_of(
+        &self,
+        request: &UnwrapRequest,
+        by: Requester,
+        member: Option<Member>,
+    ) -> UnwrapReply {
+        let mut tries = Tries::default();
+        let mut turn = None;
+        // Every round tries one identity, or takes the batch's turn once.
+        for _round in 0..=MAX_IDENTITIES.saturating_add(1) {
+            let (candidates, waiting) = match self.candidates_for(request, &tries).await {
+                Ok(found) => found,
+                Err(reply) => return reply,
+            };
+            if candidates.is_empty() {
+                return tries.end();
+            }
+            if let Some(member) = &member {
+                match self
+                    .serve_from_kept_seeds(member, &candidates, request, &mut tries)
+                    .await
+                {
+                    Kept::Answered(reply) => return reply,
+                    // What the batch kept was tried: look again what is left.
+                    Kept::Tried => continue,
+                    Kept::Nothing => {}
+                }
+                if turn.is_none() {
+                    match self.take_turn(member).await {
+                        Ok(taken) => turn = Some(taken),
+                        Err(reply) => return reply,
+                    }
+                    // Another member may have left a seed meanwhile.
+                    continue;
+                }
+            }
+            let pool: Vec<Candidate> = candidates.iter().map(Signer::age_candidate).collect();
+            let before = tries.another.take();
+            let touched = before.as_ref().is_some_and(LastWord::touched);
+            let follows = before.and_then(LastWord::into_session);
+            let picked = Hangup::unless_closed(
+                self.hangup.as_ref(),
+                self.shared.signer.any_at_hand(&pool, &waiting, follows),
+            )
+            .await;
+            let (identity, session) = match picked {
+                Ok((index, session)) => match candidates.get(index) {
+                    Some(identity) => (identity.clone(), session),
+                    None => return refused(&anyhow!("chose an identity that isn't there"), None),
+                },
+                Err(error) => return refused(&error, Some(&waiting)),
+            };
+            // Authorized like any request for this identity, under the lock.
+            let ticket = {
+                let (state, _now) = self.shared.state_now().await;
+                if state.lock.is_some() {
+                    tracing::warn!(reason = "the agent is locked", "refused to decrypt");
+                    return UnwrapReply::Refused(Refusal::Locked);
+                }
+                self.shared.signer.ticket_for_age(&identity).await
+            };
+            let (key, shown) =
+                Signer::age_popup(&identity, by.clone(), member.as_ref().map(Offer::of));
+            let follows = LastWord::open(session, key, shown, touched);
+            let unwrapped = self
+                .unwrap_with(
+                    &identity,
+                    &ticket,
+                    request,
+                    by.clone(),
+                    member.as_ref(),
+                    Some(follows),
+                )
+                .await;
+            tries.tried.push(identity.credential().clone());
+            match unwrapped {
+                Ok(Unwrapped::Reply(reply)) => return reply,
+                Ok(Unwrapped::Another(last_word)) => tries.another = Some(*last_word),
+                Ok(Unwrapped::Nothing(last_word)) => {
+                    tries.opened_nothing = true;
+                    tries.another = Some(*last_word);
+                }
+                Err(error) => return refused(&error, Some(&ticket)),
+            }
+        }
+        refused(&anyhow!("tried more identities than there are"), None)
+    }
+
+    /// The identities `request` (of several keys) could still be, and a
+    /// ticket to wait for one with, under the state lock.
+    async fn candidates_for(
+        &self,
+        request: &UnwrapRequest,
+        tries: &Tries,
+    ) -> Result<(Vec<AgeIdentity>, SigningTicket), UnwrapReply> {
+        let (state, _now) = self.shared.state_now().await;
+        if state.lock.is_some() {
+            tracing::warn!(reason = "the agent is locked", "refused to decrypt");
+            return Err(UnwrapReply::Refused(Refusal::Locked));
+        }
+        let candidates = state
+            .age
+            .candidates(&request.identity)
+            .into_iter()
+            .filter(|candidate| !tries.tried.contains(candidate.credential()))
+            .collect();
+        Ok((candidates, self.shared.signer.ticket()))
+    }
+
+    /// What `member`'s batch answers `request` with, from the seeds it keeps
+    /// for any of `candidates`.
+    async fn serve_from_kept_seeds(
+        &self,
+        member: &Member,
+        candidates: &[AgeIdentity],
+        request: &UnwrapRequest,
+        tries: &mut Tries,
+    ) -> Kept {
+        let mut kept = Kept::Nothing;
+        for candidate in candidates {
+            match self.unwrap_in_batch(member, candidate, request).await {
+                None => {}
+                // Kept, and not for this file or this line.
+                Some(UnwrapReply::NoMatch | UnwrapReply::Refused(Refusal::AnotherIdentity)) => {
+                    tries.tried.push(candidate.credential().clone());
+                    tries.opened_nothing = true;
+                    kept = Kept::Tried;
+                }
+                Some(reply) => {
+                    if let Some(last_word) = tries.another.take() {
+                        match &reply {
+                            UnwrapReply::FileKey(_) => last_word.done(),
+                            _ => last_word.failed(Failure::Other),
+                        }
+                    }
+                    return Kept::Answered(reply);
+                }
+            }
+        }
+        kept
     }
 
     /// What the batch `member` belongs to answers `request` from the seed
@@ -930,7 +1096,7 @@ impl AgentSession {
             .unwrap_in_batch(
                 member.id,
                 &identity.key(),
-                request.identity.recipient(),
+                &request.identity,
                 &request.stanzas,
             )
             .await;
@@ -1009,6 +1175,10 @@ impl AgentSession {
                 last_word.done();
                 Ok(Unwrapped::Reply(UnwrapReply::FileKey(file_key)))
             }
+            // Another of the keys an identity names may be the file's.
+            Ok(Opened::Nothing) if matches!(request.identity, skagent_age::Identity::AnyOf(_)) => {
+                Ok(Unwrapped::Nothing(Box::new(last_word)))
+            }
             Ok(Opened::Nothing) => {
                 last_word.failed(Failure::NotForIdentity);
                 Ok(Unwrapped::Reply(UnwrapReply::NoMatch))
@@ -1046,11 +1216,8 @@ impl AgentSession {
             state.age.derived(identity.credential(), &recipient);
         }
         // The identity named is checked before any stanza is tried.
-        if let Some(named) = request.identity.recipient()
-            && *named != recipient
-        {
+        if !request.identity.accepts(&recipient) {
             tracing::info!(
-                named = %named.abbreviated(),
                 derived = %recipient.abbreviated(),
                 "this age identity of the security key is another one than the one named; it is \
                  known from now on"
@@ -1329,6 +1496,57 @@ enum Opened {
     AnotherIdentity,
 }
 
+/// What a decryption with an identity of several keys went through.
+#[derive(Default)]
+struct Tries {
+    /// The identities asked so far, one way or another.
+    tried: Vec<AgeCredential>,
+    /// An identity the request names was asked, and opened nothing.
+    opened_nothing: bool,
+    /// The popup of the identity tried last, still open.
+    another: Option<LastWord>,
+}
+
+impl Tries {
+    /// The answer once no identity is left to try: the file isn't for any
+    /// of the keys, or none of them is the agent's.
+    fn end(self) -> UnwrapReply {
+        if self.opened_nothing {
+            if let Some(last_word) = self.another {
+                last_word.failed(Failure::NotForIdentity);
+            }
+            UnwrapReply::NoMatch
+        } else {
+            if let Some(last_word) = self.another {
+                last_word.failed(Failure::AnotherIdentity);
+            }
+            tracing::warn!(
+                reason = "none of the keys the identity names is one of this agent's",
+                "refused to decrypt"
+            );
+            UnwrapReply::Refused(Refusal::NoIdentity)
+        }
+    }
+}
+
+/// What a batch's kept seeds did with a request.
+enum Kept {
+    /// The answer.
+    Answered(UnwrapReply),
+    /// Some were tried, and opened nothing.
+    Tried,
+    /// The batch keeps none of the identities.
+    Nothing,
+}
+
+/// A decryption refused for `error`, logged; `ticket`: the request's, if it
+/// has one, which tells a cancel from a failure.
+fn refused(error: &anyhow::Error, ticket: Option<&SigningTicket>) -> UnwrapReply {
+    let refusal = ticket.map_or(Refusal::Failed, |ticket| refusal_of(error, ticket));
+    tracing::warn!(reason = %format!("{error:#}"), ?refusal, "refused to decrypt");
+    UnwrapReply::Refused(refusal)
+}
+
 /// How one identity's part of a decryption ended.
 enum Unwrapped {
     /// With an answer for the requester.
@@ -1336,6 +1554,10 @@ enum Unwrapped {
     /// The security key's answer made it another identity than the one the
     /// request names. Its popup is still open, without a last word.
     Another(Box<LastWord>),
+    /// The identity is one the request names (one of several), and opens
+    /// none of the file's stanzas. Its popup is still open, without a last
+    /// word, for the next.
+    Nothing(Box<LastWord>),
 }
 
 /// Why a decryption that failed with `error` is refused, as far as the

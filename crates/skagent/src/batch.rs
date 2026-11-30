@@ -27,7 +27,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, ensure};
-use skagent_age::{FileKey, Recipient, Seed, Stanza};
+use skagent_age::{FileKey, Identity, Recipient, Seed, Stanza};
 use skagent_secret::strongest_backend;
 use tokio::sync::watch;
 
@@ -523,7 +523,8 @@ impl<T: Processes> Batches<T> {
     /// Unwraps the file key of `stanzas` with the seed the batch `id` keeps
     /// for the credential `key`, if it does and may still use it at `now`:
     /// the batch runs and the security key the seed came from is `present`.
-    /// `named`: the identity the request is for, if it names one.
+    /// `named`: the identity the request is for, which may name the keys it
+    /// takes.
     ///
     /// # Errors
     ///
@@ -532,7 +533,7 @@ impl<T: Processes> Batches<T> {
         &mut self,
         id: BatchId,
         key: &CredentialKey,
-        named: Option<&Recipient>,
+        named: &Identity,
         stanzas: &[Stanza],
         now: Instant,
         present: impl Fn(&DeviceIdentity) -> bool,
@@ -552,7 +553,7 @@ impl<T: Processes> Batches<T> {
             return Ok(Served::NotKept);
         };
         // The identity named is checked before any stanza is tried.
-        if named.is_some_and(|named| *named != kept.recipient) {
+        if !named.accepts(&kept.recipient) {
             return Ok(Served::AnotherIdentity);
         }
         let file_key = kept

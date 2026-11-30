@@ -297,7 +297,7 @@ impl UnwrapRequest {
             self.stanzas.len()
         );
         let mut out = vec![VERSION];
-        put_string(&mut out, &self.identity.to_data())?;
+        put_string(&mut out, &self.identity.to_data()?)?;
         put_u32(&mut out, self.stanzas.len())?;
         for stanza in &self.stanzas {
             out.extend_from_slice(&stanza.to_bytes());

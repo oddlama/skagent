@@ -184,6 +184,8 @@ pkgs.testers.runNixOSTest {
             others.append(other)
         # The lines of everyone the file is for, the key's own last.
         alice_ok("cat ~/first.txt ~/second.txt ~/mine.txt > ~/everyone.txt")
+        # One line of several keys, by hashes, the key's own second.
+        alice_ok(f"skagent age identity --short {others[0]} {mine} > ~/several.txt")
         everyone = " ".join(f"-r {recipient}" for recipient in [*others, mine])
         alice_ok(f"echo for-everyone | age {everyone} -o ~/everyone.age")
         alice_ok(f"echo for-the-first | age -r {others[0]} -o ~/first.age")
@@ -208,6 +210,14 @@ pkgs.testers.runNixOSTest {
         assert "PIN of ${key} (8 tries left), then touch it" in out, out
         # What rage would print besides, a person at a terminal sees.
         assert "touch ${key} when it blinks" in out, out
+        assert touched == 1, touched
+
+    with subtest("a line of several keys, named by hashes, takes one PIN and one touch"):
+        status, out, touched, said = standalone("rage -d -i ~/several.txt ~/mine.age", "${pin}")
+        assert (status, opened(out)) == (0, "for-me"), out
+        assert (touched, len(said)) == (1, 1), (touched, said)
+        status, out, touched, _ = standalone("pty-answers ${pin} -- age -d -i ~/several.txt ~/mine.age")
+        assert status == 0 and "for-me" in out, out
         assert touched == 1, touched
 
     with subtest("the identity lines of everyone a file is for take one PIN and one touch"):

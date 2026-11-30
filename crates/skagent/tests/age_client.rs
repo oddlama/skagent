@@ -6,7 +6,7 @@
 use std::os::unix::net::UnixListener;
 
 use anyhow::{Context as _, Result, ensure};
-use skagent::client::identity_file;
+use skagent::client::{any_of_identity_file, identity_file};
 use skagent::serve::{AGE_SOCKET_NAME, Activated};
 use skagent_age::{Identity, Seed};
 use skagent_fds::Passed;
@@ -28,6 +28,36 @@ fn an_identity_file_names_its_recipient_twice() -> Result<()> {
     ensure!(*in_words == format!("# Recipient: {recipient}"));
     // For age: the identity, which carries the recipient itself.
     ensure!(identity.parse::<Identity>()? == Identity::Named(recipient));
+    Ok(())
+}
+
+/// An identity file for several keys names them in a comment each, in the
+/// order they are tried, and in full or by hash on the identity's line.
+#[test]
+fn an_identity_file_for_several_keys_names_each() -> Result<()> {
+    let first = Seed::from_bytes(&[1; 32])?.recipient()?;
+    let second = Seed::from_bytes(&[2; 32])?.recipient()?;
+    let both = [first.clone(), second.clone()];
+    for short in [false, true] {
+        let file = any_of_identity_file(&both, short)?;
+        let lines: Vec<&str> = file.lines().collect();
+        let named: Vec<&str> = lines
+            .iter()
+            .filter_map(|line| line.strip_prefix("# Recipient: "))
+            .collect();
+        ensure!(
+            named == [first.to_string(), second.to_string()],
+            "{named:?}"
+        );
+        let identity = lines.last().context("no identity")?.parse::<Identity>()?;
+        ensure!(identity.position(&first) == Some(0) && identity.position(&second) == Some(1));
+        ensure!(identity.recipients().is_ok() != short, "short: {short}");
+        ensure!(file.contains("age -r") == short, "{file}");
+        ensure!(lines.iter().filter(|line| !line.starts_with('#')).count() == 1);
+    }
+    let short = any_of_identity_file(&both, true)?;
+    ensure!(short.lines().last().is_some_and(|line| line.len() < 100));
+    ensure!(any_of_identity_file(&[], false).is_err());
     Ok(())
 }
 
