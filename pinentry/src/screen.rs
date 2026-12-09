@@ -725,10 +725,12 @@ fn touch(
     timeout_ms: u64,
     again: bool,
 ) -> Screen {
-    let title = match (again, security_key) {
-        (true, _) => "Touch once more",
-        (false, Some(_)) => "Touch your YubiKey",
-        (false, None) => "Touch your security key",
+    // Any FIDO authenticator will do: the device is a security key, also
+    // when it is a YubiKey with a name of its own (the subtitle has that).
+    let title = if again {
+        "Touch once more"
+    } else {
+        "Touch your security key"
     };
     let now_to = match request {
         Request::Decrypt { .. } | Request::Batch { .. } => "now to decrypt",
@@ -774,11 +776,11 @@ fn touch(
 fn select(key: Option<&Key>, devices: usize, timeout_ms: u64) -> Screen {
     let (title, subtitle) = match key {
         Some(key) => (
-            "Touch the right YubiKey".to_owned(),
+            "Touch the right security key".to_owned(),
             format!("The one holding {}", key.label),
         ),
         None => (
-            "Touch a YubiKey".to_owned(),
+            "Touch a security key".to_owned(),
             "to load its keys into skagent".to_owned(),
         ),
     };
@@ -891,11 +893,11 @@ fn no_key(key: Option<&Key>, security_key: Option<&SecurityKey>) -> Screen {
             format!("It holds {}", key.label),
         ),
         (Some(key), None) => (
-            "Plug in your YubiKey".to_owned(),
+            "Plug in your security key".to_owned(),
             format!("The one holding {}", key.label),
         ),
         (None, _) => (
-            "Plug in your YubiKey".to_owned(),
+            "Plug in your security key".to_owned(),
             "to load its keys into skagent".to_owned(),
         ),
     };
@@ -976,7 +978,7 @@ fn failed(
         ),
         (Failure::Duplicate, _) => format!(
             "Two security keys claim to be {}",
-            name_or(security_key, "your YubiKey")
+            name_or(security_key, "your security key")
         ),
         (Failure::NotPluggedIn, _) => match security_key {
             Some(security_key) => format!("{} wasn't plugged in", security_key.name),

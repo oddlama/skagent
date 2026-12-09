@@ -346,7 +346,7 @@ resident key without a file, write it once with
 ### Signing git commits with any of your keys
 
 git signs with one key, the one in `user.signingKey`. With a key on each of
-two YubiKeys (a backup, say), let skagent pick the one that is plugged in:
+two security keys (a backup, say), let skagent pick the one that is plugged in:
 
 ```ini
 [gpg]

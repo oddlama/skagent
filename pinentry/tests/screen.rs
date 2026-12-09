@@ -22,7 +22,7 @@ fn every_screen_says_what_the_design_says() -> Result<()> {
         ("finding", "github-work", "github.com"),
         ("pin", "github-work", "github.com"),
         ("wrong-pin", "github-work", "Wrong PIN · 6 tries left"),
-        ("touch", "Touch your YubiKey", "Desk 5C NFC"),
+        ("touch", "Touch your security key", "Desk 5C NFC"),
         (
             "touch-again",
             "Touch once more",
@@ -31,7 +31,7 @@ fn every_screen_says_what_the_design_says() -> Result<()> {
         ("done", "Signed", "github.com"),
         (
             "batch-touch",
-            "Touch your YubiKey",
+            "Touch your security key",
             "Decrypt files for 10 min · agenix rekey",
         ),
         (
@@ -41,12 +41,12 @@ fn every_screen_says_what_the_design_says() -> Result<()> {
         ),
         (
             "select",
-            "Touch the right YubiKey",
+            "Touch the right security key",
             "The one holding github-work",
         ),
         (
             "select-load",
-            "Touch a YubiKey",
+            "Touch a security key",
             "to load its keys into skagent",
         ),
         ("load-pin", "Desk 5C NFC", "Load keys into skagent"),
@@ -64,7 +64,7 @@ fn every_screen_says_what_the_design_says() -> Result<()> {
         ("nokey-known", "Plug in Desk 5C NFC", "It holds github-work"),
         (
             "nokey-unknown",
-            "Plug in your YubiKey",
+            "Plug in your security key",
             "The one holding github-work",
         ),
         (
