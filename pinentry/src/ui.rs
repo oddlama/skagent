@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use gpui::{
     AnyElement, Context, FocusHandle, Font, FontStyle, FontWeight, Hsla, IntoElement, KeyDownEvent,
     LineCap, LineJoin, PathBuilder, PathStyle, Pixels, Render, SharedString, StrokeOptions,
-    StyledText, TextRun, Window, WindowAppearance, canvas, div, point, prelude::*, px, relative,
-    svg,
+    StyledText, TextRun, Window, WindowAppearance, WindowTextSystem, canvas, div, point,
+    prelude::*, px, relative, svg,
 };
 use skagent_popup::style::Style;
 use skagent_popup::{Queued, State};
@@ -339,7 +339,7 @@ impl Render for Popup {
         };
         if shown.fitted.as_ref().is_none_or(|(_, was)| *was != queued) {
             let measure = Measured {
-                window,
+                text_system: window.text_system(),
                 theme: &theme,
             };
             shown.fitted = Some((fit::fit(&shown.screen, &measure, queued), queued));
@@ -520,10 +520,12 @@ impl Popup {
     }
 }
 
-/// Measures text with the theme's fonts, as GPUI shapes it.
-struct Measured<'window> {
-    window: &'window Window,
-    theme: &'window Theme,
+/// Measures text with the theme's fonts, as GPUI shapes it for the window.
+pub struct Measured<'window> {
+    /// The window's text system.
+    pub text_system: &'window WindowTextSystem,
+    /// The fonts and the scale.
+    pub theme: &'window Theme,
 }
 
 impl Measure for Measured<'_> {
@@ -551,7 +553,7 @@ impl Measure for Measured<'_> {
                 }
             })
             .collect();
-        match self.window.text_system().shape_text(
+        match self.text_system.shape_text(
             SharedString::from(text),
             self.theme.px(size),
             &text_runs,
@@ -1378,6 +1380,7 @@ fn chip(fact: &Fact, lines: usize, theme: &Theme) -> AnyElement {
         .parts
         .first()
         .map_or(13., |part| text_style(style(part.look), theme).0);
+    // As fitted: a host's text already breaks where it should.
     let text: String = fact.parts.iter().map(|part| part.text.as_str()).collect();
     let runs: Vec<TextRun> = fact
         .parts

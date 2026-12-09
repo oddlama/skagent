@@ -226,8 +226,11 @@ security key, so a decryption shows no key chip.
 ### what fits
 
 `pinentry/src/fit.rs`, measured with the fonts the popup draws with. A value
-first takes a second line in its chip (who asks: one line), then gives way
-by its kind: a host keeps its last two labels (`ec2-203-0-113-25…amazonaws.com`),
+first takes a second line in its chip (who asks: one line). A host's lines
+break at its dots (`bastion.` / `eu-central-1.corp…`), but never between
+its last two labels, or after a hyphen, as Unicode has it, if only that way
+it fits whole; invisible characters mark where, and are measured as drawn. A value still too long gives way by its
+kind: a host keeps its last two labels (`ec2-203-0-113-25…amazonaws.com`),
 a path its last part, a command its start, the user's own words their
 start; parts that can go whole ("or 2 others", "started by code") go first,
 a program's name last. If the screen is still too tall, whole parts give

@@ -46,8 +46,13 @@ impl Measure for Fixed {
     }
 }
 
+/// Characters that take room: a word joiner and a zero-width space don't.
 fn count(text: &str) -> f32 {
-    u16::try_from(text.chars().count()).map_or(f32::MAX, f32::from)
+    let visible = text
+        .chars()
+        .filter(|character| !matches!(character, '\u{200b}' | '\u{2060}'))
+        .count();
+    u16::try_from(visible).map_or(f32::MAX, f32::from)
 }
 
 fn octopus() -> Key {
@@ -178,12 +183,14 @@ fn a_value_takes_a_second_line_before_it_is_cut() -> Result<()> {
         ],
     };
     let (two, lines) = fit_fact(&fact, &Fixed, 2);
-    ensure!(lines == 2 && two == fact, "{two:?}");
+    // Whole, as drawn: broken at its dots.
+    ensure!(lines == 2 && visible(&two) == visible(&fact), "{two:?}");
     let (one, lines) = fit_fact(&fact, &Fixed, 1);
     ensure!(lines == 1);
     let host = one.parts.get(1).context("no host")?;
     ensure!(
-        host.text.ends_with("…example.com.internal") || host.text.ends_with("…com.internal"),
+        visible_text(&host.text).ends_with("…example.com.internal")
+            || visible_text(&host.text).ends_with("…com.internal"),
         "{}",
         host.text
     );
@@ -252,4 +259,14 @@ fn with_more_still_the_title_takes_one_line_and_the_picture_shrinks() -> Result<
     // What it says stays: the target, the hop, the key.
     ensure!(fitted.screen.facts.len() == 3 && !fitted.dropped_neutral);
     Ok(())
+}
+
+/// `text` without what marks where its lines may break.
+fn visible_text(text: &str) -> String {
+    text.replace(['\u{200b}', '\u{2060}'], "")
+}
+
+/// `fact`'s text without what marks where its lines may break.
+fn visible(fact: &Fact) -> String {
+    visible_text(&fact.text())
 }

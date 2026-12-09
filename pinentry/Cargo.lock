@@ -4522,6 +4522,7 @@ dependencies = [
  "futures",
  "gpui",
  "gpui_platform",
+ "gpui_wgpu",
  "skagent-popup",
  "skagent-secret",
  "toml 1.2.1+spec-1.1.0",

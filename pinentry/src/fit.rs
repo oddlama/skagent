@@ -9,6 +9,8 @@
 //! pixels; the window is [`WIDTH`] × [`HEIGHT`] whatever the scale, which
 //! the popup applies to everything, and to what it measures.
 
+use std::borrow::Cow;
+
 use crate::screen::{Body, Cut, Extra, Fact, FactKind, Icon, Look, Part, Picture, Screen};
 
 /// The window's size, the same for every state.
@@ -330,16 +332,20 @@ pub fn chip_height(kind: FactKind, lines: usize) -> f32 {
 }
 
 /// `fact` cut to `max` lines: first its droppable parts go, lowest first,
-/// then its values give way by their kind, a program's name last. Returns
-/// the fact and how many lines it takes.
+/// then its values give way by their kind, a program's name last. A host
+/// breaks at its dots, or where Unicode says if only that way it fits
+/// whole. Returns the fact as it is drawn (see [`shown`]) and how many
+/// lines it takes.
 #[must_use]
 pub fn fit_fact(fact: &Fact, measure: &impl Measure, max: usize) -> (Fact, usize) {
     let target = matches!(fact.kind, FactKind::Target | FactKind::Warning);
-    let lines = |parts: &[Part]| {
+    let lines_as = |parts: &[Part], breaks: Breaks| {
+        let texts: Vec<Cow<'_, str>> = parts.iter().map(|part| shown(part, breaks)).collect();
         let runs: Vec<Run<'_>> = parts
             .iter()
-            .map(|part| Run {
-                text: &part.text,
+            .zip(&texts)
+            .map(|(part, text)| Run {
+                text,
                 style: Style::Chip {
                     target,
                     look: part.look,
@@ -348,10 +354,29 @@ pub fn fit_fact(fact: &Fact, measure: &impl Measure, max: usize) -> (Fact, usize
             .collect();
         measure.lines(&runs, CHIP_TEXT).max(1)
     };
+    let lines = |parts: &[Part]| lines_as(parts, Breaks::Dots);
+    let drawn = |parts: &[Part], breaks: Breaks| Fact {
+        parts: parts
+            .iter()
+            .map(|part| Part {
+                text: shown(part, breaks).into_owned(),
+                ..part.clone()
+            })
+            .collect(),
+        ..fact.clone()
+    };
+    // Whole, if it fits either way of breaking.
+    let whole = |parts: &[Part]| {
+        [Breaks::Dots, Breaks::Unicode]
+            .into_iter()
+            .find_map(|breaks| {
+                let taken = lines_as(parts, breaks);
+                (taken <= max).then(|| (drawn(parts, breaks), taken))
+            })
+    };
     let mut parts = fact.parts.clone();
-    if lines(&parts) <= max {
-        let taken = lines(&parts);
-        return (fact.clone(), taken);
+    if let Some(fitted) = whole(&parts) {
+        return fitted;
     }
     let mut drops: Vec<u8> = parts
         .iter()
@@ -364,15 +389,8 @@ pub fn fit_fact(fact: &Fact, measure: &impl Measure, max: usize) -> (Fact, usize
     drops.dedup();
     for order in drops {
         parts.retain(|part| part.cut != Cut::Drop(order));
-        if lines(&parts) <= max {
-            let taken = lines(&parts);
-            return (
-                Fact {
-                    parts,
-                    ..fact.clone()
-                },
-                taken,
-            );
+        if let Some(fitted) = whole(&parts) {
+            return fitted;
         }
     }
     // Values by their kind, a program's name last.
@@ -421,13 +439,46 @@ pub fn fit_fact(fact: &Fact, measure: &impl Measure, max: usize) -> (Fact, usize
         }
     }
     let taken = lines(&parts).min(max);
-    (
-        Fact {
-            parts,
-            ..fact.clone()
-        },
-        taken,
-    )
+    (drawn(&parts, Breaks::Dots), taken)
+}
+
+/// A word joiner: no line breaks before or after it. Drawn as nothing.
+const WORD_JOINER: char = '\u{2060}';
+/// A line may break after it. Drawn as nothing.
+const ZERO_WIDTH_SPACE: char = '\u{200b}';
+
+/// Where a host's lines may break.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Breaks {
+    /// At its dots but the last, never at its hyphens: `bastion.` /
+    /// `eu-central-1.…` rather than `bastion.eu-` / `central-1.…`, which is
+    /// how Unicode's line breaking has it, and never between the last two
+    /// labels.
+    Dots,
+    /// As Unicode has it: for a host that fits whole only that way.
+    Unicode,
+}
+
+/// `part`'s text as it is drawn and measured, its lines breaking as
+/// `breaks` says. Only a host's change.
+#[must_use]
+pub fn shown(part: &Part, breaks: Breaks) -> Cow<'_, str> {
+    if part.cut != Cut::Host || breaks == Breaks::Unicode || !part.text.contains(['.', '-']) {
+        return Cow::Borrowed(&part.text);
+    }
+    // The last two labels stay together, as when a host is cut: whose it
+    // is reads on one line.
+    let last_dot = part.text.rfind('.');
+    let mut text = String::with_capacity(part.text.len().saturating_mul(2));
+    for (at, character) in part.text.char_indices() {
+        text.push(character);
+        match character {
+            '-' => text.push(WORD_JOINER),
+            '.' if Some(at) != last_dot => text.push(ZERO_WIDTH_SPACE),
+            _ => {}
+        }
+    }
+    Cow::Owned(text)
 }
 
 /// `value` cut by `cut` to about `keep` characters (and an ellipsis).

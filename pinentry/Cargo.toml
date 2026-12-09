@@ -38,6 +38,11 @@ tracing-subscriber = { version = "0.3", features = [
   "tracing-log",
 ] }
 
+[dev-dependencies]
+# GPUI's text system on Linux, without a window: tests wrap text as the
+# popup does. Same rev as `gpui`.
+gpui_wgpu = { git = "https://github.com/zed-industries/zed", rev = "698368515d17a602dd51ea61297e5412ce06f52f" }
+
 # Zed's workspace patches these; GPUI relies on the patched versions. Keep
 # them in sync with Zed's Cargo.toml at the rev above.
 [patch.crates-io]
