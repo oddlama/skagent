@@ -11,13 +11,14 @@ use skagent::destination::{
     Bound, Destination, MAX_USER_LEN, Purpose, SessionBindings, authorize_signature, glob_matches,
     parse_destination_constraints, parse_sshsig_request, parse_userauth_request, permitted,
 };
+use skagent::known_hosts::KnownHosts;
 use ssh_agent_lib::proto::extension::{
     DestinationConstraint as WireConstraint, HostTuple, KeySpec, RestrictDestination, SessionBind,
 };
 use ssh_agent_lib::ssh_encoding::Encode as _;
 use ssh_agent_lib::ssh_key::private::Ed25519Keypair;
 use ssh_agent_lib::ssh_key::public::KeyData;
-use ssh_agent_lib::ssh_key::{HashAlg, Signature};
+use ssh_agent_lib::ssh_key::{HashAlg, PublicKey, Signature};
 
 /// A host with a deterministic Ed25519 host key.
 struct Host {
@@ -640,6 +641,121 @@ fn host_keys_of_unknown_types_are_skipped_malformed_ones_refused() -> Result<()>
     ensure!(
         parse_destination_constraints(&hop_with(&broken_ed25519)?).is_err(),
         "malformed known type accepted"
+    );
+    Ok(())
+}
+
+/// `host`'s line in a `known_hosts` file, under `names`.
+fn known_as(host: &Host, names: &str) -> Result<String> {
+    let key = PublicKey::from(host.key())
+        .to_openssh()
+        .map_err(|error| anyhow::anyhow!("encoding a host key: {error}"))?;
+    Ok(format!("{names} {key}\n"))
+}
+
+#[test]
+fn a_host_is_named_by_what_known_hosts_calls_its_key() -> Result<()> {
+    let jump = Host::new("jump", 1);
+    let target = Host::new("target", 2);
+    let stranger = Host::new("stranger", 3);
+    let hosts = KnownHosts::parse(&format!(
+        "{}{}",
+        known_as(&jump, "jump.example.com,192.0.2.1")?,
+        known_as(&target, "db1")? + &known_as(&target, "db2")?,
+    ));
+    let key = user_key();
+
+    // A login: the host whose key signed the session.
+    let mut bound = SessionBindings::default();
+    bound.bind(&jump.bind(b"s1", false)?)?;
+    let login = |bound: &SessionBindings, session: &[u8]| {
+        authorize_signature(
+            &key,
+            "ssh:example",
+            &[],
+            bound,
+            &userauth(session, "git", &key, None)?,
+        )
+    };
+    let purpose = login(&bound, b"s1")?;
+    ensure!(purpose.lacks_name());
+    let named = purpose.clone().named_by(&hosts, None);
+    ensure!(
+        named.to_string() == "log in as \"git\" to jump.example.com",
+        "{named}"
+    );
+    ensure!(!named.lacks_name());
+    // Without the file, and for a key it doesn't hold: as before.
+    ensure!(
+        purpose
+            .clone()
+            .named_by(&KnownHosts::default(), Some("jump.example.com"))
+            == purpose
+    );
+    let mut elsewhere = SessionBindings::default();
+    elsewhere.bind(&stranger.bind(b"s1", false)?)?;
+    let unknown = login(&elsewhere, b"s1")?;
+    ensure!(unknown.clone().named_by(&hosts, Some("jump.example.com")) == unknown);
+
+    // Through a forwarded agent: both hops, and which of the hosts sharing
+    // the target's key isn't known.
+    let mut forwarded = SessionBindings::default();
+    forwarded.bind(&jump.bind(b"s1", true)?)?;
+    forwarded.bind(&target.bind(b"s2", false)?)?;
+    let named = login(&forwarded, b"s2")?.named_by(&hosts, Some("jump.example.com"));
+    ensure!(
+        named.to_string()
+            == "log in as \"git\" to db1 or 1 other (through your agent forwarded to jump.example.com)",
+        "{named}"
+    );
+
+    // What this machine's ssh was told to connect to is the first hop: it
+    // doesn't name a host further on, even one whose key is taken for any.
+    let anywhere = KnownHosts::parse(&format!(
+        "{}{}",
+        known_as(&jump, "jump.example.com")?,
+        known_as(&target, "*")?
+    ));
+    let named = login(&forwarded, b"s2")?.named_by(&anywhere, Some("jump.example.com"));
+    ensure!(
+        named.to_string()
+            == format!(
+                "log in as \"git\" to the host with key {} (through your agent forwarded to jump.example.com)",
+                target.fingerprint()
+            ),
+        "{named}"
+    );
+    let mut direct = SessionBindings::default();
+    direct.bind(&target.bind(b"s1", false)?)?;
+    let named = login(&direct, b"s1")?.named_by(&anywhere, Some("db.example.com"));
+    ensure!(
+        named.to_string() == "log in as \"git\" to db.example.com",
+        "{named}"
+    );
+
+    // What has a name keeps it, what isn't verified gets none.
+    let constrained = Destination::Named("from-the-constraint".to_owned());
+    ensure!(constrained.clone().named_by(&hosts, None) == constrained);
+    ensure!(
+        Destination::Unverified.named_by(&hosts, Some("jump.example.com"))
+            == Destination::Unverified
+    );
+    ensure!(!login(&bound, b"s9")?.lacks_name());
+    let local = SessionBindings::default();
+    let signature = authorize_signature(&key, "ssh:example", &[], &local, &sshsig("git")?)?;
+    ensure!(!signature.lacks_name() && signature.clone().named_by(&hosts, None) == signature);
+
+    // A name is shown like any text from a file: it can't break a prompt.
+    let odd = KnownHosts::parse(&known_as(
+        &jump,
+        &format!("ok\u{1b}[2J{}", "x".repeat(100)),
+    )?);
+    let shown = Destination::HostKey(jump.fingerprint())
+        .named_by(&odd, None)
+        .to_string();
+    ensure!(
+        !shown.contains('\u{1b}') && shown.starts_with("ok?") && shown.ends_with('…'),
+        "{shown:?}"
     );
     Ok(())
 }

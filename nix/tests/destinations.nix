@@ -138,11 +138,30 @@ pkgs.testers.runNixOSTest {
         assert "target" in alice(ssh("target", "hostname"))
         assert touches() == before + 2, "every login needs a touch"
         assert prompts().count("Enter PIN") == 1, prompts()
-        # The host comes from the session binding, verified by its host key;
-        # who asks and where it said it connects, from the process list.
-        assert f'to log in as "alice" to the host with key {jump_key} (asked by ssh, for jump), then touch' in prompts(), prompts()
+        # The host comes from the session binding, verified by its host key,
+        # and is called what alice's known_hosts calls that key; who asks and
+        # where it said it connects, from the process list.
+        assert 'to log in as "alice" to jump (asked by ssh, for jump), then touch' in prompts(), prompts()
         assert "bound the connection to an SSH session" in journal("skagent")
-        assert signed(f'log in as "alice" to the host with key {target_key}') == 1
+        assert signed('log in as "alice" to target') == 1
+
+    with subtest("a host known_hosts doesn't hold is shown by its key, a hashed name found by what ssh was told"):
+        # ssh reads another file than the agent, which finds nothing in its own.
+        alice("mv ~/.ssh/known_hosts ~/elsewhere && touch ~/.ssh/known_hosts")
+        assert "jump" in alice(ssh("jump", "hostname", "-o UserKnownHostsFile=~/elsewhere"))
+        assert signed(f'log in as "alice" to the host with key {jump_key}') == 1
+        # Hashed, nobody can read the names: jump is found by trying it.
+        alice("cp ~/elsewhere ~/.ssh/known_hosts && ssh-keygen -H -f ~/.ssh/known_hosts 2>&1")
+        hashed = [line.split()[0] for line in alice("cat ~/.ssh/known_hosts").splitlines() if line and not line.startswith("#")]
+        assert hashed and all(name.startswith("|1|") for name in hashed), hashed
+        before = signed('log in as "alice" to jump')
+        assert "jump" in alice(ssh("jump", "hostname"))
+        assert signed('log in as "alice" to jump') == before + 1
+        # A key the user revoked is called nothing, whatever else names it.
+        alice("cp ~/elsewhere ~/.ssh/known_hosts && sed -n 's/^jump /@revoked * /p' ~/elsewhere >> ~/.ssh/known_hosts")
+        assert "jump" in alice(ssh("jump", "hostname", "-o UserKnownHostsFile=~/elsewhere"))
+        assert signed(f'log in as "alice" to the host with key {jump_key}') == 2
+        alice("cp ~/elsewhere ~/.ssh/known_hosts")
 
     with subtest("a forwarded agent lists the key and signs back on the client"):
         listed = alice(ssh("jump", "ssh-add -l", "-A"))
@@ -152,12 +171,16 @@ pkgs.testers.runNixOSTest {
         assert "target" in out, out
         # Both logins were signed by the key on the client.
         assert touches() == before + 2, "forwarded signatures need a touch on the client"
+        # Both hosts by their names in the client's known_hosts.
+        assert signed('log in as "alice" to target (through your agent forwarded to jump)') == 1
 
     with subtest("ssh-add -h jump: usable on jump only, hidden everywhere else"):
         alice("SSH_AUTH_SOCK=${socket} ssh-add -h jump ~/.ssh/id_sk")
         assert "ED25519-SK" in alice("SSH_AUTH_SOCK=${socket} ssh-add -l"), "hidden on this machine"
+        # Named by the constraint now, which says the same.
+        before = signed('log in as "alice" to jump')
         assert "jump" in alice(ssh("jump", "hostname"))
-        assert signed('log in as "alice" to jump') == 1
+        assert signed('log in as "alice" to jump') == before + 1
         alice_fails(ssh("target", "hostname"))
         # Not a login, and not bound to a session: refused before the key.
         alice("echo hello > ~/msg")
@@ -176,7 +199,7 @@ pkgs.testers.runNixOSTest {
         before = touches()
         assert "target" in alice(ssh("jump", f"{hop} target hostname", "-A"))
         assert touches() == before + 2
-        assert signed('log in as "alice" to target (through your agent forwarded to jump)') == 1
+        assert signed('log in as "alice" to target (through your agent forwarded to jump)') == 2
         # Forwarded once more from target, nothing allows the key there.
         listed = alice(ssh("jump", f"{hop} -A target 'ssh-add -l || true'", "-A"))
         assert "no identities" in listed, listed

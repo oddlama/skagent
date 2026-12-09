@@ -35,6 +35,7 @@ use ssh_agent_lib::ssh_key::public::KeyData;
 use ssh_agent_lib::ssh_key::{self, Algorithm, HashAlg, Signature};
 
 use crate::display::{self, MAX_NAME_CHARS};
+use crate::known_hosts::KnownHosts;
 
 /// Agent extension that binds a connection to an SSH session.
 pub const SESSION_BIND_EXTENSION: &str = "session-bind@openssh.com";
@@ -580,12 +581,97 @@ pub enum Purpose {
 /// A host as far as the agent can tell.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Destination {
-    /// Named by the key's destination constraint.
+    /// Named by the key's destination constraint, or by the user's
+    /// `known_hosts` for the host key that signed the session
+    /// ([`Destination::named_by`]).
     Named(String),
     /// Identified by the host key that signed the session (fingerprint).
     HostKey(String),
     /// Not bound to a verified session.
     Unverified,
+}
+
+impl Destination {
+    /// The same host, by the name `hosts` hold its key for, if they do.
+    /// `asked`: the host ssh was told to connect to, if anything tells (see
+    /// [`KnownHosts::name`]). A host that has a name keeps it.
+    #[must_use]
+    pub fn named_by(self, hosts: &KnownHosts, asked: Option<&str>) -> Self {
+        match self {
+            Self::HostKey(fingerprint) => match hosts.name(&fingerprint, asked) {
+                Some(name) => Self::Named(shown(&name.to_string())),
+                None => Self::HostKey(fingerprint),
+            },
+            named => named,
+        }
+    }
+
+    /// Whether only the host's key is known: `known_hosts` may name it.
+    #[must_use]
+    pub const fn lacks_name(&self) -> bool {
+        matches!(self, Self::HostKey(_))
+    }
+
+    /// A request's hosts by the names `hosts` hold their keys for: the
+    /// `last` one, and the `first` the agent was forwarded to if that is
+    /// another. `asked` is what this machine's ssh was told to connect to,
+    /// so it goes with the first hop alone: it says nothing about a host
+    /// further on.
+    #[must_use]
+    pub fn hops_named_by(
+        last: Self,
+        first: Option<Self>,
+        hosts: &KnownHosts,
+        asked: Option<&str>,
+    ) -> (Self, Option<Self>) {
+        match first {
+            Some(first) => (
+                last.named_by(hosts, None),
+                Some(first.named_by(hosts, asked)),
+            ),
+            None => (last.named_by(hosts, asked), None),
+        }
+    }
+}
+
+impl Purpose {
+    /// The same purpose, its hosts by the names `hosts` hold their keys
+    /// for, see [`Destination::hops_named_by`].
+    #[must_use]
+    pub fn named_by(self, hosts: &KnownHosts, asked: Option<&str>) -> Self {
+        match self {
+            Self::Login {
+                user,
+                destination,
+                forwarded_to,
+            } => {
+                let (destination, forwarded_to) =
+                    Destination::hops_named_by(destination, forwarded_to, hosts, asked);
+                Self::Login {
+                    user,
+                    destination,
+                    forwarded_to,
+                }
+            }
+            other => other,
+        }
+    }
+
+    /// Whether a host of this purpose is known by its key alone.
+    #[must_use]
+    pub fn lacks_name(&self) -> bool {
+        match self {
+            Self::Login {
+                destination,
+                forwarded_to,
+                ..
+            } => {
+                destination.lacks_name()
+                    || forwarded_to.as_ref().is_some_and(Destination::lacks_name)
+            }
+            Self::SignData { .. } | Self::Unknown => false,
+        }
+    }
 }
 
 impl fmt::Display for Destination {

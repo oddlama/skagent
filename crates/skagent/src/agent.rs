@@ -20,8 +20,9 @@
 //! then whatever asks there counts as another machine, gets one file key
 //! per touch, and nothing from a batch.
 
-use std::sync::Arc;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
@@ -59,6 +60,7 @@ use crate::frames::BoundedStream;
 use crate::identities::{
     AcceptedConstraints, IdentityStore, Origin, SkIdentity, evaluate_constraints,
 };
+use crate::known_hosts::{self, KnownHosts};
 use crate::peer::{self, Client, OwnPrograms, Peer, Program};
 use crate::popup::cancelled_in_popup;
 use crate::signer::{
@@ -94,6 +96,11 @@ const AGE_EXTENSIONS: [&str; 5] = [
     LIST_EXTENSION,
     BATCH_EXTENSION,
 ];
+
+/// How long reading the `known_hosts` files may take. A request then goes
+/// on with the hosts' keys for names: a home directory that hangs (a mount
+/// that went away) mustn't hold up a signature.
+const HOST_NAMES_WAIT: Duration = Duration::from_secs(1);
 
 /// Extra wait per consecutive failed unlock attempt.
 pub const UNLOCK_DELAY_STEP: Duration = Duration::from_millis(100);
@@ -164,6 +171,18 @@ impl SkAgent {
         self.shared.age_forwarding.store(allowed, Ordering::SeqCst);
     }
 
+    /// Names hosts by what these `known_hosts` files call their keys
+    /// (`--known-hosts`, [`known_hosts::default_files`]). Without files, as
+    /// the agent starts, a host without a destination constraint is shown
+    /// by its key's fingerprint.
+    pub fn name_hosts_from(&self, files: Vec<PathBuf>) {
+        *self
+            .shared
+            .host_files
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Arc::new(files);
+    }
+
     /// Drops all cached PINs, e.g. when the screen locks. Returns how many there were.
     pub async fn forget_pins(&self, reason: &str) -> usize {
         let forgotten = self.shared.signer.forget_all().await;
@@ -217,6 +236,9 @@ struct Shared {
     own: Option<OwnPrograms>,
     /// Whether the ssh-agent socket decrypts age files (`--age-forwarding`).
     age_forwarding: AtomicBool,
+    /// The `known_hosts` files hosts are named from, read for each request
+    /// that has a host to name: ssh adds to them as it goes.
+    host_files: std::sync::Mutex<Arc<Vec<PathBuf>>>,
 }
 
 impl Shared {
@@ -515,6 +537,13 @@ impl AgentSession {
             .client
             .as_ref()
             .and_then(|client| client.caller(!matches!(purpose, Purpose::Login { .. })));
+        // The host by the name the user knows its key under, if any.
+        let purpose = if purpose.lacks_name() {
+            let asked = asked_for(caller.as_ref());
+            purpose.named_by(&self.known_hosts().await, asked.as_deref())
+        } else {
+            purpose
+        };
         // Only the device work is cut short when the client leaves; finding
         // the identity above (which reaps expired ones) always completes.
         let signature = Hangup::unless_closed(
@@ -535,6 +564,36 @@ impl AgentSession {
             "signed"
         );
         Ok(signature)
+    }
+
+    /// What the user's `known_hosts` files hold, to name hosts by their
+    /// keys. Nothing without files (`SkAgent::name_hosts_from`), and
+    /// nothing if they can't be read in time.
+    async fn known_hosts(&self) -> KnownHosts {
+        let files = Arc::clone(
+            &self
+                .shared
+                .host_files
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        if files.is_empty() {
+            return KnownHosts::default();
+        }
+        let reading = tokio::task::spawn_blocking(move || KnownHosts::read(&files));
+        match tokio::time::timeout(HOST_NAMES_WAIT, reading).await {
+            Ok(Ok(hosts)) => hosts,
+            Ok(Err(error)) => {
+                tracing::debug!(%error, "reading known_hosts failed: hosts keep their keys for names");
+                KnownHosts::default()
+            }
+            Err(_elapsed) => {
+                tracing::debug!(
+                    "reading known_hosts takes too long: hosts keep their keys for names"
+                );
+                KnownHosts::default()
+            }
+        }
     }
 
     /// Answers `key-at-hand@skagent`: which of the keys asked about is on a
@@ -736,6 +795,20 @@ impl AgentSession {
             Destination::Unverified => Host::Unverified,
         };
         let (from, via) = self.bindings.forwarded_to();
+        // By the names the user knows the hosts' keys under, if any. This
+        // machine's ssh, which forwards the agent, connected to the first.
+        let (from, via) = if from.lacks_name() {
+            let hosts = self.known_hosts().await;
+            let asked = asked_for(
+                self.client
+                    .as_ref()
+                    .and_then(|client| client.caller(false))
+                    .as_ref(),
+            );
+            Destination::hops_named_by(from, via, &hosts, asked.as_deref())
+        } else {
+            (from, via)
+        };
         let by = Requester::Forwarded {
             host: host(from),
             via: via.map(host),
@@ -1549,6 +1622,13 @@ fn refused(error: &anyhow::Error, ticket: Option<&SigningTicket>) -> UnwrapReply
     let refusal = ticket.map_or(Refusal::Failed, |ticket| refusal_of(error, ticket));
     tracing::warn!(reason = %format!("{error:#}"), ?refusal, "refused to decrypt");
     UnwrapReply::Refused(refusal)
+}
+
+/// The host ssh was told to connect to, as far as the process list tells.
+fn asked_for(caller: Option<&skagent_popup::Caller>) -> Option<String> {
+    caller
+        .and_then(|caller| caller.destination.as_deref())
+        .and_then(known_hosts::host_of)
 }
 
 /// How one identity's part of a decryption ended.

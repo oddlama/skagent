@@ -274,6 +274,16 @@ pub struct ServeArgs {
     #[arg(long)]
     pub age_forwarding: bool,
 
+    /// Name hosts by what these files call their host keys, in the format
+    /// of `known_hosts`: a login then says "github.com" where it would say
+    /// "the host with key SHA256:…". Give the files ssh uses if you set
+    /// `UserKnownHostsFile` or `GlobalKnownHostsFile`. Without this,
+    /// OpenSSH's own: `~/.ssh/known_hosts`, `~/.ssh/known_hosts2`,
+    /// `/etc/ssh/ssh_known_hosts` and `/etc/ssh/ssh_known_hosts2`.
+    /// `--known-hosts /dev/null` names none.
+    #[arg(long, value_name = "FILE")]
+    pub known_hosts: Vec<PathBuf>,
+
     /// Don't pair with security keys on first use. Pairing takes one more
     /// touch, once per security key, and lets skagent tell the key from a
     /// device claiming to be it before a PIN goes there. Pairings made

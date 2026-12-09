@@ -536,7 +536,10 @@ Extension messages of the ssh-agent protocol, so forwarding carries them:
   and the log say it: "decrypt a file for the host with key SHA256:…
   (through your forwarded agent)". The popup has one line for it, also on
   its touch screen: "Decrypt a file · for SHA256:+DiY3wvv…", and with
-  several hops the first one alone, "· via SHA256:…".
+  several hops the first one alone, "· via SHA256:…". A host whose key
+  this machine's `known_hosts` holds is called what they call it instead
+  ("decrypt a file for jump", "· for jump"), like a login's
+  ([`design.md`](design.md)).
 - **What the user can't see:** which file. A stanza says nothing about its
   content, so a host can ask for any file it has a copy of. One touch, one
   file.

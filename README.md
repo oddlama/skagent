@@ -223,6 +223,11 @@ own takes it with `--popup PATH`.
   and a desktop notification tells you while a key waits for a touch.
 - **Every prompt** says which key is used and what for: a login and its host,
   a git signature, a file to decrypt. The same is logged with every signature.
+- **A host is called what your `known_hosts` calls it.** ssh proves to
+  skagent which host key a login is for, and skagent looks that key up in
+  the files ssh keeps (`~/.ssh/known_hosts`, `/etc/ssh/ssh_known_hosts`;
+  others with `--known-hosts`). A host they don't hold is shown by its
+  key's fingerprint.
 - **Nobody there:** a PIN prompt closes after 60 seconds without an answer, and
   a request that waits for a busy key gives up after 2 minutes.
 
@@ -514,7 +519,8 @@ it means:
 
 - **Every file takes a touch** on your machine. A batch never covers a remote
   host.
-- **The prompt names the host** by its host key, like for a forwarded login.
+- **The prompt names the host** by what your `known_hosts` calls its host
+  key, or by that key, like for a forwarded login.
 - **It can't tell you which file** the host wants opened. A hostile host that
   has your forwarded agent can ask for any file it holds a copy of and hope
   that you touch.

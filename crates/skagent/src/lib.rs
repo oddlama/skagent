@@ -25,6 +25,7 @@ pub mod git_signing;
 pub mod hardening;
 pub mod hotplug;
 pub mod identities;
+pub mod known_hosts;
 mod loading;
 pub mod logging;
 pub mod logind;

@@ -15,6 +15,7 @@ use crate::cli::{SecretMemory, ServeArgs, SocketArgs};
 use crate::config::{self, Config};
 use crate::hotplug;
 use crate::identities::{IdentityStore, default_keys_path};
+use crate::known_hosts;
 use crate::logind;
 use crate::notify::Notifier;
 use crate::peer::OwnPrograms;
@@ -329,6 +330,13 @@ pub async fn run(args: ServeArgs, activated: Activated) -> Result<()> {
         }
     };
     let agent = SkAgent::with_stores(signer, identities, age, own);
+    let host_files = if args.known_hosts.is_empty() {
+        known_hosts::default_files(std::env::var_os("HOME").map(PathBuf::from).as_deref())
+    } else {
+        args.known_hosts.clone()
+    };
+    tracing::debug!(files = ?host_files, "naming hosts by their keys in these files");
+    agent.name_hosts_from(host_files);
     if args.age_forwarding {
         agent.allow_age_forwarding(true);
         tracing::info!(

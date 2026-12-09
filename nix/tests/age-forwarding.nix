@@ -137,7 +137,8 @@ pkgs.testers.runNixOSTest {
                 f" && echo {shlex.quote(public_key)} > /home/alice/.ssh/authorized_keys"
                 " && chown alice:users /home/alice/.ssh/authorized_keys"
             )
-        alice_ok("ssh-keyscan -t ed25519 jump target > ~/.ssh/known_hosts 2>/dev/null")
+        # The client knows the jump host alone: the target is the jump host's to know.
+        alice_ok("ssh-keyscan -t ed25519 jump > ~/.ssh/known_hosts 2>/dev/null")
         status, out = run_as_alice(jump, "install -d -m 700 ~/.ssh && ssh-keyscan -t ed25519 target > ~/.ssh/known_hosts 2>/dev/null")
         assert status == 0, out
         client.succeed("install -d -m 0700 -o alice -g users ${dir}")
@@ -160,7 +161,6 @@ pkgs.testers.runNixOSTest {
     def host_key_fingerprint(node) -> str:
         return node.succeed("ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub").split()[1]
 
-    jump_key = host_key_fingerprint(jump)
     target_key = host_key_fingerprint(target)
 
     with subtest("unless told to, the agent decrypts nothing for a forwarded agent"):
@@ -187,7 +187,8 @@ pkgs.testers.runNixOSTest {
         out = alice_ok(ssh("jump", decrypt))
         assert out.strip().splitlines()[-1] == "the-secret", out
         expect(before, 2, 2, "the first forwarded decryption")
-        purpose = f"decrypt a file for the host with key {jump_key} (through your forwarded agent)"
+        # The host by the name the client's known_hosts has for its key.
+        purpose = "decrypt a file for jump (through your forwarded agent)"
         assert "Enter PIN for age identity (age1pq1" in prompts()[-1], prompts()
         assert f"to {purpose}, then touch the key" in prompts()[-1], prompts()
         assert decrypted("skagent-forwarding", purpose) == 1, journal("skagent-forwarding")
@@ -205,10 +206,8 @@ pkgs.testers.runNixOSTest {
         assert out.strip().splitlines()[-1] == "the-secret", out
         # Two logins and the file.
         expect(before, 0, 3, "a decryption two hops away")
-        purpose = (
-            f"decrypt a file for the host with key {target_key}"
-            f" (through your agent forwarded to the host with key {jump_key})"
-        )
+        # The client's known_hosts names the jump host and not the target.
+        purpose = f"decrypt a file for the host with key {target_key} (through your agent forwarded to jump)"
         assert decrypted("skagent-forwarding", purpose) == 1, journal("skagent-forwarding")
 
     with subtest("whatever asks without an SSH session behind it is an unverified host"):

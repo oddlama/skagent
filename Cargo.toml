@@ -18,6 +18,7 @@ chacha20poly1305 = "0.10"
 ciborium = "0.2"
 clap = { version = "4", features = ["derive", "env"] }
 hkdf = "0.12"
+hmac = "0.12"
 # ML-KEM-768 only, and only with randomness we pass in.
 libcrux-ml-kem = { version = "0.0.11", default-features = false, features = [
   "mlkem768",
@@ -36,6 +37,7 @@ skagent-fds = { path = "crates/skagent-fds" }
 skagent-fido = { path = "crates/skagent-fido" }
 skagent-popup = { path = "crates/skagent-popup" }
 skagent-secret = { path = "crates/skagent-secret" }
+sha1 = "0.10"
 sha2 = "0.10"
 # AGPL-3.0, test-only: only skagent-testkey may depend on these.
 soft-fido2 = { version = "0.17", default-features = false, features = ["std"] }

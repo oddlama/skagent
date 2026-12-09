@@ -183,8 +183,9 @@ and in the popup. Look again when the rev changes.
 - **Waiting for a re-plug.** `PIN_AUTH_BLOCKED` ends the request today; with
   serials it can wait for the same YubiKey to come back and ask again.
 - **Host names.** From the key's destination constraint, else by looking up
-  the verified host key in `~/.ssh/known_hosts` (`HashKnownHosts` entries
-  can't be reversed), else a short fingerprint (`host SHA256:+DiY3…`).
+  the verified host key in the user's `known_hosts` files (implemented,
+  `known_hosts.rs`; `docs/design.md` has the rules), else a short
+  fingerprint (`host SHA256:+DiY3…`).
 - **Names and emoji** from the config file: per SSH key (fingerprint) an emoji
   and a label, per YubiKey (serial) a name.
 - **Touch timeout.** The countdown needs the key's own timeout. A YubiKey 5.8

@@ -2,7 +2,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![forbid(unsafe_code)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
@@ -359,6 +359,15 @@ fn the_batch_tool_exits_like_its_command() -> Result<()> {
 fn age_files_are_decrypted_for_forwarded_agents_only_on_request() -> Result<()> {
     ensure!(!serve(&[])?.age_forwarding);
     ensure!(serve(&["--age-forwarding"])?.age_forwarding);
+    Ok(())
+}
+
+#[test]
+fn hosts_are_named_from_opensshs_files_unless_told_which() -> Result<()> {
+    // None given: `serve` takes OpenSSH's own.
+    ensure!(serve(&[])?.known_hosts.is_empty());
+    let files = serve(&["--known-hosts", "/a/hosts", "--known-hosts", "/dev/null"])?.known_hosts;
+    ensure!(files == [PathBuf::from("/a/hosts"), PathBuf::from("/dev/null")]);
     Ok(())
 }
 
