@@ -215,14 +215,15 @@ impl Config {
     }
 
     /// The YubiKey with `serial` as the popup shows it: its configured name
-    /// and emoji, or `YubiKey 12 345 678` with the serial apart (the popup
-    /// shows it under the model), and its model if known.
+    /// and emoji, else `YubiKey 12 345 678`, its serial, and its model if
+    /// known.
     #[must_use]
     pub fn yubikey(&self, serial: u32, model: Option<String>) -> skagent_popup::SecurityKey {
         skagent_popup::SecurityKey {
             name: self.yubikey_name(serial),
             model,
-            serial: self.security_key_name(serial).is_none().then_some(serial),
+            serial: Some(serial),
+            own_name: self.security_key_name(serial).is_some(),
             emoji: self.security_key_emoji(serial).map(ToOwned::to_owned),
         }
     }

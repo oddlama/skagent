@@ -299,7 +299,7 @@ impl Screen {
                 security_key,
                 timeout_ms,
             } => pair(security_key.as_ref(), *timeout_ms),
-            State::Signed { key, request } => signed(key, request),
+            State::Signed { key, request, .. } => signed(key, request),
             State::Select {
                 key,
                 devices,
@@ -311,6 +311,7 @@ impl Screen {
                 key,
                 security_key,
                 other,
+                ..
             } => waiting(
                 Anchor::missing(key),
                 Badge::Swap,
@@ -330,15 +331,20 @@ impl Screen {
                 request,
                 ..
             } => any_key(keys, security_keys, request.as_ref()),
-            State::NoKey { key, security_key } => no_key(key.as_ref(), security_key.as_ref()),
+            State::NoKey {
+                key, security_key, ..
+            } => no_key(key.as_ref(), security_key.as_ref()),
             State::Replug {
                 key,
                 security_key,
                 tries_left,
+                ..
             } => replug(key.as_ref(), security_key.as_ref(), *tries_left),
             State::Locked { security_key, .. } => locked(security_key.as_ref()),
             State::NewPin { security_key, .. } => new_pin(security_key.as_ref()),
-            State::Timeout { key, security_key } => timeout(key.as_ref(), security_key.as_ref()),
+            State::Timeout {
+                key, security_key, ..
+            } => timeout(key.as_ref(), security_key.as_ref()),
             State::Failed {
                 key,
                 security_key,

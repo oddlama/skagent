@@ -158,7 +158,7 @@ pkgs.testers.runNixOSTest {
         # Who asks: git's subcommand, in the repository, from the process list.
         touch_state = next(state for state in shown(mark) if state["name"] == "touch")
         assert touch_state["request"]["by"] == {"program": "git", "action": "commit", "directory": "~/repo"}, touch_state
-        work = {"name": "Work YubiKey", "model": "YubiKey 5C NFC", "emoji": "🦊"}
+        work = {"name": "Work YubiKey", "model": "YubiKey 5C NFC", "serial": 11111111, "own_name": True, "emoji": "🦊"}
         assert touch_state["security_key"] == work, touch_state
         # Known before it is found: the key is bound to it.
         finding = shown(mark)[0]

@@ -46,6 +46,9 @@ pkgs.testers.runNixOSTest {
     import shlex
     import time
 
+    # The YubiKey the configuration names, as the popup gets it.
+    desk = {"name": "Desk 5C NFC", "serial": 12345678, "own_name": True}
+
     def alice(command: str) -> tuple[int, str]:
         return machine.execute(f"su - alice -c {shlex.quote(command)} 2>&1")
 
@@ -169,7 +172,7 @@ pkgs.testers.runNixOSTest {
         finding, pin_state, touch_state, pair_state, _ = shown(mark)
         # At once, while the key is looked for: what the PIN prompt then asks.
         assert (finding["key"], finding["request"]) == (pin_state["key"], pin_state["request"]), finding
-        assert pair_state["security_key"] == {"name": "Desk 5C NFC"}, pair_state
+        assert pair_state["security_key"] == desk, pair_state
         assert 'operation="makeCredential" rp_id="skagent:pairing"' in journal("testkey")
         remembered = alice_ok("cat ~/.local/state/skagent/bindings.toml")
         assert "serial = 12345678" in remembered and "pairing-key = " in remembered, remembered
@@ -181,7 +184,7 @@ pkgs.testers.runNixOSTest {
             "namespace": "test",
             "by": {"program": "ssh-keygen", "directory": "/"},
         }, pin_state
-        assert pin_state["security_key"] == {"name": "Desk 5C NFC"}, pin_state
+        assert pin_state["security_key"] == desk, pin_state
         assert pin_state["mistake"] is None, pin_state
         assert touch_state["again"] is False and touch_state["timeout_ms"] > 0, touch_state
         assert popup_log()[mark:].count("start") == 1
@@ -305,7 +308,7 @@ pkgs.testers.runNixOSTest {
         finished("timed-out")
         closed()
         assert names(mark) == ["finding", "touch", "timeout", "touch", "signed"], names(mark)
-        assert shown(mark)[2]["security_key"] == {"name": "Desk 5C NFC"}, shown(mark)
+        assert shown(mark)[2]["security_key"] == desk, shown(mark)
         alice_ok("rm ${dir}/retry")
 
     with subtest("with two keys plugged in, the popup shows the selection, then a second touch"):
@@ -355,11 +358,11 @@ pkgs.testers.runNixOSTest {
         start_sign("waiting")
         retry(lambda _last_try: "wrong-key" in names(mark), timeout_seconds=10)
         wrong = shown(mark)[1]
-        assert wrong["security_key"] == {"name": "Desk 5C NFC"} and wrong["other"] is None, wrong
+        assert wrong["security_key"] == desk and wrong["other"] is None, wrong
         assert wrong["key"]["label"] == "github-work", wrong
         unplug("other key", "${otherUnpluggedFile}")
         retry(lambda _last_try: "no-key" in names(mark), timeout_seconds=10)
-        assert shown(mark)[2]["security_key"] == {"name": "Desk 5C NFC"}, shown(mark)
+        assert shown(mark)[2]["security_key"] == desk, shown(mark)
         touch()
         plug_in("popup key", "${unpluggedFile}")
         finished("waiting")
@@ -389,7 +392,7 @@ pkgs.testers.runNixOSTest {
         assert names(mark) == ["finding", "no-key", "failed"], names(mark)
         failed = shown(mark)[-1]
         assert failed["reason"] == "not-plugged-in", failed
-        assert failed["security_key"] == {"name": "Desk 5C NFC"}, failed
+        assert failed["security_key"] == desk, failed
         assert "the YubiKey with serial 12345678 wasn't plugged in" in journal("skagent")
 
     with subtest("the client hanging up ends the wait"):
@@ -414,7 +417,7 @@ pkgs.testers.runNixOSTest {
         mark = len(popup_log())
         start_sign("remembered")
         retry(lambda _last_try: "no-key" in names(mark), timeout_seconds=10)
-        assert shown(mark)[1]["security_key"] == {"name": "Desk 5C NFC"}, shown(mark)
+        assert shown(mark)[1]["security_key"] == desk, shown(mark)
         touch()
         plug_in("popup key", "${unpluggedFile}")
         finished("remembered")
@@ -466,7 +469,7 @@ pkgs.testers.runNixOSTest {
         assert names(mark) == ["finding", "failed"], names(mark)
         failed = shown(mark)[-1]
         assert failed["reason"] == "unrecognized", failed
-        assert failed["security_key"] == {"name": "Desk 5C NFC"}, failed
+        assert failed["security_key"] == desk, failed
         assert "can't prove skagent's pairing" in journal("skagent")
         assert "touch requested" not in journal("impostor"), journal("impostor")
         machine.succeed("systemctl stop impostor")
@@ -495,7 +498,7 @@ pkgs.testers.runNixOSTest {
         assert names(mark)[:2] == ["finding", "pin"] and names(mark)[-1] == "failed", names(mark)
         failed = shown(mark)[-1]
         assert failed["reason"] == "not-on-key", failed
-        assert failed["security_key"] == {"name": "Desk 5C NFC"}, failed
+        assert failed["security_key"] == desk, failed
         assert "pin retries: 8" in tries()
         machine.succeed("rm -f ${touchFile}")
 

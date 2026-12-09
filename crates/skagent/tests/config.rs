@@ -49,16 +49,18 @@ emoji = "🐢"
     ensure!(config.security_key_emoji(12_345_678) == Some("🦊"));
     ensure!(config.security_key_emoji(23_456_789) == Some("🐢"));
     ensure!(config.security_key_name(23_456_789).is_none());
-    // As the popup shows them: a name of its own, or the serial apart.
+    // As the popup shows them: by a name of its own, or by its serial.
     let named = config.yubikey(12_345_678, Some("YubiKey 5C NFC".to_owned()));
-    ensure!(named.name == "Desk 5C NFC" && named.serial.is_none());
+    ensure!(named.name == "Desk 5C NFC" && named.own_name);
+    ensure!(named.serial == Some(12_345_678));
     ensure!(named.emoji.as_deref() == Some("🦊"));
     ensure!(named.model.as_deref() == Some("YubiKey 5C NFC"));
     let unnamed = config.yubikey(23_456_789, None);
-    ensure!(unnamed.name == "YubiKey 23 456 789" && unnamed.serial == Some(23_456_789));
+    ensure!(unnamed.name == "YubiKey 23 456 789" && !unnamed.own_name);
+    ensure!(unnamed.serial == Some(23_456_789));
     ensure!(unnamed.emoji.as_deref() == Some("🐢"));
     let unknown = config.yubikey(1, None);
-    ensure!(unknown.serial == Some(1) && unknown.emoji.is_none());
+    ensure!(!unknown.own_name && unknown.emoji.is_none());
     Ok(())
 }
 

@@ -325,12 +325,14 @@ fn any_of_several_age_identities_is_asked_for_once() {
             name: "Desk 5C NFC".to_owned(),
             model: None,
             serial: None,
+            own_name: false,
             emoji: None,
         },
         SecurityKey {
             name: "Keychain 5 Nano".to_owned(),
             model: None,
             serial: None,
+            own_name: false,
             emoji: None,
         },
     ]));
@@ -539,6 +541,7 @@ fn a_decryption_is_decrypted_not_signed() {
     let done = Screen::of(&State::Signed {
         key: identity(),
         request: request(),
+        security_key: None,
     });
     assert_eq!(done.title, "Decrypted");
     assert_eq!(done.subtitle.text(), "Decrypt a file · agenix");
@@ -559,6 +562,7 @@ fn a_decryption_is_decrypted_not_signed() {
             name: "Desk 5C NFC".to_owned(),
             model: None,
             serial: None,
+            own_name: false,
             emoji: None,
         }))
         .subtitle
@@ -592,6 +596,7 @@ fn a_forwarded_decryption_is_named_with_the_touch() {
                 name: "Desk 5C NFC".to_owned(),
                 model: None,
                 serial: None,
+                own_name: false,
                 emoji: None,
             }),
             timeout_ms: 15_000,
@@ -646,6 +651,7 @@ fn a_batch_is_named_wherever_the_user_agrees_to_it() {
             name: "Desk 5C NFC".to_owned(),
             model: None,
             serial: None,
+            own_name: false,
             emoji: None,
         })
     };
@@ -668,6 +674,7 @@ fn a_batch_is_named_wherever_the_user_agrees_to_it() {
     let done = Screen::of(&State::Signed {
         key: identity(),
         request: request(),
+        security_key: None,
     });
     assert_eq!(done.title, "Batch started");
     assert_eq!(done.subtitle.text(), said);
@@ -736,6 +743,7 @@ fn creating_an_identity_says_what_each_touch_is_for() {
     let done = Screen::of(&State::Signed {
         key: key(),
         request: Request::Create,
+        security_key: None,
     });
     assert_eq!(done.title, "Created");
 }
@@ -759,6 +767,7 @@ fn screens_without_a_yubikey_name_still_read() {
     let locked = Screen::of(&State::Locked {
         key: None,
         security_key: None,
+        request: None,
     });
     assert!(
         locked
@@ -784,6 +793,7 @@ fn failed(reason: Failure, signing: bool, name: Option<&str>) -> String {
             name: name.to_owned(),
             model: None,
             serial: None,
+            own_name: false,
             emoji: None,
         }),
         reason,
@@ -807,6 +817,7 @@ fn failures_are_worded_for_what_was_asked() {
                 name: "Desk 5C NFC".to_owned(),
                 model: None,
                 serial: None,
+                own_name: false,
                 emoji: None,
             }),
             reason,
@@ -956,6 +967,7 @@ fn the_wrong_key_without_names_says_security_key() {
         key: work_key(),
         security_key: None,
         other: None,
+        request: None,
     });
     assert_eq!(screen.title, "Plug in your security key");
     assert_eq!(
@@ -978,6 +990,7 @@ fn pairing_asks_for_one_more_touch() {
         name: "Desk 5C NFC".to_owned(),
         model: None,
         serial: None,
+        own_name: false,
         emoji: None,
     }));
     assert_eq!(named.title, "Touch once more");

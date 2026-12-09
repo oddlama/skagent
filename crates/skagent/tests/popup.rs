@@ -244,6 +244,7 @@ async fn a_timeout_is_retried_or_cancelled_in_the_popup() -> Result<()> {
     let timeout = || State::Timeout {
         key: Some(key()),
         security_key: None,
+        request: None,
     };
     let dir = tempfile::tempdir()?;
     let popup = popup(dir.path())?;

@@ -118,6 +118,10 @@ pub enum State {
         /// doesn't say.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         security_keys: Vec<Option<SecurityKey>>,
+        /// What is asked, to show with it. Absent from an agent that
+        /// doesn't say, and when loading.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<Request>,
     },
     /// Enter the PIN for a signature. Answered with `PIN` or `CANCEL`.
     Pin {
@@ -166,6 +170,9 @@ pub enum State {
         key: Key,
         /// What was signed.
         request: Request,
+        /// The security key that did it, if known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        security_key: Option<SecurityKey>,
     },
     /// Resident keys loaded. Final.
     Loaded {
@@ -183,6 +190,10 @@ pub enum State {
         security_key: Option<SecurityKey>,
         /// The YubiKey that is plugged in instead.
         other: Option<SecurityKey>,
+        /// What is asked, to show with it. Absent from an agent that
+        /// doesn't say, and when loading.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<Request>,
     },
     /// None of several security keys is plugged in, and any of them will
     /// do: the one to sign a git commit with (`skagent git-signing-key`),
@@ -212,6 +223,10 @@ pub enum State {
         key: Option<Key>,
         /// The YubiKey known to hold the key, if any.
         security_key: Option<SecurityKey>,
+        /// What is asked, to show with it. Absent from an agent that
+        /// doesn't say, and when loading.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<Request>,
     },
     /// Too many wrong PINs in a row: the key accepts no PIN until it was
     /// unplugged and plugged back in. Final.
@@ -222,6 +237,10 @@ pub enum State {
         security_key: Option<SecurityKey>,
         /// PIN tries left, if known.
         tries_left: Option<u32>,
+        /// What is asked, to show with it. Absent from an agent that
+        /// doesn't say, and when loading.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<Request>,
     },
     /// No PIN tries left: only a reset, which wipes the key, helps. Final.
     Locked {
@@ -229,6 +248,10 @@ pub enum State {
         key: Option<Key>,
         /// The YubiKey, if it reports a serial.
         security_key: Option<SecurityKey>,
+        /// What is asked, to show with it. Absent from an agent that
+        /// doesn't say, and when loading.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<Request>,
     },
     /// The key wants a new PIN before it accepts this one. Final.
     NewPin {
@@ -236,6 +259,10 @@ pub enum State {
         key: Option<Key>,
         /// The YubiKey, if it reports a serial.
         security_key: Option<SecurityKey>,
+        /// What is asked, to show with it. Absent from an agent that
+        /// doesn't say, and when loading.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<Request>,
     },
     /// Nobody touched the key in time. Answered with `RETRY` (touch again,
     /// the PIN was kept) or `CANCEL`.
@@ -244,6 +271,10 @@ pub enum State {
         key: Option<Key>,
         /// The YubiKey, if it reports a serial.
         security_key: Option<SecurityKey>,
+        /// What is asked, to show with it. Absent from an agent that
+        /// doesn't say, and when loading.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<Request>,
     },
     /// Anything else went wrong. Final.
     Failed {
@@ -307,10 +338,14 @@ pub struct SecurityKey {
     /// `YubiKey 5C NFC` for a YubiKey, from its device info.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// A YubiKey's serial, when `name` isn't the user's own but made from
-    /// it: the popup shows it under the model, or alone in a row.
+    /// A YubiKey's serial: where the name isn't the user's own, the popup
+    /// shows it under the model, or alone in a row. `None` for security
+    /// keys that aren't YubiKeys.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub serial: Option<u32>,
+    /// Whether `name` is the user's own, from the configuration.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_name: bool,
     /// The emoji the user gave it, its picture.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emoji: Option<String>,
@@ -324,6 +359,7 @@ impl SecurityKey {
             name: name.into(),
             model: None,
             serial: None,
+            own_name: false,
             emoji: None,
         }
     }

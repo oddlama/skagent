@@ -49,6 +49,7 @@ fn named(name: &str) -> SecurityKey {
         name: name.to_owned(),
         model: None,
         serial: None,
+        own_name: false,
         emoji: None,
     }
 }
@@ -122,6 +123,7 @@ fn signing(name: &str) -> Option<State> {
         "done" => State::Signed {
             key: fox(),
             request: github(),
+            security_key: None,
         },
         "batch-touch" => State::Touch {
             key: identity(),
@@ -133,18 +135,21 @@ fn signing(name: &str) -> Option<State> {
         "batch-done" => State::Signed {
             key: identity(),
             request: batch(),
+            security_key: None,
         },
         "select" => State::Select {
             key: Some(fox()),
             devices: 3,
             timeout_ms: 30_000,
             security_keys: Vec::new(),
+            request: None,
         },
         "select-load" => State::Select {
             key: None,
             devices: 3,
             timeout_ms: 30_000,
             security_keys: Vec::new(),
+            request: None,
         },
         "load-pin" => State::LoadPin {
             security_key: Some(desk()),
@@ -165,6 +170,7 @@ fn waiting(name: &str) -> Option<State> {
             key: fox(),
             security_key: Some(desk()),
             other: Some(named("Keychain 5 Nano")),
+            request: None,
         },
         "any-key" => State::AnyKey {
             keys: vec![fox(), key("🐙", "github-sign")],
@@ -178,23 +184,28 @@ fn waiting(name: &str) -> Option<State> {
         "nokey-known" | "nokey-unknown" => State::NoKey {
             key: Some(fox()),
             security_key: (name == "nokey-known").then(desk),
+            request: None,
         },
         "replug" => State::Replug {
             key: Some(fox()),
             security_key: Some(desk()),
             tries_left: Some(5),
+            request: None,
         },
         "locked" => State::Locked {
             key: Some(fox()),
             security_key: Some(desk()),
+            request: None,
         },
         "new-pin" => State::NewPin {
             key: Some(fox()),
             security_key: Some(desk()),
+            request: None,
         },
         "timeout" => State::Timeout {
             key: Some(fox()),
             security_key: Some(desk()),
+            request: None,
         },
         "failed" => State::Failed {
             key: Some(fox()),

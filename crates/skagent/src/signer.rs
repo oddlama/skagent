@@ -237,8 +237,9 @@ pub(crate) trait Job: Sync {
     /// carried a PIN.
     fn accept(&self, raw: Self::Raw, with_pin: bool, device: &DeviceIdentity)
     -> Result<Self::Done>;
-    /// What the popup shows last, after the request succeeded.
-    fn done(&self) -> Shown;
+    /// What the popup shows last, after the request succeeded on
+    /// `security_key`.
+    fn done(&self, security_key: Option<SecurityKey>) -> Shown;
     /// Whether the request follows another one that was just touched for:
     /// then the popup asks to touch once more.
     fn again(&self) -> bool {
@@ -269,6 +270,7 @@ impl LastWord {
                 Shown::Signed {
                     key: self.key,
                     request: self.request,
+                    security_key: self.security_key,
                 },
             );
         }
@@ -429,10 +431,11 @@ impl Job for SignJob<'_> {
         Ok(signature)
     }
 
-    fn done(&self) -> Shown {
+    fn done(&self, security_key: Option<SecurityKey>) -> Shown {
         Shown::Signed {
             key: self.popup_key(),
             request: self.popup_request(),
+            security_key,
         }
     }
 }
@@ -547,16 +550,17 @@ impl Signer {
 
     /// Tells the user which security key to plug in while a request waits
     /// for it: in the popup if there is one, else in a notification. `key`:
-    /// the SSH key and its label, unless loading.
+    /// the SSH key, its label and what is asked, unless loading.
     fn on_wait(
         &self,
         session: Option<&PopupSession>,
-        key: Option<(Key, String)>,
+        key: Option<(Key, String, Request)>,
     ) -> Result<Option<OnWait>> {
         if let Some(session) = session {
             return Ok(Some(wait_in_popup(
                 session,
-                key.map(|(key, _)| key),
+                key.as_ref()
+                    .map(|(key, _, request)| (key.clone(), request.clone())),
                 Arc::clone(&self.config),
                 self.router.models(),
             )?));
@@ -564,7 +568,7 @@ impl Signer {
         Ok(self.notifier.as_ref().map(|notifier| {
             wait_notified(
                 Arc::clone(notifier),
-                key.map(|(_, label)| label),
+                key.map(|(_, label, _)| label),
                 Arc::clone(&self.config),
             )
         }))
@@ -1068,7 +1072,7 @@ impl Signer {
     pub(crate) async fn run<J: Job>(&self, job: &J, ticket: SigningTicket) -> Result<J::Done> {
         let (done, mut last_word) = self.run_open(job, ticket, None).await?;
         if let Some(session) = last_word.session.as_mut() {
-            show_best_effort(session, job.done());
+            show_best_effort(session, job.done(last_word.security_key.clone()));
         }
         Ok(done)
     }
@@ -1190,14 +1194,14 @@ impl Signer {
         let on_select = match session.as_deref() {
             Some(session) => Some(select_in_popup(
                 session,
-                Some(job.popup_key()),
+                Some((job.popup_key(), job.popup_request())),
                 Arc::clone(&self.config),
             )?),
             None => None,
         };
         let on_wait = self.on_wait(
             session.as_deref(),
-            Some((job.popup_key(), job.name().to_owned())),
+            Some((job.popup_key(), job.name().to_owned(), job.popup_request())),
         )?;
         let mut routed = tokio::select! {
             biased;
@@ -1255,6 +1259,7 @@ impl Signer {
                     let state = Shown::Timeout {
                         key: Some(job.popup_key()),
                         security_key: running.security_key.clone(),
+                        request: Some(job.popup_request()),
                     };
                     tokio::select! {
                         biased;
@@ -2122,7 +2127,7 @@ async fn popup_cancelled(session: Option<&mut PopupSession>) {
 /// waits until it is on the screen.
 fn select_in_popup(
     session: &PopupSession,
-    key: Option<Key>,
+    key: Option<(Key, Request)>,
     config: Arc<Config>,
 ) -> Result<OnSelect> {
     let shower = session.shower()?;
@@ -2136,6 +2141,7 @@ fn select_in_popup(
                 (None, None) => None,
             })
             .collect::<Vec<_>>();
+        let (key, request) = key.map_or((None, None), |(key, request)| (Some(key), Some(request)));
         Box::pin(async move {
             shower
                 .show_visibly(Shown::Select {
@@ -2143,6 +2149,7 @@ fn select_in_popup(
                     devices: security_keys.len(),
                     timeout_ms,
                     security_keys,
+                    request,
                 })
                 .await
                 .map(|_seq| ())
@@ -2155,22 +2162,25 @@ fn select_in_popup(
 /// `models`: the YubiKey models known by serial.
 fn wait_in_popup(
     session: &PopupSession,
-    key: Option<Key>,
+    key: Option<(Key, Request)>,
     config: Arc<Config>,
     models: HashMap<u32, String>,
 ) -> Result<OnWait> {
     let shower = session.shower()?;
     Ok(Box::new(move |missing| {
         let name = |serial: u32| config.yubikey(serial, models.get(&serial).cloned());
-        let state = match (missing, key.clone()) {
+        let request = key.as_ref().map(|(_, request)| request.clone());
+        let state = match (missing, key.as_ref().map(|(key, _)| key.clone())) {
             (Missing::Elsewhere { serial, other }, Some(key)) => Shown::WrongKey {
                 key,
                 security_key: serial.map(name),
                 other: other.map(name),
+                request,
             },
             (missing, key) => Shown::NoKey {
                 key,
                 security_key: missing.serial().map(name),
+                request,
             },
         };
         if let Err(error) = shower.show(state) {
@@ -2230,14 +2240,27 @@ fn final_state(
         .find_map(|cause| cause.downcast_ref::<TriesLeft>())
         .map(|tries| tries.0);
     Some(match (error_kind(error), tries_left) {
-        (Some(ErrorKind::PinBlocked), _) | (_, Some(0)) => Shown::Locked { key, security_key },
+        (Some(ErrorKind::PinBlocked), _) | (_, Some(0)) => Shown::Locked {
+            key,
+            security_key,
+            request,
+        },
         (Some(ErrorKind::PinAuthBlocked), tries_left) => Shown::Replug {
             key,
             security_key,
             tries_left,
+            request,
         },
-        (Some(ErrorKind::PinPolicyViolation), _) => Shown::NewPin { key, security_key },
-        (Some(ErrorKind::TouchTimeout), _) => Shown::Timeout { key, security_key },
+        (Some(ErrorKind::PinPolicyViolation), _) => Shown::NewPin {
+            key,
+            security_key,
+            request,
+        },
+        (Some(ErrorKind::TouchTimeout), _) => Shown::Timeout {
+            key,
+            security_key,
+            request,
+        },
         (kind, _) => Shown::Failed {
             key,
             security_key,

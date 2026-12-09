@@ -238,10 +238,11 @@ impl Job for DeriveJob {
         })
     }
 
-    fn done(&self) -> Shown {
+    fn done(&self, security_key: Option<skagent_popup::SecurityKey>) -> Shown {
         Shown::Signed {
             key: self.popup_key(),
             request: self.popup_request(),
+            security_key,
         }
     }
 
@@ -320,6 +321,7 @@ pub(crate) struct CreatedIdentity {
     ticket: SigningTicket,
     popup: Option<PopupSession>,
     popup_key: Key,
+    security_key: Option<skagent_popup::SecurityKey>,
 }
 
 impl CreatedIdentity {
@@ -331,6 +333,7 @@ impl CreatedIdentity {
                 Shown::Signed {
                     key: self.popup_key.clone(),
                     request: Request::Create,
+                    security_key: self.security_key.clone(),
                 },
             );
         }
@@ -470,6 +473,7 @@ impl Signer {
         match created {
             Ok(mut created) => {
                 created.popup = session;
+                created.security_key = security_key;
                 Ok(created)
             }
             Err(error) => {
@@ -500,7 +504,7 @@ impl Signer {
         let on_select = match session.as_deref() {
             Some(session) => Some(select_in_popup(
                 session,
-                Some(key.clone()),
+                Some((key.clone(), Request::Create)),
                 std::sync::Arc::clone(&self.config),
             )?),
             None => None,
@@ -591,6 +595,7 @@ impl Signer {
             ticket: ticket.clone(),
             popup: None,
             popup_key: key.clone(),
+            security_key: None,
         })
     }
 

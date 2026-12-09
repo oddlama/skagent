@@ -49,6 +49,7 @@ fn messages_are_single_json_lines_and_round_trip() -> Result<()> {
                 name: "Desk 5C NFC".to_owned(),
                 model: None,
                 serial: None,
+                own_name: false,
                 emoji: None,
             }),
             mistake: Some(Mistake { tries_left: 6 }),
@@ -78,6 +79,7 @@ fn a_label_with_a_newline_stays_on_one_line() -> Result<()> {
         state: Box::new(State::Signed {
             key,
             request: Request::Unknown,
+            security_key: None,
         }),
     })?;
     ensure!(
@@ -161,20 +163,19 @@ fn pins_have_a_length_limit() {
     assert!(parse_intent(&line).is_err());
 }
 
-/// One state of every kind.
-fn every_state() -> Vec<State> {
-    let desk = || {
-        Some(SecurityKey {
-            name: "Desk 5C NFC".to_owned(),
-            model: None,
-            serial: None,
-            emoji: None,
-        })
-    };
-    let request = || Request::Sign {
+fn desk() -> SecurityKey {
+    SecurityKey::named("Desk 5C NFC")
+}
+
+fn request() -> Request {
+    Request::Sign {
         namespace: "git".to_owned(),
         by: None,
-    };
+    }
+}
+
+/// One state of every kind.
+fn every_state() -> Vec<State> {
     vec![
         State::Finding {
             key: key(),
@@ -183,7 +184,7 @@ fn every_state() -> Vec<State> {
         },
         State::AnyKey {
             keys: vec![key()],
-            security_keys: desk().into_iter().collect(),
+            security_keys: vec![desk()],
             holders: Vec::new(),
             request: Some(request()),
         },
@@ -192,65 +193,73 @@ fn every_state() -> Vec<State> {
             devices: 2,
             timeout_ms: 30_000,
             security_keys: Vec::new(),
+            request: None,
         },
         State::Pin {
             key: key(),
             request: request(),
-            security_key: desk(),
+            security_key: Some(desk()),
             mistake: None,
         },
         State::LoadPin {
-            security_key: desk(),
+            security_key: Some(desk()),
             mistake: None,
         },
         State::Touch {
             key: key(),
             request: request(),
-            security_key: desk(),
+            security_key: Some(desk()),
             timeout_ms: 15_000,
             again: false,
         },
         State::Pair {
-            security_key: desk(),
+            security_key: Some(desk()),
             timeout_ms: 15_000,
         },
         State::Signed {
             key: key(),
             request: request(),
+            security_key: None,
         },
         State::Loaded {
-            security_key: desk(),
+            security_key: Some(desk()),
             keys: vec![key()],
         },
         State::WrongKey {
             key: key(),
-            security_key: desk(),
+            security_key: Some(desk()),
             other: None,
+            request: None,
         },
         State::NoKey {
             key: Some(key()),
             security_key: None,
+            request: None,
         },
         State::Replug {
             key: Some(key()),
-            security_key: desk(),
+            security_key: Some(desk()),
             tries_left: Some(5),
+            request: None,
         },
         State::Locked {
             key: None,
-            security_key: desk(),
+            security_key: Some(desk()),
+            request: None,
         },
         State::NewPin {
             key: None,
-            security_key: desk(),
+            security_key: Some(desk()),
+            request: None,
         },
         State::Timeout {
             key: Some(key()),
-            security_key: desk(),
+            security_key: Some(desk()),
+            request: None,
         },
         State::Failed {
             key: Some(key()),
-            security_key: desk(),
+            security_key: Some(desk()),
             reason: Failure::Unplugged,
             request: None,
         },
@@ -303,6 +312,70 @@ fn any_key_says_what_for_unless_the_agent_doesnt() -> Result<()> {
     // Without it, nothing is said and nothing is sent.
     ensure!(decode_message(&line(""))? == any_key(None));
     ensure!(String::from_utf8(encode_message(&any_key(None))?)?.trim_end() == line(""));
+    Ok(())
+}
+
+#[test]
+fn waiting_states_say_what_for_and_whose_name_a_key_has() -> Result<()> {
+    let line = |security_key: &str, request: &str| {
+        format!(
+            r#"{{"type":"show","seq":3,"waiting":[],"state":{{"name":"timeout","key":null,"security_key":{{"name":"Desk 5C NFC","serial":12345678{security_key}}}{request}}}}}"#
+        )
+    };
+    let timeout = |own_name, request| Message::Show {
+        seq: 3,
+        waiting: Vec::new(),
+        state: Box::new(State::Timeout {
+            key: None,
+            security_key: Some(SecurityKey {
+                serial: Some(12_345_678),
+                own_name,
+                ..SecurityKey::named("Desk 5C NFC")
+            }),
+            request,
+        }),
+    };
+    let said = line(
+        r#","own_name":true"#,
+        r#","request":{"kind":"sign","namespace":"git"}"#,
+    );
+    let signature = Request::Sign {
+        namespace: "git".to_owned(),
+        by: None,
+    };
+    ensure!(decode_message(&said)? == timeout(true, Some(signature.clone())));
+    ensure!(
+        String::from_utf8(encode_message(&timeout(true, Some(signature)))?)?.trim_end() == said
+    );
+    // An older agent says neither: a name that isn't the user's, no request.
+    ensure!(decode_message(&line("", ""))? == timeout(false, None));
+    ensure!(String::from_utf8(encode_message(&timeout(false, None))?)?.trim_end() == line("", ""));
+    Ok(())
+}
+
+#[test]
+fn signed_names_the_security_key_unless_the_agent_doesnt() -> Result<()> {
+    let line = |security_key: &str| {
+        format!(
+            r#"{{"type":"show","seq":4,"waiting":[],"state":{{"name":"signed","key":{{"emoji":"🦊","label":"github-work","fingerprint":"SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ"}},"request":{{"kind":"sign","namespace":"git"}}{security_key}}}}}"#
+        )
+    };
+    let signed = |security_key| Message::Show {
+        seq: 4,
+        waiting: Vec::new(),
+        state: Box::new(State::Signed {
+            key: key(),
+            request: Request::Sign {
+                namespace: "git".to_owned(),
+                by: None,
+            },
+            security_key,
+        }),
+    };
+    let said = line(r#","security_key":{"name":"Desk 5C NFC"}"#);
+    ensure!(decode_message(&said)? == signed(Some(desk())));
+    ensure!(String::from_utf8(encode_message(&signed(Some(desk())))?)?.trim_end() == said);
+    ensure!(decode_message(&line(""))? == signed(None));
     Ok(())
 }
 
@@ -436,6 +509,7 @@ fn creating_an_identity_is_a_request_kind_of_its_own() -> Result<()> {
         state: Box::new(State::Signed {
             key: key(),
             request: Request::Create,
+            security_key: None,
         }),
     };
     let text = String::from_utf8(encode_message(&message)?)?;
@@ -553,6 +627,7 @@ fn a_security_keys_model_is_optional() -> Result<()> {
         name: "Desk 5C NFC".to_owned(),
         model: model.map(str::to_owned),
         serial: None,
+        own_name: false,
         emoji: None,
     };
     let with = serde_json::to_string(&named(Some("YubiKey 5C NFC")))?;
@@ -575,12 +650,14 @@ fn a_selection_names_the_security_keys_that_blink() -> Result<()> {
         devices: 2,
         timeout_ms: 30_000,
         security_keys,
+        request: None,
     };
     let named = select(vec![
         Some(SecurityKey {
             name: "Desk 5C NFC".to_owned(),
             model: Some("YubiKey 5C NFC".to_owned()),
             serial: None,
+            own_name: false,
             emoji: None,
         }),
         None,
@@ -605,6 +682,7 @@ fn what_v6_draws_is_optional_on_the_wire() -> Result<()> {
         name: "YubiKey 41 183 222".to_owned(),
         model: Some("YubiKey 5C NFC".to_owned()),
         serial: Some(41_183_222),
+        own_name: false,
         emoji: Some("🦊".to_owned()),
     };
     let text = serde_json::to_string(&unnamed)?;
