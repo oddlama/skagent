@@ -1,139 +1,198 @@
 # TPM and fingerprint: plan
 
-Not built. An SSH key that lives in this machine's TPM, can be used only
-while the machine booted into a state it trusts, is unlocked once with a
-security key, and then signs after a fingerprint. Written down to be ready for
-machines with Secure Boot, a TPM 2.0 and a fingerprint reader, before any code.
+Not built. Keys that live in this machine's TPM, can be used only while the
+machine booted into a state it trusts, and are confirmed with a fingerprint
+instead of a touch, optionally after being unlocked with a security key. SSH
+keys and age identities. Written down before any code, for machines with
+Secure Boot, a TPM 2.0 and a fingerprint reader.
 
 ## what it is for
 
 - **A key bound to one machine and its boot.** Copying the disk, or booting
   something else on the same hardware, gives nobody a key that works. A
   YubiKey moves with its owner; this key stays with the machine.
-- **Unlocked by a security key once.** The first signature after a boot, a
-  lock or `skagent forget` takes the PIN and a touch of any of the user's
-  YubiKeys, like an age decryption. Until the cache would drop a PIN, the key
-  stays unlocked.
-- **Every signature after a fingerprint**, instead of a touch. Or after
-  nothing more, if the user says so for a key.
-- **Next to the FIDO keys, not instead of them.** It is one more kind of key
-  in the agent, listed, constrained and prompted for like the others.
+- **A fingerprint instead of a touch,** for every use or for a while.
+- **Unlocked by a security key, if the user wants:** once after a boot, a
+  lock or a suspend, with the PIN and a touch of any of the user's YubiKeys.
+- **SSH keys and age identities,** like the YubiKey's.
+- **Next to the FIDO keys, not instead of them.** One more kind of key in
+  the agent, listed, constrained and prompted for like the others.
 
 ## decisions
 
 Agreed in the design discussion.
 
-- **The key is made and kept inside the TPM.** A P-256 key, created by the
-  TPM and never exported: `ecdsa-sha2-nistp256`, a plain SSH key (not
-  `sk-…`). TPM 2.0 knows ECDSA on P-256 everywhere; EdDSA came late to the
-  TPM 2.0 library specification and, as far as this plan knows, to no
-  firmware anyone has, so Ed25519 isn't on offer. A key sealed by the TPM and
-  unsealed into the agent's memory (which could be Ed25519) is the other
-  design; it may come later, next to this one.
-- **Bound to the boot by a PCR policy, Secure Boot required.** By default
-  PCR 7: Secure Boot's state and the keys that verified the boot chain. With
-  Secure Boot off, PCR 7 holds the same value whatever boots, so creating a
-  key is refused then (a flag overrides it, for tests). More PCRs, or a
-  signed policy, are options (below).
-- **The secret that unlocks it is wrapped for the user's age identities.**
-  The key's authorization value is 32 random bytes, stored as an age file
-  encrypted to the user's skagent identities: any of the user's YubiKeys
-  opens it with one touch, a backup key too. The agent decrypts it through
-  its own unwrap path and caches it like a PIN.
-- **Per use: a fingerprint through fprintd, or nothing.** Per key. The
-  fingerprint is checked by software, not by hardware: see the threat model.
+- **Secure Boot is required.** Without it, PCR 7 holds the same value
+  whatever boots, and "bound to this boot" means nothing. No key is created
+  and the service doesn't start without it (an override exists for the
+  tests' VMs only).
+- **Two kinds of key, both supported:**
+  - **In the TPM:** a P-256 key the TPM creates and never exports,
+    `ecdsa-sha2-nistp256`, SSH only. TPM 2.0 knows ECDSA on P-256
+    everywhere; EdDSA came late to the specification and, as far as this
+    plan knows, to no firmware anyone has.
+  - **Sealed:** 32 random bytes sealed by the TPM under the same policy,
+    unsealed only inside the service (below). It derives an Ed25519 SSH key,
+    or an age identity, from them the way the agent derives one from a
+    security key's hmac-secret answer (`skagent-age`'s seed), with labels
+    of its own so that no sealed key equals a YubiKey's. This is the only
+    way to an age identity: the TPM can't do post-quantum keys, and age
+    won't mix a classic recipient with `age1pq1…` ones. The seed exists in
+    the service's memory while it is used.
+- **Two switches per key, which make the four modes:**
+  - **Unlock:** a YubiKey after every boot, lock and suspend; or none.
+  - **Confirmation:** a fingerprint for every use; or one that lasts, for
+    the terminal session it came from, for some minutes, for some uses.
+
+  | | fingerprint per use | fingerprint that lasts |
+  | --- | --- | --- |
+  | **YubiKey unlock** | mode 1 | mode 2 |
+  | **no unlock** | mode 3 | mode 4 |
+
+- **A lasting confirmation is the batch's mechanism, not a second one.** A
+  batch already is a permission that lasts: for a process and what it starts,
+  for a time, for a number of uses, with a notification and a Stop button,
+  ended by a lock or a suspend. Batches become one kind of lasting
+  permission; the TPM keys' confirmations another. "The terminal session" is
+  the shell of the terminal the request came from and everything it starts,
+  proven as batch members are (`ancestry.rs`).
+- **A system service enforces it: `skagent-tpmd`.** It owns skagent's TPM
+  keys; the user's agent asks it. No process of the user can use a key, or
+  skip its fingerprint, without it.
 - **The TPM through `tss-esapi`** (tpm2-tss underneath, found with
-  `system-deps`), with encrypted sessions, so the authorization value never
-  crosses the bus to a discrete TPM in the clear.
+  `system-deps`), with encrypted sessions, so no authorization value crosses
+  the bus to a discrete TPM in the clear.
+
+## the service
+
+The TPM can't tell processes apart: it sees whoever opened `/dev/tpmrm0`
+and knows the right secret. So the boundary is who can open the device and
+who knows the secret, and both are the service alone.
+
+- **Who reaches the TPM:** `/dev/tpmrm0` is the group `tss`'s (`0660`, as
+  NixOS's `security.tpm2.enable` sets it). Users aren't in it; the service
+  runs as a system user of its own that is.
+- **What only the service knows:** a service secret of 32 bytes, kept as a
+  systemd credential encrypted by the TPM and bound to PCR 7
+  (`systemd-creds encrypt --with-key=tpm2 --tpm2-pcrs=7`, then
+  `LoadCredentialEncrypted=`). The service gets it in this boot state;
+  nobody else gets it, root of another boot neither.
+- **A key's authorization value** is derived (HKDF) from the service
+  secret, the uid the key was made for, the key's id, and in the modes with
+  an unlock the user's secret. So a key needs this TPM, this boot (the key's
+  PCR policy), the service, its user and, in modes 1 and 2, one of the
+  user's YubiKeys. A user who copies another's key gets a different value,
+  and the TPM refuses.
+- **The user's secret** (modes 1 and 2): 32 random bytes in an age file
+  encrypted to the user's skagent identities. Any of the user's YubiKeys
+  opens it with a touch, a backup key too. The agent decrypts it through its
+  own unwrap path (`Signer::run` with the age job: PIN cache, tickets, retry
+  guard, popup), hands it to the service once per unlock, and wipes it.
+- **Who asks:** a unix socket. The service takes the uid from the
+  connection (`SO_PEERCRED`) and answers only for that uid's keys.
+- **The fingerprint:** the service asks fprintd itself, on the system bus,
+  for the asking uid's user (`Claim(username)`, `VerifyStart("any")`, the
+  `VerifyStatus` signal from fprintd's unique name, `Release`). Only fprintd
+  may own `net.reactivated.Fprint` on the system bus, so a process of the
+  user can't answer in its place. A polkit rule shipped with the service
+  allows it `net.reactivated.fprint.device.setusername` and `…verify`.
+- **Fails closed.** No match, no reader, a reader claimed by someone else (a
+  lock screen, `sudo`'s PAM), fprintd gone, a timeout: refused. Never a
+  silent fallback to no check.
+- **Unlocks and lasting confirmations live in the service,** per uid and key.
+  It watches logind on the system bus itself and drops them when that user's
+  session locks or the machine sleeps, at their limits, and on a request
+  from the user to forget (which can only narrow). The agent's word is never
+  needed for them to end.
+- **The agent's part:** the prompts (the popup's unlock and "touch the
+  fingerprint reader" states, shown and waited for with `SHOWN` before the
+  service starts verifying), the user's secret on its way to the service,
+  the terminal-session scope, and listing the keys like the others. It holds
+  no TPM secret.
 
 ## the key
 
 ### creation
 
-`skagent tpm new [--comment …] [--pcrs 7] [--per-use fingerprint|none]`,
-inside the agent:
+`skagent tpm new [--sealed] [--for ssh|age] [--unlock yubikey|none]
+[--confirm each|lasting] [--comment …]`. The agent asks the service, which:
 
-1. Refuse without Secure Boot (`SecureBoot` EFI variable), unless told.
-2. Read the selected PCRs (SHA-256 bank).
-3. Draw 32 random bytes: the authorization value.
-4. Compute the policy digest in software: `PolicyPCR(selection, digest of
-   the values read)` then `PolicyAuthValue`.
-5. Under the storage root key (the TCG's standard ECC P-256 template, created
-   with `CreatePrimary`, or the persistent handle `0x81000001` if one is
-   there), `TPM2_Create` an ECC P-256 signing key: `fixedTPM`, `fixedParent`,
-   `sensitiveDataOrigin`, `sign`, `noDA`, `userWithAuth` clear (so only a
-   policy session can use it), `authPolicy` the digest, `authValue` the
-   random value.
-6. Encrypt the authorization value to the user's age recipients (the
-   identities `skagent age list` knows; refuse if there are none), wipe it.
-7. Store, in `$XDG_STATE_HOME/skagent/tpm/<id>/`: the public and private
-   blobs the TPM returned (the private one is wrapped by the storage root
-   key and useless anywhere else), the age file, the PCR selection, the
-   comment and the per-use setting. Nothing in there is secret by itself.
-8. Print the public key.
+1. Refuses without Secure Boot.
+2. Reads PCR 7 (SHA-256 bank).
+3. For an unlock: takes the user's secret from the agent, which draws it
+   and encrypts it to the user's age recipients (refused if there are
+   none).
+4. Derives the authorization value, and computes the policy digest:
+   `PolicyPCR(7, value read)` then `PolicyAuthValue`.
+5. Under the storage root key (the TCG's standard ECC P-256 template, or the
+   persistent `0x81000001`), `TPM2_Create`: for a key in the TPM, an ECC
+   P-256 signing key; for a sealed one, a keyed-hash object holding 32
+   random bytes the TPM draws. `fixedTPM`, `fixedParent`,
+   `sensitiveDataOrigin`, `noDA`, `userWithAuth` clear (only a policy
+   session uses it), `authPolicy` the digest, `authValue` the derived value.
+6. Stores, in `/var/lib/skagent-tpmd/<uid>/<id>/`: the public and private
+   blobs (the private one is wrapped by the storage root key and useless
+   anywhere else), the settings, the comment. The age file goes to the
+   user's `$XDG_STATE_HOME/skagent/tpm/<id>.age`. Nothing is secret by
+   itself.
+7. Returns the public key, or the age recipient.
 
 `noDA`: the authorization value has 256 bits, so dictionary-attack lockout
-protects nothing here, and failures of this key must not lock out the TPM's
-other users (`systemd-cryptenroll`'s PIN, say).
+protects nothing here, and failures of these keys must not lock out the
+TPM's other users (`systemd-cryptenroll`'s PIN, say).
 
-### signing
+### use
 
-1. Routing is trivial: one TPM. The request takes the key's lock like a
-   credential's.
-2. Unlocked? The cached authorization value, else unlock (below).
-3. Per use: ask for the fingerprint (below), unless the key says none.
-4. Load the key under the storage root key, start a policy session salted
-   with the storage root key and with parameter encryption, `PolicyPCR`,
-   `PolicyAuthValue`, `TPM2_Sign` over SHA-256 of the data, flush the
-   handles.
-5. Turn `(r, s)` into an `ecdsa-sha2-nistp256` signature.
+1. The agent takes the key's lock like a credential's, and shows the popup.
+2. Unlocked? In modes 1 and 2, the service has the user's secret, else the
+   agent unlocks (above) first.
+3. Confirmed? A lasting confirmation that covers the request (the agent
+   checks the terminal session, the service the time and the count), else
+   the fingerprint.
+4. The service loads the key, starts a policy session salted with the
+   storage root key and with parameter encryption, `PolicyPCR`,
+   `PolicyAuthValue`, and then `TPM2_Sign` over SHA-256 of the data (in the
+   TPM), or `TPM2_Unseal` and the derivation (sealed). A sealed key signs
+   with Ed25519, or unwraps the age stanza, in the service; only the
+   signature or the file key leaves it. The handles are flushed and the seed
+   wiped.
 
 A PCR value that changed fails `PolicyPCR`: the request fails and says that
 the machine's boot state isn't the one the key was made in.
 
-### unlocking
-
-Like an age decryption: the age file goes through the agent's own unwrap
-path (`Signer::run` with the age job), so the PIN cache, tickets, retry
-guards and the popup apply unchanged. The prompt says what for ("Unlock
-work-tpm with your security key"). The authorization value goes into a
-`SecretBuffer` and is cached under the PIN cache's rules: lifetime, idle
-timeout, dropped on lock, sleep, `skagent forget` and with logind
-unavailable. Evictions go through `Signer::evict`.
-
-### fingerprint
-
-fprintd on the system bus (`net.reactivated.Fprint`): `Manager.GetDefaultDevice`,
-`Device.Claim(user)`, `VerifyStart("any")`, the `VerifyStatus` signal until
-`done`, `Release`. polkit allows `net.reactivated.fprint.device.verify` for
-an active local session by default.
-
-- **Fails closed.** No match, no reader, a reader claimed by someone else (a
-  lock screen, `sudo`'s PAM), fprintd gone, a timeout: the signature is
-  refused. Never a silent fallback to no check.
-- Signals are taken from fprintd's unique bus name only.
-- The popup gets a state for it ("Touch the fingerprint reader"), shown and
-  waited for (`SHOWN`) before `VerifyStart`, like a touch.
-
 ## threat model
 
 | | holds because | breaks when |
-|---|---|---|
-| the private key | made in the TPM, `fixedTPM` | the TPM is broken (fTPM side channels, a dTPM's chip) |
-| another boot | the PCR policy | Secure Boot's keys or the boot chain they trust are compromised |
-| a copy of the state files | the private blob is wrapped by this TPM | nothing known |
-| another process of the user | it doesn't have the authorization value; only the agent does, for a while | it controls the agent (see below) |
+| --- | --- | --- |
+| the private key, the seed | made in the TPM, `fixedTPM`; the seed is unsealed only in the service | the TPM is broken (fTPM side channels, a dTPM's chip) |
+| another boot | the PCR policy, on the key and on the service's credential | Secure Boot's keys or the boot chain they trust are compromised |
+| a copy of the state files | wrapped by this TPM, and the authorization needs the service's secret | nothing known |
+| another user | the uid in the authorization value, `SO_PEERCRED` | root |
+| a process of the same user, per-use mode | it reaches neither the TPM nor the service's secret; it can only ask the service, which asks for the fingerprint itself | root; or the user puts a finger on the reader for a request they didn't make (below) |
+| a process of the same user, lasting mode | the time and count limits, in the service | **while a confirmation lasts, it can ask too** (below) |
 | the TPM bus | salted session with parameter encryption | the bus is sniffed while the session key's salt is also known |
-| a signature without the user | the per-use fingerprint | **anything that controls the agent or root**: it skips fprintd's answer, or makes one up |
+| the fingerprint | fprintd and the reader, asked by the service | root, fprintd or libfprint compromised, the sensor fooled |
 
-The last row is the difference to a YubiKey. A YubiKey's touch is checked
-by the key itself: malware that owns the machine still can't sign without
-it. fprintd tells the host "match" over D-Bus, and nothing ties that answer
-to the TPM key (sensors that match on the chip report a result to the host
-too; this plan doesn't count on a secure channel to the sensor). So with a
-fingerprint, "a signature per use" holds as long as skagent's process and the
-system services hold. `docs/design.md`'s threat model has to say so once
-this is built.
+- **A lasting confirmation is a convenience, not a wall.** The service
+  sees the agent, not the program that asks the agent. It enforces "a
+  fingerprint for this key and user in the last minutes, or uses". The
+  terminal-session scope is the agent's and holds against programs that go
+  through the agent; a program of the same user can ask the service
+  directly while the window is open. The popup says this where it offers
+  one. Per use is the mode that holds.
+- **A finger for someone else's request.** A program of the user can ask
+  the service just before the user puts a finger on the reader for
+  something else. fprintd gives the reader to one client at a time, so one
+  of the two is refused; if the program came first, the finger confirms it.
+  Through the agent, the popup says what is being confirmed; a direct
+  request shows nothing. Whether the service answers only skagent's agent
+  (by its executable, like the socket for age requests), or shows a
+  notification of its own, is open.
+- **A YubiKey checks its touch itself;** fprintd tells the host "match", and
+  the TPM can't tie that answer to the key. With the service, "a fingerprint
+  per use" holds as long as root and the system services hold, not just
+  the user's processes. `docs/design.md`'s threat model has to say so once
+  this is built.
 
 **A fingerprint the hardware checks:** a YubiKey Bio does the fingerprint on
 the key, as user verification instead of a PIN. That is a smaller change to
@@ -147,8 +206,9 @@ for "only on this machine, only in this boot state".
 - **PCR 7** survives kernel and initrd updates: it measures Secure Boot's
   state and keys, not what they verified. It changes when the Secure Boot
   databases do, among them the revocation list (`dbx`) that fwupd updates.
-  Then the key can't sign any more, and the agent says why. A new key is
-  `skagent tpm new` and handing out its public key.
+  Then the keys can't be used any more, and the service's credential can't
+  be read either; the agent says why. New keys are `skagent tpm new` and
+  handing out their public keys; the service makes itself a new secret.
 - **More PCRs** (4, 9, 11: the boot loader, the kernel and initrd, the
   unified kernel image) pin the boot further, and change with every NixOS
   generation. Only usable with a policy that can follow them: `PolicyAuthorize`
@@ -158,39 +218,47 @@ for "only on this machine, only in this boot state".
   (`systemd-pcrlock`), is open; until then PCR 7 is the default and the only
   recommendation.
 - **On NixOS** Secure Boot means lanzaboote and enrolled keys; elsewhere
-  shim or `sbctl`. The TPM needs `security.tpm2.enable`, and the user the
-  `tss` group for `/dev/tpmrm0`.
+  shim or `sbctl`. The TPM needs `security.tpm2.enable`; the service, a NixOS
+  module of its own (the home-manager module can't install a system
+  service).
 
 ## the agent
 
-- A new kind of identity next to `SkIdentity`, remembered in
-  `$XDG_STATE_HOME/skagent/tpm/`, listed by `REQUEST_IDENTITIES` as
-  `ecdsa-sha2-nistp256`, signing through `Signer::run` with a job of its own.
-  `ssh-add` can't add one; `skagent tpm new` creates it, `skagent tpm list`
-  and `skagent tpm remove` exist.
+- A new kind of identity next to `SkIdentity` and the age identities, listed
+  by `REQUEST_IDENTITIES` (`ecdsa-sha2-nistp256` or `ssh-ed25519`), signing
+  and unwrapping through `Signer::run` with jobs of their own that end at
+  the service. `ssh-add` can't add one; `skagent tpm new`, `skagent tpm
+  list` and `skagent tpm remove` exist.
 - Destination constraints, `session-bind` and the popup work as for FIDO keys.
-  The popup gets the unlock and the fingerprint states; the touch states
-  aren't used.
-- Through a forwarded agent: signing yes, like any key; `tpm new` no.
+  The popup gets the unlock and the fingerprint states, and "this laptop"
+  where it names a YubiKey; the touch states aren't used.
+- Through a forwarded agent: signing yes, like any key, per use only (a
+  forwarded request never counts as the terminal session); `tpm new` no.
 
 ## tests
 
-- **VM:** swtpm through `virtualisation.tpm.enable`, no Secure Boot in the
-  test VMs: keys made with the override, bound to the resettable debug PCR
-  16, which the test extends to stand for another boot. libfprint's virtual
-  device (`FP_VIRTUAL_DEVICE`) for matches and misses, and fprintd for real.
-  Real `ssh` against `sshd`.
-- **Cases:** create, sign, unlock with each of two YubiKeys, a changed PCR
-  refused, a fingerprint miss refused, a claimed reader refused, fprintd
-  missing refused, eviction on lock, forwarding, no authorization value in
-  the journal or on disk outside the age file.
+- **VM:** swtpm through `virtualisation.tpm.enable`, the service as a system
+  unit, no Secure Boot in the test VMs: keys made with the override, bound to
+  the resettable debug PCR 16, which the test extends to stand for another
+  boot. libfprint's virtual device (`FP_VIRTUAL_DEVICE`) for matches and
+  misses, and fprintd for real. Real `ssh` against `sshd`, real `age`.
+- **Cases:** each kind and each of the four modes; unlock with each of two
+  YubiKeys; a changed PCR refused; a fingerprint miss, a claimed reader and
+  fprintd missing refused; a lasting confirmation used inside its terminal
+  session and refused outside it, ended by its time, its count, a lock and a
+  suspend; a second user can't use the first one's key, with the blobs
+  copied too; the user can't open `/dev/tpmrm0`; a request straight to the
+  service still takes a fingerprint; forwarding; no secret in the journal or
+  on disk outside the age file.
 
 ## open questions
 
 - Ed25519 in a TPM: worth checking current firmware before the first line
-  of code.
+  of code. The sealed kind covers it either way.
 - Signed PCR policies on NixOS (above).
-- The sealed-key design next to this one, for Ed25519 and for TPMs that are
-  slow to sign.
-- A second machine: each machine has its own key; nothing here is meant to
+- Whom the service answers: any process of the user, or skagent's agent
+  only, and whether it shows a notification of its own (threat model).
+- The lid closed: the reader is out of reach. A YubiKey touch could count as
+  the confirmation then.
+- A second machine: each machine has its own keys; nothing here is meant to
   move between TPMs.
