@@ -102,6 +102,12 @@ pub struct Theme {
     pub dot_filled: Hsla,
     /// `dot-hollow`.
     pub dot_hollow: Hsla,
+    /// `chip`.
+    pub chip: Hsla,
+    /// `chip-warning`.
+    pub chip_warning: Hsla,
+    /// `warning-text`.
+    pub warning_text: Hsla,
     /// Peak opacity of the pulse rings.
     pub pulse_opacity: f32,
     /// The font family for text.
@@ -175,6 +181,9 @@ impl Theme {
             ring_track: hsla(palette.ring_track),
             dot_filled: hsla(palette.dot),
             dot_hollow: hsla(palette.dot_hollow),
+            chip: hsla(palette.chip),
+            chip_warning: hsla(palette.chip_warning),
+            warning_text: hsla(palette.warning_text),
             pulse_opacity,
             font: fonts.text.clone(),
             font_features: features(&style.font_features),

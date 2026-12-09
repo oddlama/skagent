@@ -80,6 +80,9 @@ let
     "ring-track"
     "dot"
     "dot-hollow"
+    "chip"
+    "chip-warning"
+    "warning-text"
   ];
   color = types.strMatching "#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})";
   colorsOption =

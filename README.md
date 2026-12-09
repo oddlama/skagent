@@ -273,7 +273,7 @@ changing `surface` alone still looks right.
 Each mixed colour can be set too: `muted-text`, `placeholder`, `border`,
 `field`, `field-error`, `on-accent`, `on-success`, `on-warning`, `avatar`,
 `avatar-warning`, `avatar-error`, `avatar-missing`, `device`, `ring-track`,
-`dot` and `dot-hollow`. A font that isn't installed falls back to the bundled
+`dot`, `dot-hollow`, `chip`, `chip-warning` and `warning-text`. A font that isn't installed falls back to the bundled
 Inter or JetBrains Mono.
 
 Without home-manager, the same goes in `~/.config/skagent/config.toml`:

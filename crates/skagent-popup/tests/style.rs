@@ -132,8 +132,10 @@ fn a_new_accent_brings_its_own_ink_and_leaves_the_rest() -> Result<()> {
     let palette = Palette::resolve(&Palette::LIGHT, &BTreeMap::from([(Token::Accent, pale)]));
     ensure!(palette.accent == pale);
     ensure!(palette.on_accent == Palette::LIGHT.text);
+    // What a request allows is tinted with the accent.
+    ensure!(palette.chip == Palette::LIGHT.surface.mix(pale, 12));
     for token in Token::ALL {
-        if !matches!(token, Token::Accent | Token::OnAccent) {
+        if !matches!(token, Token::Accent | Token::OnAccent | Token::Chip) {
             ensure!(
                 palette.get(token) == Palette::LIGHT.get(token),
                 "{}",
@@ -320,5 +322,24 @@ fn the_style_travels_to_the_popup_as_one_line() -> Result<()> {
     ensure!(text.ends_with('\n') && text.matches('\n').count() == 1);
     ensure!(text.contains(r##""accent":"#88c0d0""##), "{text}");
     ensure!(decode_message(text.trim_end())? == message);
+    Ok(())
+}
+
+#[test]
+fn warning_text_is_the_warning_dark_or_light_enough_to_read() -> Result<()> {
+    use skagent_popup::style::READABLE_CONTRAST;
+    // A pale warning on a light surface is darkened, keeping its hue.
+    let pale = Color::rgb(0x00ff_e066);
+    let light = Palette::resolve(&Palette::LIGHT, &BTreeMap::from([(Token::Warning, pale)]));
+    ensure!(light.warning_text.contrast(light.surface) >= READABLE_CONTRAST);
+    ensure!(light.warning_text.luminance() < pale.luminance());
+    ensure!(
+        light.warning_text.red > light.warning_text.blue,
+        "{}",
+        light.warning_text
+    );
+    // On a dark surface a warning that reads already stays as it is.
+    let dark = Palette::resolve(&Palette::DARK, &BTreeMap::from([(Token::Warning, pale)]));
+    ensure!(dark.warning_text == pale);
     Ok(())
 }

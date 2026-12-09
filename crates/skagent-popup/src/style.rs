@@ -26,6 +26,11 @@ pub const SCALE_PERCENT: std::ops::RangeInclusive<u16> = 50..=300;
 /// WCAG's minimum contrast for icons and other graphics.
 pub const MIN_ICON_CONTRAST: f32 = 3.;
 
+/// What text the popup colours itself reaches against the surface: WCAG's
+/// minimum for text (4.5:1) and a fifth more, as the design's warning text
+/// has.
+pub const READABLE_CONTRAST: f32 = 5.4;
+
 /// Longest font family name, in characters.
 pub const MAX_FONT_CHARS: usize = 100;
 
@@ -213,6 +218,12 @@ pub struct Palette {
     pub dot: Color,
     /// PIN tries used, and the closing bar.
     pub dot_hollow: Color,
+    /// Behind what a request allows.
+    pub chip: Color,
+    /// Behind what a request allows when its host isn't known.
+    pub chip_warning: Color,
+    /// Warning text on the surface: the warning colour, dark enough to read.
+    pub warning_text: Color,
 }
 
 impl Palette {
@@ -240,6 +251,9 @@ impl Palette {
         ring_track: Color::rgb(0x00ec_ecf0),
         dot: Color::rgb(0x001f_1f23),
         dot_hollow: Color::rgb(0x009a_99a0),
+        chip: Color::rgb(0x00e9_f1fb),
+        chip_warning: Color::rgb(0x00fb_f0d9),
+        warning_text: Color::rgb(0x008a_5a00),
     };
 
     /// The design's dark colours.
@@ -266,6 +280,9 @@ impl Palette {
         ring_track: Color::rgb(0x002f_2f35),
         dot: Color::rgb(0x00f2_f2f4),
         dot_hollow: Color::rgb(0x006b_6a70),
+        chip: Color::rgb(0x001f_2c3d),
+        chip_warning: Color::rgb(0x003a_301b),
+        warning_text: Color::rgb(0x00f5_c26b),
     };
 
     /// The colour `token` names.
@@ -294,6 +311,9 @@ impl Palette {
             Token::RingTrack => self.ring_track,
             Token::Dot => self.dot,
             Token::DotHollow => self.dot_hollow,
+            Token::Chip => self.chip,
+            Token::ChipWarning => self.chip_warning,
+            Token::WarningText => self.warning_text,
         }
     }
 
@@ -321,6 +341,9 @@ impl Palette {
             Token::RingTrack => &mut self.ring_track,
             Token::Dot => &mut self.dot,
             Token::DotHollow => &mut self.dot_hollow,
+            Token::Chip => &mut self.chip,
+            Token::ChipWarning => &mut self.chip_warning,
+            Token::WarningText => &mut self.warning_text,
         }
     }
 
@@ -398,6 +421,12 @@ pub enum Token {
     Dot,
     /// `dot-hollow`
     DotHollow,
+    /// `chip`
+    Chip,
+    /// `chip-warning`
+    ChipWarning,
+    /// `warning-text`
+    WarningText,
 }
 
 /// How a colour the configuration doesn't set is made.
@@ -417,6 +446,10 @@ pub enum Rule {
     /// Ink on another colour: the lighter of text and surface where it
     /// reaches 3:1 (WCAG's minimum for icons), else the darker.
     On(Token),
+    /// Another colour as text on the surface: darkened on a light surface,
+    /// lightened on a dark one, until it reaches [`READABLE_CONTRAST`]. Its
+    /// hue stays, as the design's dark warning text keeps the warning's.
+    Readable(Token),
 }
 
 impl Rule {
@@ -427,7 +460,7 @@ impl Rule {
             Self::Base => Vec::new(),
             Self::Tint { towards, .. } => vec![Token::Surface, towards],
             Self::Same(token) => vec![token],
-            Self::On(token) => vec![token, Token::Surface, Token::Text],
+            Self::On(token) | Self::Readable(token) => vec![token, Token::Surface, Token::Text],
         }
     }
 
@@ -452,13 +485,25 @@ impl Rule {
                     dark
                 }
             }
+            Self::Readable(token) => {
+                let color = palette.get(token);
+                let towards = if palette.surface.luminance() > 0.5 {
+                    Color::rgb(0x0000_0000)
+                } else {
+                    Color::rgb(0x00ff_ffff)
+                };
+                (0..=20_u8)
+                    .map(|step| color.mix(towards, step.saturating_mul(5)))
+                    .find(|mixed| mixed.contrast(palette.surface) >= READABLE_CONTRAST)
+                    .unwrap_or(palette.text)
+            }
         }
     }
 }
 
 impl Token {
     /// Every colour, each after the ones it's made from.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 25] = [
         Self::Surface,
         Self::Text,
         Self::Accent,
@@ -481,6 +526,9 @@ impl Token {
         Self::RingTrack,
         Self::Dot,
         Self::DotHollow,
+        Self::Chip,
+        Self::ChipWarning,
+        Self::WarningText,
     ];
 
     /// The name in the configuration.
@@ -509,6 +557,9 @@ impl Token {
             Self::RingTrack => "ring-track",
             Self::Dot => "dot",
             Self::DotHollow => "dot-hollow",
+            Self::Chip => "chip",
+            Self::ChipWarning => "chip-warning",
+            Self::WarningText => "warning-text",
         }
     }
 
@@ -547,6 +598,9 @@ impl Token {
             Self::RingTrack => tint(Self::Text, 8),
             Self::Dot => Rule::Same(Self::Text),
             Self::DotHollow => tint(Self::Text, 41),
+            Self::Chip => tint(Self::Accent, 12),
+            Self::ChipWarning => tint(Self::Warning, 12),
+            Self::WarningText => Rule::Readable(Self::Warning),
         }
     }
 }

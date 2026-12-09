@@ -87,6 +87,9 @@ let
         "ring-track"
         "dot"
         "dot-hollow"
+        "chip"
+        "chip-warning"
+        "warning-text"
       ] (_: "#88c0d0");
     };
   };
