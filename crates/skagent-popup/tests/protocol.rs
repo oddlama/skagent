@@ -46,6 +46,7 @@ fn messages_are_single_json_lines_and_round_trip() -> Result<()> {
             },
             security_key: Some(SecurityKey {
                 name: "Desk 5C NFC".to_owned(),
+                model: None,
             }),
             mistake: Some(Mistake { tries_left: 6 }),
         }),
@@ -162,6 +163,7 @@ fn every_state() -> Vec<State> {
     let desk = || {
         Some(SecurityKey {
             name: "Desk 5C NFC".to_owned(),
+            model: None,
         })
     };
     let request = || Request::Sign {
@@ -182,6 +184,7 @@ fn every_state() -> Vec<State> {
             key: Some(key()),
             devices: 2,
             timeout_ms: 30_000,
+            security_keys: Vec::new(),
         },
         State::Pin {
             key: key(),
@@ -533,5 +536,52 @@ fn a_failure_says_what_was_asked_unless_it_was_loading() -> Result<()> {
         "{text}"
     );
     ensure!(decode_message(text.trim_end())? == decryption);
+    Ok(())
+}
+
+#[test]
+fn a_security_keys_model_is_optional() -> Result<()> {
+    let named = |model: Option<&str>| SecurityKey {
+        name: "Desk 5C NFC".to_owned(),
+        model: model.map(str::to_owned),
+    };
+    let with = serde_json::to_string(&named(Some("YubiKey 5C NFC")))?;
+    ensure!(
+        with == r#"{"name":"Desk 5C NFC","model":"YubiKey 5C NFC"}"#,
+        "{with}"
+    );
+    ensure!(serde_json::from_str::<SecurityKey>(&with)? == named(Some("YubiKey 5C NFC")));
+    // Not sent without one, and not needed from an agent that doesn't say.
+    let without = serde_json::to_string(&named(None))?;
+    ensure!(without == r#"{"name":"Desk 5C NFC"}"#, "{without}");
+    ensure!(serde_json::from_str::<SecurityKey>(&without)? == named(None));
+    Ok(())
+}
+
+#[test]
+fn a_selection_names_the_security_keys_that_blink() -> Result<()> {
+    let select = |security_keys| State::Select {
+        key: None,
+        devices: 2,
+        timeout_ms: 30_000,
+        security_keys,
+    };
+    let named = select(vec![
+        Some(SecurityKey {
+            name: "Desk 5C NFC".to_owned(),
+            model: Some("YubiKey 5C NFC".to_owned()),
+        }),
+        None,
+    ]);
+    let text = serde_json::to_string(&named)?;
+    ensure!(
+        text.contains(r#""security_keys":[{"name":"Desk 5C NFC","model":"YubiKey 5C NFC"},null]"#),
+        "{text}"
+    );
+    ensure!(serde_json::from_str::<State>(&text)? == named);
+    // From an agent that doesn't say, nothing.
+    let unnamed = serde_json::to_string(&select(Vec::new()))?;
+    ensure!(!unnamed.contains("security_keys"), "{unnamed}");
+    ensure!(serde_json::from_str::<State>(&unnamed)? == select(Vec::new()));
     Ok(())
 }

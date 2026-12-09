@@ -150,6 +150,16 @@ fn usage_page(descriptor: &[u8]) -> Option<u32> {
     Some(page)
 }
 
+/// What a security key's maker calls it, from its USB strings: the product
+/// string (`Nitrokey 3`). `None` for Yubico's, whose product strings name
+/// the interfaces (`YubiKey OTP+FIDO+CCID`) and whose model the device info
+/// tells (`skagent_fido::model`), and for an empty one.
+#[must_use]
+pub fn make(manufacturer: &str, product: &str) -> Option<String> {
+    let product = product.trim();
+    (manufacturer.trim() != "Yubico" && !product.is_empty()).then(|| product.to_owned())
+}
+
 /// The bus and the name of a HID device, from its `uevent`
 /// (`HID_ID=0003:00001050:00000407`, `HID_NAME=…`). `None` without both,
 /// as libfido2 has it.

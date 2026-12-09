@@ -54,7 +54,7 @@ use crate::pin_cache::{
 use crate::popup::{CancelledInPopup, Popup, PopupSession, cancelled_in_popup};
 use crate::prompt::{PinPrompt, PinRequest};
 use crate::routing::{
-    DeviceSource, OnSelect, OnWait, QUEUE_TIMEOUT, RoutedDevice, Router, SELECTION_TIMEOUT,
+    DeviceSource, OnSelect, OnWait, Plugged, QUEUE_TIMEOUT, RoutedDevice, Router, SELECTION_TIMEOUT,
 };
 
 /// Length of an Ed25519 signature.
@@ -504,11 +504,29 @@ impl Signer {
         }
     }
 
-    /// The routed YubiKey as the popup shows it, if it reports a serial.
+    /// The routed security key as the popup shows it: a YubiKey by its
+    /// serial, another by what its maker calls it. `None` if nothing tells.
     fn security_key(&self, routed: &RoutedDevice) -> Option<SecurityKey> {
-        routed.serial.map(|serial| SecurityKey {
+        match routed.serial {
+            Some(serial) => Some(self.yubikey(serial)),
+            None => self
+                .router
+                .make_of(&routed.identity)
+                .map(|make| SecurityKey {
+                    name: make,
+                    model: None,
+                }),
+        }
+    }
+
+    /// The YubiKey with `serial` as the popup shows it: its configured name
+    /// or its serial, and its model if it was plugged in while the agent
+    /// ran.
+    fn yubikey(&self, serial: u32) -> SecurityKey {
+        SecurityKey {
             name: self.config.yubikey_name(serial),
-        })
+            model: self.router.model_of(serial),
+        }
     }
 
     /// The same signer, showing keys and YubiKeys with the labels and names
@@ -546,6 +564,7 @@ impl Signer {
                 session,
                 key.map(|(key, _)| key),
                 Arc::clone(&self.config),
+                self.router.models(),
             )?));
         }
         Ok(self.notifier.as_ref().map(|notifier| {
@@ -582,9 +601,7 @@ impl Signer {
                     })
             });
             if let Some(serial) = serial {
-                *security_key = Some(SecurityKey {
-                    name: self.config.yubikey_name(serial),
-                });
+                *security_key = Some(self.yubikey(serial));
             }
         })
     }
@@ -813,7 +830,7 @@ impl Signer {
         security_key: &mut Option<SecurityKey>,
     ) -> Result<PreparedLoad> {
         let on_select = match session.as_deref() {
-            Some(session) => Some(select_in_popup(session, None)?),
+            Some(session) => Some(select_in_popup(session, None, Arc::clone(&self.config))?),
             None => None,
         };
         let on_wait = self.on_wait(session.as_deref(), None)?;
@@ -1174,7 +1191,11 @@ impl Signer {
         ticket.check()?;
         tracing::info!(key = %job.described(), "resolving the signing device");
         let on_select = match session.as_deref() {
-            Some(session) => Some(select_in_popup(session, Some(job.popup_key()))?),
+            Some(session) => Some(select_in_popup(
+                session,
+                Some(job.popup_key()),
+                Arc::clone(&self.config),
+            )?),
             None => None,
         };
         let on_wait = self.on_wait(
@@ -1552,9 +1573,7 @@ impl Signer {
                     let bindings = self.router.bindings().await;
                     let serials: Vec<Option<u32>> =
                         keys.iter().map(|key| bindings.serial_of(key)).collect();
-                    crate::at_hand::names_of_all(&serials, |serial| SecurityKey {
-                        name: self.config.yubikey_name(serial),
-                    })
+                    crate::at_hand::names_of_all(&serials, |serial| self.yubikey(serial))
                 };
                 if session.is_none() {
                     let queued = Queued {
@@ -2097,16 +2116,35 @@ async fn popup_cancelled(session: Option<&mut PopupSession>) {
 
 /// Shows the selection in the popup once the router starts one, which
 /// waits until it is on the screen.
-fn select_in_popup(session: &PopupSession, key: Option<Key>) -> Result<OnSelect> {
+fn select_in_popup(
+    session: &PopupSession,
+    key: Option<Key>,
+    config: Arc<Config>,
+) -> Result<OnSelect> {
     let shower = session.shower()?;
     let timeout_ms = u64::try_from(SELECTION_TIMEOUT.as_millis()).unwrap_or(u64::MAX);
-    Ok(Box::new(move |devices| {
+    Ok(Box::new(move |plugged: Vec<Plugged>| {
+        let security_keys = plugged
+            .into_iter()
+            .map(|plugged| match (plugged.serial, plugged.make) {
+                (Some(serial), model) => Some(SecurityKey {
+                    name: config.yubikey_name(serial),
+                    model,
+                }),
+                (None, Some(make)) => Some(SecurityKey {
+                    name: make,
+                    model: None,
+                }),
+                (None, None) => None,
+            })
+            .collect::<Vec<_>>();
         Box::pin(async move {
             shower
                 .show_visibly(Shown::Select {
                     key,
-                    devices,
+                    devices: security_keys.len(),
                     timeout_ms,
+                    security_keys,
                 })
                 .await
                 .map(|_seq| ())
@@ -2116,11 +2154,18 @@ fn select_in_popup(session: &PopupSession, key: Option<Key>) -> Result<OnSelect>
 
 /// Shows which security key to plug in, in the popup. `key`: the SSH key,
 /// unless loading.
-fn wait_in_popup(session: &PopupSession, key: Option<Key>, config: Arc<Config>) -> Result<OnWait> {
+/// `models`: the YubiKey models known by serial.
+fn wait_in_popup(
+    session: &PopupSession,
+    key: Option<Key>,
+    config: Arc<Config>,
+    models: HashMap<u32, String>,
+) -> Result<OnWait> {
     let shower = session.shower()?;
     Ok(Box::new(move |missing| {
         let name = |serial: u32| SecurityKey {
             name: config.yubikey_name(serial),
+            model: models.get(&serial).cloned(),
         };
         let state = match (missing, key.clone()) {
             (Missing::Elsewhere { serial, other }, Some(key)) => Shown::WrongKey {

@@ -321,9 +321,11 @@ fn any_of_several_age_identities_is_asked_for_once() {
     let named = Screen::of(&state(vec![
         SecurityKey {
             name: "Desk 5C NFC".to_owned(),
+            model: None,
         },
         SecurityKey {
             name: "Keychain 5 Nano".to_owned(),
+            model: None,
         },
     ]));
     assert_eq!(named.subtitle.text(), "Desk 5C NFC or Keychain 5 Nano");
@@ -546,6 +548,7 @@ fn a_decryption_is_decrypted_not_signed() {
     assert_eq!(
         again(Some(SecurityKey {
             name: "Desk 5C NFC".to_owned(),
+            model: None,
         }))
         .subtitle
         .text(),
@@ -576,6 +579,7 @@ fn a_forwarded_decryption_is_named_with_the_touch() {
             request: Request::Decrypt { by },
             security_key: Some(SecurityKey {
                 name: "Desk 5C NFC".to_owned(),
+                model: None,
             }),
             timeout_ms: 15_000,
             again,
@@ -627,6 +631,7 @@ fn a_batch_is_named_wherever_the_user_agrees_to_it() {
     let yubikey = || {
         Some(SecurityKey {
             name: "Desk 5C NFC".to_owned(),
+            model: None,
         })
     };
     for (again, security_key) in [
@@ -762,6 +767,7 @@ fn failed(reason: Failure, signing: bool, name: Option<&str>) -> String {
         key: signing.then(work_key),
         security_key: name.map(|name| SecurityKey {
             name: name.to_owned(),
+            model: None,
         }),
         reason,
         request: None,
@@ -782,6 +788,7 @@ fn failures_are_worded_for_what_was_asked() {
             }),
             security_key: Some(SecurityKey {
                 name: "Desk 5C NFC".to_owned(),
+                model: None,
             }),
             reason,
             request: Some(request),
@@ -950,6 +957,7 @@ fn pairing_asks_for_one_more_touch() {
     };
     let named = pair(Some(SecurityKey {
         name: "Desk 5C NFC".to_owned(),
+        model: None,
     }));
     assert_eq!(named.title, "Touch once more");
     assert_eq!(named.subtitle.text(), "to pair Desk 5C NFC with skagent");

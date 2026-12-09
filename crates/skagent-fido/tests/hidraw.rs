@@ -316,3 +316,16 @@ fn no_hidraw_class_is_no_devices() -> Result<()> {
     ensure!(listed.is_empty(), "listed {listed:?}");
     Ok(())
 }
+
+#[test]
+fn a_security_key_is_called_what_its_product_string_says_unless_it_is_yubicos() {
+    use skagent_fido::hidraw::make;
+    assert_eq!(
+        make("Nitrokey", "Nitrokey 3").as_deref(),
+        Some("Nitrokey 3")
+    );
+    assert_eq!(make("", " Token2 FIDO2 ").as_deref(), Some("Token2 FIDO2"));
+    // Yubico's name the interfaces; the device info names the model.
+    assert_eq!(make("Yubico", "YubiKey OTP+FIDO+CCID"), None);
+    assert_eq!(make("Nitrokey", " "), None);
+}

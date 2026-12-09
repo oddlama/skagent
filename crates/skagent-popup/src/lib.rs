@@ -109,6 +109,11 @@ pub enum State {
         devices: usize,
         /// How long the selection waits for a touch.
         timeout_ms: u64,
+        /// The security keys that blink, one each, in the order they were
+        /// found: `null` for one nothing names. Empty from an agent that
+        /// doesn't say.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        security_keys: Vec<Option<SecurityKey>>,
     },
     /// Enter the PIN for a signature. Answered with `PIN` or `CANCEL`.
     Pin {
@@ -286,8 +291,13 @@ pub struct Key {
 /// A YubiKey.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecurityKey {
-    /// The configured name, else `YubiKey 12 345 678` (its serial).
+    /// The configured name, else `YubiKey 12 345 678` (its serial), else
+    /// what its maker calls it (`Nitrokey 3`, as the key says over USB).
     pub name: String,
+    /// What its maker calls the model, where that isn't the name already:
+    /// `YubiKey 5C NFC` for a YubiKey, from its device info.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// A wrong PIN was entered.

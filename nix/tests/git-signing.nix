@@ -91,11 +91,12 @@ pkgs.testers.runNixOSTest {
 
     machine.wait_for_unit("multi-user.target")
     machine.succeed("install -d -m 0700 -o alice -g users ${dir}")
-    for key, serial in [("work", 11111111), ("personal", 22222222)]:
+    # The work key answers like a YubiKey 5C NFC: its model is known.
+    for key, serial, model in [("work", 11111111, " --like-yubikey-5c-nfc"), ("personal", 22222222, "")]:
         machine.succeed(
             f"systemd-run --unit key-{key} --setenv SKAGENT_TESTKEY_PIN=${pin}"
             f" ${testkey}/bin/skagent-testkey --touch file --touch-file /run/{key}-touch"
-            f" --name '{key} key' --serial {serial} --unplugged-file /run/{key}-unplugged"
+            f" --name '{key} key' --serial {serial} --unplugged-file /run/{key}-unplugged{model}"
         )
         machine.wait_until_succeeds(f"fido2-token -L | grep -F '{key} key' >/dev/null")
 
@@ -157,6 +158,7 @@ pkgs.testers.runNixOSTest {
         # Who asks: git's subcommand, in the repository, from the process list.
         touch_state = next(state for state in shown(mark) if state["name"] == "touch")
         assert touch_state["request"]["by"] == {"program": "git", "action": "commit", "directory": "~/repo"}, touch_state
+        assert touch_state["security_key"] == {"name": "Work YubiKey", "model": "YubiKey 5C NFC"}, touch_state
         assert 'by="git commit, in ~/repo"' in journal("skagent")
 
     with subtest("with the first one unplugged, the second signs, without being waited for"):
@@ -185,6 +187,8 @@ pkgs.testers.runNixOSTest {
         asked = shown(mark)[names(mark).index("any-key")]
         assert [key["label"] for key in asked["keys"]] == ["work", "personal"], asked
         assert [key["name"] for key in asked["security_keys"]] == ["Work YubiKey", "Personal YubiKey"], asked
+        # A model for the YubiKey that told it, while plugged in earlier.
+        assert [key.get("model") for key in asked["security_keys"]] == ["YubiKey 5C NFC", None], asked
         assert asked["request"] == {"kind": "sign", "namespace": "git"}, asked
         touch("personal")
         plug_in("personal")

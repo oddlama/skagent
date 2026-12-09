@@ -62,6 +62,11 @@ struct Cli {
     #[arg(long)]
     serial: Option<u32>,
 
+    /// With `--serial`: answer `READ_CONFIG` like a YubiKey 5C NFC, with
+    /// its capabilities, form factor and firmware version.
+    #[arg(long, requires = "serial")]
+    like_yubikey_5c_nfc: bool,
+
     /// While this file exists, the key is unplugged: its HID device is gone.
     /// Removing the file plugs it back in, as a new device node with the
     /// same credentials, PIN and serial, like replugging a real key.
@@ -185,7 +190,7 @@ fn run(cli: Cli) -> Result<()> {
             std::thread::sleep(IDLE_POLL);
             continue;
         }
-        if let Some(reply) = vendor::reply(&packet, cli.serial) {
+        if let Some(reply) = vendor::reply(&packet, cli.serial, cli.like_yubikey_5c_nfc) {
             tracing::info!(serial = ?cli.serial, "answered READ_CONFIG");
             device
                 .write_packet(&reply)

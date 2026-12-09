@@ -47,6 +47,7 @@ fn desk() -> SecurityKey {
 fn named(name: &str) -> SecurityKey {
     SecurityKey {
         name: name.to_owned(),
+        model: None,
     }
 }
 
@@ -133,11 +134,13 @@ fn signing(name: &str) -> Option<State> {
             key: Some(fox()),
             devices: 3,
             timeout_ms: 30_000,
+            security_keys: Vec::new(),
         },
         "select-load" => State::Select {
             key: None,
             devices: 3,
             timeout_ms: 30_000,
+            security_keys: Vec::new(),
         },
         "load-pin" => State::LoadPin {
             security_key: Some(desk()),

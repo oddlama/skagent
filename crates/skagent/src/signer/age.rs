@@ -494,7 +494,11 @@ impl Signer {
         security_key: &mut Option<skagent_popup::SecurityKey>,
     ) -> Result<CreatedIdentity> {
         let on_select = match session.as_deref() {
-            Some(session) => Some(select_in_popup(session, Some(key.clone()))?),
+            Some(session) => Some(select_in_popup(
+                session,
+                Some(key.clone()),
+                std::sync::Arc::clone(&self.config),
+            )?),
             None => None,
         };
         let on_wait = self.on_wait(session.as_deref(), None)?;

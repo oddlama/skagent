@@ -12,7 +12,10 @@ use std::sync::{Arc, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail, ensure};
-use skagent_fido::{Device, ErrorKind, PairingCredential, error_kind, hid_devices, yubikey_serial};
+use skagent_fido::model::DeviceInfo;
+use skagent_fido::{
+    Device, ErrorKind, PairingCredential, error_kind, hid_devices, hidraw, yubikey_info,
+};
 use tokio::sync::{Mutex, MutexGuard, OwnedMutexGuard, OwnedRwLockReadGuard, RwLock};
 
 use crate::bindings::{
@@ -20,6 +23,7 @@ use crate::bindings::{
 };
 use crate::cancel::{Abandoned, AbandonedFlag};
 use crate::device::DeviceIdentity;
+use crate::display::{self, MAX_NAME_CHARS};
 use crate::notify::Notifier;
 use crate::pairing::{self, Proof};
 use crate::pin_cache::CredentialKey;
@@ -28,11 +32,21 @@ use crate::signer::SigningTicket;
 /// How long a touch selection waits.
 pub(crate) const SELECTION_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Called with the number of candidates when a touch selection starts. The
-/// selection waits for what it returns: the security keys blink once the
-/// user was told why, and not at all if that failed.
+/// Called with the candidates when a touch selection starts. The selection
+/// waits for what it returns: the security keys blink once the user was
+/// told why, and not at all if that failed.
 pub(crate) type OnSelect =
-    Box<dyn FnOnce(usize) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> + Send>;
+    Box<dyn FnOnce(Vec<Plugged>) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> + Send>;
+
+/// A plugged-in security key, as far as it says what it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Plugged {
+    /// Its YubiKey serial, if it reports one.
+    pub serial: Option<u32>,
+    /// What its maker calls it: a YubiKey's model, another's product
+    /// string (see [`Router::make_of`]).
+    pub make: Option<String>,
+}
 
 /// Called when a request starts waiting for its security key, and whenever
 /// what it waits for changes (e.g. the wrong one was plugged in).
@@ -96,10 +110,25 @@ impl<K: Eq + Hash> KeyedLocks<K> {
     }
 }
 
-/// YubiKey serials of the plug-ins seen so far: read once per plug-in,
-/// before libfido2 opens it. `None`: the device reports no serial.
+/// What the plug-ins seen so far say about themselves: YubiKey serials,
+/// read once per plug-in before libfido2 opens it (`None`: the device
+/// reports no serial), and what their makers call them.
 #[derive(Debug, Default)]
-pub(crate) struct Serials(std::sync::Mutex<HashMap<DeviceIdentity, Option<u32>>>);
+pub(crate) struct Serials {
+    read: std::sync::Mutex<HashMap<DeviceIdentity, Option<u32>>>,
+    makes: std::sync::Mutex<Makes>,
+}
+
+/// What makers call their security keys.
+#[derive(Debug, Default)]
+struct Makes {
+    /// By plug-in: a YubiKey's model, read with its serial, else the
+    /// product string from USB.
+    plug_ins: HashMap<DeviceIdentity, String>,
+    /// YubiKey models by serial, for as long as the agent runs: a YubiKey
+    /// that isn't plugged in is still known.
+    serials: HashMap<u32, String>,
+}
 
 impl Serials {
     /// The serial of `identity`, read from the device the first time. Call it
@@ -109,8 +138,17 @@ impl Serials {
             return *serial;
         }
         // Not under the lock: reading takes up to a second.
-        match yubikey_serial(identity.path()) {
-            Ok(serial) => {
+        match yubikey_info(identity.path()) {
+            Ok(info) => {
+                let serial = info.as_ref().and_then(|info| info.serial);
+                if let Some(model) = info.as_ref().and_then(DeviceInfo::model) {
+                    let model = display::plain(&model, MAX_NAME_CHARS);
+                    let mut makes = self.makes();
+                    if let Some(serial) = serial {
+                        makes.serials.insert(serial, model.clone());
+                    }
+                    makes.plug_ins.insert(identity.clone(), model);
+                }
                 self.lock().insert(identity.clone(), serial);
                 serial
             }
@@ -140,10 +178,36 @@ impl Serials {
     fn retain(&self, connected: &[DeviceIdentity]) {
         self.lock()
             .retain(|identity, _| connected.contains(identity));
+        self.makes()
+            .plug_ins
+            .retain(|identity, _| connected.contains(identity));
+    }
+
+    /// Notes what the USB product string calls a plug-in (see
+    /// [`skagent_fido::hidraw::make`]), unless its model is known.
+    fn note_product(&self, identity: &DeviceIdentity, make: String) {
+        self.makes()
+            .plug_ins
+            .entry(identity.clone())
+            .or_insert(make);
+    }
+
+    /// What its maker calls the plug-in `identity`, if known.
+    fn make_of(&self, identity: &DeviceIdentity) -> Option<String> {
+        self.makes().plug_ins.get(identity).cloned()
+    }
+
+    /// The model of the YubiKey with `serial`, if it was seen.
+    fn model_of(&self, serial: u32) -> Option<String> {
+        self.makes().serials.get(&serial).cloned()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<DeviceIdentity, Option<u32>>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.read.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn makes(&self) -> std::sync::MutexGuard<'_, Makes> {
+        self.makes.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -378,6 +442,27 @@ impl Router {
         Ok(candidates)
     }
 
+    /// What `candidates` say they are, to name each of them: their serials
+    /// are read first, silently.
+    async fn plugged(&self, candidates: &[DeviceIdentity]) -> Vec<Plugged> {
+        self.learn_serials(candidates).await;
+        candidates
+            .iter()
+            .map(|identity| {
+                let serial = self.serials.cached(identity);
+                Plugged {
+                    serial,
+                    // A YubiKey only by its model, never by what a USB
+                    // string next to its serial claims.
+                    make: match serial {
+                        Some(serial) => self.serials.model_of(serial),
+                        None => self.serials.make_of(identity),
+                    },
+                }
+            })
+            .collect()
+    }
+
     /// Challenges the plug-ins not asked yet to prove `pairing`, each under
     /// its device lock, silently (no touch, no PIN).
     async fn prove(&self, pairing: &PairingCredential, candidates: &[DeviceIdentity]) {
@@ -578,7 +663,7 @@ impl Router {
             .as_ref()
             .map(|notifier| notifier.show("Touch the security key to use", &body));
         if let Some(on_select) = on_select {
-            on_select(candidates.len()).await?;
+            on_select(self.plugged(&candidates).await).await?;
         }
         // Set when this request is dropped (client gone): the selection then
         // stops at its next round instead of blocking everyone for 30 s.
@@ -691,16 +776,45 @@ async fn within_queue_timeout<T>(wait: impl std::future::Future<Output = T>) -> 
 
 impl Router {
     /// The security keys plugged in, as far as [`Router::source`] tells.
+    /// Notes what their USB product strings call them.
     async fn connected(&self) -> Result<Vec<DeviceIdentity>> {
-        match self.source {
-            DeviceSource::System => connected().await,
-            DeviceSource::Nowhere => Ok(Vec::new()),
-        }
+        let connected = match self.source {
+            DeviceSource::System => connected().await?,
+            DeviceSource::Nowhere => Vec::new(),
+        };
+        Ok(connected
+            .into_iter()
+            .map(|(identity, make)| {
+                if let Some(make) = make {
+                    self.serials.note_product(&identity, make);
+                }
+                identity
+            })
+            .collect())
+    }
+
+    /// What its maker calls the plug-in `identity`: a YubiKey's model once
+    /// its serial was read, else what its USB product string says. `None`
+    /// if neither tells.
+    pub fn make_of(&self, identity: &DeviceIdentity) -> Option<String> {
+        self.serials.make_of(identity)
+    }
+
+    /// The model of the YubiKey with `serial`, if it was plugged in while
+    /// the agent ran.
+    pub fn model_of(&self, serial: u32) -> Option<String> {
+        self.serials.model_of(serial)
+    }
+
+    /// The YubiKey models known so far, by serial.
+    pub fn models(&self) -> HashMap<u32, String> {
+        self.serials.makes().serials.clone()
     }
 }
 
-/// The security keys plugged into this machine.
-async fn connected() -> Result<Vec<DeviceIdentity>> {
+/// The security keys plugged into this machine, with what their USB product
+/// strings call them.
+async fn connected() -> Result<Vec<(DeviceIdentity, Option<String>)>> {
     tokio::task::spawn_blocking(|| {
         let started = Instant::now();
         let devices = hid_devices()?;
@@ -711,7 +825,11 @@ async fn connected() -> Result<Vec<DeviceIdentity>> {
         );
         devices
             .into_iter()
-            .map(|device| DeviceIdentity::of(&device.path))
+            .map(|device| {
+                let make = hidraw::make(&device.manufacturer, &device.product)
+                    .map(|make| display::plain(&make, MAX_NAME_CHARS));
+                Ok((DeviceIdentity::of(&device.path)?, make))
+            })
             .collect()
     })
     .await

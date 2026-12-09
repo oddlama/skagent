@@ -175,6 +175,17 @@ and in the popup. Look again when the rev changes.
   hidraw itself, under the device lock, once per plug-in. Other authenticators
   have no serial: they keep plug-in bindings, fallback names and no wrong-key
   detection.
+- **What a security key's maker calls it** (implemented). A YubiKey's device
+  info, read with its serial, has its capabilities, form factor and firmware
+  version; `skagent-fido`'s `model` names it from them by the rules of
+  yubikit's `get_name` ("YubiKey 5C NFC", "Security Key NFC"), the popup's
+  `SecurityKey.model`, kept by serial while the agent runs. Another make is
+  called what its USB product string says ("Nitrokey 3"), which becomes its
+  name in the popup; Yubico's product strings name interfaces and are
+  passed over.
+- **Which keys blink** (implemented). Before a selection by touch, the agent
+  reads the serials of every plugged-in key (silently), and `select` names
+  each, `null` for one nothing names.
 - **Bindings by serial,** persisted in `$XDG_STATE_HOME/skagent/bindings.toml`
   (a hash of application and key handle, mapped to a serial; nothing secret).
   A connected device reporting the bound serial is that YubiKey. If it isn't
@@ -217,8 +228,8 @@ one maps to a protocol state; the popup derives the copy from the data.
 | `failed` | `failed` | key or none, YubiKey, `reason`, the request unless loading | final; "Couldn't load keys" without a key, "Couldn't decrypt" and "Couldn't create it" for those requests |
 | queue pill | every message's `waiting` | the waiting requests' keys | `queue` messages update it |
 
-Keys without a serial (not YubiKeys) come without a YubiKey name; the popup
-says "your security key" instead. A final state stays for its moment (900 ms for
+Keys without a serial (not YubiKeys) are called what their USB product string
+says, and "your security key" where it says nothing. A final state stays for its moment (900 ms for
 `signed` and `loaded`, 5 s for `failed`) before the next request's state or
 the end of input replaces it. No state stays longer than
 `skagent_popup::LONGEST_LINGER`: the agent waits that long and 3 s more for

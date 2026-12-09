@@ -329,6 +329,10 @@ pkgs.testers.runNixOSTest {
         assert names(mark) == ["finding", "select", "pin", "touch", "signed"], names(mark)
         _, select, _, touch_state, _ = shown(mark)
         assert select["devices"] == 2 and select["timeout_ms"] == 30000, select
+        # Each blinking key named: the YubiKey by its configured name, the
+        # other one, which has no serial, by its USB product string.
+        named = sorted(security_key["name"] for security_key in select["security_keys"])
+        assert named == ["Desk 5C NFC", "other key"], select
         assert select["key"]["label"] == "github-work", select
         assert touch_state["again"] is True, touch_state
 

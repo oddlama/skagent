@@ -304,6 +304,7 @@ impl Screen {
                 key,
                 devices,
                 timeout_ms,
+                ..
             } => select(key.as_ref(), *devices, *timeout_ms),
             State::Loaded { security_key, keys } => loaded(security_key.as_ref(), keys),
             State::WrongKey {

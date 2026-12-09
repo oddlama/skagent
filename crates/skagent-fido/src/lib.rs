@@ -15,6 +15,7 @@
 mod age;
 mod error;
 pub mod hidraw;
+pub mod model;
 mod pairing;
 #[allow(unsafe_code)]
 mod raw;
@@ -88,11 +89,22 @@ const SERIAL_TIMEOUT: Duration = Duration::from_secs(1);
 /// Returns an error if the device can't be opened or answers malformed
 /// frames, or doesn't answer within a second.
 pub fn yubikey_serial(path: &str) -> Result<Option<u32>> {
+    Ok(yubikey_info(path)?.and_then(|info| info.serial))
+}
+
+/// The device info of the YubiKey at `path`: its serial and what its model
+/// is called ([`model::DeviceInfo::model`]). `None` for authenticators that
+/// have none. Like [`yubikey_serial`].
+///
+/// # Errors
+///
+/// As [`yubikey_serial`].
+pub fn yubikey_info(path: &str) -> Result<Option<model::DeviceInfo>> {
     #[cfg(target_os = "linux")]
     {
         let mut device = yubikey::Hidraw::open(path)?;
-        yubikey::serial(&mut device, yubikey::nonce(), SERIAL_TIMEOUT)
-            .with_context(|| format!("reading the serial of {path}"))
+        yubikey::info(&mut device, yubikey::nonce(), SERIAL_TIMEOUT)
+            .with_context(|| format!("reading the device info of {path}"))
     }
     #[cfg(not(target_os = "linux"))]
     {

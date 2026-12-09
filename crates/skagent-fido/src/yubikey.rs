@@ -1,4 +1,4 @@
-//! YubiKey serial numbers, read over the FIDO interface.
+//! YubiKey serial numbers and models, read over the FIDO interface.
 //!
 //! FIDO has no portable device serial, but YubiKeys answer Yubico's vendor
 //! command `READ_CONFIG` (CTAPHID `0x42`, sent as `0xc2`) on their FIDO HID
@@ -15,6 +15,8 @@
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail, ensure};
+
+pub use crate::model::DeviceInfo;
 
 /// Bytes in a FIDO HID report.
 pub const REPORT_LEN: usize = 64;
@@ -34,8 +36,13 @@ const INIT_PAYLOAD: usize = REPORT_LEN - 7;
 const CONT_PAYLOAD: usize = REPORT_LEN - 5;
 /// The device info is about a hundred bytes; anything far larger is wrong.
 const MAX_MESSAGE: usize = 1024;
-/// Device info tag holding the serial number.
+/// Device info tags (yubikit's `management.py`).
+const TAG_USB_SUPPORTED: u8 = 0x01;
 const TAG_SERIAL: u8 = 0x02;
+const TAG_FORM_FACTOR: u8 = 0x04;
+const TAG_VERSION: u8 = 0x05;
+const TAG_NFC_SUPPORTED: u8 = 0x0d;
+const TAG_PIN_COMPLEXITY: u8 = 0x16;
 
 /// Sends and receives raw HID reports of one device.
 pub trait Reports {
@@ -67,11 +74,26 @@ pub fn serial(
     nonce: [u8; 8],
     timeout: Duration,
 ) -> Result<Option<u32>> {
+    Ok(info(reports, nonce, timeout)?.and_then(|info| info.serial))
+}
+
+/// Asks the device behind `reports` for its device info, within `timeout`,
+/// see [`serial`]. `Ok(None)`: it has none, it isn't a YubiKey.
+///
+/// # Errors
+///
+/// Returns an error if the device doesn't answer in time or answers
+/// malformed frames.
+pub fn info(
+    reports: &mut impl Reports,
+    nonce: [u8; 8],
+    timeout: Duration,
+) -> Result<Option<DeviceInfo>> {
     let deadline = Instant::now()
         .checked_add(timeout)
         .context("the timeout is too large")?;
     reports.send(&init_frame(BROADCAST_CID, CMD_INIT, &nonce)?)?;
-    let cid = loop {
+    let (cid, version) = loop {
         let frame = reports
             .receive(deadline)?
             .context("the security key didn't answer the channel allocation")?;
@@ -89,12 +111,22 @@ pub fn serial(
                 cid != BROADCAST_CID && cid != 0,
                 "the security key allocated an invalid channel"
             );
-            break cid;
+            // The protocol version, then the device's: major, minor, build.
+            let version = match frame.get(20..23) {
+                Some(&[major, minor, build]) => Some((major, minor, build)),
+                _ => None,
+            };
+            break (cid, version);
         }
     };
     reports.send(&init_frame(cid, READ_CONFIG, &[0])?)?;
     match message(reports, cid, READ_CONFIG, deadline)? {
-        Some(info) => serial_from_device_info(&info),
+        Some(info) => {
+            let mut info = device_info(&info)?;
+            // The device info's own version, else the allocation's.
+            info.version = info.version.or(version);
+            Ok(Some(info))
+        }
         None => Ok(None),
     }
 }
@@ -105,10 +137,22 @@ pub fn serial(
 ///
 /// Returns an error if the reply or its serial is malformed.
 pub fn serial_from_device_info(info: &[u8]) -> Result<Option<u32>> {
+    Ok(device_info(info)?.serial)
+}
+
+/// A `READ_CONFIG` reply: a length byte, then TLVs. Strict about the
+/// framing and the serial, which binds keys; an entry for the model that
+/// isn't as expected is left out instead, and the model with it.
+///
+/// # Errors
+///
+/// Returns an error if the reply or its serial is malformed.
+pub fn device_info(info: &[u8]) -> Result<DeviceInfo> {
     let (&length, rest) = info.split_first().context("the device info is empty")?;
     let mut tlvs = rest
         .get(..usize::from(length))
         .context("the device info is shorter than it says")?;
+    let mut parsed = DeviceInfo::default();
     while let Some((&tag, rest)) = tlvs.split_first() {
         ensure!(tag & 0x1f != 0x1f, "the device info uses multi-byte tags");
         let (length, rest) = tlv_length(rest)?;
@@ -116,23 +160,41 @@ pub fn serial_from_device_info(info: &[u8]) -> Result<Option<u32>> {
             .get(..length)
             .context("a device info entry is longer than the device info")?;
         tlvs = rest.get(length..).unwrap_or_default();
-        if tag == TAG_SERIAL {
-            ensure!(
-                (1..=4).contains(&value.len()),
-                "the serial has {} bytes",
-                value.len()
-            );
-            // Right-aligned into four bytes, big-endian.
-            let mut bytes = [0_u8; 4];
-            bytes
-                .get_mut(4_usize.saturating_sub(value.len())..)
-                .context("the serial doesn't fit four bytes")?
-                .copy_from_slice(value);
-            let serial = u32::from_be_bytes(bytes);
-            return Ok((serial != 0).then_some(serial));
+        match tag {
+            TAG_SERIAL => {
+                ensure!(
+                    (1..=4).contains(&value.len()),
+                    "the serial has {} bytes",
+                    value.len()
+                );
+                parsed.serial = Some(big_endian(value)).filter(|serial| *serial != 0);
+            }
+            TAG_USB_SUPPORTED if (1..=4).contains(&value.len()) => {
+                parsed.usb_supported = Some(big_endian(value));
+            }
+            TAG_FORM_FACTOR => {
+                if let [form_factor] = value {
+                    parsed.form_factor = *form_factor;
+                }
+            }
+            TAG_VERSION => {
+                if let [major, minor, build] = value {
+                    parsed.version = Some((*major, *minor, *build));
+                }
+            }
+            TAG_NFC_SUPPORTED => parsed.nfc = true,
+            TAG_PIN_COMPLEXITY => parsed.pin_complexity = value == [1],
+            _ => {}
         }
     }
-    Ok(None)
+    Ok(parsed)
+}
+
+/// Up to four bytes as a big-endian number.
+fn big_endian(bytes: &[u8]) -> u32 {
+    bytes
+        .iter()
+        .fold(0, |number, byte| (number << 8) | u32::from(*byte))
 }
 
 /// A BER length: one byte below 0x80, or 0x81/0x82 followed by one or two.

@@ -525,6 +525,9 @@ pkgs.testers.runNixOSTest {
         assert status != 0 and "for-the-second" not in out and taken == 1, (out, taken)
         retry(lambda _last_try: popup_log()[-1:] == ["exit"], timeout_seconds=10)
         assert outcome(mark) == [("finding", "decrypt"), ("touch", False), ("failed", "not-for-identity")], outcome(mark)
+        # A key without a serial is named by its USB product string.
+        touch_state = next(state for state in shown(mark) if state["name"] == "touch")
+        assert touch_state["security_key"] == {"name": "test key one"}, touch_state
 
         # An identity no security key here holds. On a fresh machine the two
         # of this key could each be it: both are tried, and known afterwards.

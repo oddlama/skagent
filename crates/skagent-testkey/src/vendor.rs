@@ -10,19 +10,32 @@ const ERR_INVALID_CMD: u8 = 0x01;
 /// Device info tag of the serial number.
 const TAG_SERIAL: u8 = 0x02;
 
+/// What a YubiKey 5C NFC with firmware 5.7.4 says besides its serial: its
+/// capabilities over USB (OTP, U2F, `OpenPGP`, PIV, OATH, FIDO2), its form
+/// factor (USB-C, keychain), its version, and the same over NFC.
+const YUBIKEY_5C_NFC: [u8; 20] = [
+    0x01, 2, 0x02, 0x3f, 0x04, 1, 0x03, 0x05, 3, 5, 7, 4, 0x0d, 2, 0x02, 0x3f, 0x0e, 2, 0x02, 0x3f,
+];
+
 /// The reply to `packet` if it is a `READ_CONFIG` request: a device info with
-/// `serial`, or without one an `ERR_INVALID_CMD`, like an authenticator that
-/// isn't a YubiKey. `None` for every other packet.
+/// `serial` (and what a YubiKey 5C NFC says besides, if `like_5c_nfc`), or
+/// without a serial an `ERR_INVALID_CMD`, like an authenticator that isn't
+/// a YubiKey. `None` for every other packet.
 #[must_use]
-pub fn reply(packet: &[u8; 64], serial: Option<u32>) -> Option<[u8; 64]> {
+pub fn reply(packet: &[u8; 64], serial: Option<u32>, like_5c_nfc: bool) -> Option<[u8; 64]> {
     if packet.get(4) != Some(&READ_CONFIG_FRAME) {
         return None;
     }
     let mut message = packet.get(..4)?.to_vec();
     match serial {
         Some(serial) => {
-            let mut info = vec![6, TAG_SERIAL, 4];
-            info.extend_from_slice(&serial.to_be_bytes());
+            let mut entries = vec![TAG_SERIAL, 4];
+            entries.extend_from_slice(&serial.to_be_bytes());
+            if like_5c_nfc {
+                entries.extend_from_slice(&YUBIKEY_5C_NFC);
+            }
+            let mut info = vec![u8::try_from(entries.len()).ok()?];
+            info.extend_from_slice(&entries);
             message.push(READ_CONFIG_FRAME);
             message.extend_from_slice(&u16::try_from(info.len()).ok()?.to_be_bytes());
             message.extend_from_slice(&info);
