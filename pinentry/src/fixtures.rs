@@ -48,6 +48,8 @@ fn named(name: &str) -> SecurityKey {
     SecurityKey {
         name: name.to_owned(),
         model: None,
+        serial: None,
+        emoji: None,
     }
 }
 
@@ -74,6 +76,7 @@ fn github() -> Request {
         user: "git".to_owned(),
         host: skagent_popup::Host::Named {
             name: "github.com".to_owned(),
+            others: 0,
         },
         via: None,
         by: Some(skagent_popup::Caller {
@@ -101,6 +104,7 @@ fn signing(name: &str) -> Option<State> {
         "finding" => State::Finding {
             key: fox(),
             request: github(),
+            security_key: None,
         },
         "pin" | "wrong-pin" => State::Pin {
             key: fox(),
@@ -165,6 +169,7 @@ fn waiting(name: &str) -> Option<State> {
         "any-key" => State::AnyKey {
             keys: vec![fox(), key("🐙", "github-sign")],
             security_keys: vec![desk(), named("Keychain 5 Nano")],
+            holders: Vec::new(),
             request: Some(Request::Sign {
                 namespace: "git".to_owned(),
                 by: None,

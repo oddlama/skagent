@@ -512,10 +512,7 @@ impl Signer {
             None => self
                 .router
                 .make_of(&routed.identity)
-                .map(|make| SecurityKey {
-                    name: make,
-                    model: None,
-                }),
+                .map(SecurityKey::named),
         }
     }
 
@@ -523,10 +520,7 @@ impl Signer {
     /// or its serial, and its model if it was plugged in while the agent
     /// ran.
     fn yubikey(&self, serial: u32) -> SecurityKey {
-        SecurityKey {
-            name: self.config.yubikey_name(serial),
-            model: self.router.model_of(serial),
-        }
+        self.config.yubikey(serial, self.router.model_of(serial))
     }
 
     /// The same signer, showing keys and YubiKeys with the labels and names
@@ -1103,6 +1097,8 @@ impl Signer {
             let mut session = self.popup_session(&ticket, queued).await?;
             if let Some(session) = session.as_mut() {
                 tracing::debug!(elapsed_ms = ticket.elapsed_ms(), "the popup is ready");
+                // The YubiKey bound to the key, if skagent knows it.
+                let bound = self.router.bindings().await.serial_of(job.credential());
                 // On the screen while the security key is looked for: the
                 // window opens meanwhile, which can take a GPU's wake-up.
                 show_best_effort(
@@ -1110,6 +1106,7 @@ impl Signer {
                     Shown::Finding {
                         key: job.popup_key(),
                         request: job.popup_request(),
+                        security_key: bound.map(|serial| self.yubikey(serial)),
                     },
                 );
             }
@@ -1569,11 +1566,17 @@ impl Signer {
                     keys = keys.len(),
                     "waiting for a security key holding one of the keys asked for"
                 );
-                let names: Vec<SecurityKey> = {
+                let (names, holders) = {
                     let bindings = self.router.bindings().await;
                     let serials: Vec<Option<u32>> =
                         keys.iter().map(|key| bindings.serial_of(key)).collect();
-                    crate::at_hand::names_of_all(&serials, |serial| self.yubikey(serial))
+                    let names: Vec<SecurityKey> =
+                        crate::at_hand::names_of_all(&serials, |serial| self.yubikey(serial));
+                    let holders: Vec<Option<SecurityKey>> = serials
+                        .iter()
+                        .map(|serial| serial.map(|serial| self.yubikey(serial)))
+                        .collect();
+                    (names, holders)
                 };
                 if session.is_none() {
                     let queued = Queued {
@@ -1590,6 +1593,7 @@ impl Signer {
                                 .map(|candidate| candidate.popup.clone())
                                 .collect(),
                             security_keys: names,
+                            holders,
                             request: Some(request.clone()),
                         },
                     );
@@ -2127,14 +2131,8 @@ fn select_in_popup(
         let security_keys = plugged
             .into_iter()
             .map(|plugged| match (plugged.serial, plugged.make) {
-                (Some(serial), model) => Some(SecurityKey {
-                    name: config.yubikey_name(serial),
-                    model,
-                }),
-                (None, Some(make)) => Some(SecurityKey {
-                    name: make,
-                    model: None,
-                }),
+                (Some(serial), model) => Some(config.yubikey(serial, model)),
+                (None, Some(make)) => Some(SecurityKey::named(make)),
                 (None, None) => None,
             })
             .collect::<Vec<_>>();
@@ -2163,10 +2161,7 @@ fn wait_in_popup(
 ) -> Result<OnWait> {
     let shower = session.shower()?;
     Ok(Box::new(move |missing| {
-        let name = |serial: u32| SecurityKey {
-            name: config.yubikey_name(serial),
-            model: models.get(&serial).cloned(),
-        };
+        let name = |serial: u32| config.yubikey(serial, models.get(&serial).cloned());
         let state = match (missing, key.clone()) {
             (Missing::Elsewhere { serial, other }, Some(key)) => Shown::WrongKey {
                 key,
@@ -2289,7 +2284,14 @@ fn failure(error: &anyhow::Error, kind: Option<ErrorKind>) -> Failure {
 /// What a signature is for, as the popup shows it.
 fn popup_request(purpose: &Purpose, caller: Option<&Caller>) -> Request {
     let host = |destination: &Destination| match destination {
-        Destination::Named(name) => Host::Named { name: name.clone() },
+        Destination::Named(name) => Host::Named {
+            name: name.clone(),
+            others: 0,
+        },
+        Destination::Known { name, others } => Host::Named {
+            name: name.clone(),
+            others: u32::try_from(*others).unwrap_or(u32::MAX),
+        },
         Destination::HostKey(fingerprint) => Host::HostKey {
             fingerprint: fingerprint.clone(),
         },

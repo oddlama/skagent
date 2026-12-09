@@ -98,6 +98,10 @@ pub enum State {
         key: Key,
         /// What is asked.
         request: Request,
+        /// The security key it is looked for on, if skagent knows which one
+        /// holds the key. `None`: looking for whichever does.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        security_key: Option<SecurityKey>,
     },
     /// The key has never been used and several security keys are plugged
     /// in: each one blinks, and the user touches the one holding the key.
@@ -193,6 +197,11 @@ pub enum State {
         /// unless every key's is known: some names alone would leave the
         /// others out.
         security_keys: Vec<SecurityKey>,
+        /// For each of `keys`, the YubiKey known to hold it: a picture of
+        /// the security key with its keys under it. Empty from an agent that
+        /// doesn't say.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        holders: Vec<Option<SecurityKey>>,
         /// What they are asked for. Absent from an agent that doesn't say.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request: Option<Request>,
@@ -298,6 +307,26 @@ pub struct SecurityKey {
     /// `YubiKey 5C NFC` for a YubiKey, from its device info.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// A YubiKey's serial, when `name` isn't the user's own but made from
+    /// it: the popup shows it under the model, or alone in a row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial: Option<u32>,
+    /// The emoji the user gave it, its picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emoji: Option<String>,
+}
+
+impl SecurityKey {
+    /// A security key that is shown by `name` alone.
+    #[must_use]
+    pub fn named(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            model: None,
+            serial: None,
+            emoji: None,
+        }
+    }
 }
 
 /// A wrong PIN was entered.
@@ -449,6 +478,10 @@ pub enum Host {
     Named {
         /// E.g. `github.com`.
         name: String,
+        /// How many other hosts the user's `known_hosts` holds the same host
+        /// key for: the session could be with any of them ("or 2 others").
+        #[serde(default, skip_serializing_if = "is_zero")]
+        others: u32,
     },
     /// Only the host key that signed the session is known.
     HostKey {
@@ -457,6 +490,14 @@ pub enum Host {
     },
     /// The session isn't bound to a verified host key.
     Unverified,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes a reference"
+)]
+const fn is_zero(number: &u32) -> bool {
+    *number == 0
 }
 
 /// Why a request failed, where the agent knows.

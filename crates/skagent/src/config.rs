@@ -7,6 +7,7 @@
 //!
 //! [security-keys.12345678]
 //! name = "Desk 5C NFC"
+//! emoji = "🦊"
 //!
 //! [popup]
 //! renderer = "gpu"
@@ -74,7 +75,9 @@ pub struct KeyConfig {
 #[serde(deny_unknown_fields)]
 pub struct SecurityKeyConfig {
     /// E.g. `Desk 5C NFC`.
-    pub name: String,
+    pub name: Option<String>,
+    /// Shown as its picture in the popup.
+    pub emoji: Option<String>,
 }
 
 /// The file as written, before validation.
@@ -113,8 +116,18 @@ impl Config {
         let mut security_keys = BTreeMap::new();
         for (serial, security_key) in raw.security_keys {
             let parsed = parse_serial(&serial)?;
-            check_text(&security_key.name, MAX_NAME_CHARS)
-                .with_context(|| format!("the name of security key {serial}"))?;
+            ensure!(
+                security_key.name.is_some() || security_key.emoji.is_some(),
+                "security key {serial} has neither a name nor an emoji"
+            );
+            if let Some(name) = &security_key.name {
+                check_text(name, MAX_NAME_CHARS)
+                    .with_context(|| format!("the name of security key {serial}"))?;
+            }
+            if let Some(emoji) = &security_key.emoji {
+                check_text(emoji, MAX_EMOJI_CHARS)
+                    .with_context(|| format!("the emoji of security key {serial}"))?;
+            }
             if security_keys.insert(parsed, security_key).is_some() {
                 bail!("security key {parsed} is configured twice");
             }
@@ -190,7 +203,28 @@ impl Config {
     pub fn security_key_name(&self, serial: u32) -> Option<&str> {
         self.security_keys
             .get(&serial)
-            .map(|security_key| security_key.name.as_str())
+            .and_then(|security_key| security_key.name.as_deref())
+    }
+
+    /// The emoji of the YubiKey with `serial`, if configured.
+    #[must_use]
+    pub fn security_key_emoji(&self, serial: u32) -> Option<&str> {
+        self.security_keys
+            .get(&serial)
+            .and_then(|security_key| security_key.emoji.as_deref())
+    }
+
+    /// The YubiKey with `serial` as the popup shows it: its configured name
+    /// and emoji, or `YubiKey 12 345 678` with the serial apart (the popup
+    /// shows it under the model), and its model if known.
+    #[must_use]
+    pub fn yubikey(&self, serial: u32, model: Option<String>) -> skagent_popup::SecurityKey {
+        skagent_popup::SecurityKey {
+            name: self.yubikey_name(serial),
+            model,
+            serial: self.security_key_name(serial).is_none().then_some(serial),
+            emoji: self.security_key_emoji(serial).map(ToOwned::to_owned),
+        }
     }
 }
 

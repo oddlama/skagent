@@ -162,17 +162,23 @@ that one request and keeps the PIN.
 
 ### Naming keys
 
-Give your SSH keys a label and an emoji, and your YubiKeys a name. Labels
-replace the key's comment in prompts and logs, which helps with loaded keys
-called `ssh:work openssh`. Emoji and YubiKey names show up in the popup.
+Give your SSH keys a label and an emoji, and your YubiKeys a name and an
+emoji. Labels replace the key's comment in prompts and logs, which helps with
+loaded keys called `ssh:work openssh`. Emoji and YubiKey names show up in the
+popup. A YubiKey without a name is called by its model and serial number
+(`YubiKey 5C NFC`, `41 183 222`), a security key of another make by what it
+calls itself (`Nitrokey 3`).
 
 ```nix
 services.skagent = {
   keys."SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ" = { # as `ssh-add -l` shows it
-    emoji = "🦊";
+    emoji = "🐙";
     label = "github-work";
   };
-  securityKeys."12345678".name = "Desk 5C NFC"; # serial, as `ykman list --serials` shows it
+  securityKeys."12345678" = { # serial, as `ykman list --serials` shows it
+    name = "Desk 5C NFC";
+    emoji = "🦊";
+  };
 };
 ```
 
@@ -185,11 +191,12 @@ doesn't know, so a typo can't go unnoticed.
 
 ```toml
 [keys."SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ"]
-emoji = "🦊"
+emoji = "🐙"
 label = "github-work"
 
 [security-keys.12345678]
 name = "Desk 5C NFC"
+emoji = "🦊"
 ```
 
 </details>

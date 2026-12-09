@@ -126,7 +126,9 @@ let
   generatedConfig = (pkgs.formats.toml { }).generate "skagent-config.toml" (
     {
       keys = lib.mapAttrs (_: key: lib.filterAttrs (_: value: value != null) key) cfg.keys;
-      security-keys = cfg.securityKeys;
+      security-keys = lib.mapAttrs (
+        _: securityKey: lib.filterAttrs (_: value: value != null) securityKey
+      ) cfg.securityKeys;
     }
     // lib.optionalAttrs (popupSettings != { }) { popup = popupSettings; }
   );
@@ -407,19 +409,32 @@ in
     securityKeys = mkOption {
       type = types.attrsOf (
         types.submodule {
-          options.name = mkOption {
-            type = types.str;
-            example = "Desk 5C NFC";
-            description = "The YubiKey's name.";
+          options = {
+            name = mkOption {
+              type = types.nullOr types.str;
+              default = null;
+              example = "Desk 5C NFC";
+              description = "The YubiKey's name.";
+            };
+            emoji = mkOption {
+              type = types.nullOr types.str;
+              default = null;
+              example = "🦊";
+              description = "The YubiKey's picture in skagent's popup.";
+            };
           };
         }
       );
       default = { };
       example = {
-        "12345678".name = "Desk 5C NFC";
+        "12345678" = {
+          name = "Desk 5C NFC";
+          emoji = "🦊";
+        };
       };
       description = ''
-        Names for YubiKeys, by serial number (`ykman list --serials`).
+        Names and emoji for YubiKeys, by serial number (`ykman list
+        --serials`). Each needs at least one of them.
       '';
     };
 

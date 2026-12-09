@@ -36,7 +36,9 @@ const IDENTITY_NAME: &str = "age identity";
 #[must_use]
 pub fn purpose(by: &Requester) -> String {
     let host = |host: &Host| match host {
-        Host::Named { name } => name.clone(),
+        Host::Named { name, others: 0 } => name.clone(),
+        Host::Named { name, others: 1 } => format!("{name} or 1 other"),
+        Host::Named { name, others } => format!("{name} or {others} others"),
         Host::HostKey { fingerprint } => format!("the host with key {fingerprint}"),
         Host::Unverified => "an unverified host".to_owned(),
     };
@@ -450,6 +452,8 @@ impl Signer {
                 Shown::Finding {
                     key: key.clone(),
                     request: Request::Create,
+                    // Whichever security key is plugged in.
+                    security_key: None,
                 },
             );
         }

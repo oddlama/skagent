@@ -35,6 +35,34 @@ name = "Keychain 5 Nano"
 }
 
 #[test]
+fn a_security_key_has_a_name_an_emoji_or_both() -> Result<()> {
+    let config = Config::parse(
+        r#"
+[security-keys.12345678]
+name = "Desk 5C NFC"
+emoji = "🦊"
+
+[security-keys.23456789]
+emoji = "🐢"
+"#,
+    )?;
+    ensure!(config.security_key_emoji(12_345_678) == Some("🦊"));
+    ensure!(config.security_key_emoji(23_456_789) == Some("🐢"));
+    ensure!(config.security_key_name(23_456_789).is_none());
+    // As the popup shows them: a name of its own, or the serial apart.
+    let named = config.yubikey(12_345_678, Some("YubiKey 5C NFC".to_owned()));
+    ensure!(named.name == "Desk 5C NFC" && named.serial.is_none());
+    ensure!(named.emoji.as_deref() == Some("🦊"));
+    ensure!(named.model.as_deref() == Some("YubiKey 5C NFC"));
+    let unnamed = config.yubikey(23_456_789, None);
+    ensure!(unnamed.name == "YubiKey 23 456 789" && unnamed.serial == Some(23_456_789));
+    ensure!(unnamed.emoji.as_deref() == Some("🐢"));
+    let unknown = config.yubikey(1, None);
+    ensure!(unknown.serial == Some(1) && unknown.emoji.is_none());
+    Ok(())
+}
+
+#[test]
 fn everything_is_optional() -> Result<()> {
     ensure!(Config::parse("")? == Config::default());
     let only_emoji = Config::parse(&format!("[keys.\"{FINGERPRINT}\"]\nemoji = \"🔑\""))?;
@@ -57,7 +85,10 @@ fn unknown_or_malformed_settings_are_refused() {
         "[security-keys.1]\nname = \"line\\nbreak\"",
         &format!("[keys.\"{FINGERPRINT}\"]\nlabel = \"{}\"", "x".repeat(65)),
         &format!("[keys.\"{FINGERPRINT}\"]\nemoji = \"{}\"", "🦊".repeat(17)),
-        "[security-keys.1]\nname = \"x\"\nemoji = \"🦊\"",
+        "[security-keys.1]\nname = \"x\"\nicon = \"🦊\"",
+        // Neither a name nor an emoji: nothing said.
+        "[security-keys.1]",
+        &format!("[security-keys.1]\nemoji = \"{}\"", "🦊".repeat(17)),
     ];
     for text in refused {
         assert!(Config::parse(text).is_err(), "accepted: {text}");

@@ -283,6 +283,7 @@ fn any_of_several_keys_is_asked_for_by_name() {
             },
         ],
         security_keys: Vec::new(),
+        holders: Vec::new(),
         request: Some(Request::Sign {
             namespace: "git".to_owned(),
             by: None,
@@ -306,6 +307,7 @@ fn any_of_several_age_identities_is_asked_for_once() {
     let state = |security_keys: Vec<SecurityKey>| State::AnyKey {
         keys: vec![identity("age1pq1aaaa…"), identity("age1pq1bbbb…")],
         security_keys,
+        holders: Vec::new(),
         request: Some(Request::Decrypt {
             by: Requester::Program {
                 name: Some("age".to_owned()),
@@ -322,10 +324,14 @@ fn any_of_several_age_identities_is_asked_for_once() {
         SecurityKey {
             name: "Desk 5C NFC".to_owned(),
             model: None,
+            serial: None,
+            emoji: None,
         },
         SecurityKey {
             name: "Keychain 5 Nano".to_owned(),
             model: None,
+            serial: None,
+            emoji: None,
         },
     ]));
     assert_eq!(named.subtitle.text(), "Desk 5C NFC or Keychain 5 Nano");
@@ -333,6 +339,7 @@ fn any_of_several_age_identities_is_asked_for_once() {
     let unsaid = Screen::of(&State::AnyKey {
         keys: vec![identity("age1pq1aaaa…")],
         security_keys: Vec::new(),
+        holders: Vec::new(),
         request: None,
     });
     assert_eq!(unsaid.note, None);
@@ -368,6 +375,7 @@ fn none_of_several_keys_coming_is_said_for_the_request() {
 fn subtitles_name_what_is_signed() {
     let named = |name: &str| Host::Named {
         name: name.to_owned(),
+        others: 0,
     };
     let login = |host, via| Request::Login {
         user: "git".to_owned(),
@@ -427,6 +435,7 @@ fn subtitles_name_what_is_signed() {
 fn a_decryption_names_who_asks() {
     let named = |name: &str| Host::Named {
         name: name.to_owned(),
+        others: 0,
     };
     let cases = [
         (
@@ -549,6 +558,8 @@ fn a_decryption_is_decrypted_not_signed() {
         again(Some(SecurityKey {
             name: "Desk 5C NFC".to_owned(),
             model: None,
+            serial: None,
+            emoji: None,
         }))
         .subtitle
         .text(),
@@ -580,6 +591,8 @@ fn a_forwarded_decryption_is_named_with_the_touch() {
             security_key: Some(SecurityKey {
                 name: "Desk 5C NFC".to_owned(),
                 model: None,
+                serial: None,
+                emoji: None,
             }),
             timeout_ms: 15_000,
             again,
@@ -632,6 +645,8 @@ fn a_batch_is_named_wherever_the_user_agrees_to_it() {
         Some(SecurityKey {
             name: "Desk 5C NFC".to_owned(),
             model: None,
+            serial: None,
+            emoji: None,
         })
     };
     for (again, security_key) in [
@@ -768,6 +783,8 @@ fn failed(reason: Failure, signing: bool, name: Option<&str>) -> String {
         security_key: name.map(|name| SecurityKey {
             name: name.to_owned(),
             model: None,
+            serial: None,
+            emoji: None,
         }),
         reason,
         request: None,
@@ -789,6 +806,8 @@ fn failures_are_worded_for_what_was_asked() {
             security_key: Some(SecurityKey {
                 name: "Desk 5C NFC".to_owned(),
                 model: None,
+                serial: None,
+                emoji: None,
             }),
             reason,
             request: Some(request),
@@ -958,6 +977,8 @@ fn pairing_asks_for_one_more_touch() {
     let named = pair(Some(SecurityKey {
         name: "Desk 5C NFC".to_owned(),
         model: None,
+        serial: None,
+        emoji: None,
     }));
     assert_eq!(named.title, "Touch once more");
     assert_eq!(named.subtitle.text(), "to pair Desk 5C NFC with skagent");
@@ -1045,4 +1066,21 @@ fn a_batch_says_where_its_command_runs() {
         Some("in ~/nixos-config")
     );
     assert_eq!(touch(None).note, None);
+}
+
+/// A host whose key the user's `known_hosts` holds for others too says so.
+#[test]
+fn a_host_sharing_its_key_says_how_many_others_do() {
+    let login = |others| Request::Login {
+        user: "git".to_owned(),
+        host: Host::Named {
+            name: "web1".to_owned(),
+            others,
+        },
+        via: None,
+        by: None,
+    };
+    assert_eq!(request_subtitle(&login(0)).text(), "web1");
+    assert_eq!(request_subtitle(&login(1)).text(), "web1 or 1 other");
+    assert_eq!(request_subtitle(&login(2)).text(), "web1 or 2 others");
 }

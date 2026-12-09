@@ -581,10 +581,17 @@ pub enum Purpose {
 /// A host as far as the agent can tell.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Destination {
-    /// Named by the key's destination constraint, or by the user's
-    /// `known_hosts` for the host key that signed the session
-    /// ([`Destination::named_by`]).
+    /// Named by the key's destination constraint.
     Named(String),
+    /// Named by the user's `known_hosts` for the host key that signed the
+    /// session ([`Destination::named_by`]), which holds that key for `others`
+    /// other hosts too.
+    Known {
+        /// The name, see [`KnownHosts::name`].
+        name: String,
+        /// How many other hosts the files hold the key for.
+        others: usize,
+    },
     /// Identified by the host key that signed the session (fingerprint).
     HostKey(String),
     /// Not bound to a verified session.
@@ -599,7 +606,10 @@ impl Destination {
     pub fn named_by(self, hosts: &KnownHosts, asked: Option<&str>) -> Self {
         match self {
             Self::HostKey(fingerprint) => match hosts.name(&fingerprint, asked) {
-                Some(name) => Self::Named(shown(&name.to_string())),
+                Some(name) => Self::Known {
+                    name: shown(&name.name),
+                    others: name.others,
+                },
                 None => Self::HostKey(fingerprint),
             },
             named => named,
@@ -678,6 +688,13 @@ impl fmt::Display for Destination {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Named(hostname) => formatter.write_str(hostname),
+            Self::Known { name, others } => {
+                let known = crate::known_hosts::Name {
+                    name: name.clone(),
+                    others: *others,
+                };
+                write!(formatter, "{known}")
+            }
             Self::HostKey(fingerprint) => write!(formatter, "the host with key {fingerprint}"),
             Self::Unverified => formatter.write_str("an unverified host"),
         }

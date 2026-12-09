@@ -794,7 +794,11 @@ impl AgentSession {
     async fn forwarded_unwrap(&self, details: &[u8]) -> Result<Extension> {
         let request = UnwrapRequest::decode(details).context("decoding the request to unwrap")?;
         let host = |destination: Destination| match destination {
-            Destination::Named(name) => Host::Named { name },
+            Destination::Named(name) => Host::Named { name, others: 0 },
+            Destination::Known { name, others } => Host::Named {
+                name,
+                others: u32::try_from(others).unwrap_or(u32::MAX),
+            },
             Destination::HostKey(fingerprint) => Host::HostKey { fingerprint },
             Destination::Unverified => Host::Unverified,
         };

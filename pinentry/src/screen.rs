@@ -265,7 +265,7 @@ impl Screen {
 
     fn without_caller(state: &State) -> Self {
         match state {
-            State::Finding { key, request } => finding(key, request),
+            State::Finding { key, request, .. } => finding(key, request),
             State::Pin {
                 key,
                 request,
@@ -328,6 +328,7 @@ impl Screen {
                 keys,
                 security_keys,
                 request,
+                ..
             } => any_key(keys, security_keys, request.as_ref()),
             State::NoKey { key, security_key } => no_key(key.as_ref(), security_key.as_ref()),
             State::Replug {
@@ -576,10 +577,19 @@ pub fn request_subtitle(request: &Request) -> Subtitle {
     }
 }
 
+/// A host's name, and how many others share its host key.
+fn with_others(name: &str, others: u32) -> String {
+    match others {
+        0 => name.to_owned(),
+        1 => format!("{name} or 1 other"),
+        others => format!("{name} or {others} others"),
+    }
+}
+
 /// A host a decryption is for, in the room a subtitle has left.
 fn forwarded_host(host: &Host) -> Span {
     match host {
-        Host::Named { name } => Span::text(name.clone()),
+        Host::Named { name, others } => Span::text(with_others(name, *others)),
         Host::HostKey { fingerprint } => Span {
             text: short_fingerprint(fingerprint),
             mono: true,
@@ -590,7 +600,7 @@ fn forwarded_host(host: &Host) -> Span {
 
 fn host_spans(host: &Host) -> Vec<Span> {
     match host {
-        Host::Named { name } => vec![Span::text(name.clone())],
+        Host::Named { name, others } => vec![Span::text(with_others(name, *others))],
         Host::HostKey { fingerprint } => vec![
             Span::text("Unknown host · "),
             Span {

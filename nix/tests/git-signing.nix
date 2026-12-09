@@ -111,7 +111,7 @@ pkgs.testers.runNixOSTest {
             )
         alice_ok("umask 077 && echo ${pin} > ${dir}/pin")
         alice_ok(
-            "printf '[security-keys.11111111]\\nname = \"Work YubiKey\"\\n"
+            "printf '[security-keys.11111111]\\nname = \"Work YubiKey\"\\nemoji = \"🦊\"\\n"
             "[security-keys.22222222]\\nname = \"Personal YubiKey\"\\n' > ${dir}/config.toml"
         )
         machine.succeed(
@@ -158,7 +158,11 @@ pkgs.testers.runNixOSTest {
         # Who asks: git's subcommand, in the repository, from the process list.
         touch_state = next(state for state in shown(mark) if state["name"] == "touch")
         assert touch_state["request"]["by"] == {"program": "git", "action": "commit", "directory": "~/repo"}, touch_state
-        assert touch_state["security_key"] == {"name": "Work YubiKey", "model": "YubiKey 5C NFC"}, touch_state
+        work = {"name": "Work YubiKey", "model": "YubiKey 5C NFC", "emoji": "🦊"}
+        assert touch_state["security_key"] == work, touch_state
+        # Known before it is found: the key is bound to it.
+        finding = shown(mark)[0]
+        assert finding["name"] == "finding" and finding["security_key"] == work, finding
         assert 'by="git commit, in ~/repo"' in journal("skagent")
 
     with subtest("with the first one unplugged, the second signs, without being waited for"):
@@ -187,6 +191,8 @@ pkgs.testers.runNixOSTest {
         asked = shown(mark)[names(mark).index("any-key")]
         assert [key["label"] for key in asked["keys"]] == ["work", "personal"], asked
         assert [key["name"] for key in asked["security_keys"]] == ["Work YubiKey", "Personal YubiKey"], asked
+        # Which of them holds which key, for a picture of each with its key.
+        assert [holder["name"] for holder in asked["holders"]] == ["Work YubiKey", "Personal YubiKey"], asked
         # A model for the YubiKey that told it, while plugged in earlier.
         assert [key.get("model") for key in asked["security_keys"]] == ["YubiKey 5C NFC", None], asked
         assert asked["request"] == {"kind": "sign", "namespace": "git"}, asked

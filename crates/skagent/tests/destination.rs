@@ -733,6 +733,15 @@ fn a_host_is_named_by_what_known_hosts_calls_its_key() -> Result<()> {
         "{named}"
     );
 
+    // The name and how many others share the key, apart.
+    ensure!(
+        Destination::HostKey(target.fingerprint()).named_by(&hosts, None)
+            == Destination::Known {
+                name: "db1".to_owned(),
+                others: 1
+            }
+    );
+
     // What has a name keeps it, what isn't verified gets none.
     let constrained = Destination::Named("from-the-constraint".to_owned());
     ensure!(constrained.clone().named_by(&hosts, None) == constrained);

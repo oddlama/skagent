@@ -41,8 +41,16 @@ let
   evaluates = settings: (builtins.tryEval (builtins.deepSeq (execStart settings) true)).success;
 
   # Every style setting, so the generated file goes through `skagent
-  # check-config` with all of them.
+  # check-config` with all of them. And a security key with a name and an
+  # emoji, and one with an emoji alone.
   styled = {
+    securityKeys = {
+      "12345678" = {
+        name = "Desk 5C NFC";
+        emoji = "🦊";
+      };
+      "23456789".emoji = "🐢";
+    };
     popup = {
       enable = true;
       renderer = "gpu";
@@ -205,6 +213,8 @@ pkgs.runCommand "home-manager-options" { } (
       grep -qx 'appearance = "dark"' ${styledConfig}
       grep -qx 'renderer = "gpu"' ${styledConfig}
       grep -qx 'muted-text = "#88c0d0"' ${styledConfig}
+      grep -qx 'emoji = "🐢"' ${styledConfig}
+      grep -qx 'name = "Desk 5C NFC"' ${styledConfig}
       echo "${toString (lib.length (lib.attrNames checks))} checks passed"
       touch $out
     ''

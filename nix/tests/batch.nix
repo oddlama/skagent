@@ -515,7 +515,7 @@ pkgs.testers.runNixOSTest {
             assert request["directory"] == "~", state
             # A YubiKey nobody named, by its serial.
             if state["name"] in ["pin", "touch"]:
-                assert state["security_key"] == {"name": "YubiKey 12 345 678"}, state
+                assert state["security_key"] == {"name": "YubiKey 12 345 678", "serial": 12345678}, state
             assert state["key"]["label"] == "age identity", state
         # The popup is gone after the touch; the notification shows the batch.
         notification_of("./decrypt-all f1.age f2.age")

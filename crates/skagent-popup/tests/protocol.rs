@@ -33,6 +33,7 @@ fn messages_are_single_json_lines_and_round_trip() -> Result<()> {
                 user: "git".to_owned(),
                 host: Host::Named {
                     name: "github.com".to_owned(),
+                    others: 0,
                 },
                 via: Some(Host::HostKey {
                     fingerprint: "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU".to_owned(),
@@ -47,6 +48,8 @@ fn messages_are_single_json_lines_and_round_trip() -> Result<()> {
             security_key: Some(SecurityKey {
                 name: "Desk 5C NFC".to_owned(),
                 model: None,
+                serial: None,
+                emoji: None,
             }),
             mistake: Some(Mistake { tries_left: 6 }),
         }),
@@ -164,6 +167,8 @@ fn every_state() -> Vec<State> {
         Some(SecurityKey {
             name: "Desk 5C NFC".to_owned(),
             model: None,
+            serial: None,
+            emoji: None,
         })
     };
     let request = || Request::Sign {
@@ -174,10 +179,12 @@ fn every_state() -> Vec<State> {
         State::Finding {
             key: key(),
             request: request(),
+            security_key: None,
         },
         State::AnyKey {
             keys: vec![key()],
             security_keys: desk().into_iter().collect(),
+            holders: Vec::new(),
             request: Some(request()),
         },
         State::Select {
@@ -282,6 +289,7 @@ fn any_key_says_what_for_unless_the_agent_doesnt() -> Result<()> {
         state: Box::new(State::AnyKey {
             keys: Vec::new(),
             security_keys: Vec::new(),
+            holders: Vec::new(),
             request,
         }),
     };
@@ -544,6 +552,8 @@ fn a_security_keys_model_is_optional() -> Result<()> {
     let named = |model: Option<&str>| SecurityKey {
         name: "Desk 5C NFC".to_owned(),
         model: model.map(str::to_owned),
+        serial: None,
+        emoji: None,
     };
     let with = serde_json::to_string(&named(Some("YubiKey 5C NFC")))?;
     ensure!(
@@ -570,6 +580,8 @@ fn a_selection_names_the_security_keys_that_blink() -> Result<()> {
         Some(SecurityKey {
             name: "Desk 5C NFC".to_owned(),
             model: Some("YubiKey 5C NFC".to_owned()),
+            serial: None,
+            emoji: None,
         }),
         None,
     ]);
@@ -583,5 +595,50 @@ fn a_selection_names_the_security_keys_that_blink() -> Result<()> {
     let unnamed = serde_json::to_string(&select(Vec::new()))?;
     ensure!(!unnamed.contains("security_keys"), "{unnamed}");
     ensure!(serde_json::from_str::<State>(&unnamed)? == select(Vec::new()));
+    Ok(())
+}
+
+#[test]
+fn what_v6_draws_is_optional_on_the_wire() -> Result<()> {
+    // A YubiKey without a name of its own: its serial apart, its emoji.
+    let unnamed = SecurityKey {
+        name: "YubiKey 41 183 222".to_owned(),
+        model: Some("YubiKey 5C NFC".to_owned()),
+        serial: Some(41_183_222),
+        emoji: Some("🦊".to_owned()),
+    };
+    let text = serde_json::to_string(&unnamed)?;
+    ensure!(
+        text == r#"{"name":"YubiKey 41 183 222","model":"YubiKey 5C NFC","serial":41183222,"emoji":"🦊"}"#,
+        "{text}"
+    );
+    ensure!(serde_json::from_str::<SecurityKey>(&text)? == unnamed);
+    // The security key at `finding`, the holders of `any-key`, a host's
+    // others: absent from an agent that doesn't say.
+    let finding = serde_json::from_str::<State>(
+        r#"{"name":"finding","key":{"emoji":null,"label":"x","fingerprint":""},"request":{"kind":"create"}}"#,
+    )?;
+    ensure!(matches!(
+        finding,
+        State::Finding {
+            security_key: None,
+            ..
+        }
+    ));
+    let any = serde_json::from_str::<State>(r#"{"name":"any-key","keys":[],"security_keys":[]}"#)?;
+    ensure!(matches!(any, State::AnyKey { ref holders, .. } if holders.is_empty()));
+    let host = serde_json::from_str::<Host>(r#"{"kind":"named","name":"web1"}"#)?;
+    ensure!(
+        host == Host::Named {
+            name: "web1".to_owned(),
+            others: 0
+        }
+    );
+    let shared = Host::Named {
+        name: "web1".to_owned(),
+        others: 2,
+    };
+    ensure!(serde_json::to_string(&shared)? == r#"{"kind":"named","name":"web1","others":2}"#);
+    ensure!(serde_json::to_string(&host)? == r#"{"kind":"named","name":"web1"}"#);
     Ok(())
 }
