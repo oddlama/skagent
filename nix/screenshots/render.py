@@ -104,6 +104,11 @@ def batch(command: str, seconds: int = 600, files: int | None = None) -> dict:
     return request
 
 
+# Hosts by their full names.
+CLOUD = "ec2-203-0-113-25.eu-central-1.compute.amazonaws.com"
+BUILD = "build01.prod.example.com"
+BASTION = "bastion.example.com"
+
 GITHUB = login(named("github.com"))
 GIT = sign("git")
 CREATE = {"kind": "create"}
@@ -265,6 +270,61 @@ VARIANTS: list[tuple[str, dict, list[dict], str]] = [
     ("decrypt-failed-another-identity", failed("another-identity", IDENTITY, request=AGENIX), [], ""),
     ("batch-failed-refused", failed("refused", IDENTITY, request=REKEY), [], ""),
     ("create-failed-unplugged", failed("unplugged", NEW_IDENTITY, request=CREATE), [], ""),
+    # What the lines get to hold on a desk, where the variants above are
+    # kind: a YubiKey nobody named (`SERIAL`), hosts by their full names,
+    # programs started by programs. Most of these are cut today, at the end.
+    ("pin-long-host", pin(request=login(named(CLOUD))), [], ""),
+    ("pin-via-long-hosts", pin(request=login(named(BUILD), named(BASTION))), [], ""),
+    ("pin-via-host-keys", pin(request=login(TARGET_KEY, JUMP_KEY)), [], ""),
+    (
+        "pin-from-long-destination",
+        pin(request=login(named(BUILD), by=caller("ssh", started_by="nixos-rebuild", destination=f"root@{BUILD}"))),
+        [],
+        "",
+    ),
+    (
+        "touch-from-long-directory",
+        touch(
+            request=sign("git", by=caller("git", started_by="lazygit", directory="~/projects/customer/infrastructure-live")),
+            security_key=SERIAL,
+        ),
+        [],
+        "",
+    ),
+    (
+        "pin-shared-connection-hashed",
+        pin(request=login(JUMP_KEY, by=caller("ssh", shared="~/.ssh/cm-3f2a9c41d07be6a85512c0de9a44b7310c5e2f18"))),
+        [],
+        "",
+    ),
+    ("decrypt-touch-forwarded-long-host", touch(IDENTITY, forwarded(named(CLOUD))), [], ""),
+    (
+        "batch-touch-files-long-command",
+        touch(IDENTITY, batch("nix run .#agenix-rekey.x86_64-linux.rekey", 120, files=300), security_key=SERIAL),
+        [],
+        "",
+    ),
+    ("timeout-unnamed-yubikey", {"name": "timeout", "key": FOX, "security_key": SERIAL}, [], ""),
+    ("failed-unplugged-unnamed-yubikey", failed("unplugged", security_key=SERIAL), [], ""),
+    ("failed-duplicate-unnamed-yubikey", failed("duplicate", security_key=SERIAL), [], ""),
+    ("decrypt-failed-unplugged-unnamed-yubikey", failed("unplugged", IDENTITY, security_key=SERIAL, request=AGENIX), [], ""),
+    (
+        "wrong-key-unnamed-yubikeys",
+        {"name": "wrong-key", "key": SATELLITE, "security_key": SERIAL, "other": {"name": "YubiKey 28 461 937"}},
+        [],
+        "",
+    ),
+    (
+        "any-key-three",
+        {
+            "name": "any-key",
+            "keys": [FOX, OCTOPUS, SATELLITE],
+            "security_keys": [SERIAL, {"name": "YubiKey 28 461 937"}, {"name": "YubiKey 30 805 412"}],
+            "request": GIT,
+        },
+        [],
+        "",
+    ),
 ]
 
 # The styled popups: a name, the configuration, light or dark, and the
