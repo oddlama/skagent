@@ -11,8 +11,8 @@ import tarfile
 
 RUNTIME = "/run/alice-wayland"
 SHOTS = "/tmp/shots"
-# The popup is 360 logical pixels wide, centred on the 500 px output.
-REGION = "70,70 360x360"
+# The popup is 360 × 400 logical pixels, centred on the 500 px output.
+REGION = "70,50 360x400"
 # What the sheets are laid on, and their labels.
 PAGE = {"light": "#f4f4f6", "dark": "#303036"}
 INK = {"light": "#3a3a40", "dark": "#c8c8d0"}
@@ -36,6 +36,9 @@ def backdrop(colour: str) -> None:
 
 
 # ---------------------------------------------------------------- the data
+#
+# The values of design v6's reference screens: what a desk shows on a busy
+# day, with hosts, paths and commands at the lengths they have.
 
 
 def key(emoji: str | None, label: str) -> dict:
@@ -46,19 +49,43 @@ def key(emoji: str | None, label: str) -> dict:
     }
 
 
-FOX = key("🦊", "github-work")
-OCTOPUS = key("🐙", "github-sign")
+OCTOPUS = key("🐙", "github-work")
+PEN = key("🖋️", "github-sign")
 SATELLITE = key("🛰️", "deploy-prod")
+NO_EMOJI = key(None, "deploy-staging")
+LONG_LABEL = key("🐙", "infrastructure-deploy-production-eu-west-1-bastion-access-key-01")
 IDENTITY = {"emoji": None, "label": "age identity", "fingerprint": "age1pq1x34nzs…fzv49zc0k"}
 OTHER_IDENTITY = {"emoji": None, "label": "age identity", "fingerprint": "age1pq1m3qr47…pgcsy20p3"}
 NEW_IDENTITY = {"emoji": None, "label": "New age identity", "fingerprint": ""}
-DESK = {"name": "Desk 5C NFC"}
-NANO = {"name": "Keychain 5 Nano"}
-SERIAL = {"name": "YubiKey 12 345 678"}
 
 
-def named(name: str) -> dict:
-    return {"kind": "named", "name": name}
+def own(name: str, emoji: str, serial: int) -> dict:
+    """A YubiKey the user named and gave an emoji."""
+    return {"name": name, "serial": serial, "own_name": True, "emoji": emoji}
+
+
+def unnamed(model: str, serial: int) -> dict:
+    """A YubiKey nobody named, as the agent sends it: its model and serial."""
+    grouped = f"{serial:,}".replace(",", " ")
+    return {"name": f"YubiKey {grouped}", "model": model, "serial": serial}
+
+
+DESK = own("Desk 5C NFC", "🦊", 41183222)
+NANO = own("Keychain 5 Nano", "🐢", 19283746)
+OFFICE = own("Office backup", "🦉", 20394857)
+LONG_NAME = own("Office YubiKey 5C NFC, the backup in the top drawer, left side", "🗄️", 31415926)
+U1 = unnamed("YubiKey 5C NFC", 41183222)
+U2 = unnamed("YubiKey 5 Nano", 12345678)
+U3 = unnamed("YubiKey 5C", 28461937)
+U4 = unnamed("YubiKey 5 NFC", 30805412)
+NITROKEY = {"name": "Nitrokey 3"}
+
+
+def named(name: str, others: int = 0) -> dict:
+    host = {"kind": "named", "name": name}
+    if others:
+        host["others"] = others
+    return host
 
 
 def host_key(fingerprint: str) -> dict:
@@ -67,30 +94,48 @@ def host_key(fingerprint: str) -> dict:
 
 UNVERIFIED = {"kind": "unverified"}
 JUMP_KEY = host_key("SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU")
-TARGET_KEY = host_key("SHA256:Zx0RsvKWz3HmC1Kcn+eGqvPG2Zf3M2JfXw5Yk8kq2aA")
+TARGET_KEY = host_key("SHA256:Zx6RsvKWz3HmC1Kcn+eGqvPG2Zf3M2JfXw5Yk8kq2aA")
+
+# Hosts by their full names.
+CLOUD = "ec2-203-0-113-25.eu-central-1.compute.amazonaws.com"
+BUILD = "build01.prod.example.com"
+BASTION = "bastion.example.com"
+LONG_BASTION = "bastion.eu-central-1.corp.example.com"
 
 
-def login(host: dict, via: dict | None = None, by: dict | None = None) -> dict:
-    request = {"kind": "login", "user": "git", "host": host, "via": via}
+def caller(program: str, **known: str) -> dict:
+    """Who asks for a signature: the program, and `action`, `repository`, `remote_command`, `directory`, `started_by`, `destination` or `shared` where known."""
+    return {"program": program, **known}
+
+
+PUSH = caller("git", action="push", repository="oddlama/skagent.git", started_by="code", destination="git@github.com")
+COMMIT = caller("git", action="commit", directory="~/projects/skagent", started_by="code")
+LONG_COMMIT = caller("git", action="commit", directory="~/projects/customer-portal-frontend/skagent-integration", started_by="lazygit")
+REBUILD = caller("ssh", remote_command="sudo nixos-rebuild switch", started_by="nixos-rebuild", destination=f"root@{BUILD}")
+UPTIME = caller("ssh", remote_command="uptime")
+
+
+def login(host: dict, via: dict | None = None, by: dict | None = PUSH, user: str = "git") -> dict:
+    request = {"kind": "login", "user": user, "host": host, "via": via}
     if by is not None:
         request["by"] = by
     return request
 
 
-def sign(namespace: str, by: dict | None = None) -> dict:
+def sign(namespace: str, by: dict | None = COMMIT) -> dict:
     request = {"kind": "sign", "namespace": namespace}
     if by is not None:
         request["by"] = by
     return request
 
 
-def caller(program: str, **known: str) -> dict:
-    """Who asks for a signature: the program, and `started_by`, `destination`, `directory` or `shared` where known."""
-    return {"program": program, **known}
-
-
-def decrypt(name: str | None) -> dict:
-    return {"kind": "decrypt", "by": {"kind": "program", "name": name}}
+def decrypt(name: str | None, file: str | None = "~/nixos-config/secrets/wifi.age", directory: str | None = "~/nixos-config") -> dict:
+    by = {"kind": "program", "name": name}
+    if file is not None:
+        by["file"] = file
+    if directory is not None:
+        by["directory"] = directory
+    return {"kind": "decrypt", "by": by}
 
 
 def forwarded(host: dict, via: dict | None = None) -> dict:
@@ -98,29 +143,25 @@ def forwarded(host: dict, via: dict | None = None) -> dict:
 
 
 def batch(command: str, seconds: int = 600, files: int | None = None) -> dict:
-    request = {"kind": "batch", "command": command, "seconds": seconds}
+    request = {"kind": "batch", "command": command, "seconds": seconds, "directory": "~/nixos-config"}
     if files is not None:
         request["files"] = files
     return request
 
-
-# Hosts by their full names.
-CLOUD = "ec2-203-0-113-25.eu-central-1.compute.amazonaws.com"
-BUILD = "build01.prod.example.com"
-BASTION = "bastion.example.com"
 
 GITHUB = login(named("github.com"))
 GIT = sign("git")
 CREATE = {"kind": "create"}
 AGENIX = decrypt("agenix")
 REKEY = batch("agenix rekey")
+LONG_COMMAND = "nix run .#agenix-rekey.x86_64-linux.rekey"
 
 
-def finding(a_key: dict = FOX, request: dict = GITHUB) -> dict:
-    return {"name": "finding", "key": a_key, "request": request}
+def finding(a_key: dict = OCTOPUS, request: dict = GITHUB, security_key: dict | None = DESK) -> dict:
+    return {"name": "finding", "key": a_key, "request": request, "security_key": security_key}
 
 
-def pin(a_key: dict = FOX, request: dict = GITHUB, security_key: dict | None = DESK, tries: int | None = None) -> dict:
+def pin(a_key: dict = OCTOPUS, request: dict = GITHUB, security_key: dict | None = DESK, tries: int | None = None) -> dict:
     mistake = None if tries is None else {"tries_left": tries}
     return {"name": "pin", "key": a_key, "request": request, "security_key": security_key, "mistake": mistake}
 
@@ -130,7 +171,7 @@ def load_pin(security_key: dict | None = DESK, tries: int | None = None) -> dict
     return {"name": "load-pin", "security_key": security_key, "mistake": mistake}
 
 
-def touch(a_key: dict = FOX, request: dict = GITHUB, security_key: dict | None = DESK, again: bool = False) -> dict:
+def touch(a_key: dict = OCTOPUS, request: dict = GITHUB, security_key: dict | None = DESK, again: bool = False) -> dict:
     return {
         "name": "touch",
         "key": a_key,
@@ -141,96 +182,147 @@ def touch(a_key: dict = FOX, request: dict = GITHUB, security_key: dict | None =
     }
 
 
-def signed(a_key: dict = FOX, request: dict = GITHUB) -> dict:
-    return {"name": "signed", "key": a_key, "request": request}
+def signed(a_key: dict = OCTOPUS, request: dict = GITHUB, security_key: dict | None = DESK) -> dict:
+    return {"name": "signed", "key": a_key, "request": request, "security_key": security_key}
 
 
 def loaded(keys: list[dict], security_key: dict | None = DESK) -> dict:
     return {"name": "loaded", "security_key": security_key, "keys": keys}
 
 
-def failed(reason: str, a_key: dict | None = FOX, security_key: dict | None = DESK, request: dict | None = None) -> dict:
+def failed(reason: str, a_key: dict | None = OCTOPUS, security_key: dict | None = DESK, request: dict | None = GITHUB) -> dict:
     state = {"name": "failed", "key": a_key, "security_key": security_key, "reason": reason}
     if request is not None:
         state["request"] = request
     return state
 
 
+def stuck(name: str, a_key: dict | None = OCTOPUS, security_key: dict | None = DESK, request: dict | None = GITHUB, **more) -> dict:
+    """A state that waits for the user: `no-key`, `replug`, `locked`, `new-pin`, `timeout`, `wrong-key`."""
+    return {"name": name, "key": a_key, "security_key": security_key, "request": request, **more}
+
+
+def any_key(keys: list[dict], security_keys: list[dict], request: dict, holders: list[dict] | None = None) -> dict:
+    state = {"name": "any-key", "keys": keys, "security_keys": security_keys, "request": request}
+    if holders is not None:
+        state["holders"] = holders
+    return state
+
+
+def select(a_key: dict | None, security_keys: list[dict | None], request: dict | None = GITHUB) -> dict:
+    state = {"name": "select", "key": a_key, "devices": len(security_keys), "timeout_ms": 30000, "security_keys": security_keys}
+    if request is not None:
+        state["request"] = request
+    return state
+
+
 def queued(count: int) -> list[dict]:
-    keys = [OCTOPUS, SATELLITE, key("🦉", "night-shift"), key(None, "backup"), key("🐳", "containers")]
+    keys = [PEN, SATELLITE, key("🦉", "night-shift"), key(None, "backup"), key("🐳", "containers")]
     return [{"key": a_key} for a_key in keys[:count]]
 
 
-SEVEN = [FOX, OCTOPUS, SATELLITE, key(None, "deploy-staging"), key("🦉", "night-shift"), key("🐳", "containers"), key("🧪", "lab")]
+SEVEN = [OCTOPUS, PEN, SATELLITE, NO_EMOJI, key("🦉", "night-shift"), key("🐳", "containers"), key("🧪", "lab")]
 
 # Every variant: its name, the state, the requests waiting behind it, and
-# what to type into it. In the order of the sheets.
+# what to type into it. In the order of the design's screens.
 VARIANTS: list[tuple[str, dict, list[dict], str]] = [
+    # A signature.
     ("finding", finding(), [], ""),
-    ("finding-agenix", finding(a_key=IDENTITY, request=AGENIX), [], ""),
+    ("finding-unknown", finding(security_key=None), [], ""),
+    ("finding-agenix", finding(IDENTITY, AGENIX), [], ""),
     ("pin", pin(), [], ""),
     ("pin-typed", pin(), [], "12345"),
-    ("pin-via-jump", pin(request=login(named("github.com"), named("jump"))), [], ""),
+    ("pin-via-jump", pin(request=login(named("github.com"), named("jump.example.com"))), [], ""),
     ("pin-host-key", pin(request=login(JUMP_KEY)), [], ""),
     ("pin-unverified-host", pin(request=login(UNVERIFIED)), [], ""),
+    ("pin-shared-host", pin(request=login(named("web1.example.com", others=2), by=UPTIME)), [], ""),
     ("pin-git", pin(request=GIT), [], ""),
-    ("pin-from-ssh", pin(request=login(JUMP_KEY, by=caller("ssh", destination="jump"))), [], ""),
-    ("pin-from-editor", pin(request=login(named("github.com"), by=caller("git", started_by="code", destination="git@github.com"))), [], ""),
-    ("touch-git-signature", touch(request=sign("git", by=caller("git", directory="~/projects/skagent"))), [], ""),
-    ("pin-shared-connection", pin(request=login(JUMP_KEY, by=caller("ssh", shared="alice@jump:22"))), [], ""),
-    ("pin-sshsig-file", pin(request=sign("file")), [], ""),
+    ("pin-from-ssh", pin(SATELLITE, login(JUMP_KEY, by=REBUILD, user="root")), [], ""),
+    ("pin-from-editor", pin(request=login(named("github.com"), by={**PUSH, "action": "fetch"})), [], ""),
+    ("pin-shared-connection", pin(request=login(named("github.com"), by=caller("ssh", shared="~/.ssh/cm/git@github.com:22"))), [], ""),
+    ("pin-sshsig-file", pin(PEN, sign("file", by=caller("ssh-keygen", directory="~/release"))), [], ""),
     ("pin-unknown-request", pin(request={"kind": "unknown"}), [], ""),
-    ("pin-no-emoji", pin(a_key=key(None, "deploy-prod")), [], ""),
-    ("pin-long-label", pin(a_key=key("🦊", "infrastructure-deploy-production-eu-west-1")), [], ""),
+    ("pin-no-emoji", pin(NO_EMOJI), [], ""),
+    ("pin-long-label", pin(LONG_LABEL), [], ""),
     ("pin-queue-2", pin(), queued(2), ""),
     ("pin-queue-5", pin(), queued(5), ""),
     ("wrong-pin", pin(tries=6), [], ""),
     ("wrong-pin-1-left", pin(tries=1), [], ""),
-    ("load-pin", load_pin(), [], ""),
-    ("load-pin-wrong", load_pin(tries=7), [], ""),
-    ("load-pin-unnamed", load_pin(security_key=None), [], ""),
     ("touch", touch(), [], ""),
     ("touch-again", touch(again=True), [], ""),
-    ("touch-unnamed-yubikey", touch(security_key=SERIAL), [], ""),
-    ("touch-other-security-key", touch(security_key=None), [], ""),
-    ("touch-long-name", touch(security_key={"name": "Office YubiKey 5C NFC (backup, drawer)"}), [], ""),
-    ("select", {"name": "select", "key": FOX, "devices": 3, "timeout_ms": 30000}, [], ""),
-    ("select-load", {"name": "select", "key": None, "devices": 2, "timeout_ms": 30000}, [], ""),
-    ("pair", {"name": "pair", "security_key": DESK, "timeout_ms": 15000}, [], ""),
-    ("pair-unnamed", {"name": "pair", "security_key": None, "timeout_ms": 15000}, [], ""),
+    ("touch-git-signature", touch(request=GIT), [], ""),
+    ("touch-unnamed-yubikey", touch(security_key=U1), [], ""),
+    ("touch-other-security-key", touch(security_key=NITROKEY), [], ""),
+    ("touch-long-name", touch(security_key=LONG_NAME), [], ""),
+    ("select", select(OCTOPUS, [DESK, NANO, U2]), [], ""),
     ("signed", signed(), [], ""),
     ("signed-git", signed(request=GIT), [], ""),
-    ("loaded-1", loaded([FOX]), [], ""),
-    ("loaded-3", loaded([FOX, OCTOPUS, SATELLITE]), [], ""),
+    # A decryption.
+    ("decrypt-pin", pin(IDENTITY, AGENIX), [], ""),
+    ("decrypt-pin-unknown-program", pin(IDENTITY, decrypt(None, file=None, directory=None)), [], ""),
+    ("decrypt-pin-forwarded", pin(IDENTITY, forwarded(named(BUILD))), [], ""),
+    ("decrypt-pin-forwarded-via", pin(IDENTITY, forwarded(named(BUILD), named(BASTION))), [], ""),
+    ("decrypt-pin-unverified", pin(IDENTITY, forwarded(UNVERIFIED)), [], ""),
+    ("decrypt-touch", touch(IDENTITY, AGENIX), [], ""),
+    ("decrypt-touch-forwarded", touch(IDENTITY, forwarded(JUMP_KEY)), [], ""),
+    ("decrypt-touch-again", touch(IDENTITY, AGENIX, again=True), [], ""),
+    ("decrypted", signed(IDENTITY, AGENIX), [], ""),
+    ("decrypt-timeout", stuck("timeout", IDENTITY, request=AGENIX), [], ""),
+    ("decrypt-failed-unplugged", failed("unplugged", IDENTITY, request=AGENIX), [], ""),
+    ("decrypt-failed-not-on-key", failed("not-on-key", IDENTITY, request=AGENIX), [], ""),
+    ("decrypt-failed-not-for-identity", failed("not-for-identity", IDENTITY, request=AGENIX), [], ""),
+    ("decrypt-failed-another-identity", failed("another-identity", IDENTITY, request=AGENIX), [], ""),
+    # A batch.
+    ("batch-pin", pin(IDENTITY, REKEY), [], ""),
+    ("batch-touch", touch(IDENTITY, REKEY), [], ""),
+    ("batch-touch-files", touch(IDENTITY, batch("agenix rekey", files=30)), [], ""),
+    ("batch-touch-again", touch(IDENTITY, REKEY, again=True), [], ""),
+    ("batch-long-command", touch(IDENTITY, batch(LONG_COMMAND, 90)), [], ""),
+    ("batch-started", signed(IDENTITY, batch("agenix rekey", files=300)), [], ""),
+    ("batch-failed-refused", failed("refused", IDENTITY, request=REKEY), [], ""),
+    # A new identity.
+    ("create-pin", pin(NEW_IDENTITY, CREATE), [], ""),
+    ("create-touch", touch(NEW_IDENTITY, CREATE), [], ""),
+    ("create-touch-again", touch(NEW_IDENTITY, CREATE, again=True), [], ""),
+    ("created", signed(NEW_IDENTITY, CREATE), [], ""),
+    ("create-failed-unplugged", failed("unplugged", NEW_IDENTITY, request=CREATE), [], ""),
+    # Loading keys, and pairing.
+    ("load-pin", load_pin(), [], ""),
+    ("load-pin-wrong", load_pin(tries=7), [], ""),
+    ("load-pin-unnamed", load_pin(security_key=U1), [], ""),
+    ("select-load", select(None, [DESK, U2], request=None), [], ""),
+    ("pair", {"name": "pair", "security_key": DESK, "timeout_ms": 15000}, [], ""),
+    ("pair-unnamed", {"name": "pair", "security_key": U1, "timeout_ms": 15000}, [], ""),
+    ("loaded-1", loaded([OCTOPUS]), [], ""),
+    ("loaded-3", loaded([OCTOPUS, PEN, SATELLITE]), [], ""),
     ("loaded-7", loaded(SEVEN), [], ""),
-    ("loaded-unnamed", loaded([FOX, OCTOPUS], security_key=None), [], ""),
-    ("no-key-known", {"name": "no-key", "key": FOX, "security_key": DESK}, [], ""),
-    ("no-key-unknown", {"name": "no-key", "key": FOX, "security_key": None}, [], ""),
-    ("no-key-loading", {"name": "no-key", "key": None, "security_key": None}, [], ""),
-    ("wrong-key", {"name": "wrong-key", "key": FOX, "security_key": DESK, "other": NANO}, [], ""),
-    ("any-key", {"name": "any-key", "keys": [FOX, OCTOPUS], "security_keys": [DESK, NANO], "request": GIT}, [], ""),
-    ("any-key-unnamed", {"name": "any-key", "keys": [FOX, OCTOPUS], "security_keys": [], "request": GIT}, [], ""),
-    ("any-key-age", {"name": "any-key", "keys": [IDENTITY, OTHER_IDENTITY], "security_keys": [], "request": AGENIX}, [], ""),
-    # YubiKeys without a name of their own: the longest subtitle two keys get.
+    ("loaded-unnamed", loaded([OCTOPUS, PEN], security_key=U1), [], ""),
+    # Waiting for a security key.
+    ("no-key-known", stuck("no-key"), [], ""),
+    ("no-key-unknown", stuck("no-key", security_key=None), [], ""),
+    ("no-key-loading", stuck("no-key", None, None, None), [], ""),
+    ("wrong-key", stuck("wrong-key", other=NANO), [], ""),
+    ("wrong-key-other-unnamed", stuck("wrong-key", other=U2), [], ""),
+    ("any-key", any_key([OCTOPUS, OCTOPUS], [DESK, NANO], GIT, holders=[DESK, NANO]), [], ""),
+    ("any-key-two-ssh-keys", any_key([OCTOPUS, PEN], [DESK, NANO], GIT, holders=[DESK, NANO]), [], ""),
+    ("any-key-unnamed", any_key([OCTOPUS, OCTOPUS], [U2, U3], GIT, holders=[U2, U3]), [], ""),
+    ("any-key-age", any_key([IDENTITY, OTHER_IDENTITY], [DESK, NANO], AGENIX, holders=[DESK, NANO]), [], ""),
+    ("any-key-serials", any_key([IDENTITY, OTHER_IDENTITY], [U3, U4], REKEY, holders=[U3, U4]), [], ""),
+    ("any-key-three", any_key([OCTOPUS] * 3, [U2, U3, U4], GIT, holders=[U2, U3, U4]), [], ""),
     (
-        "any-key-serials",
-        {
-            "name": "any-key",
-            "keys": [IDENTITY, OTHER_IDENTITY],
-            "security_keys": [{"name": "YubiKey 28 461 937"}, {"name": "YubiKey 30 805 412"}],
-            "request": REKEY,
-        },
+        "any-key-four",
+        any_key([IDENTITY] * 4, [DESK, NANO, OFFICE, U2], decrypt("agenix", file="secrets/db.age"), holders=[DESK, NANO, OFFICE, U2]),
         [],
         "",
     ),
-    ("wrong-key-other-unnamed", {"name": "wrong-key", "key": FOX, "security_key": DESK, "other": None}, [], ""),
-    ("replug", {"name": "replug", "key": FOX, "security_key": DESK, "tries_left": 5}, [], ""),
-    ("replug-tries-unknown", {"name": "replug", "key": FOX, "security_key": DESK, "tries_left": None}, [], ""),
-    ("locked", {"name": "locked", "key": FOX, "security_key": DESK}, [], ""),
-    ("new-pin", {"name": "new-pin", "key": FOX, "security_key": DESK}, [], ""),
-    ("timeout", {"name": "timeout", "key": FOX, "security_key": DESK}, [], ""),
+    ("replug", stuck("replug", tries_left=5), [], ""),
+    ("replug-tries-unknown", stuck("replug", tries_left=None), [], ""),
+    # Dead ends.
+    ("locked", stuck("locked"), [], ""),
+    ("new-pin", stuck("new-pin"), [], ""),
+    ("timeout", stuck("timeout"), [], ""),
+    # Failures.
     ("failed-unplugged", failed("unplugged"), [], ""),
-    ("failed-unplugged-loading", failed("unplugged", a_key=None), [], ""),
     ("failed-refused", failed("refused"), [], ""),
     ("failed-not-on-key", failed("not-on-key"), [], ""),
     ("failed-no-pin", failed("no-pin"), [], ""),
@@ -240,89 +332,52 @@ VARIANTS: list[tuple[str, dict, list[dict], str]] = [
     ("failed-duplicate", failed("duplicate"), [], ""),
     ("failed-unrecognized", failed("unrecognized"), [], ""),
     ("failed-other", failed("other"), [], ""),
-    # age: decrypting a file, for a program here or a host elsewhere.
-    ("decrypt-pin", pin(IDENTITY, AGENIX), [], ""),
-    ("decrypt-pin-unknown-program", pin(IDENTITY, decrypt(None)), [], ""),
-    ("decrypt-pin-forwarded", pin(IDENTITY, forwarded(JUMP_KEY)), [], ""),
-    ("decrypt-pin-forwarded-via", pin(IDENTITY, forwarded(TARGET_KEY, JUMP_KEY)), [], ""),
-    ("decrypt-pin-unverified", pin(IDENTITY, forwarded(UNVERIFIED)), [], ""),
-    ("decrypt-touch", touch(IDENTITY, AGENIX), [], ""),
-    ("decrypt-touch-forwarded", touch(IDENTITY, forwarded(JUMP_KEY)), [], ""),
-    ("decrypt-touch-again", touch(IDENTITY, AGENIX, again=True), [], ""),
-    ("decrypted", signed(IDENTITY, AGENIX), [], ""),
-    # A batch: named with the PIN and with every touch.
-    ("batch-pin", pin(IDENTITY, REKEY), [], ""),
-    ("batch-touch", touch(IDENTITY, REKEY), [], ""),
-    ("batch-touch-files", touch(IDENTITY, batch("agenix rekey", files=30)), [], ""),
-    ("batch-touch-again", touch(IDENTITY, REKEY, again=True), [], ""),
-    ("batch-long-command", touch(IDENTITY, batch("nix run .#deploy -- --all-hosts --rekey", 90)), [], ""),
-    ("batch-started", signed(IDENTITY, REKEY), [], ""),
-    # A new identity: the PIN, then two touches.
-    ("create-pin", pin(NEW_IDENTITY, CREATE), [], ""),
-    ("create-touch", touch(NEW_IDENTITY, CREATE), [], ""),
-    ("create-touch-again", touch(NEW_IDENTITY, CREATE, again=True), [], ""),
-    ("created", signed(NEW_IDENTITY, CREATE), [], ""),
-    # What goes wrong, in the words of what was asked.
-    ("decrypt-timeout", {"name": "timeout", "key": IDENTITY, "security_key": DESK}, [], ""),
-    ("decrypt-failed-unplugged", failed("unplugged", IDENTITY, request=AGENIX), [], ""),
-    ("decrypt-failed-not-on-key", failed("not-on-key", IDENTITY, request=AGENIX), [], ""),
-    ("decrypt-failed-not-for-identity", failed("not-for-identity", IDENTITY, request=AGENIX), [], ""),
-    ("decrypt-failed-another-identity", failed("another-identity", IDENTITY, request=AGENIX), [], ""),
-    ("batch-failed-refused", failed("refused", IDENTITY, request=REKEY), [], ""),
-    ("create-failed-unplugged", failed("unplugged", NEW_IDENTITY, request=CREATE), [], ""),
-    # What the lines get to hold on a desk, where the variants above are
-    # kind: a YubiKey nobody named (`SERIAL`), hosts by their full names,
-    # programs started by programs. Most of these are cut today, at the end.
-    ("pin-long-host", pin(request=login(named(CLOUD))), [], ""),
-    ("pin-via-long-hosts", pin(request=login(named(BUILD), named(BASTION))), [], ""),
-    ("pin-via-host-keys", pin(request=login(TARGET_KEY, JUMP_KEY)), [], ""),
+    ("failed-unplugged-loading", failed("unplugged", a_key=None, request=None), [], ""),
+    # The long values: what has to give way.
+    ("pin-long-host", pin(request=login(named(CLOUD), by=UPTIME, user="ec2-user")), [], ""),
+    ("pin-via-long-hosts", pin(SATELLITE, login(named(BUILD), named(LONG_BASTION), by=REBUILD, user="root")), [], ""),
+    ("pin-via-host-keys", pin(SATELLITE, login(TARGET_KEY, JUMP_KEY, by=REBUILD, user="root")), [], ""),
     (
         "pin-from-long-destination",
-        pin(request=login(named(BUILD), by=caller("ssh", started_by="nixos-rebuild", destination=f"root@{BUILD}"))),
-        [],
-        "",
-    ),
-    (
-        "touch-from-long-directory",
-        touch(
-            request=sign("git", by=caller("git", started_by="lazygit", directory="~/projects/customer/infrastructure-live")),
-            security_key=SERIAL,
+        pin(
+            SATELLITE,
+            login(
+                named(BUILD),
+                by=caller(
+                    "ssh",
+                    remote_command="sudo systemctl restart postgresql-replication.service && journalctl -fu postgresql",
+                    started_by="nixos-rebuild",
+                ),
+                user="root",
+            ),
         ),
         [],
         "",
     ),
+    ("touch-from-long-directory", touch(request=sign("git", by=LONG_COMMIT), security_key=U1), [], ""),
     (
         "pin-shared-connection-hashed",
         pin(request=login(JUMP_KEY, by=caller("ssh", shared="~/.ssh/cm-3f2a9c41d07be6a85512c0de9a44b7310c5e2f18"))),
         [],
         "",
     ),
-    ("decrypt-touch-forwarded-long-host", touch(IDENTITY, forwarded(named(CLOUD))), [], ""),
+    ("decrypt-touch-forwarded-long-host", touch(IDENTITY, forwarded(named(CLOUD)), security_key=U1), [], ""),
     (
-        "batch-touch-files-long-command",
-        touch(IDENTITY, batch("nix run .#agenix-rekey.x86_64-linux.rekey", 120, files=300), security_key=SERIAL),
+        "decrypt-touch-long-file",
+        touch(IDENTITY, decrypt("agenix", file="~/nixos-config/hosts/build01/secrets/services/postgresql/replication-password.age")),
         [],
         "",
     ),
-    ("timeout-unnamed-yubikey", {"name": "timeout", "key": FOX, "security_key": SERIAL}, [], ""),
-    ("failed-unplugged-unnamed-yubikey", failed("unplugged", security_key=SERIAL), [], ""),
-    ("failed-duplicate-unnamed-yubikey", failed("duplicate", security_key=SERIAL), [], ""),
-    ("decrypt-failed-unplugged-unnamed-yubikey", failed("unplugged", IDENTITY, security_key=SERIAL, request=AGENIX), [], ""),
+    ("batch-touch-files-long-command", touch(IDENTITY, batch(LONG_COMMAND, 7200, files=300), security_key=U1), [], ""),
+    ("timeout-unnamed-yubikey", stuck("timeout", security_key=U2), [], ""),
+    ("failed-unplugged-unnamed-yubikey", failed("unplugged", security_key=U2), [], ""),
+    ("failed-duplicate-unnamed-yubikey", failed("duplicate", security_key=U2), [], ""),
+    ("decrypt-failed-unplugged-unnamed-yubikey", failed("unplugged", IDENTITY, security_key=U2, request=AGENIX), [], ""),
+    ("wrong-key-unnamed-yubikeys", stuck("wrong-key", SATELLITE, U3, other=U2), [], ""),
     (
-        "wrong-key-unnamed-yubikeys",
-        {"name": "wrong-key", "key": SATELLITE, "security_key": SERIAL, "other": {"name": "YubiKey 28 461 937"}},
-        [],
-        "",
-    ),
-    (
-        "any-key-three",
-        {
-            "name": "any-key",
-            "keys": [FOX, OCTOPUS, SATELLITE],
-            "security_keys": [SERIAL, {"name": "YubiKey 28 461 937"}, {"name": "YubiKey 30 805 412"}],
-            "request": GIT,
-        },
-        [],
+        "touch-everything-long",
+        touch(LONG_LABEL, login(named(CLOUD), named(LONG_BASTION), by=LONG_COMMIT, user="ec2-user"), LONG_NAME),
+        queued(5),
         "",
     ),
 ]
@@ -331,9 +386,9 @@ VARIANTS: list[tuple[str, dict, list[dict], str]] = [
 # screen to show.
 STYLED = [
     ("catppuccin-latte", "catppuccin", "light", "queue"),
-    ("solarized-light", "solarized-light", "light", "done"),
+    ("solarized-light", "solarized-light", "light", "signed"),
     ("catppuccin-mocha", "catppuccin", "dark", "batch-touch"),
-    ("gruvbox-dark", "gruvbox-dark", "dark", "load-done"),
+    ("gruvbox-dark", "gruvbox-dark", "dark", "loaded"),
     ("terminal", "terminal", "dark", "wrong-pin"),
 ]
 
@@ -356,7 +411,7 @@ shot_number = 0
 
 
 def shoot(path: str, command: str, typed: str = "") -> None:
-    """Runs the popup with `command`, lets it settle, and saves its square."""
+    """Runs the popup with `command`, lets it settle, and saves its window."""
     global shot_number
     shot_number += 1
     unit = f"popup-{shot_number}"
@@ -409,7 +464,7 @@ machine.wait_until_succeeds(f"ls {RUNTIME}/sway-ipc.*.sock", timeout=30)
 
 with subtest("the popup's outline: one still screen on black and on white"):
     # What differs between the two is what shows through: the corners.
-    locked = {"name": "locked", "key": FOX, "security_key": DESK}
+    locked = stuck("locked")
     for colour, name in [("#ffffff", "white"), ("#000000", "black")]:
         backdrop(colour)
         shoot(f"{SHOTS}/on-{name}.png", in_protocol("light", locked, []))
@@ -445,7 +500,7 @@ with subtest("the sheets and the README's picture"):
         files = " ".join(f"{SHOTS}/matrix/{theme}/{name}.png" for name, _, _, _ in VARIANTS)
         machine.succeed(
             f"magick montage -background '{PAGE[theme]}' -fill '{INK[theme]}' -font {LABEL_FONT} -pointsize 20"
-            f" -label '%t' {files} -tile 8x -geometry 360x360+20+14 -strip {SHOTS}/matrix/sheet-{theme}.png"
+            f" -label '%t' {files} -tile 8x -geometry 360x400+20+14 -strip {SHOTS}/matrix/sheet-{theme}.png"
         )
     rows = " ".join(
         "'(' "

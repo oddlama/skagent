@@ -19,9 +19,10 @@ use gpui::{
 };
 use skagent_pinentry::answers::Answers;
 use skagent_pinentry::assets::Assets;
+use skagent_pinentry::fit::{HEIGHT, WIDTH};
 use skagent_pinentry::rendering::{self, Renderer};
 use skagent_pinentry::theme::{self, Fonts, Mode};
-use skagent_pinentry::ui::{Popup, SIZE};
+use skagent_pinentry::ui::Popup;
 use skagent_pinentry::{fixtures, fonts};
 use skagent_popup::style::Style;
 use skagent_popup::{Message, decode_message, ready_line};
@@ -345,13 +346,13 @@ fn open(
     fonts: Fonts,
     renderer: Renderer,
 ) -> Result<Entity<Popup>> {
-    let side = SIZE * theme::scale(&style);
-    let square = size(px(side), px(side));
+    let scale = theme::scale(&style);
+    let window = size(px(WIDTH * scale), px(HEIGHT * scale));
     let overlay = WindowOptions {
         titlebar: None,
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
             gpui::point(px(0.), px(0.)),
-            square,
+            window,
         ))),
         app_id: Some("skagent-pinentry".to_owned()),
         window_background: WindowBackgroundAppearance::Transparent,
@@ -386,7 +387,7 @@ fn open(
             tracing::info!("no layer shell, opening an ordinary window");
             let window = WindowOptions {
                 titlebar: None,
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, square, cx))),
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, window, cx))),
                 app_id: Some("skagent-pinentry".to_owned()),
                 window_background: WindowBackgroundAppearance::Transparent,
                 is_resizable: false,

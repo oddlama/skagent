@@ -1,1099 +1,870 @@
-//! The copy and layout of every screen, against design B+.
+//! The content of every screen, against design v6 (`SCREENS.md` of the
+//! design): the title, the picture, the facts and how each may give way.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![forbid(unsafe_code)]
 
-use anyhow::{Context as _, Result, ensure};
+use std::time::Duration;
+
+use anyhow::{Context as _, Result, bail, ensure};
 use skagent_pinentry::fixtures::{NAMES, fixture};
 use skagent_pinentry::screen::{
-    Anchor, Badge, Body, Close, Glyph, Screen, Tone, about, caller_line, glyph, one_of,
-    request_subtitle, short_fingerprint, short_path, tries_left,
+    Badge, Body, Close, Cut, Extra, Face, Fact, FactKind, Frame, Glyph, Icon, Look, Picture,
+    RowMode, Screen, Tile, Tone, about, glyph, grouped_digits, request_facts, short_fingerprint,
+    tries_left,
 };
-use skagent_popup::{Caller, Failure, Host, Key, Request, Requester, SecurityKey, State};
+use skagent_popup::{Caller, Failure, Host, Key, Mistake, Request, Requester, SecurityKey, State};
 
 fn screen(name: &str) -> Result<Screen> {
     let (state, _) = fixture(name).with_context(|| format!("no fixture {name}"))?;
     Ok(Screen::of(&state))
 }
 
-/// Title and subtitle of each designed screen, word for word.
+fn key(emoji: Option<&str>, label: &str) -> Key {
+    Key {
+        emoji: emoji.map(ToOwned::to_owned),
+        label: label.to_owned(),
+        fingerprint: "SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ".to_owned(),
+    }
+}
+
+fn octopus() -> Key {
+    key(Some("🐙"), "github-work")
+}
+
+fn identity() -> Key {
+    Key {
+        emoji: None,
+        label: "age identity".to_owned(),
+        fingerprint: "age1pq1x34nzs…fzv49zc0k".to_owned(),
+    }
+}
+
+fn desk() -> SecurityKey {
+    SecurityKey {
+        serial: Some(41_183_222),
+        own_name: true,
+        emoji: Some("🦊".to_owned()),
+        ..SecurityKey::named("Desk 5C NFC")
+    }
+}
+
+fn unnamed(serial: u32) -> SecurityKey {
+    SecurityKey {
+        model: Some("YubiKey 5 Nano".to_owned()),
+        serial: Some(serial),
+        // As the agent names it, with ordinary spaces.
+        ..SecurityKey::named(format!(
+            "YubiKey {}",
+            grouped_digits(serial).replace('\u{a0}', " ")
+        ))
+    }
+}
+
+fn nitrokey() -> SecurityKey {
+    SecurityKey::named("Nitrokey 3")
+}
+
+fn named(name: &str) -> Host {
+    Host::Named {
+        name: name.to_owned(),
+        others: 0,
+    }
+}
+
+fn login(host: Host) -> Request {
+    Request::Login {
+        user: "git".to_owned(),
+        host,
+        via: None,
+        by: None,
+    }
+}
+
+fn git() -> Request {
+    Request::Sign {
+        namespace: "git".to_owned(),
+        by: None,
+    }
+}
+
+fn touch(security_key: Option<SecurityKey>, request: Request) -> Screen {
+    Screen::of(&State::Touch {
+        key: octopus(),
+        request,
+        security_key,
+        timeout_ms: 15_000,
+        again: false,
+    })
+}
+
+fn one(screen: &Screen) -> Result<&Tile> {
+    match &screen.picture {
+        Picture::One(tile) => Ok(tile),
+        other => bail!("not one tile: {other:?}"),
+    }
+}
+
+fn texts(facts: &[Fact]) -> Vec<String> {
+    facts.iter().map(Fact::text).collect()
+}
+
+/// The titles of the preview's screens, word for word.
 #[test]
-fn every_screen_says_what_the_design_says() -> Result<()> {
+fn every_screen_has_the_designs_title() -> Result<()> {
     let expected = [
-        ("finding", "github-work", "github.com"),
-        ("pin", "github-work", "github.com"),
-        ("wrong-pin", "github-work", "Wrong PIN · 6 tries left"),
-        ("touch", "Touch your security key", "Desk 5C NFC"),
+        ("finding", "Log in"),
+        ("finding-unknown", "Log in"),
+        ("pin", "Enter PIN to log in"),
+        ("wrong-pin", "Enter the PIN again"),
+        ("touch", "Touch to log in"),
+        ("touch-again", "Touch once more to log in"),
+        ("touch-unnamed-yubikey", "Touch to log in"),
+        ("signed", "Signed"),
+        ("decrypt-touch", "Touch to decrypt"),
+        ("batch-touch", "Touch once to decrypt files"),
+        ("batch-started", "Batch started"),
+        ("select", "Touch the security key with github-work"),
+        ("select-load", "Touch a security key to load its keys"),
+        ("load-pin", "Enter PIN to load keys"),
+        ("loaded", "Loaded 3 keys"),
+        ("pair", "Touch once more to pair it"),
+        ("wrong-key", "Plug in Desk 5C NFC"),
+        ("any-key", "Plug in a security key to sign"),
+        ("no-key-known", "Plug in Desk 5C NFC"),
         (
-            "touch-again",
-            "Touch once more",
-            "Desk 5C NFC · now to sign",
+            "no-key-unknown",
+            "Plug in the security key with github-work",
         ),
-        ("done", "Signed", "github.com"),
-        (
-            "batch-touch",
-            "Touch your security key",
-            "Decrypt files for 10 min · agenix rekey",
-        ),
-        (
-            "batch-done",
-            "Batch started",
-            "Decrypt files for 10 min · agenix rekey",
-        ),
-        (
-            "select",
-            "Touch the right security key",
-            "The one holding github-work",
-        ),
-        (
-            "select-load",
-            "Touch a security key",
-            "to load its keys into skagent",
-        ),
-        ("load-pin", "Desk 5C NFC", "Load keys into skagent"),
-        ("load-done", "Loaded 3 keys", "from Desk 5C NFC"),
-        (
-            "wrong-key",
-            "Plug in Desk 5C NFC",
-            "Keychain 5 Nano doesn't hold github-work",
-        ),
-        (
-            "any-key",
-            "Plug in a security key",
-            "Desk 5C NFC or Keychain 5 Nano",
-        ),
-        ("nokey-known", "Plug in Desk 5C NFC", "It holds github-work"),
-        (
-            "nokey-unknown",
-            "Plug in your security key",
-            "The one holding github-work",
-        ),
-        (
-            "replug",
-            "Unplug and reinsert",
-            "Desk 5C NFC paused after 3 wrong PINs",
-        ),
-        (
-            "locked",
-            "PIN locked",
-            "Desk 5C NFC can only be reset now. A reset erases every key on it.",
-        ),
-        (
-            "new-pin",
-            "Set a new PIN first",
-            "Desk 5C NFC still has a temporary PIN",
-        ),
-        (
-            "timeout",
-            "Timed out",
-            "Desk 5C NFC wasn't touched · PIN kept",
-        ),
-        (
-            "failed",
-            "Couldn't sign",
-            "Desk 5C NFC was unplugged mid-signature",
-        ),
-        ("queue", "github-work", "Git signature"),
+        ("replug", "Reinsert the security key"),
+        ("locked", "PIN locked"),
+        ("new-pin", "Set a new PIN first"),
+        ("timeout", "Try again to log in"),
+        ("failed", "Couldn't log in"),
+        ("queue", "Enter PIN to log in"),
     ];
-    ensure!(expected.len() == NAMES.len(), "a screen isn't checked");
-    for (name, title, subtitle) in expected {
-        let screen = screen(name)?;
-        ensure!(screen.title == title, "{name}: title {:?}", screen.title);
+    ensure!(expected.len() == NAMES.len());
+    for ((name, title), listed) in expected.iter().zip(NAMES) {
         ensure!(
-            screen.subtitle.text() == subtitle,
-            "{name}: subtitle {:?}",
-            screen.subtitle.text()
+            name == &listed,
+            "{name} isn't listed in its place ({listed})"
         );
+        let screen = screen(name)?;
+        ensure!(screen.title == *title, "{name}: {:?}", screen.title);
     }
     Ok(())
 }
 
+/// What a login shows: the target tinted, the SSH key, who asks dashed.
 #[test]
-fn badges_and_buttons_follow_the_design() -> Result<()> {
-    let expected = [
-        ("pin", None, Close::Cancel),
+fn a_login_shows_its_target_its_key_and_who_asks() -> Result<()> {
+    let pin = screen("pin")?;
+    ensure!(
+        texts(&pin.facts)
+            == [
+                "git@github.com",
+                "github-work",
+                "git push · oddlama/skagent.git · started by code",
+            ],
+        "{:?}",
+        texts(&pin.facts)
+    );
+    let kinds: Vec<FactKind> = pin.facts.iter().map(|fact| fact.kind).collect();
+    ensure!(kinds == [FactKind::Target, FactKind::Neutral, FactKind::Claim]);
+    let icons: Vec<&Icon> = pin.facts.iter().map(|fact| &fact.icon).collect();
+    ensure!(
+        icons
+            == [
+                &Icon::Globe,
+                &Icon::Key(Some("🐙".to_owned())),
+                &Icon::Window
+            ],
+        "{icons:?}"
+    );
+    // The user is soft, the host strong and cut by its labels.
+    let target = pin.facts.first().context("no target")?;
+    let looks: Vec<(Look, Cut)> = target
+        .parts
+        .iter()
+        .map(|part| (part.look, part.cut))
+        .collect();
+    ensure!(looks == [(Look::Soft, Cut::Keep), (Look::Strong, Cut::Host)]);
+    // "started by" goes first when the requester has to give way.
+    let requester = pin.facts.last().context("no requester")?;
+    ensure!(
+        requester.parts.last().map(|part| part.cut) == Some(Cut::Drop(1)),
+        "{requester:?}"
+    );
+    ensure!(
+        pin.body
+            == Body::Pin {
+                error: false,
+                submit: "Unlock",
+            }
+    );
+    ensure!(pin.close == Close::Cancel);
+    Ok(())
+}
+
+#[test]
+fn hosts_without_a_name_are_warnings() -> Result<()> {
+    let fingerprint = "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU".to_owned();
+    let facts = request_facts(&login(Host::HostKey { fingerprint }), None);
+    let target = facts.first().context("no target")?;
+    ensure!(target.kind == FactKind::Warning && target.icon == Icon::Alert);
+    ensure!(
+        target.text() == "git@SHA256:+DiY3wvv… ·\u{a0}unknown\u{a0}host",
+        "{}",
+        target.text()
+    );
+    let facts = request_facts(&login(Host::Unverified), None);
+    ensure!(
+        texts(&facts) == ["git@an unverified host"],
+        "{:?}",
+        texts(&facts)
+    );
+    ensure!(facts.first().map(|fact| fact.kind) == Some(FactKind::Warning));
+    Ok(())
+}
+
+#[test]
+fn a_shared_host_key_names_its_others_and_lets_them_go() -> Result<()> {
+    let host = Host::Named {
+        name: "web1.example.com".to_owned(),
+        others: 2,
+    };
+    let facts = request_facts(&login(host), None);
+    let target = facts.first().context("no target")?;
+    ensure!(target.text() == "git@web1.example.com or 2 others");
+    ensure!(target.parts.last().map(|part| part.cut) == Some(Cut::Drop(1)));
+    Ok(())
+}
+
+#[test]
+fn the_hop_is_neutral_and_comes_before_the_key() -> Result<()> {
+    let request = Request::Login {
+        user: "root".to_owned(),
+        host: named("build01.prod.example.com"),
+        via: Some(named("bastion.example.com")),
+        by: None,
+    };
+    let facts = request_facts(&request, Some(&octopus()));
+    ensure!(
+        texts(&facts)
+            == [
+                "root@build01.prod.example.com",
+                "via bastion.example.com",
+                "github-work",
+            ],
+        "{:?}",
+        texts(&facts)
+    );
+    ensure!(
+        facts.get(1).map(|fact| (fact.kind, &fact.icon)) == Some((FactKind::Neutral, &Icon::Route))
+    );
+    Ok(())
+}
+
+#[test]
+fn signatures_say_what_is_signed() -> Result<()> {
+    let facts = request_facts(&git(), None);
+    ensure!(texts(&facts) == ["Git signature"]);
+    ensure!(facts.first().map(|fact| &fact.icon) == Some(&Icon::Git));
+    let file = Request::Sign {
+        namespace: "file".to_owned(),
+        by: None,
+    };
+    ensure!(texts(&request_facts(&file, None)) == ["“file” signature"]);
+    let unknown = request_facts(&Request::Unknown, None);
+    ensure!(texts(&unknown) == ["Unknown request"]);
+    ensure!(unknown.first().map(|fact| fact.kind) == Some(FactKind::Warning));
+    Ok(())
+}
+
+/// Who asks for a signature, as the process list says it.
+#[test]
+fn who_asks_is_one_dashed_line_in_the_order_it_gives_way() -> Result<()> {
+    let caller = |caller: Caller| {
+        let request = Request::Sign {
+            namespace: "git".to_owned(),
+            by: Some(caller),
+        };
+        request_facts(&request, None)
+            .last()
+            .map(|fact| (fact.kind, fact.text()))
+    };
+    ensure!(
+        caller(Caller {
+            program: "git".to_owned(),
+            action: Some("commit".to_owned()),
+            directory: Some("~/projects/skagent".to_owned()),
+            started_by: Some("lazygit".to_owned()),
+            ..Caller::default()
+        }) == Some((
+            FactKind::Claim,
+            "git commit · ~/projects/skagent · started by lazygit".to_owned()
+        ))
+    );
+    ensure!(
+        caller(Caller {
+            program: "ssh".to_owned(),
+            remote_command: Some("uptime".to_owned()),
+            ..Caller::default()
+        }) == Some((FactKind::Claim, "ssh · uptime".to_owned()))
+    );
+    ensure!(
+        caller(Caller {
+            program: "ssh".to_owned(),
+            shared: Some("~/.ssh/cm/git@github.com:22".to_owned()),
+            ..Caller::default()
+        }) == Some((
+            FactKind::Claim,
+            "ssh · shared connection ~/.ssh/cm/git@github.com:22".to_owned()
+        ))
+    );
+    // ControlPath's %C names nobody.
+    ensure!(
+        caller(Caller {
+            program: "ssh".to_owned(),
+            shared: Some("~/.ssh/cm-3f2a9c41d07be6a85512c0de9a44b7310c5e2f18".to_owned()),
+            ..Caller::default()
+        }) == Some((FactKind::Claim, "ssh · a shared connection".to_owned()))
+    );
+    // Without a caller, nothing claims anything.
+    ensure!(request_facts(&git(), None).len() == 1);
+    Ok(())
+}
+
+#[test]
+fn a_decryption_shows_the_file_apart() -> Result<()> {
+    let touch = screen("decrypt-touch")?;
+    ensure!(
+        texts(&touch.facts)
+            == [
+                "1 file · for this computer",
+                "~/nixos-config/secrets/wifi.age",
+                "agenix · ~/nixos-config",
+            ],
+        "{:?}",
+        texts(&touch.facts)
+    );
+    let kinds: Vec<FactKind> = touch.facts.iter().map(|fact| fact.kind).collect();
+    ensure!(kinds == [FactKind::Target, FactKind::File, FactKind::Claim]);
+    // The file keeps its last part when it is cut.
+    ensure!(
+        touch
+            .facts
+            .get(1)
+            .and_then(|fact| fact.parts.first())
+            .map(|part| part.cut)
+            == Some(Cut::Path)
+    );
+    // An identity is named after its security key: no key chip.
+    ensure!(
+        !touch
+            .facts
+            .iter()
+            .any(|fact| matches!(fact.icon, Icon::Key(_)))
+    );
+    let unknown = Request::Decrypt {
+        by: Requester::Program {
+            name: None,
+            file: None,
+            directory: None,
+        },
+    };
+    ensure!(
+        texts(&request_facts(&unknown, Some(&identity())))
+            == ["1 file · for this computer", "a program skagent can't name"]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_forwarded_decryption_names_the_host_and_nobody_there() -> Result<()> {
+    let forwarded = Request::Decrypt {
+        by: Requester::Forwarded {
+            host: named("build01.prod.example.com"),
+            via: Some(named("bastion.example.com")),
+        },
+    };
+    let facts = request_facts(&forwarded, Some(&identity()));
+    ensure!(
+        texts(&facts)
+            == [
+                "1 file · for build01.prod.example.com",
+                "via bastion.example.com",
+            ],
+        "{:?}",
+        texts(&facts)
+    );
+    let unverified = Request::Decrypt {
+        by: Requester::Forwarded {
+            host: Host::Unverified,
+            via: None,
+        },
+    };
+    let facts = request_facts(&unverified, Some(&identity()));
+    ensure!(texts(&facts) == ["1 file · for an unverified host"]);
+    ensure!(facts.first().map(|fact| fact.kind) == Some(FactKind::Warning));
+    Ok(())
+}
+
+#[test]
+fn a_batch_shows_its_command_its_limits_and_where_it_was_started() -> Result<()> {
+    let touch = screen("batch-touch")?;
+    ensure!(
+        texts(&touch.facts) == ["agenix rekey", "10 min", "agenix · ~/nixos-config"],
+        "{:?}",
+        texts(&touch.facts)
+    );
+    let command = touch.facts.first().context("no command")?;
+    ensure!(command.icon == Icon::Terminal);
+    ensure!(
+        command.parts.first().map(|part| (part.look, part.cut)) == Some((Look::Mono, Cut::Command))
+    );
+    let files = Request::Batch {
+        command: "agenix rekey".to_owned(),
+        seconds: 600,
+        files: Some(30),
+        directory: None,
+    };
+    let facts = request_facts(&files, Some(&identity()));
+    ensure!(texts(&facts) == ["agenix rekey", "10 min · up to 30 files", "agenix"]);
+    Ok(())
+}
+
+#[test]
+fn creating_an_identity_is_the_security_keys_own_fact() -> Result<()> {
+    let facts = request_facts(&Request::Create, None);
+    ensure!(texts(&facts) == ["New age identity on this security key", "skagent"]);
+    ensure!(facts.first().map(|fact| &fact.icon) == Some(&Icon::Card));
+    Ok(())
+}
+
+/// A security key's picture and name, wherever it is drawn.
+#[test]
+fn a_security_key_is_its_name_or_its_model_over_its_serial() -> Result<()> {
+    let named = touch(Some(desk()), git());
+    let tile = one(&named)?;
+    ensure!(tile.face == Face::Emoji("🦊".to_owned()));
+    ensure!(tile.name.as_deref() == Some("Desk 5C NFC") && tile.serial.is_none());
+    ensure!(matches!(tile.frame, Frame::Ring { duration } if duration == Duration::from_secs(15)));
+
+    let plain = touch(Some(unnamed(12_345_678)), git());
+    let tile = one(&plain)?;
+    ensure!(tile.face == Face::Device { yubikey: true });
+    ensure!(tile.name.as_deref() == Some("YubiKey 5 Nano"));
+    ensure!(
+        tile.serial.as_deref() == Some("12\u{a0}345\u{a0}678"),
+        "{:?}",
+        tile.serial
+    );
+
+    // Another make: its name from USB, its drawing without the gold.
+    let other = touch(Some(nitrokey()), git());
+    let tile = one(&other)?;
+    ensure!(tile.face == Face::Device { yubikey: false });
+    ensure!(tile.name.as_deref() == Some("Nitrokey 3") && tile.serial.is_none());
+
+    // Nobody knows which: the drawing, no name.
+    let nobody = touch(None, git());
+    ensure!(one(&nobody)?.name.is_none());
+    Ok(())
+}
+
+#[test]
+fn finding_looks_for_the_known_key_or_any() -> Result<()> {
+    let known = screen("finding")?;
+    ensure!(one(&known)?.frame == Frame::Looking { known: true });
+    ensure!(one(&known)?.name.as_deref() == Some("Desk 5C NFC"));
+    let unknown = screen("finding-unknown")?;
+    ensure!(one(&unknown)?.frame == Frame::Looking { known: false });
+    ensure!(one(&unknown)?.name.as_deref() == Some("Looking for your security key…"));
+    Ok(())
+}
+
+#[test]
+fn final_and_dead_end_screens_have_their_badges() -> Result<()> {
+    for (name, badge, close) in [
         ("touch-again", Some(Badge::Again), Close::Cancel),
-        ("done", Some(Badge::Done), Close::None),
-        ("load-done", Some(Badge::Done), Close::None),
-        ("wrong-key", Some(Badge::Swap), Close::Cancel),
-        ("nokey-known", Some(Badge::Plug), Close::Cancel),
+        ("signed", Some(Badge::Done), Close::None),
+        ("batch-started", Some(Badge::Done), Close::None),
+        ("loaded", Some(Badge::Done), Close::None),
+        ("pair", Some(Badge::Again), Close::Cancel),
+        ("no-key-known", Some(Badge::Plug), Close::Cancel),
         ("replug", Some(Badge::Replug), Close::Cancel),
         ("locked", Some(Badge::Lock), Close::Close),
         ("new-pin", Some(Badge::Pencil), Close::Close),
         ("timeout", Some(Badge::Clock), Close::Cancel),
         ("failed", Some(Badge::Failed), Close::Close),
-    ];
-    for (name, badge, close) in expected {
+        ("pin", None, Close::Cancel),
+    ] {
         let screen = screen(name)?;
-        ensure!(screen.badge == badge, "{name}: badge {:?}", screen.badge);
-        ensure!(screen.close == close, "{name}: close {:?}", screen.close);
+        ensure!(
+            one(&screen)?.badge == badge,
+            "{name}: {:?}",
+            one(&screen)?.badge
+        );
+        ensure!(screen.close == close, "{name}: {:?}", screen.close);
     }
+    Ok(())
+}
+
+/// The screens that wait for the user keep saying what for.
+#[test]
+fn waiting_screens_keep_the_requests_facts() -> Result<()> {
+    for name in [
+        "no-key-known",
+        "replug",
+        "locked",
+        "new-pin",
+        "timeout",
+        "failed",
+        "wrong-key",
+    ] {
+        let screen = screen(name)?;
+        ensure!(
+            screen.facts.first().map(Fact::text).as_deref() == Some("git@github.com"),
+            "{name}: {:?}",
+            texts(&screen.facts)
+        );
+    }
+    // From an agent that doesn't say, the SSH key alone.
+    let older = Screen::of(&State::Locked {
+        key: Some(octopus()),
+        security_key: Some(desk()),
+        request: None,
+    });
+    ensure!(texts(&older.facts) == ["github-work"]);
+    Ok(())
+}
+
+#[test]
+fn the_status_line_says_what_went_wrong() -> Result<()> {
+    let status = |name: &str| -> Result<(String, Tone, Extra)> {
+        let screen = screen(name)?;
+        let status = screen
+            .status
+            .with_context(|| format!("{name}: no status"))?;
+        Ok((status.text, status.tone, status.extra))
+    };
+    ensure!(
+        status("wrong-pin")?
+            == (
+                "Wrong PIN · 6 tries left".to_owned(),
+                Tone::Error,
+                Extra::None
+            )
+    );
+    ensure!(
+        status("replug")?
+            == (
+                "3 wrong PINs in a row".to_owned(),
+                Tone::Warning,
+                Extra::Tries(5)
+            )
+    );
+    ensure!(
+        status("timeout")?
+            == (
+                "Not touched in time · the PIN is kept".to_owned(),
+                Tone::Warning,
+                Extra::None
+            )
+    );
+    let (text, tone, extra) = status("failed")?;
+    ensure!(text == "Unplugged too early" && tone == Tone::Error);
+    ensure!(matches!(extra, Extra::Closing(_)));
+    let last_try = Screen::of(&State::Pin {
+        key: octopus(),
+        request: git(),
+        security_key: Some(desk()),
+        mistake: Some(Mistake { tries_left: 1 }),
+    });
+    ensure!(
+        last_try.status.map(|status| status.text).as_deref()
+            == Some("Wrong PIN · last try before the PIN locks")
+    );
+    Ok(())
+}
+
+#[test]
+fn bottoms_are_the_field_the_button_or_the_command() -> Result<()> {
+    ensure!(screen("timeout")?.body == Body::TryAgain);
+    ensure!(screen("new-pin")?.body == Body::Command("ykman fido access change-pin"));
+    // ykman is for YubiKeys: another make has its own tool.
+    let other = Screen::of(&State::NewPin {
+        key: Some(octopus()),
+        security_key: Some(nitrokey()),
+        request: None,
+    });
+    ensure!(other.body == Body::Empty);
+    ensure!(matches!(
+        screen("load-pin")?.body,
+        Body::Pin { submit: "Load", .. }
+    ));
     ensure!(matches!(
         screen("wrong-pin")?.body,
         Body::Pin { error: true, .. }
     ));
-    ensure!(screen("wrong-pin")?.subtitle.tone == Tone::Error);
-    ensure!(screen("select")?.body == Body::Devices(3));
-    ensure!(screen("replug")?.body == Body::Tries(5));
-    ensure!(matches!(screen("load-pin")?.anchor, Anchor::Device { .. }));
-    ensure!(matches!(
-        screen("nokey-known")?.anchor,
-        Anchor::Key { missing: true, .. }
-    ));
-    ensure!(matches!(
-        screen("touch")?.anchor,
-        Anchor::Countdown { pulse: true, .. }
-    ));
-    ensure!(matches!(
-        screen("select")?.anchor,
-        Anchor::Countdown { pulse: false, .. }
-    ));
-    ensure!(screen("failed")?.lingers.is_some() && screen("done")?.lingers.is_some());
-    Ok(())
-}
-
-/// While the agent looks for the security key, the popup already shows
-/// the PIN screen's picture and words: only the spinner gives way to the
-/// field, so a quick request doesn't flicker.
-#[test]
-fn finding_the_key_is_the_pin_screen_with_a_spinner() -> Result<()> {
-    let finding = screen("finding")?;
-    let pin = screen("pin")?;
-    ensure!(finding.anchor == pin.anchor, "{:?}", finding.anchor);
-    ensure!(finding.title == pin.title && finding.subtitle == pin.subtitle);
-    // In the field's room: what is above doesn't move when it comes.
-    ensure!(finding.body == Body::FieldSpinner, "{:?}", finding.body);
-    ensure!(finding.badge.is_none() && finding.close == Close::Cancel);
-    ensure!(finding.lingers.is_none(), "not a final screen");
-    Ok(())
-}
-
-/// Who asks is said on a line of its own, where the user decides: with
-/// the PIN and the touch, not with the result.
-#[test]
-fn who_asks_for_a_signature_is_said_apart() -> Result<()> {
-    let git = Caller {
-        program: "git".to_owned(),
-        started_by: Some("code".to_owned()),
-        destination: Some("git@github.com".to_owned()),
-        ..Caller::default()
-    };
-    assert_eq!(
-        caller_line(&git),
-        "from git (started by code) · git@github.com"
-    );
-    let signing = Caller {
-        program: "git".to_owned(),
-        directory: Some("~/projects/skagent".to_owned()),
-        ..Caller::default()
-    };
-    assert_eq!(caller_line(&signing), "from git · in ~/projects/skagent");
-    let commit = Caller {
-        action: Some("commit".to_owned()),
-        ..signing.clone()
-    };
-    assert_eq!(
-        caller_line(&commit),
-        "from git commit · in ~/projects/skagent"
-    );
-    let push = Caller {
-        program: "git".to_owned(),
-        action: Some("push".to_owned()),
-        started_by: Some("lazygit".to_owned()),
-        repository: Some("oddlama/skagent.git".to_owned()),
-        destination: Some("git@github.com".to_owned()),
-        ..Caller::default()
-    };
-    assert_eq!(
-        caller_line(&push),
-        "from git push (started by lazygit) · oddlama/skagent.git · git@github.com"
-    );
-    let login = Caller {
-        program: "ssh".to_owned(),
-        destination: Some("jump".to_owned()),
-        remote_command: Some("uptime".to_owned()),
-        ..Caller::default()
-    };
-    assert_eq!(caller_line(&login), "from ssh · jump · runs uptime");
-    let shared = Caller {
-        program: "ssh".to_owned(),
-        shared: Some("alice@host:22".to_owned()),
-        ..Caller::default()
-    };
-    assert_eq!(
-        caller_line(&shared),
-        "from a shared ssh connection · alice@host:22"
-    );
-
-    let (pin, _) = fixture("pin").context("the PIN fixture")?;
-    let State::Pin { request, .. } = &pin else {
-        anyhow::bail!("not a PIN state");
-    };
-    let said = Some("from git · git@github.com".to_owned());
-    for name in ["finding", "pin", "touch"] {
-        ensure!(
-            screen(name)?.note == said,
-            "{name}: {:?}",
-            screen(name)?.note
-        );
-    }
-    // The subtitle stays what the agent verified.
-    ensure!(screen("pin")?.subtitle.text() == "github.com");
-    ensure!(screen("done")?.note.is_none(), "the result names who asked");
-    ensure!(screen("failed")?.note.is_none());
-    // Without a caller, no line.
-    let Request::Login {
-        user, host, via, ..
-    } = request.clone()
-    else {
-        anyhow::bail!("not a login");
-    };
-    let anonymous = Screen::of(&State::Pin {
-        key: Key {
-            emoji: None,
-            label: "k".to_owned(),
-            fingerprint: String::new(),
-        },
-        request: Request::Login {
-            user,
-            host,
-            via,
-            by: None,
-        },
-        security_key: None,
-        mistake: None,
-    });
-    ensure!(anonymous.note.is_none());
     Ok(())
 }
 
 #[test]
-fn any_of_several_keys_is_asked_for_by_name() {
-    assert_eq!(one_of(&[]), "");
-    assert_eq!(one_of(&["A"]), "A");
-    assert_eq!(one_of(&["A", "B"]), "A or B");
-    assert_eq!(one_of(&["A", "B", "C"]), "A, B or C");
-    // Without names of YubiKeys, the keys they hold.
-    let unnamed = Screen::of(&State::AnyKey {
-        keys: vec![
-            work_key(),
-            Key {
-                emoji: None,
-                label: "backup-sign".to_owned(),
-                fingerprint: String::new(),
-            },
-        ],
-        security_keys: Vec::new(),
-        holders: Vec::new(),
-        request: Some(Request::Sign {
-            namespace: "git".to_owned(),
-            by: None,
-        }),
-    });
-    assert_eq!(unnamed.title, "Plug in a security key");
-    assert_eq!(unnamed.subtitle.text(), "One holding work or backup-sign");
-    // What for, on the line under it.
-    assert_eq!(unnamed.note.as_deref(), Some("Git signature"));
-    assert_eq!(unnamed.body, Body::Spinner);
-    assert_eq!(unnamed.close, Close::Cancel);
-}
-
-#[test]
-fn any_of_several_age_identities_is_asked_for_once() {
-    let identity = |fingerprint: &str| Key {
-        emoji: None,
-        label: "age identity".to_owned(),
-        fingerprint: fingerprint.to_owned(),
-    };
-    let state = |security_keys: Vec<SecurityKey>| State::AnyKey {
-        keys: vec![identity("age1pq1aaaa…"), identity("age1pq1bbbb…")],
-        security_keys,
-        holders: Vec::new(),
-        request: Some(Request::Decrypt {
-            by: Requester::Program {
-                name: Some("age".to_owned()),
-                file: None,
-                directory: None,
-            },
-        }),
-    };
-    let unnamed = Screen::of(&state(Vec::new()));
-    assert_eq!(unnamed.subtitle.text(), "One holding age identity");
-    assert_eq!(unnamed.note.as_deref(), Some("Decrypt a file · age"));
-    assert!(unnamed.announcement.ends_with(", Decrypt a file · age"));
-    let named = Screen::of(&state(vec![
-        SecurityKey {
-            name: "Desk 5C NFC".to_owned(),
-            model: None,
-            serial: None,
-            own_name: false,
-            emoji: None,
-        },
-        SecurityKey {
-            name: "Keychain 5 Nano".to_owned(),
-            model: None,
-            serial: None,
-            own_name: false,
-            emoji: None,
-        },
-    ]));
-    assert_eq!(named.subtitle.text(), "Desk 5C NFC or Keychain 5 Nano");
-    // From an agent that doesn't say what for, no line.
-    let unsaid = Screen::of(&State::AnyKey {
-        keys: vec![identity("age1pq1aaaa…")],
-        security_keys: Vec::new(),
-        holders: Vec::new(),
-        request: None,
-    });
-    assert_eq!(unsaid.note, None);
-}
-
-#[test]
-fn none_of_several_keys_coming_is_said_for_the_request() {
-    let failed = |request: Request| {
-        Screen::of(&State::Failed {
-            key: None,
-            security_key: None,
-            reason: Failure::NotPluggedIn,
-            request: Some(request),
-        })
-    };
-    let signature = failed(Request::Sign {
-        namespace: "git".to_owned(),
-        by: None,
-    });
-    assert_eq!(signature.title, "Couldn't sign");
-    assert_eq!(signature.subtitle.text(), "No security key was plugged in");
-    let decryption = failed(Request::Decrypt {
-        by: Requester::Program {
-            name: None,
-            file: None,
-            directory: None,
-        },
-    });
-    assert_eq!(decryption.title, "Couldn't decrypt");
-}
-
-#[test]
-fn subtitles_name_what_is_signed() {
-    let named = |name: &str| Host::Named {
-        name: name.to_owned(),
-        others: 0,
-    };
-    let login = |host, via| Request::Login {
-        user: "git".to_owned(),
-        host,
-        via,
-        by: None,
-    };
-    let fingerprint = "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU".to_owned();
-    let cases = [
-        (login(named("github.com"), None), "github.com"),
-        (
-            login(named("target"), Some(named("jump"))),
-            "target · via jump",
-        ),
-        (
-            login(Host::HostKey { fingerprint }, None),
-            "Unknown host · SHA256:+DiY3wvv…",
-        ),
-        (login(Host::Unverified, None), "Unknown host"),
-        (
-            Request::Sign {
-                namespace: "git".to_owned(),
-                by: None,
-            },
-            "Git signature",
-        ),
-        (
-            Request::Sign {
-                namespace: "file".to_owned(),
-                by: None,
-            },
-            "Signature for \"file\"",
-        ),
-        (Request::Unknown, "Unknown request"),
-    ];
-    for (request, expected) in cases {
-        assert_eq!(request_subtitle(&request).text(), expected);
-    }
-    assert_eq!(request_subtitle(&Request::Unknown).tone, Tone::Warning);
-    let unknown = request_subtitle(&login(
-        Host::HostKey {
-            fingerprint: "SHA256:abc".to_owned(),
-        },
-        None,
-    ));
-    assert!(
-        unknown
-            .spans
-            .iter()
-            .any(|span| span.mono && span.text == "SHA256:abc")
-    );
-}
-
-/// Who asks for a decryption: a program here, or a host elsewhere, named so
-/// that it fits the line.
-#[test]
-fn a_decryption_names_who_asks() {
-    let named = |name: &str| Host::Named {
-        name: name.to_owned(),
-        others: 0,
-    };
-    let cases = [
-        (
-            Request::Decrypt {
-                by: Requester::Program {
-                    name: Some("agenix".to_owned()),
-                    file: None,
-                    directory: None,
-                },
-            },
-            "Decrypt a file · agenix",
-        ),
-        (
-            Request::Decrypt {
-                by: Requester::Program {
-                    name: None,
-                    file: None,
-                    directory: None,
-                },
-            },
-            "Decrypt a file",
-        ),
-        (
-            Request::Decrypt {
-                by: Requester::Forwarded {
-                    host: named("build-host"),
-                    via: None,
-                },
-            },
-            "Decrypt a file · for build-host",
-        ),
-        (
-            Request::Decrypt {
-                by: Requester::Forwarded {
-                    host: Host::Unverified,
-                    via: None,
-                },
-            },
-            "Decrypt a file · for Unknown host",
-        ),
-        (
-            Request::Decrypt {
-                by: Requester::Forwarded {
-                    host: named("build-host"),
-                    via: Some(named("jump")),
-                },
-            },
-            // Of several hops, the one this machine's ssh connected to.
-            "Decrypt a file · via jump",
-        ),
-        (
-            Request::Decrypt {
-                by: Requester::Forwarded {
-                    host: Host::HostKey {
-                        fingerprint: "SHA256:+DiY3wvvV6TuJJhbpZisF".to_owned(),
-                    },
-                    via: None,
-                },
-            },
-            "Decrypt a file · for SHA256:+DiY3wvv…",
-        ),
-    ];
-    for (request, expected) in cases {
-        assert_eq!(request_subtitle(&request).text(), expected);
-    }
-}
-
-#[test]
-fn small_words_and_fallbacks() {
-    assert_eq!(tries_left(1), "1 try left");
-    assert_eq!(tries_left(0), "0 tries left");
-    assert_eq!(short_fingerprint("SHA256:abcdefghij"), "SHA256:abcdefgh…");
-    let key = |emoji: Option<&str>, label: &str| Key {
-        emoji: emoji.map(ToOwned::to_owned),
-        label: label.to_owned(),
-        fingerprint: String::new(),
-    };
-    assert_eq!(
-        glyph(&key(None, "github-work")),
-        Glyph::Initial("G".to_owned())
-    );
-    assert_eq!(glyph(&key(None, "  ")), Glyph::Initial("?".to_owned()));
-    assert_eq!(glyph(&key(Some("🦊"), "x")), Glyph::Emoji("🦊".to_owned()));
-}
-
-/// A decryption goes through the screens of a signature, with its own words.
-#[test]
-fn a_decryption_is_decrypted_not_signed() {
-    let identity = || Key {
-        emoji: None,
-        label: "age identity".to_owned(),
-        fingerprint: "age1pq1x34nzs…fzv49zc0k".to_owned(),
-    };
-    let request = || Request::Decrypt {
-        by: Requester::Program {
-            name: Some("agenix".to_owned()),
-            file: None,
-            directory: None,
-        },
-    };
-    let done = Screen::of(&State::Signed {
-        key: identity(),
-        request: request(),
-        security_key: None,
-    });
-    assert_eq!(done.title, "Decrypted");
-    assert_eq!(done.subtitle.text(), "Decrypt a file · agenix");
-    assert_eq!(done.announcement, "Decrypted, Decrypt a file · agenix");
-
-    let again = |security_key| {
-        Screen::of(&State::Touch {
-            key: identity(),
-            request: request(),
+fn failures_say_why_in_the_words_of_what_was_asked() -> Result<()> {
+    let failed = |reason, key: Option<Key>, security_key: Option<SecurityKey>, request| {
+        let screen = Screen::of(&State::Failed {
+            key,
             security_key,
-            timeout_ms: 15_000,
-            again: true,
-        })
-    };
-    assert_eq!(again(None).subtitle.text(), "now to decrypt");
-    assert_eq!(
-        again(Some(SecurityKey {
-            name: "Desk 5C NFC".to_owned(),
-            model: None,
-            serial: None,
-            own_name: false,
-            emoji: None,
-        }))
-        .subtitle
-        .text(),
-        "Desk 5C NFC · now to decrypt"
-    );
-    let pin = Screen::of(&State::Pin {
-        key: identity(),
-        request: request(),
-        security_key: None,
-        mistake: None,
-    });
-    assert_eq!(pin.title, "age identity");
-    assert_eq!(pin.subtitle.text(), "Decrypt a file · agenix");
-}
-
-/// Another machine asking to decrypt is said with the touch as well: after
-/// a cached PIN the touch screen is all the user sees before agreeing.
-#[test]
-fn a_forwarded_decryption_is_named_with_the_touch() {
-    let identity = || Key {
-        emoji: None,
-        label: "age identity".to_owned(),
-        fingerprint: "age1pq1x34nzs…fzv49zc0k".to_owned(),
-    };
-    let touch = |by, again| {
-        Screen::of(&State::Touch {
-            key: identity(),
-            request: Request::Decrypt { by },
-            security_key: Some(SecurityKey {
-                name: "Desk 5C NFC".to_owned(),
-                model: None,
-                serial: None,
-                own_name: false,
-                emoji: None,
-            }),
-            timeout_ms: 15_000,
-            again,
-        })
-    };
-    let forwarded = || Requester::Forwarded {
-        host: Host::Unverified,
-        via: None,
-    };
-    for again in [false, true] {
-        assert_eq!(
-            touch(forwarded(), again).subtitle.text(),
-            "Decrypt a file · for Unknown host"
-        );
-    }
-    // A program on this machine: the touch screen names the key to touch.
-    let local = Requester::Program {
-        name: Some("agenix".to_owned()),
-        file: None,
-        directory: None,
-    };
-    assert_eq!(touch(local, false).subtitle.text(), "Desk 5C NFC");
-}
-
-/// A batch is what the user agrees to with the PIN and with the touch, so
-/// both say it, whatever else the touch screen would show.
-#[test]
-fn a_batch_is_named_wherever_the_user_agrees_to_it() {
-    let identity = || Key {
-        emoji: None,
-        label: "age identity".to_owned(),
-        fingerprint: "age1pq1x34nzs…fzv49zc0k".to_owned(),
-    };
-    let request = || Request::Batch {
-        command: "agenix rekey".to_owned(),
-        seconds: 600,
-        files: None,
-        directory: None,
-    };
-    let said = "Decrypt files for 10 min · agenix rekey";
-    assert_eq!(request_subtitle(&request()).text(), said);
-    let pin = Screen::of(&State::Pin {
-        key: identity(),
-        request: request(),
-        security_key: None,
-        mistake: None,
-    });
-    assert_eq!(pin.subtitle.text(), said);
-    let yubikey = || {
-        Some(SecurityKey {
-            name: "Desk 5C NFC".to_owned(),
-            model: None,
-            serial: None,
-            own_name: false,
-            emoji: None,
-        })
-    };
-    for (again, security_key) in [
-        (false, None),
-        (false, yubikey()),
-        (true, None),
-        (true, yubikey()),
-    ] {
-        let touch = Screen::of(&State::Touch {
-            key: identity(),
-            request: request(),
-            security_key,
-            timeout_ms: 15_000,
-            again,
-        });
-        assert_eq!(touch.subtitle.text(), said, "again: {again}");
-        assert!(touch.announcement.contains(said), "{}", touch.announcement);
-    }
-    let done = Screen::of(&State::Signed {
-        key: identity(),
-        request: request(),
-        security_key: None,
-    });
-    assert_eq!(done.title, "Batch started");
-    assert_eq!(done.subtitle.text(), said);
-}
-
-/// A batch for a number of files says how many, the first one included:
-/// the user agrees to that many with the touch.
-#[test]
-fn a_batch_for_a_number_of_files_says_how_many() {
-    let request = |files| Request::Batch {
-        command: "agenix rekey".to_owned(),
-        seconds: 600,
-        files,
-        directory: None,
-    };
-    assert_eq!(
-        request_subtitle(&request(Some(30))).text(),
-        "Decrypt up to 30 files for 10 min · agenix rekey"
-    );
-    assert_eq!(
-        request_subtitle(&request(Some(1))).text(),
-        "Decrypt 1 file for 10 min · agenix rekey"
-    );
-}
-
-#[test]
-fn how_long_a_batch_lasts_is_never_understated() {
-    for (seconds, expected) in [
-        (1, "1 s"),
-        (119, "119 s"),
-        (120, "2 min"),
-        (121, "3 min"),
-        (600, "10 min"),
-        (7199, "120 min"),
-        (7200, "2 h"),
-        (7201, "3 h"),
-    ] {
-        assert_eq!(about(seconds), expected);
-    }
-}
-
-/// Creating an age identity: the PIN, then two touches.
-#[test]
-fn creating_an_identity_says_what_each_touch_is_for() {
-    let key = || Key {
-        emoji: None,
-        label: "New age identity".to_owned(),
-        fingerprint: String::new(),
-    };
-    assert_eq!(
-        request_subtitle(&Request::Create).text(),
-        "Create an age identity"
-    );
-    let touch = |again| {
-        Screen::of(&State::Touch {
-            key: key(),
-            request: Request::Create,
-            security_key: None,
-            timeout_ms: 15_000,
-            again,
-        })
-    };
-    assert_eq!(touch(false).subtitle.text(), "Create an age identity");
-    assert_eq!(touch(true).title, "Touch once more");
-    assert_eq!(touch(true).subtitle.text(), "now to read its recipient");
-    let done = Screen::of(&State::Signed {
-        key: key(),
-        request: Request::Create,
-        security_key: None,
-    });
-    assert_eq!(done.title, "Created");
-}
-
-/// Keys that aren't YubiKeys report no serial, so no name.
-#[test]
-fn screens_without_a_yubikey_name_still_read() {
-    let touch = Screen::of(&State::Touch {
-        key: Key {
-            emoji: None,
-            label: "work".to_owned(),
-            fingerprint: String::new(),
-        },
-        request: Request::Unknown,
-        security_key: None,
-        timeout_ms: 15_000,
-        again: false,
-    });
-    assert_eq!(touch.title, "Touch your security key");
-    assert_eq!(touch.subtitle.text(), "Unknown request");
-    let locked = Screen::of(&State::Locked {
-        key: None,
-        security_key: None,
-        request: None,
-    });
-    assert!(
-        locked
-            .subtitle
-            .text()
-            .starts_with("Your security key can only")
-    );
-}
-
-fn work_key() -> Key {
-    Key {
-        emoji: None,
-        label: "work".to_owned(),
-        fingerprint: String::new(),
-    }
-}
-
-/// The subtitle of a failed signature (`signing`) or loading.
-fn failed(reason: Failure, signing: bool, name: Option<&str>) -> String {
-    Screen::of(&State::Failed {
-        key: signing.then(work_key),
-        security_key: name.map(|name| SecurityKey {
-            name: name.to_owned(),
-            model: None,
-            serial: None,
-            own_name: false,
-            emoji: None,
-        }),
-        reason,
-        request: None,
-    })
-    .subtitle
-    .text()
-}
-
-/// A decryption or a new identity that failed doesn't say "sign".
-#[test]
-fn failures_are_worded_for_what_was_asked() {
-    let screen = |reason, request| {
-        Screen::of(&State::Failed {
-            key: Some(Key {
-                emoji: None,
-                label: "age identity".to_owned(),
-                fingerprint: "age1pq1x34nzs…fzv49zc0k".to_owned(),
-            }),
-            security_key: Some(SecurityKey {
-                name: "Desk 5C NFC".to_owned(),
-                model: None,
-                serial: None,
-                own_name: false,
-                emoji: None,
-            }),
             reason,
-            request: Some(request),
-        })
+            request,
+        });
+        (
+            screen.title,
+            screen.status.map(|status| status.text).unwrap_or_default(),
+        )
     };
-    let decrypt = || Request::Decrypt {
+    let decrypt = Request::Decrypt {
         by: Requester::Program {
-            name: None,
+            name: Some("age".to_owned()),
             file: None,
             directory: None,
         },
     };
-    let batch = || Request::Batch {
-        command: "agenix rekey".to_owned(),
-        seconds: 600,
-        files: None,
-        directory: None,
-    };
-    for (reason, request, title, subtitle) in [
+    let cases = [
         (
-            Failure::Unplugged,
-            decrypt(),
-            "Couldn't decrypt",
-            "Desk 5C NFC was unplugged while decrypting",
+            failed(
+                Failure::NotOnKey,
+                Some(octopus()),
+                Some(desk()),
+                Some(login(named("github.com"))),
+            ),
+            ("Couldn't log in", "It doesn't have github-work"),
         ),
         (
-            Failure::Refused,
-            batch(),
-            "Couldn't decrypt",
-            "Desk 5C NFC refused to decrypt",
+            failed(
+                Failure::NotOnKey,
+                Some(identity()),
+                Some(desk()),
+                Some(decrypt.clone()),
+            ),
+            ("Couldn't decrypt", "It doesn't have this identity"),
         ),
         (
-            Failure::NotOnKey,
-            decrypt(),
-            "Couldn't decrypt",
-            "Desk 5C NFC doesn't hold this age identity",
+            failed(
+                Failure::NotForIdentity,
+                Some(identity()),
+                Some(desk()),
+                Some(decrypt),
+            ),
+            (
+                "Couldn't decrypt",
+                "The file isn't encrypted to this identity",
+            ),
         ),
         (
-            Failure::NotPluggedIn,
-            decrypt(),
-            "Couldn't decrypt",
-            "Desk 5C NFC wasn't plugged in",
-        ),
-        // The key did its part, and still no file was opened.
-        (
-            Failure::NotForIdentity,
-            decrypt(),
-            "Couldn't decrypt",
-            "The file isn't encrypted to this identity",
+            failed(Failure::Unplugged, None, Some(desk()), None),
+            ("Couldn't load keys", "Unplugged too early"),
         ),
         (
-            Failure::AnotherIdentity,
-            decrypt(),
-            "Couldn't decrypt",
-            "Desk 5C NFC holds another age identity",
+            failed(
+                Failure::NotPluggedIn,
+                Some(octopus()),
+                Some(desk()),
+                Some(git()),
+            ),
+            ("Couldn't sign", "It wasn't plugged in"),
         ),
         (
-            Failure::Unplugged,
-            Request::Create,
-            "Couldn't create it",
-            "Desk 5C NFC was unplugged meanwhile",
+            failed(Failure::NotPluggedIn, None, None, Some(git())),
+            ("Couldn't sign", "No security key was plugged in in time"),
         ),
         (
-            Failure::Refused,
-            Request::Create,
-            "Couldn't create it",
-            "Desk 5C NFC refused to create it",
+            failed(
+                Failure::Duplicate,
+                Some(octopus()),
+                Some(desk()),
+                Some(git()),
+            ),
+            ("Couldn't sign", "Two security keys claim to be this one"),
         ),
-        // A signature says so, with or without its request.
-        (
-            Failure::Refused,
-            Request::Sign {
-                namespace: "git".to_owned(),
-                by: None,
-            },
-            "Couldn't sign",
-            "Desk 5C NFC refused to sign",
-        ),
-    ] {
-        let shown = screen(reason, request);
-        assert_eq!(shown.title, title);
-        assert_eq!(shown.subtitle.text(), subtitle);
-        assert_eq!(shown.announcement, format!("{title}, {subtitle}"));
+    ];
+    for ((title, text), (expected_title, expected_text)) in cases {
+        ensure!(
+            title == expected_title && text == expected_text,
+            "{title} / {text}"
+        );
     }
-}
-
-/// The reason where the agent knows it, short; a pointer to the log
-/// otherwise.
-#[test]
-fn failures_say_why_where_known() {
-    let desk = Some("Desk 5C NFC");
-    for (reason, signing, expected) in [
-        (
-            Failure::Unplugged,
-            true,
-            "Desk 5C NFC was unplugged mid-signature",
-        ),
-        (
-            Failure::Unplugged,
-            false,
-            "Desk 5C NFC was unplugged while loading",
-        ),
-        (Failure::Refused, true, "Desk 5C NFC refused to sign"),
-        (
-            Failure::Refused,
-            false,
-            "Desk 5C NFC refused to list its keys",
-        ),
-        (Failure::NotOnKey, true, "Desk 5C NFC doesn't hold work"),
-        (Failure::NotOnKey, false, "Desk 5C NFC holds no SSH keys"),
-        (Failure::NoPin, true, "Desk 5C NFC has no PIN set"),
-        (Failure::NotPluggedIn, true, "Desk 5C NFC wasn't plugged in"),
-        (
-            Failure::Duplicate,
-            true,
-            "Two security keys claim to be Desk 5C NFC",
-        ),
-        (
-            Failure::Unrecognized,
-            true,
-            "This isn't the Desk 5C NFC skagent paired",
-        ),
-        (
-            Failure::Other,
-            true,
-            "Something went wrong · see skagent's log",
-        ),
-    ] {
-        assert_eq!(failed(reason, signing, desk), expected, "{reason:?}");
-    }
-    assert_eq!(
-        failed(Failure::NotOnKey, true, None),
-        "Your security key doesn't hold work"
-    );
-    assert_eq!(
-        failed(Failure::NotPluggedIn, true, None),
-        "No security key was plugged in"
-    );
-}
-
-/// Without a name, a security key isn't called a YubiKey: keys that report
-/// no serial aren't.
-#[test]
-fn the_wrong_key_without_names_says_security_key() {
-    let screen = Screen::of(&State::WrongKey {
-        key: work_key(),
-        security_key: None,
-        other: None,
-        request: None,
-    });
-    assert_eq!(screen.title, "Plug in your security key");
-    assert_eq!(
-        screen.subtitle.text(),
-        "This security key doesn't hold work"
-    );
-}
-
-/// Right after the first signature on a key: one more touch, which the user
-/// can skip.
-#[test]
-fn pairing_asks_for_one_more_touch() {
-    let pair = |security_key: Option<SecurityKey>| {
-        Screen::of(&State::Pair {
-            security_key,
-            timeout_ms: 15_000,
-        })
-    };
-    let named = pair(Some(SecurityKey {
-        name: "Desk 5C NFC".to_owned(),
-        model: None,
-        serial: None,
-        own_name: false,
-        emoji: None,
-    }));
-    assert_eq!(named.title, "Touch once more");
-    assert_eq!(named.subtitle.text(), "to pair Desk 5C NFC with skagent");
-    assert_eq!(named.badge, Some(Badge::Again));
-    assert_eq!(named.close, Close::Cancel);
-    assert_eq!(
-        pair(None).subtitle.text(),
-        "to pair your security key with skagent"
-    );
-}
-
-/// The agent kills a popup that outstays `LONGEST_LINGER` by much.
-#[test]
-fn no_final_screen_stays_longer_than_the_agent_waits() -> Result<()> {
-    for name in NAMES {
-        if let Some(lingers) = screen(name)?.lingers {
-            ensure!(lingers <= skagent_popup::LONGEST_LINGER, "{name}");
-        }
-    }
-    ensure!(screen("failed")?.lingers == Some(skagent_popup::LONGEST_LINGER));
     Ok(())
 }
 
-/// A decryption on this machine names its file under the request, where
-/// the process list tells: a hint, like who asks for a signature.
 #[test]
-fn a_decryption_names_its_file_on_the_line_under_it() {
-    let decrypt = |file: Option<&str>| Request::Decrypt {
-        by: Requester::Program {
-            name: Some("agenix".to_owned()),
-            file: file.map(str::to_owned),
-            directory: Some("~/nixos-config".to_owned()),
-        },
+fn a_wrong_key_shows_both_and_names_the_one_plugged_in() -> Result<()> {
+    let wrong = screen("wrong-key")?;
+    let Picture::Swap { from, to } = &wrong.picture else {
+        bail!("not a swap: {:?}", wrong.picture);
     };
-    let pin = |request| {
-        Screen::of(&State::Pin {
-            key: work_key(),
-            request,
-            security_key: None,
-            mistake: None,
-        })
-    };
-    let named = pin(decrypt(Some("~/nixos-config/secrets/db.age")));
-    assert_eq!(named.subtitle.text(), "Decrypt a file · agenix");
-    assert_eq!(named.note.as_deref(), Some("~/nixos-config/secrets/db.age"));
-    assert_eq!(pin(decrypt(None)).note, None);
-    // A long path keeps its end, where the file's name is.
-    let long = pin(decrypt(Some(
-        "~/projects/customer/infrastructure-live/secrets/production/database.age",
-    )));
-    assert_eq!(
-        long.note.as_deref(),
-        Some("…/secrets/production/database.age")
+    ensure!(from.frame == Frame::Faded && to.frame == Frame::Missing);
+    ensure!(from.face == Face::Emoji("🐢".to_owned()));
+    ensure!(
+        wrong.status.map(|status| status.text).as_deref()
+            == Some("🐢 Keychain 5 Nano doesn't have github-work")
     );
-}
-
-#[test]
-fn a_short_path_keeps_its_last_parts() {
-    assert_eq!(short_path("~/a/b.age", 20), "~/a/b.age");
-    assert_eq!(short_path("/srv/one/two/three.age", 16), "…/two/three.age");
-    // A name longer than the room is cut at its start.
-    assert_eq!(short_path("~/a/abcdefghij.age", 8), "…hij.age");
-    assert_eq!(short_path("abcdefghij.age", 8), "…hij.age");
-}
-
-/// A batch says where its command runs, on the line under the request.
-#[test]
-fn a_batch_says_where_its_command_runs() {
-    let touch = |directory: Option<&str>| {
-        Screen::of(&State::Touch {
-            key: work_key(),
-            security_key: None,
-            request: Request::Batch {
-                command: "agenix rekey".to_owned(),
-                seconds: 600,
-                files: None,
-                directory: directory.map(str::to_owned),
-            },
-            timeout_ms: 15_000,
-            again: false,
-        })
+    // In a row, an unnamed YubiKey is its serial alone.
+    let unnamed_other = Screen::of(&State::WrongKey {
+        key: octopus(),
+        security_key: Some(desk()),
+        other: Some(unnamed(12_345_678)),
+        request: None,
+    });
+    let Picture::Swap { from, .. } = &unnamed_other.picture else {
+        bail!("not a swap");
     };
-    assert_eq!(
-        touch(Some("~/nixos-config")).note.as_deref(),
-        Some("in ~/nixos-config")
+    ensure!(from.name.is_none() && from.serial.as_deref() == Some("12\u{a0}345\u{a0}678"));
+    ensure!(
+        unnamed_other.status.map(|status| status.text).as_deref()
+            == Some("YubiKey\u{a0}12\u{a0}345\u{a0}678 doesn't have github-work")
     );
-    assert_eq!(touch(None).note, None);
+    Ok(())
 }
 
-/// A host whose key the user's `known_hosts` holds for others too says so.
 #[test]
-fn a_host_sharing_its_key_says_how_many_others_do() {
-    let login = |others| Request::Login {
-        user: "git".to_owned(),
-        host: Host::Named {
-            name: "web1".to_owned(),
-            others,
-        },
-        via: None,
-        by: None,
+fn select_blinks_every_security_key_that_could_be_it() -> Result<()> {
+    let select = screen("select")?;
+    let Picture::Row { tiles, more, mode } = &select.picture else {
+        bail!("not a row: {:?}", select.picture);
     };
-    assert_eq!(request_subtitle(&login(0)).text(), "web1");
-    assert_eq!(request_subtitle(&login(1)).text(), "web1 or 1 other");
-    assert_eq!(request_subtitle(&login(2)).text(), "web1 or 2 others");
+    ensure!(*mode == RowMode::Select && more.is_none() && tiles.len() == 3);
+    let names: Vec<Option<&str>> = tiles.iter().map(|tile| tile.name.as_deref()).collect();
+    ensure!(
+        names == [Some("Desk 5C NFC"), Some("Keychain 5 Nano"), None],
+        "{names:?}"
+    );
+    ensure!(tiles.iter().all(|tile| tile.frame == Frame::Blink));
+    ensure!(select.facts.first().map(Fact::text).as_deref() == Some("git@github.com"));
+    Ok(())
+}
+
+#[test]
+fn any_key_shows_whose_keys_differ_under_them() -> Result<()> {
+    let same = screen("any-key")?;
+    let Picture::Row { tiles, mode, .. } = &same.picture else {
+        bail!("not a row");
+    };
+    ensure!(*mode == RowMode::Plug && tiles.iter().all(|tile| tile.keys.is_empty()));
+    // One key on both: its chip says it once.
+    ensure!(texts(&same.facts).contains(&"github-work".to_owned()));
+
+    let pen = key(Some("🖋️"), "github-sign");
+    let different = Screen::of(&State::AnyKey {
+        keys: vec![octopus(), pen.clone()],
+        security_keys: vec![desk(), unnamed(12_345_678)],
+        holders: vec![Some(desk()), Some(unnamed(12_345_678))],
+        request: Some(git()),
+    });
+    let Picture::Row { tiles, .. } = &different.picture else {
+        bail!("not a row");
+    };
+    let keys: Vec<&Vec<(Glyph, String)>> = tiles.iter().map(|tile| &tile.keys).collect();
+    ensure!(
+        keys == [
+            &vec![(Glyph::Emoji("🐙".to_owned()), "github-work".to_owned())],
+            &vec![(Glyph::Emoji("🖋️".to_owned()), "github-sign".to_owned())],
+        ],
+        "{keys:?}"
+    );
+    ensure!(
+        texts(&different.facts) == ["Git signature"],
+        "{:?}",
+        texts(&different.facts)
+    );
+    Ok(())
+}
+
+#[test]
+fn more_than_three_security_keys_are_two_and_the_rest() -> Result<()> {
+    let keys: Vec<SecurityKey> = [11_111_111, 22_222_222, 33_333_333, 44_444_444]
+        .into_iter()
+        .map(unnamed)
+        .collect();
+    let screen = Screen::of(&State::AnyKey {
+        keys: vec![octopus(); 4],
+        security_keys: keys,
+        holders: Vec::new(),
+        request: Some(git()),
+    });
+    let Picture::Row { tiles, more, .. } = &screen.picture else {
+        bail!("not a row");
+    };
+    ensure!(tiles.len() == 2);
+    let more = more.as_ref().context("no +N")?;
+    ensure!(more.count == 2 && more.faces.len() == 2);
+    // None known at all: one dashed drawing with a plug.
+    let none = Screen::of(&State::AnyKey {
+        keys: vec![octopus()],
+        security_keys: Vec::new(),
+        holders: Vec::new(),
+        request: None,
+    });
+    ensure!(one(&none)?.badge == Some(Badge::Plug));
+    ensure!(none.title == "Plug in a security key");
+    Ok(())
+}
+
+#[test]
+fn loaded_keys_are_tiles_five_at_most() -> Result<()> {
+    let keys: Vec<Key> = ["a", "b", "c", "d", "e", "f", "g"]
+        .iter()
+        .map(|label| key(None, label))
+        .collect();
+    let screen = Screen::of(&State::Loaded {
+        security_key: Some(desk()),
+        keys,
+    });
+    let Body::Tiles { glyphs, more } = &screen.body else {
+        bail!("no tiles: {:?}", screen.body);
+    };
+    ensure!(glyphs.len() == 5 && *more == 2);
+    ensure!(glyphs.first() == Some(&Glyph::Initial("A".to_owned())));
+    ensure!(screen.title == "Loaded 7 keys");
+    Ok(())
+}
+
+#[test]
+fn the_announcement_says_everything_uncut() -> Result<()> {
+    let touch = screen("touch-unnamed-yubikey")?;
+    ensure!(
+        touch.announcement
+            == "Touch to log in, YubiKey 5C NFC 41\u{a0}183\u{a0}222, git@github.com, github-work, \
+                git push · oddlama/skagent.git · started by code",
+        "{}",
+        touch.announcement
+    );
+    let replug = screen("replug")?;
+    ensure!(
+        replug
+            .announcement
+            .ends_with("3 wrong PINs in a row, 5 tries left")
+    );
+    Ok(())
+}
+
+#[test]
+fn small_words_read_right() {
+    assert_eq!(grouped_digits(12_345_678), "12\u{a0}345\u{a0}678");
+    assert_eq!(grouped_digits(1_234), "1\u{a0}234");
+    assert_eq!(grouped_digits(999), "999");
+    assert_eq!(
+        short_fingerprint("SHA256:+DiY3wvvV6TuJJ"),
+        "SHA256:+DiY3wvv…"
+    );
+    assert_eq!(short_fingerprint("SHA256:short"), "SHA256:short");
+    assert_eq!(about(90), "90 s");
+    assert_eq!(about(600), "10 min");
+    assert_eq!(about(601), "11 min");
+    assert_eq!(about(7200), "2 h");
+    assert_eq!(tries_left(1), "1 try left");
+    assert_eq!(tries_left(6), "6 tries left");
+    assert_eq!(glyph(&key(None, "-deploy")), Glyph::Initial("D".to_owned()));
+    assert_eq!(glyph(&key(None, "")), Glyph::Initial("?".to_owned()));
 }

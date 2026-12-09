@@ -12,8 +12,8 @@
   pinentry,
 }:
 let
-  # 500 × 500 logical pixels at twice the size: the 360 px popup sits
-  # centred at 70,70 and comes out 720 px wide.
+  # 500 × 500 logical pixels at twice the size: the 360 × 400 px popup
+  # sits centred at 70,50 and comes out 720 px wide.
   swayConfig = pkgs.writeText "sway.conf" ''
     output HEADLESS-1 resolution 1000x1000 scale 2
     output HEADLESS-1 bg #000000 solid_color

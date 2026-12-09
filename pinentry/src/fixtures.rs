@@ -1,25 +1,32 @@
-//! The design's screens with example data, for `--preview`.
+//! The design's screens with example data, for `--preview`: one of each
+//! kind, with the values of design v6's reference screens.
 
-use skagent_popup::{Failure, Key, Mistake, Queued, Request, SecurityKey, State};
+use skagent_popup::{
+    Caller, Failure, Host, Key, Mistake, Queued, Request, Requester, SecurityKey, State,
+};
 
-/// The screens of design B+, by name.
-pub const NAMES: [&str; 22] = [
+/// The screens, by name.
+pub const NAMES: [&str; 26] = [
     "finding",
+    "finding-unknown",
     "pin",
     "wrong-pin",
     "touch",
     "touch-again",
-    "done",
+    "touch-unnamed-yubikey",
+    "signed",
+    "decrypt-touch",
     "batch-touch",
-    "batch-done",
+    "batch-started",
     "select",
     "select-load",
     "load-pin",
-    "load-done",
+    "loaded",
+    "pair",
     "wrong-key",
     "any-key",
-    "nokey-known",
-    "nokey-unknown",
+    "no-key-known",
+    "no-key-unknown",
     "replug",
     "locked",
     "new-pin",
@@ -36,21 +43,34 @@ fn key(emoji: &str, label: &str) -> Key {
     }
 }
 
-fn fox() -> Key {
-    key("🦊", "github-work")
+fn octopus() -> Key {
+    key("🐙", "github-work")
+}
+
+/// A security key the user named and gave an emoji.
+fn own(name: &str, emoji: &str, serial: u32) -> SecurityKey {
+    SecurityKey {
+        serial: Some(serial),
+        own_name: true,
+        emoji: Some(emoji.to_owned()),
+        ..SecurityKey::named(name)
+    }
 }
 
 fn desk() -> SecurityKey {
-    named("Desk 5C NFC")
+    own("Desk 5C NFC", "🦊", 41_183_222)
 }
 
-fn named(name: &str) -> SecurityKey {
+fn nano() -> SecurityKey {
+    own("Keychain 5 Nano", "🐢", 12_345_678)
+}
+
+/// A YubiKey nobody named: its model over its serial.
+fn unnamed() -> SecurityKey {
     SecurityKey {
-        name: name.to_owned(),
-        model: None,
-        serial: None,
-        own_name: false,
-        emoji: None,
+        model: Some("YubiKey 5C NFC".to_owned()),
+        serial: Some(41_183_222),
+        ..SecurityKey::named("YubiKey 41 183 222")
     }
 }
 
@@ -63,27 +83,55 @@ fn identity() -> Key {
     }
 }
 
-fn batch() -> Request {
+fn rekey() -> Request {
     Request::Batch {
         command: "agenix rekey".to_owned(),
         seconds: 600,
         files: None,
-        directory: None,
+        directory: Some("~/nixos-config".to_owned()),
     }
 }
 
+fn agenix() -> Request {
+    Request::Decrypt {
+        by: Requester::Program {
+            name: Some("agenix".to_owned()),
+            file: Some("~/nixos-config/secrets/wifi.age".to_owned()),
+            directory: Some("~/nixos-config".to_owned()),
+        },
+    }
+}
+
+/// `git push` from an editor, to GitHub.
 fn github() -> Request {
     Request::Login {
         user: "git".to_owned(),
-        host: skagent_popup::Host::Named {
+        host: Host::Named {
             name: "github.com".to_owned(),
             others: 0,
         },
         via: None,
-        by: Some(skagent_popup::Caller {
+        by: Some(Caller {
             program: "git".to_owned(),
+            action: Some("push".to_owned()),
+            repository: Some("oddlama/skagent.git".to_owned()),
+            started_by: Some("code".to_owned()),
             destination: Some("git@github.com".to_owned()),
-            ..skagent_popup::Caller::default()
+            ..Caller::default()
+        }),
+    }
+}
+
+/// `git commit`, signed.
+fn commit() -> Request {
+    Request::Sign {
+        namespace: "git".to_owned(),
+        by: Some(Caller {
+            program: "git".to_owned(),
+            action: Some("commit".to_owned()),
+            directory: Some("~/projects/skagent".to_owned()),
+            started_by: Some("code".to_owned()),
+            ..Caller::default()
         }),
     }
 }
@@ -95,69 +143,85 @@ pub fn fixture(name: &str) -> Option<(State, Vec<Queued>)> {
         return Some(queue());
     }
     signing(name)
+        .or_else(|| others(name))
         .or_else(|| waiting(name))
         .map(|state| (state, Vec::new()))
 }
 
-/// The screens of a signature and of loading.
+fn touch(key: Key, request: Request, security_key: SecurityKey, again: bool) -> State {
+    State::Touch {
+        key,
+        request,
+        security_key: Some(security_key),
+        timeout_ms: 15_000,
+        again,
+    }
+}
+
+/// The screens of a signature.
 fn signing(name: &str) -> Option<State> {
     Some(match name {
-        "finding" => State::Finding {
-            key: fox(),
+        "finding" | "finding-unknown" => State::Finding {
+            key: octopus(),
             request: github(),
-            security_key: None,
+            security_key: (name == "finding").then(desk),
         },
         "pin" | "wrong-pin" => State::Pin {
-            key: fox(),
+            key: octopus(),
             request: github(),
             security_key: Some(desk()),
             mistake: (name == "wrong-pin").then_some(Mistake { tries_left: 6 }),
         },
-        "touch" | "touch-again" => State::Touch {
-            key: fox(),
-            request: github(),
+        "touch" | "touch-again" => touch(octopus(), github(), desk(), name == "touch-again"),
+        "touch-unnamed-yubikey" => touch(octopus(), github(), unnamed(), false),
+        "signed" => State::Signed {
+            key: octopus(),
+            request: commit(),
             security_key: Some(desk()),
-            timeout_ms: 15_000,
-            again: name == "touch-again",
-        },
-        "done" => State::Signed {
-            key: fox(),
-            request: github(),
-            security_key: None,
-        },
-        "batch-touch" => State::Touch {
-            key: identity(),
-            request: batch(),
-            security_key: Some(desk()),
-            timeout_ms: 15_000,
-            again: false,
-        },
-        "batch-done" => State::Signed {
-            key: identity(),
-            request: batch(),
-            security_key: None,
         },
         "select" => State::Select {
-            key: Some(fox()),
+            key: Some(octopus()),
             devices: 3,
             timeout_ms: 30_000,
-            security_keys: Vec::new(),
-            request: None,
+            security_keys: vec![Some(desk()), Some(nano()), None],
+            request: Some(github()),
+        },
+        _ => return None,
+    })
+}
+
+/// Decrypting, a batch, and loading keys.
+fn others(name: &str) -> Option<State> {
+    Some(match name {
+        "decrypt-touch" => touch(identity(), agenix(), desk(), false),
+        "batch-touch" => touch(identity(), rekey(), desk(), false),
+        "batch-started" => State::Signed {
+            key: identity(),
+            request: rekey(),
+            security_key: Some(desk()),
         },
         "select-load" => State::Select {
             key: None,
-            devices: 3,
+            devices: 2,
             timeout_ms: 30_000,
-            security_keys: Vec::new(),
+            security_keys: vec![Some(desk()), Some(unnamed())],
             request: None,
         },
         "load-pin" => State::LoadPin {
             security_key: Some(desk()),
             mistake: None,
         },
-        "load-done" => State::Loaded {
+        "loaded" => State::Loaded {
             security_key: Some(desk()),
-            keys: vec![fox(), key("🐙", "github-sign"), key("🛰️", "deploy-prod")],
+            keys: vec![
+                octopus(),
+                key("🖋️", "github-sign"),
+                key("🛰️", "deploy-prod"),
+            ],
+        },
+        "pair" => State::Pair {
+            security_key: Some(desk()),
+            timeout_ms: 15_000,
         },
         _ => return None,
     })
@@ -167,51 +231,48 @@ fn signing(name: &str) -> Option<State> {
 fn waiting(name: &str) -> Option<State> {
     Some(match name {
         "wrong-key" => State::WrongKey {
-            key: fox(),
+            key: octopus(),
             security_key: Some(desk()),
-            other: Some(named("Keychain 5 Nano")),
-            request: None,
+            other: Some(nano()),
+            request: Some(github()),
         },
         "any-key" => State::AnyKey {
-            keys: vec![fox(), key("🐙", "github-sign")],
-            security_keys: vec![desk(), named("Keychain 5 Nano")],
-            holders: Vec::new(),
-            request: Some(Request::Sign {
-                namespace: "git".to_owned(),
-                by: None,
-            }),
+            keys: vec![octopus(), octopus()],
+            security_keys: vec![desk(), nano()],
+            holders: vec![Some(desk()), Some(nano())],
+            request: Some(commit()),
         },
-        "nokey-known" | "nokey-unknown" => State::NoKey {
-            key: Some(fox()),
-            security_key: (name == "nokey-known").then(desk),
-            request: None,
+        "no-key-known" | "no-key-unknown" => State::NoKey {
+            key: Some(octopus()),
+            security_key: (name == "no-key-known").then(desk),
+            request: Some(github()),
         },
         "replug" => State::Replug {
-            key: Some(fox()),
+            key: Some(octopus()),
             security_key: Some(desk()),
             tries_left: Some(5),
-            request: None,
+            request: Some(github()),
         },
         "locked" => State::Locked {
-            key: Some(fox()),
+            key: Some(octopus()),
             security_key: Some(desk()),
-            request: None,
+            request: Some(github()),
         },
         "new-pin" => State::NewPin {
-            key: Some(fox()),
+            key: Some(octopus()),
             security_key: Some(desk()),
-            request: None,
+            request: Some(github()),
         },
         "timeout" => State::Timeout {
-            key: Some(fox()),
+            key: Some(octopus()),
             security_key: Some(desk()),
-            request: None,
+            request: Some(github()),
         },
         "failed" => State::Failed {
-            key: Some(fox()),
+            key: Some(octopus()),
             security_key: Some(desk()),
             reason: Failure::Unplugged,
-            request: None,
+            request: Some(github()),
         },
         _ => return None,
     })
@@ -221,18 +282,15 @@ fn waiting(name: &str) -> Option<State> {
 fn queue() -> (State, Vec<Queued>) {
     let waiting = vec![
         Queued {
-            key: Some(key("🐙", "github-sign")),
+            key: Some(key("🖋️", "github-sign")),
         },
         Queued {
             key: Some(key("🛰️", "deploy-prod")),
         },
     ];
     let state = State::Pin {
-        key: fox(),
-        request: Request::Sign {
-            namespace: "git".to_owned(),
-            by: None,
-        },
+        key: octopus(),
+        request: github(),
         security_key: Some(desk()),
         mistake: None,
     };

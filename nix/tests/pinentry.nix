@@ -16,7 +16,7 @@ let
   # alice's XDG_RUNTIME_DIR for sway and everything talking to it.
   runtime = "/run/alice-wayland";
   touchFile = "/run/testkey-touch";
-  # 500 × 500 logical pixels: the 360 px popup sits centred at 70,70.
+  # 500 × 500 logical pixels: the 360 × 400 px popup sits centred at 70,50.
   swayConfig = pkgs.writeText "sway.conf" ''
     output HEADLESS-1 resolution 1000x1000 scale 2
     default_border none
@@ -194,9 +194,9 @@ pkgs.testers.runNixOSTest {
         on_display(f"wtype -k Shift_L -s 300 {arguments}")
 
     def screenshot(name: str) -> float:
-        """Saves the popup's square, returns its mean brightness (0 to 1)."""
+        """Saves the popup's window, returns its mean brightness (0 to 1)."""
         path = f"/tmp/shots/{name}.png"
-        on_display(f"grim -g '70,70 360x360' {path}")
+        on_display(f"grim -g '70,50 360x400' {path}")
         machine.copy_from_machine(path)
         return float(machine.succeed(f"magick {path} -colorspace Gray -format '%[fx:mean]' info:"))
 
@@ -439,13 +439,14 @@ pkgs.testers.runNixOSTest {
         start_sign("styled")
         wait_until_shown(mark, "pin")
         settle()
-        # 450 px instead of 360, centred: the card's top edge, between the
-        # border and the anchor, is where a 360 px popup has no window.
+        # 450 × 500 px instead of 360 × 400, centred: the card's top edge,
+        # between the border and the picture, is where a 360 px popup has no
+        # window.
         path = "/tmp/shots/styled.png"
-        on_display(f"grim -g '25,25 450x450' {path}")
+        on_display(f"grim -g '25,0 450x500' {path}")
         machine.copy_from_machine(path)
         top = machine.succeed(
-            f"magick {path} -crop 200x20+350+20 +repage -scale '1x1!' -format '%[hex:p{{0,0}}]' info:"
+            f"magick {path} -crop 200x20+350+10 +repage -scale '1x1!' -format '%[hex:p{{0,0}}]' info:"
         ).strip()
         assert top == "2E3440", top
         assert logged(mark, 'font="Comic Neue" instead="Inter"'), popup_lines()

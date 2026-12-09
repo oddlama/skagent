@@ -3,7 +3,7 @@
 Milestone 11. A popup of skagent's own that takes the user through one
 signature: PIN, then touch, then done. It also handles the errors around it:
 a wrong PIN, the wrong YubiKey plugged in, a key that wants to be re-plugged.
-Its visual design ("B+") is maintained outside this repository; this document
+Its visual design (v6) is maintained outside this repository; this document
 covers behaviour and what skagent has to provide. Nothing here is implemented
 yet unless a section says so.
 
@@ -89,24 +89,28 @@ protocol is the `skagent-popup` crate, shared with the popup.
 - **Who asks** goes with a signature's request (`by`: the program, what
   started it unless that was a shell, where ssh was told to connect or where
   the program runs, or a shared connection's socket), read from the process
-  list. The popup shows it on a line of its own under the request, with the
-  PIN and the touch: "from git (started by code) · git@github.com", "from
-  git · in ~/projects/skagent". A program names itself, so it is a hint,
-  kept apart from the request the agent verified.
+  list. The popup shows it in a dashed chip under the facts the agent
+  verified, with the PIN and the touch: "git push · oddlama/skagent.git ·
+  started by code", "git commit · ~/projects/skagent". A program names
+  itself, so it is a hint, and it is the first thing to give way.
 - **Any of several keys** (`any-key`, for a git signature or an age line
-  naming several identities): the subtitle names the YubiKeys, if every
-  key's is known, else the keys they hold, each label once ("One holding
-  age identity"); the line under it says what for ("Git signature",
-  "Decrypt a file · age"). If none comes in time, `failed` names no key:
-  any would have done.
-- **The first state comes at once.** A request shows `finding` (the PIN
-  screen with a spinner where the field goes) as soon as it has the popup,
+  naming several identities): a row of the security keys any of which will
+  do (`holders`), dashed; when they hold different SSH keys, each key's
+  label goes under its security key and the column has no key chip. Up to
+  three in a row, more as two and a `+N` tile. The facts say what for. If
+  none comes in time, `failed` names no key: any would have done.
+- **The first state comes at once.** A request shows `finding` (the
+  security key's picture with a segment of the accent running along its
+  outline, dashed while no key is known yet) as soon as it has the popup,
   before the agent looks for the security key and reads its retry counter:
   the window opens meanwhile, and opening it can take a GPU's wake-up.
   Nothing waits for it to be seen. States swap in place: what looks the same
   as on the screen before stays, the rest fades in (180 ms), so the field
-  takes the spinner's place while the key, its name and the request stay. A
-  window's first state fades in whole.
+  comes in under facts that stay. A window's first state fades in whole.
+  The security key's picture moves rather than fades where it stays the same
+  key: the square becomes the touch's circle and back (180 ms), and the key
+  plugged in (or touched) out of a row grows into the large picture while
+  the others fade out (240 ms).
 - **Every request goes through the popup** while it's configured: its touch
   and result states replace the desktop notification. Requests run one after
   the other; signing on two keys at once becomes sequential.
@@ -126,9 +130,10 @@ protocol is the `skagent-popup` crate, shared with the popup.
   colours, fonts and the scale. Colours left unset but made from a changed
   one are mixed anew (borders, fields, tints from surface and text; icons on
   a colour in light ink where it reaches 3:1). Every size goes through
-  `Theme::px`, so the scale grows the window and everything in it. Long key
-  names wrap once, then end in `…`; in a subtitle only the last piece gives
-  way. A style setting that can't be used is a warning, never fatal.
+  `Theme::px`, so the scale grows the window and everything in it: the
+  design's window of 360 × 400 holds the same at any scale. What doesn't
+  fit gives way by fixed rules (below). A style setting that can't be used
+  is a warning, never fatal.
 
 ## the typed PIN's way
 
@@ -203,33 +208,63 @@ and in the popup. Look again when the rev changes.
   gives up 28.6 s after the request went to it, so the ring runs for 28 s.
   Older firmware isn't measured yet.
 
+## the screen
+
+From the top: the security key (its emoji or the drawing of a security key,
+gold-contacted for a YubiKey, and its name under it; an unnamed YubiKey as
+its model over its serial), the title (what to do and what for), a column
+of facts, a status line when something needs saying, and at most one
+element at the bottom (the PIN field, Try again, or a command to copy).
+
+The facts, top to bottom: what is allowed, tinted (`git@github.com`, "Git
+signature", "1 file · for this computer", a batch's command), in the
+warning tint where the host isn't known or verified; the hop and the SSH
+key, neutral; the file a decryption opens and who asks, dashed, since a
+process says them about itself. An age identity is named after its
+security key, so a decryption shows no key chip.
+
+### what fits
+
+`pinentry/src/fit.rs`, measured with the fonts the popup draws with. A value
+first takes a second line in its chip (who asks: one line), then gives way
+by its kind: a host keeps its last two labels (`ec2-203-0-113-25…amazonaws.com`),
+a path its last part, a command its start, the user's own words their
+start; parts that can go whole ("or 2 others", "started by code") go first,
+a program's name last. If the screen is still too tall, whole parts give
+way in this order: who asks, the title's second line, the picture (88 to
+72 px), every chip's second line, the picture again (56 px), the neutral
+facts. The security key's name is never dropped, a serial never wraps.
+
 ## states
 
-The design ("B+", maintained outside this repository) has these screens. Each
-one maps to a protocol state; the popup derives the copy from the data.
+The design has these screens (and variants of them for each request kind
+and the long values). Each maps to a protocol state; the popup derives the
+copy from the data.
 
 | Screen | Protocol state | Data | Notes |
 | --- | --- | --- | --- |
-| `pin`, `wrong-pin` | `pin` | key, request, YubiKey, `mistake.tries_left` | wrong-pin when `mistake` is set |
-| `touch`, `touch-again` | `touch` | key, request, YubiKey, `timeout_ms`, `again` | touch-again right after `select` |
-| (none in B+) | `pair` | YubiKey, `timeout_ms` | right after the first signature or load on a key: one more touch to pair skagent with it; `CANCEL` declines |
-| `done` | `signed` | key, request | final |
-| `batch-touch`, `batch-done` (not in B+) | `touch`, `signed` with the request kind `batch` | age identity, command, `seconds` | the touch that starts a batch of decryptions (`docs/age.md`): the subtitle always says so, in place of the YubiKey's name |
-| `select` | `select` | key, `devices`, `timeout_ms` | every plugged-in key blinks |
-| `select-load` | `select` without key | `devices`, `timeout_ms` | |
-| `load-pin` | `load-pin` | YubiKey, `mistake` | YubiKey glyph as the anchor, no touch |
-| `load-done` | `loaded` | YubiKey, the loaded keys | final |
-| `wrong-key` | `wrong-key` | key, YubiKey, the other YubiKey | step 5 |
-| `nokey-known`, `nokey-unknown` | `no-key` | key, YubiKey if known | step 5 |
-| `replug` | `replug` | key or none, YubiKey, `tries_left` | final until step 5 waits for the re-plug |
-| `locked` | `locked` | key or none, YubiKey | final |
-| `new-pin` | `new-pin` | key or none, YubiKey | final |
-| `timeout` | `timeout` | key, YubiKey | answered with `RETRY` (touch again, PIN kept) or `CANCEL`. The key gave up waiting: `FIDO_ERR_OPERATION_DENIED`, which is CTAP's answer to a touch that never came and to one declined, or an `ACTION_TIMEOUT` |
-| `failed` | `failed` | key or none, YubiKey, `reason`, the request unless loading | final; "Couldn't load keys" without a key, "Couldn't decrypt" and "Couldn't create it" for those requests |
+| `finding`, `finding-unknown` | `finding` | key, request, the security key if known | the first state, at once |
+| `pin`, `wrong-pin` | `pin` | key, request, security key, `mistake.tries_left` | wrong-pin when `mistake` is set |
+| `touch`, `touch-again` | `touch` | key, request, security key, `timeout_ms`, `again` | touch-again right after `select`: "Touch once more to log in" |
+| `pair` | `pair` | security key, `timeout_ms` | right after the first signature or load on a key: one more touch to pair skagent with it; `CANCEL` declines |
+| `signed`, `decrypted`, `batch-started`, `created` | `signed` | key, request, security key | final |
+| `batch-touch` | `touch` with the request kind `batch` | age identity, command, `seconds`, `files` | the touch that starts a batch of decryptions (`docs/age.md`): "Touch once to decrypt files" |
+| `select` | `select` | key, the security keys, request | every plugged-in key blinks |
+| `select-load` | `select` without key | the security keys | |
+| `load-pin` | `load-pin` | security key, `mistake` | "Keys on this security key" |
+| `loaded` | `loaded` | security key, the loaded keys | final |
+| `wrong-key` | `wrong-key` | key, security key, the other one, request | the one plugged in, faded, an arrow, the one wanted |
+| `any-key` | `any-key` | keys, security keys, `holders`, request | a row of the security keys any of which will do |
+| `no-key-known`, `no-key-unknown` | `no-key` | key, security key if known, request | |
+| `replug` | `replug` | key or none, security key, `tries_left`, request | the tries left as dots |
+| `locked` | `locked` | key or none, security key, request | final |
+| `new-pin` | `new-pin` | key or none, security key, request | final; `ykman fido access change-pin` for a YubiKey |
+| `timeout` | `timeout` | key, security key, request | answered with `RETRY` (touch again, PIN kept) or `CANCEL`. The key gave up waiting: `FIDO_ERR_OPERATION_DENIED`, which is CTAP's answer to a touch that never came and to one declined, or an `ACTION_TIMEOUT` |
+| `failed` | `failed` | key or none, security key, `reason`, the request unless loading | final; "Couldn't log in", "Couldn't sign", "Couldn't decrypt", "Couldn't load keys", … |
 | queue pill | every message's `waiting` | the waiting requests' keys | `queue` messages update it |
 
 Keys without a serial (not YubiKeys) are called what their USB product string
-says, and "your security key" where it says nothing. A final state stays for its moment (900 ms for
+says, and nothing where it says nothing. A final state stays for its moment (900 ms for
 `signed` and `loaded`, 5 s for `failed`) before the next request's state or
 the end of input replaces it. No state stays longer than
 `skagent_popup::LONGEST_LINGER`: the agent waits that long and 3 s more for
@@ -237,33 +272,36 @@ a popup to leave once it closed its input, and kills it then.
 
 ### why a request failed
 
-`failed` names the reason where the agent knows it, short; anything else
-points to the log. Signing and loading differ only in the verb.
+`failed` names the reason where the agent knows it, short, on the status
+line; anything else points to the log. The title says what was asked.
 
-| `reason` | From | Subtitle (signing) |
+| `reason` | From | Status line |
 | --- | --- | --- |
-| `unplugged` | libfido2 transport errors, or the key gone or replaced at a step | `Desk 5C NFC was unplugged mid-signature` |
-| `refused` | not sent by the agent: a declined touch can't be told from one that never came, and both are `timeout` | `Desk 5C NFC refused to sign` |
-| `not-on-key` | `FIDO_ERR_NO_CREDENTIALS`: another key was touched, or it was reset | `Desk 5C NFC doesn't hold github-work` |
-| `no-pin` | `FIDO_ERR_PIN_NOT_SET` | `Desk 5C NFC has no PIN set` |
-| `unrecognized` | a device reports the paired YubiKey's serial but can't sign skagent's pairing challenge; it gets no PIN | `This isn't the Desk 5C NFC skagent paired` |
-| `duplicate` | two plugged-in security keys report the serial of the YubiKey holding the key; neither gets the PIN | `Two security keys claim to be Desk 5C NFC` |
-| `not-plugged-in` | the wait for the security key (`no-key`, `wrong-key`) ran out | `Desk 5C NFC wasn't plugged in`, without a known YubiKey `No security key was plugged in` |
+| `unplugged` | libfido2 transport errors, or the key gone or replaced at a step | `Unplugged too early` |
+| `refused` | not sent by the agent: a declined touch can't be told from one that never came, and both are `timeout` | `The security key refused` |
+| `not-on-key` | `FIDO_ERR_NO_CREDENTIALS`: another key was touched, or it was reset | `It doesn't have github-work`, for a decryption `It doesn't have this identity` |
+| `no-pin` | `FIDO_ERR_PIN_NOT_SET` | `It has no PIN set` |
+| `unrecognized` | a device reports the paired YubiKey's serial but can't sign skagent's pairing challenge; it gets no PIN | `Not the security key skagent paired` |
+| `duplicate` | two plugged-in security keys report the serial of the YubiKey holding the key; neither gets the PIN | `Two security keys claim to be this one` |
+| `not-plugged-in` | the wait for the security key (`no-key`, `wrong-key`) ran out | `It wasn't plugged in`, without a known security key `No security key was plugged in (in time)` |
 | `not-for-identity` | a decryption: the key answered, and its identity opens none of the file's stanzas | `The file isn't encrypted to this identity` |
-| `another-identity` | a decryption: the key's identities were tried, and none is the one the request names | `Desk 5C NFC holds another age identity` |
+| `another-identity` | a decryption: the key's identities were tried, and none is the one the request names | `It has another identity` |
 | `other` | anything else, and reasons the popup doesn't know yet | `Something went wrong · see skagent's log` |
 
-### subtitle per request kind
+### facts per request kind
 
-| Request | Subtitle |
-| --- | --- |
-| SSH login, host known | `github.com` |
-| SSH login through a forwarded agent | `github.com · via jump` |
-| SSH login, host not resolvable | `Unknown host · SHA256:+DiY3…` |
-| SSH login, session not bound to a host key | `Unknown host` |
-| SSHSIG, namespace `git` | `Git signature` |
-| SSHSIG, other namespace | `Signature for "file"` |
-| anything else | `Unknown request`, in the warning colour |
+| Request | What is allowed | Then |
+| --- | --- | --- |
+| SSH login, host known | `git@github.com`, tinted (`or 2 others` when hosts share the key) | the hop (`via jump`), the SSH key, who asks |
+| SSH login, host not resolvable | `git@SHA256:+DiY3wvv… · unknown host`, warning | the SSH key, who asks |
+| SSH login, session not bound to a host key | `git@an unverified host`, warning | the SSH key, who asks |
+| SSHSIG, namespace `git` | `Git signature` | the SSH key, who asks |
+| SSHSIG, other namespace | `“file” signature` | the SSH key, who asks |
+| decryption here | `1 file · for this computer` | the file, who asks |
+| decryption through a forwarded agent | `1 file · for build01.prod.example.com` | the hop |
+| batch | the command, monospaced | `10 min · up to 30 files`, who asks |
+| new identity | `New age identity on this security key` | `skagent` |
+| anything else | `Unknown request`, warning | the SSH key |
 
 ## steps
 
