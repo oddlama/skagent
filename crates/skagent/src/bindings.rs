@@ -325,6 +325,16 @@ impl Bindings {
             .and_then(|binding| binding.pairing.as_ref())
     }
 
+    /// The pairing of a binding made on the plug-in `device`: what it holds,
+    /// since a plug-in can't become another device.
+    #[must_use]
+    pub fn pairing_on(&self, device: &DeviceIdentity) -> Option<&PairingCredential> {
+        self.entries
+            .values()
+            .filter(|binding| binding.device.as_ref() == Some(device))
+            .find_map(|binding| binding.pairing.as_ref())
+    }
+
     /// Whether resolving `key` needs the serials of `devices`: its YubiKey
     /// is known, but its plug-in isn't among them.
     #[must_use]

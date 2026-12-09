@@ -509,13 +509,13 @@ impl Signer {
             )?),
             None => None,
         };
-        let on_wait = self.on_wait(session.as_deref(), None)?;
+        let on_wait = self.on_wait(session.as_deref(), None, None)?;
         let routed = tokio::select! {
             biased;
             () = ticket.revoked() => bail!("creating an age identity cancelled by PIN eviction"),
             () = popup_cancelled(session.as_deref_mut()) => return Err(anyhow::Error::new(CancelledInPopup)),
             routed = self.router.for_load(ticket.clone(), on_select, on_wait) => {
-                self.waited_for(routed, security_key)?
+                self.waited_for(routed, None, security_key)?
             }
         };
         *security_key = self.security_key(&routed);

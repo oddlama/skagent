@@ -417,13 +417,13 @@ in
               type = types.nullOr types.str;
               default = null;
               example = "Desk 5C NFC";
-              description = "The YubiKey's name.";
+              description = "The security key's name.";
             };
             emoji = mkOption {
               type = types.nullOr types.str;
               default = null;
               example = "🦊";
-              description = "The YubiKey's picture in skagent's popup.";
+              description = "The security key's picture in skagent's popup.";
             };
           };
         }
@@ -434,10 +434,16 @@ in
           name = "Desk 5C NFC";
           emoji = "🦊";
         };
+        "pairing-9f86d081884c7d65" = {
+          name = "Travel key";
+          emoji = "🐸";
+        };
       };
       description = ''
-        Names and emoji for YubiKeys, by serial number (`ykman list
-        --serials`). Each needs at least one of them.
+        Names and emoji for security keys: a YubiKey by its serial number
+        (`ykman list --serials`), any security key by skagent's pairing with
+        it (`pairing-…`, as the agent logs it when it pairs). Each needs at
+        least one of them.
       '';
     };
 
@@ -571,9 +577,9 @@ in
       assertion = builtins.match "SHA256:[A-Za-z0-9+/]{43}" fingerprint != null;
       message = "services.skagent.keys: \"${fingerprint}\" is not a SHA256:… fingerprint as `ssh-add -l` shows it.";
     }) (lib.attrNames cfg.keys)
-    ++ map (serial: {
-      assertion = builtins.match "[0-9]+" serial != null;
-      message = "services.skagent.securityKeys: \"${serial}\" is not a serial number.";
+    ++ map (id: {
+      assertion = builtins.match "[0-9]+|pairing-[0-9a-f]{16}" id != null;
+      message = "services.skagent.securityKeys: \"${id}\" is neither a YubiKey's serial number nor a pairing (`pairing-` and 16 hex digits, as skagent's log names it).";
     }) (lib.attrNames cfg.securityKeys);
 
     # `skagent load`, `skagent forget` and `skagent check-config` in shells,

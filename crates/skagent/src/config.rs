@@ -1,13 +1,21 @@
-//! The configuration file: how the user names their SSH keys and YubiKeys.
+//! The configuration file: how the user names their SSH keys and security
+//! keys.
 //!
 //! ```toml
 //! [keys."SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ"]
 //! emoji = "🦊"
 //! label = "github-work"
 //!
+//! # A YubiKey, by its serial.
 //! [security-keys.12345678]
 //! name = "Desk 5C NFC"
 //! emoji = "🦊"
+//!
+//! # Any security key skagent paired with, by its pairing (the agent logs
+//! # it when it pairs).
+//! [security-keys.pairing-9f86d081884c7d65]
+//! name = "Travel key"
+//! emoji = "🐸"
 //!
 //! [popup]
 //! renderer = "gpu"
@@ -51,13 +59,35 @@ pub const MAX_EMOJI_CHARS: usize = 16;
 /// Length of the base64 part of an SSH SHA-256 fingerprint.
 const FINGERPRINT_BASE64_CHARS: usize = 43;
 
+/// How a pairing is named in the file: `pairing-` and the first bytes of
+/// the SHA-256 digest of its public key, in hex.
+const PAIRING_PREFIX: &str = "pairing-";
+/// Bytes of the digest in a pairing's name.
+const PAIRING_NAME_BYTES: usize = 8;
+
 /// The parsed configuration.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Config {
     keys: BTreeMap<String, KeyConfig>,
     security_keys: BTreeMap<u32, SecurityKeyConfig>,
+    /// By the name of their pairing (`pairing-…`).
+    paired: BTreeMap<String, SecurityKeyConfig>,
     style: Style,
     warnings: Vec<String>,
+}
+
+/// What the agent knows of a security key, to name it by.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Seen {
+    /// A YubiKey's serial.
+    pub serial: Option<u32>,
+    /// The public key of skagent's pairing credential on it, once paired.
+    pub pairing: Option<[u8; 32]>,
+    /// A YubiKey's model (`YubiKey 5C NFC`), if it was plugged in while the
+    /// agent ran.
+    pub model: Option<String>,
+    /// What another make's USB product string calls it.
+    pub make: Option<String>,
 }
 
 /// How an SSH key is shown.
@@ -70,7 +100,7 @@ pub struct KeyConfig {
     pub label: Option<String>,
 }
 
-/// How a YubiKey is shown.
+/// How a security key is shown.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SecurityKeyConfig {
@@ -114,28 +144,35 @@ impl Config {
             }
         }
         let mut security_keys = BTreeMap::new();
-        for (serial, security_key) in raw.security_keys {
-            let parsed = parse_serial(&serial)?;
+        let mut paired = BTreeMap::new();
+        for (id, security_key) in raw.security_keys {
             ensure!(
                 security_key.name.is_some() || security_key.emoji.is_some(),
-                "security key {serial} has neither a name nor an emoji"
+                "security key {id} has neither a name nor an emoji"
             );
             if let Some(name) = &security_key.name {
                 check_text(name, MAX_NAME_CHARS)
-                    .with_context(|| format!("the name of security key {serial}"))?;
+                    .with_context(|| format!("the name of security key {id}"))?;
             }
             if let Some(emoji) = &security_key.emoji {
                 check_text(emoji, MAX_EMOJI_CHARS)
-                    .with_context(|| format!("the emoji of security key {serial}"))?;
+                    .with_context(|| format!("the emoji of security key {id}"))?;
             }
-            if security_keys.insert(parsed, security_key).is_some() {
-                bail!("security key {parsed} is configured twice");
+            if id.starts_with(PAIRING_PREFIX) {
+                check_pairing_name(&id)?;
+                paired.insert(id, security_key);
+            } else if security_keys
+                .insert(parse_serial(&id)?, security_key)
+                .is_some()
+            {
+                bail!("security key {id} is configured twice");
             }
         }
         let (style, warnings) = Style::from_table(&raw.popup);
         Ok(Self {
             keys: raw.keys,
             security_keys,
+            paired,
             style,
             warnings,
         })
@@ -219,12 +256,59 @@ impl Config {
     /// known.
     #[must_use]
     pub fn yubikey(&self, serial: u32, model: Option<String>) -> skagent_popup::SecurityKey {
-        skagent_popup::SecurityKey {
-            name: self.yubikey_name(serial),
-            model,
+        let seen = Seen {
             serial: Some(serial),
-            own_name: self.security_key_name(serial).is_some(),
-            emoji: self.security_key_emoji(serial).map(ToOwned::to_owned),
+            model,
+            ..Seen::default()
+        };
+        self.shown(seen, || format!("YubiKey {}", grouped_digits(serial)))
+    }
+
+    /// The security key `seen` as the popup shows it. Its name and emoji
+    /// from the configuration, by its serial and then by its pairing, each
+    /// on its own; else a YubiKey as `YubiKey 12 345 678` with its serial
+    /// and model, another make by its product string. `None` if nothing
+    /// names it.
+    #[must_use]
+    pub fn security_key(&self, seen: Seen) -> Option<skagent_popup::SecurityKey> {
+        let configured = self.configured(&seen);
+        let named = configured
+            .iter()
+            .any(|security_key| security_key.name.is_some() || security_key.emoji.is_some());
+        let fallback = match (seen.serial, &seen.make) {
+            (Some(serial), _) => format!("YubiKey {}", grouped_digits(serial)),
+            (None, Some(make)) => make.clone(),
+            (None, None) if named => "Security key".to_owned(),
+            (None, None) => return None,
+        };
+        Some(self.shown(seen, || fallback))
+    }
+
+    /// The configuration of `seen`: by its serial, then by its pairing.
+    fn configured(&self, seen: &Seen) -> Vec<&SecurityKeyConfig> {
+        let by_serial = seen
+            .serial
+            .and_then(|serial| self.security_keys.get(&serial));
+        let by_pairing = seen
+            .pairing
+            .and_then(|pairing| self.paired.get(&pairing_name(&pairing)));
+        by_serial.into_iter().chain(by_pairing).collect()
+    }
+
+    fn shown(&self, seen: Seen, fallback: impl FnOnce() -> String) -> skagent_popup::SecurityKey {
+        let configured = self.configured(&seen);
+        let name = configured
+            .iter()
+            .find_map(|security_key| security_key.name.clone());
+        let emoji = configured
+            .iter()
+            .find_map(|security_key| security_key.emoji.clone());
+        skagent_popup::SecurityKey {
+            own_name: name.is_some(),
+            name: name.unwrap_or_else(fallback),
+            model: seen.model,
+            serial: seen.serial,
+            emoji,
         }
     }
 }
@@ -281,10 +365,40 @@ fn check_fingerprint(fingerprint: &str) -> Result<()> {
     Ok(())
 }
 
+/// How skagent's pairing with the public key `pairing` is named in the
+/// configuration and the log: `pairing-9f86d081884c7d65`.
+#[must_use]
+pub fn pairing_name(pairing: &[u8; 32]) -> String {
+    use sha2::{Digest as _, Sha256};
+    use std::fmt::Write as _;
+    let digest = Sha256::digest(pairing);
+    let mut name = String::from(PAIRING_PREFIX);
+    for byte in digest.iter().take(PAIRING_NAME_BYTES) {
+        // Writing to a String can't fail.
+        let _ = write!(name, "{byte:02x}");
+    }
+    name
+}
+
+fn check_pairing_name(id: &str) -> Result<()> {
+    let hex = id.strip_prefix(PAIRING_PREFIX).unwrap_or_default();
+    ensure!(
+        hex.len() == PAIRING_NAME_BYTES.saturating_mul(2)
+            && hex
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+        "security key {id:?} is not a pairing: `pairing-` and {} lower-case hex digits, \
+         as skagent's log names it",
+        PAIRING_NAME_BYTES.saturating_mul(2)
+    );
+    Ok(())
+}
+
 fn parse_serial(serial: &str) -> Result<u32> {
     ensure!(
         !serial.is_empty() && serial.bytes().all(|byte| byte.is_ascii_digit()),
-        "security key {serial:?} is not a serial number"
+        "security key {serial:?} is neither a YubiKey's serial number nor a pairing \
+         (`pairing-…`)"
     );
     serial
         .parse()

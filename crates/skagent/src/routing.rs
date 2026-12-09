@@ -46,6 +46,8 @@ pub(crate) struct Plugged {
     /// What its maker calls it: a YubiKey's model, another's product
     /// string (see [`Router::make_of`]).
     pub make: Option<String>,
+    /// The public key of skagent's pairing it is known to hold.
+    pub pairing: Option<[u8; 32]>,
 }
 
 /// Called when a request starts waiting for its security key, and whenever
@@ -230,6 +232,14 @@ impl Proofs {
         self.lock().insert((identity.clone(), *public_key), proven);
     }
 
+    /// The pairing `identity` proved, if it proved one.
+    fn proven_by(&self, identity: &DeviceIdentity) -> Option<[u8; 32]> {
+        self.lock()
+            .iter()
+            .find(|((proving, _), proven)| proving == identity && **proven)
+            .map(|((_, public_key), _)| *public_key)
+    }
+
     /// Forgets plug-ins that aren't connected any more.
     fn retain(&self, connected: &[DeviceIdentity]) {
         self.lock()
@@ -281,6 +291,9 @@ pub(crate) struct RoutedDevice {
     pub serial: Option<u32>,
     /// The user picked the device by touch for this request.
     pub selected_by_touch: bool,
+    /// The public key of skagent's pairing on it, if it is known to hold
+    /// one: to name it by.
+    pub pairing: Option<[u8; 32]>,
     pub device: Device,
     _operation: OwnedMutexGuard<()>,
     _access: OwnedRwLockReadGuard<()>,
@@ -446,6 +459,7 @@ impl Router {
     /// are read first, silently.
     async fn plugged(&self, candidates: &[DeviceIdentity]) -> Vec<Plugged> {
         self.learn_serials(candidates).await;
+        let bindings = self.bindings().await;
         candidates
             .iter()
             .map(|identity| {
@@ -458,9 +472,20 @@ impl Router {
                         Some(serial) => self.serials.model_of(serial),
                         None => self.serials.make_of(identity),
                     },
+                    pairing: self.pairing_on(identity, &bindings),
                 }
             })
             .collect()
+    }
+
+    /// The pairing the plug-in `identity` is known to hold: the one it
+    /// proved, else that of a binding made on this plug-in.
+    fn pairing_on(&self, identity: &DeviceIdentity, bindings: &Bindings) -> Option<[u8; 32]> {
+        self.proofs.proven_by(identity).or_else(|| {
+            bindings
+                .pairing_on(identity)
+                .map(|pairing| pairing.public_key)
+        })
     }
 
     /// Challenges the plug-ins not asked yet to prove `pairing`, each under
@@ -597,7 +622,9 @@ impl Router {
             ticket.check()?;
             let candidates = self.candidates(key).await?;
             match self.resolve(key, &candidates).await {
-                Resolution::Direct(identity) => return self.open_direct(identity, read).await,
+                Resolution::Direct(identity) => {
+                    return self.open_direct(key, identity, read).await;
+                }
                 Resolution::Touch => break,
                 Resolution::Ambiguous { serial } => return Err(claimed_twice(serial)),
                 Resolution::Unrecognized { serial } => return Err(unrecognized(serial)),
@@ -634,7 +661,7 @@ impl Router {
         let candidates = self.candidates(key).await?;
         match self.resolve(key, &candidates).await {
             Resolution::Direct(identity) => {
-                return self.open_direct(identity, exclusive.downgrade()).await;
+                return self.open_direct(key, identity, exclusive.downgrade()).await;
             }
             // Unplugged since: no more waiting.
             Resolution::Wait(missing) => {
@@ -682,18 +709,23 @@ impl Router {
             .devices
             .lock_within(selected.identity.clone(), QUEUE_TIMEOUT)
             .await?;
+        let pairing = self.pairing_on(&selected.identity, &*self.bindings().await);
         Ok(RoutedDevice {
             identity: selected.identity,
             serial: selected.serial,
             selected_by_touch: true,
+            pairing,
             device: selected.device,
             _operation: operation,
             _access: exclusive.downgrade(),
         })
     }
 
+    /// Opens `identity`, which resolving `key` led to: through `key`'s
+    /// binding if it has one, so the binding's pairing is the device's.
     async fn open_direct(
         &self,
+        key: Option<&CredentialKey>,
         identity: DeviceIdentity,
         access: OwnedRwLockReadGuard<()>,
     ) -> Result<RoutedDevice> {
@@ -701,6 +733,12 @@ impl Router {
             .devices
             .lock_within(identity.clone(), QUEUE_TIMEOUT)
             .await?;
+        let pairing = {
+            let bindings = self.bindings().await;
+            key.and_then(|key| bindings.pairing_of(key))
+                .map(|pairing| pairing.public_key)
+                .or_else(|| self.pairing_on(&identity, &bindings))
+        };
         let serials = Arc::clone(&self.serials);
         tokio::task::spawn_blocking(move || {
             let (device, serial) = open_checked(&identity, &serials)?;
@@ -708,6 +746,7 @@ impl Router {
                 identity,
                 serial,
                 selected_by_touch: false,
+                pairing,
                 device,
                 _operation: operation,
                 _access: access,

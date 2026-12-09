@@ -42,7 +42,7 @@ let
 
   # Every style setting, so the generated file goes through `skagent
   # check-config` with all of them. And a security key with a name and an
-  # emoji, and one with an emoji alone.
+  # emoji, one with an emoji alone, and one named by its pairing.
   styled = {
     securityKeys = {
       "12345678" = {
@@ -50,6 +50,7 @@ let
         emoji = "🦊";
       };
       "23456789".emoji = "🐢";
+      "pairing-9f86d081884c7d65".name = "Travel key";
     };
     popup = {
       enable = true;
@@ -166,6 +167,10 @@ let
       !evaluates {
         popup.dark.accent = "88c0d0";
       };
+    "a security key is named by its serial or its pairing, by nothing else" =
+      !evaluates {
+        securityKeys."pairing-xyz".name = "Typo";
+      };
     "age requests get a socket of their own, by the name the agent knows" =
       let
         units = (home { }).systemd.user;
@@ -218,6 +223,7 @@ pkgs.runCommand "home-manager-options" { } (
       grep -qx 'muted-text = "#88c0d0"' ${styledConfig}
       grep -qx 'emoji = "🐢"' ${styledConfig}
       grep -qx 'name = "Desk 5C NFC"' ${styledConfig}
+      grep -qE '^\[security-keys\."?pairing-9f86d081884c7d65"?\]$' ${styledConfig}
       echo "${toString (lib.length (lib.attrNames checks))} checks passed"
       touch $out
     ''

@@ -162,12 +162,18 @@ that one request and keeps the PIN.
 
 ### Naming keys
 
-Give your SSH keys a label and an emoji, and your YubiKeys a name and an
+Give your SSH keys a label and an emoji, and your security keys a name and an
 emoji. Labels replace the key's comment in prompts and logs, which helps with
-loaded keys called `ssh:work openssh`. Emoji and YubiKey names show up in the
-popup. A YubiKey without a name is called by its model and serial number
+loaded keys called `ssh:work openssh`. Emoji and security key names show up in
+the popup. A YubiKey without a name is called by its model and serial number
 (`YubiKey 5C NFC`, `41 183 222`), a security key of another make by what it
 calls itself (`Nitrokey 3`).
+
+A YubiKey is named by its serial. Any security key, YubiKey or not, can also
+be named by skagent's pairing with it: the agent logs its name
+(`pairing=pairing-9f86d081884c7d65`) when it pairs with the key, on the first
+signature with a typed PIN, and when it finds the pairing there on another
+machine.
 
 ```nix
 services.skagent = {
@@ -178,6 +184,10 @@ services.skagent = {
   securityKeys."12345678" = { # serial, as `ykman list --serials` shows it
     name = "Desk 5C NFC";
     emoji = "🦊";
+  };
+  securityKeys."pairing-9f86d081884c7d65" = { # as skagent's log names the pairing
+    name = "Travel key";
+    emoji = "🐸";
   };
 };
 ```
@@ -197,6 +207,10 @@ label = "github-work"
 [security-keys.12345678]
 name = "Desk 5C NFC"
 emoji = "🦊"
+
+[security-keys.pairing-9f86d081884c7d65]
+name = "Travel key"
+emoji = "🐸"
 ```
 
 </details>

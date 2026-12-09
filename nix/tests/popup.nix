@@ -502,6 +502,85 @@ pkgs.testers.runNixOSTest {
         assert "pin retries: 8" in tries()
         machine.succeed("rm -f ${touchFile}")
 
+    with subtest("a security key of another make is named by its pairing"):
+        def travel_touches() -> int:
+            return journal("travel-key").count("touch requested")
+
+        def travel_sign(unit: str) -> None:
+            alice_ok(f"echo {unit} > ~/{unit}")
+            machine.succeed(
+                f"systemd-run --unit {unit} --uid alice --setenv SSH_AUTH_SOCK=${socket}"
+                f" ${pkgs.openssh}/bin/ssh-keygen -Y sign -f /home/alice/id_travel.pub -n test /home/alice/{unit}"
+            )
+
+        # No serial: until it is named, the popup calls it by its product string.
+        machine.succeed(
+            "systemd-run --unit travel-key --setenv SKAGENT_TESTKEY_PIN=135790"
+            " ${testkey}/bin/skagent-testkey --touch file --touch-file ${otherTouchFile} --name 'other key'"
+            " --unplugged-file ${otherUnpluggedFile}"
+        )
+        machine.wait_until_succeeds("fido2-token -L | grep -F 'other key' >/dev/null")
+        unplug("popup key", "${unpluggedFile}")
+        machine.succeed("touch ${otherTouchFile}")
+        travel_device = machine.succeed("fido2-token -L | grep -F 'other key' | cut -d: -f1").strip()
+        alice_ok(
+            "SSH_ASKPASS=test-askpass SSH_ASKPASS_REQUIRE=force SKAGENT_TEST_ANSWER=135790"
+            f" ssh-keygen -q -t ed25519-sk -O resident -O verify-required -O device={travel_device}"
+            " -O application=ssh:travel -N ''' -C travel -f ~/id_travel"
+        )
+        alice_ok("SSH_AUTH_SOCK=${socket} ssh-add ~/id_travel")
+        alice_ok("echo 135790 > ${dir}/answers")
+        mark = len(popup_log())
+        travel_sign("travel-first")
+        retry(lambda _last_try: travel_touches() == 2, timeout_seconds=10)
+        machine.succeed("touch ${otherTouchFile}")
+        retry(lambda _last_try: travel_touches() == 3, timeout_seconds=10)
+        machine.succeed("touch ${otherTouchFile}")
+        finished("travel-first")
+        closed()
+        assert names(mark) == ["finding", "pin", "touch", "pair", "signed"], names(mark)
+        assert shown(mark)[1]["security_key"] == {"name": "other key"}, shown(mark)
+        # The log names the pairing as the configuration does. The popup key
+        # was paired before, under its own name.
+        paired = re.findall(
+            r"paired with the security key security_key=other key pairing=(pairing-[0-9a-f]{16})",
+            journal("skagent"),
+        )
+        assert len(paired) == 1, journal("skagent")
+        pairing = paired[0]
+        alice_ok(f"printf '[security-keys.{pairing}]\\nname = \"Travel key\"\\nemoji = \"🐸\"\\n' >> ${dir}/config.toml")
+        machine.succeed("systemctl stop skagent")
+        machine.wait_until_fails("test -e ${socket}")
+        # A name it didn't know how to read would have stopped the agent.
+        machine.succeed("${agent "skagent" "/run/current-system/sw/bin/fake-popup"}")
+        machine.wait_for_file("${socket}")
+        travel = {"name": "Travel key", "own_name": True, "emoji": "🐸"}
+        # A fresh agent: the key proves the pairing, and is named by it from
+        # the first state on.
+        alice_ok("echo 135790 > ${dir}/answers")
+        mark = len(popup_log())
+        travel_sign("travel-named")
+        retry(lambda _last_try: travel_touches() == 4, timeout_seconds=10)
+        machine.succeed("touch ${otherTouchFile}")
+        finished("travel-named")
+        closed()
+        assert names(mark) == ["finding", "pin", "touch", "signed"], names(mark)
+        for state in shown(mark):
+            assert state["security_key"] == travel, state
+        # Waited for by its name.
+        unplug("other key", "${otherUnpluggedFile}")
+        alice_ok("touch ${dir}/cancel-wait")
+        mark = len(popup_log())
+        travel_sign("travel-waiting")
+        finished("travel-waiting", success=False)
+        closed()
+        assert names(mark) == ["finding", "no-key"], names(mark)
+        assert shown(mark)[1]["security_key"] == travel, shown(mark)
+        alice_ok("rm ${dir}/cancel-wait")
+        machine.succeed("systemctl stop travel-key")
+        machine.succeed("rm -f ${otherUnpluggedFile} ${otherTouchFile}")
+        plug_in("popup key", "${unpluggedFile}")
+
     with subtest("a security key unplugged while its PIN is asked for fails as unplugged"):
         alice_ok("skagent forget --socket ${socket}")
         alice_ok("touch ${dir}/hold-pin")

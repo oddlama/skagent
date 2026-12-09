@@ -131,7 +131,7 @@ fn an_empty_value_starts_the_list_anew() {
 
 #[test]
 fn security_keys_are_named_only_if_all_are_known() {
-    let name = |serial: u32| format!("YubiKey {serial}");
+    let name = |serial: &u32| format!("YubiKey {serial}");
     assert_eq!(
         names_of_all(&[Some(1), Some(2), Some(1)], name),
         ["YubiKey 1", "YubiKey 2"],

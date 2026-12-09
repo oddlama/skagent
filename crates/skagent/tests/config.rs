@@ -1,4 +1,4 @@
-//! The configuration file: names for SSH keys and YubiKeys.
+//! The configuration file: names for SSH keys and security keys.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![forbid(unsafe_code)]
 
@@ -6,7 +6,7 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 use anyhow::{Context as _, Result, ensure};
-use skagent::config::{Config, default_config_path, grouped_digits};
+use skagent::config::{Config, Seen, default_config_path, grouped_digits, pairing_name};
 
 const FINGERPRINT: &str = "SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ";
 
@@ -91,6 +91,12 @@ fn unknown_or_malformed_settings_are_refused() {
         // Neither a name nor an emoji: nothing said.
         "[security-keys.1]",
         &format!("[security-keys.1]\nemoji = \"{}\"", "🦊".repeat(17)),
+        // A pairing by its name as the log writes it, nothing else.
+        "[security-keys.pairing-66687aadf862bd7]\nname = \"short\"",
+        "[security-keys.pairing-66687aadf862bd77a]\nname = \"long\"",
+        "[security-keys.pairing-66687AADF862BD77]\nname = \"upper case\"",
+        "[security-keys.pairing-66687aadf862bdzz]\nname = \"not hex\"",
+        "[security-keys.pairing-66687aadf862bd77]",
     ];
     for text in refused {
         assert!(Config::parse(text).is_err(), "accepted: {text}");
@@ -186,5 +192,103 @@ fn popup_settings_that_cant_be_used_are_warnings_not_errors() -> Result<()> {
     // Everywhere else a typo still stops the agent.
     ensure!(Config::parse("[popups]\nscale = 1\n").is_err());
     ensure!(Config::parse("popup = 1\n").is_err());
+    Ok(())
+}
+
+/// The public key of a pairing whose name is known: SHA-256 of 32 zero
+/// bytes begins with `66687aadf862bd77`.
+const PAIRING: [u8; 32] = [0; 32];
+
+#[test]
+fn a_pairing_is_named_by_its_public_keys_digest() {
+    assert_eq!(pairing_name(&PAIRING), "pairing-66687aadf862bd77");
+    assert_ne!(pairing_name(&[1; 32]), pairing_name(&PAIRING));
+}
+
+#[test]
+fn any_security_key_is_named_by_its_pairing() -> Result<()> {
+    let config = Config::parse(
+        r#"
+[security-keys.pairing-66687aadf862bd77]
+name = "Travel key"
+emoji = "🐸"
+"#,
+    )?;
+    // Another make, paired: its own name and emoji instead of its product
+    // string.
+    let travel = config
+        .security_key(Seen {
+            pairing: Some(PAIRING),
+            make: Some("Nitrokey 3".to_owned()),
+            ..Seen::default()
+        })
+        .context("not named")?;
+    ensure!(travel.name == "Travel key" && travel.own_name, "{travel:?}");
+    ensure!(travel.emoji.as_deref() == Some("🐸") && travel.serial.is_none());
+    // Not paired, or paired with another: its product string.
+    for pairing in [None, Some([1; 32])] {
+        let plain = config
+            .security_key(Seen {
+                pairing,
+                make: Some("Nitrokey 3".to_owned()),
+                ..Seen::default()
+            })
+            .context("not named")?;
+        ensure!(plain.name == "Nitrokey 3" && !plain.own_name && plain.emoji.is_none());
+    }
+    // Nothing tells: no name at all.
+    ensure!(config.security_key(Seen::default()).is_none());
+    // Paired and configured without a product string: named all the same.
+    let bare = config
+        .security_key(Seen {
+            pairing: Some(PAIRING),
+            ..Seen::default()
+        })
+        .context("not named")?;
+    ensure!(bare.name == "Travel key");
+    Ok(())
+}
+
+#[test]
+fn a_yubikey_is_named_by_its_serial_before_its_pairing() -> Result<()> {
+    let config = Config::parse(
+        r#"
+[security-keys.12345678]
+name = "Desk 5C NFC"
+
+[security-keys.pairing-66687aadf862bd77]
+name = "Travel key"
+emoji = "🐸"
+"#,
+    )?;
+    let desk = config
+        .security_key(Seen {
+            serial: Some(12_345_678),
+            pairing: Some(PAIRING),
+            model: Some("YubiKey 5C NFC".to_owned()),
+            make: None,
+        })
+        .context("not named")?;
+    // The name by its serial, the emoji, which only the pairing gives.
+    ensure!(desk.name == "Desk 5C NFC" && desk.own_name, "{desk:?}");
+    ensure!(desk.emoji.as_deref() == Some("🐸"));
+    ensure!(desk.serial == Some(12_345_678) && desk.model.as_deref() == Some("YubiKey 5C NFC"));
+    // A YubiKey named only by its pairing.
+    let paired = config
+        .security_key(Seen {
+            serial: Some(1),
+            pairing: Some(PAIRING),
+            ..Seen::default()
+        })
+        .context("not named")?;
+    ensure!(paired.name == "Travel key" && paired.own_name && paired.serial == Some(1));
+    // Neither: its serial.
+    let unnamed = config
+        .security_key(Seen {
+            serial: Some(1),
+            ..Seen::default()
+        })
+        .context("not named")?;
+    ensure!(unnamed.name == "YubiKey 1" && !unnamed.own_name);
     Ok(())
 }

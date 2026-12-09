@@ -40,7 +40,7 @@ use crate::bindings::{
     Bindings, Missing, NotPluggedIn, Presence, SerialClaimedTwice, Unrecognized, present_first,
 };
 use crate::cancel::{DeviceInterrupt, Ended};
-use crate::config::Config;
+use crate::config::{Config, Seen};
 use crate::destination::{Destination, Purpose};
 use crate::device::{DeviceGone, DeviceIdentity};
 use crate::display::{self, MAX_COMMENT_CHARS};
@@ -507,16 +507,58 @@ impl Signer {
         }
     }
 
-    /// The routed security key as the popup shows it: a YubiKey by its
-    /// serial, another by what its maker calls it. `None` if nothing tells.
+    /// The routed security key as the popup shows it: as the configuration
+    /// names it by its serial or its pairing, else a YubiKey by its serial,
+    /// another by what its maker calls it. `None` if nothing tells.
     fn security_key(&self, routed: &RoutedDevice) -> Option<SecurityKey> {
-        match routed.serial {
-            Some(serial) => Some(self.yubikey(serial)),
-            None => self
-                .router
-                .make_of(&routed.identity)
-                .map(SecurityKey::named),
-        }
+        self.config.security_key(Seen {
+            serial: routed.serial,
+            pairing: routed.pairing,
+            model: routed
+                .serial
+                .and_then(|serial| self.router.model_of(serial)),
+            make: routed
+                .serial
+                .is_none()
+                .then(|| self.router.make_of(&routed.identity))
+                .flatten(),
+        })
+    }
+
+    /// A security key known by its `serial` and its `pairing` (a binding's),
+    /// as the popup shows it.
+    fn seen(&self, serial: Option<u32>, pairing: Option<[u8; 32]>) -> Option<SecurityKey> {
+        self.config.security_key(Seen {
+            serial,
+            pairing,
+            model: serial.and_then(|serial| self.router.model_of(serial)),
+            make: None,
+        })
+    }
+
+    /// The security keys holding `keys`, as far as their bindings know them.
+    async fn holders(&self, keys: &[CredentialKey]) -> Vec<Option<SecurityKey>> {
+        let bindings = self.router.bindings().await;
+        keys.iter()
+            .map(|key| {
+                self.seen(
+                    bindings.serial_of(key),
+                    bindings.pairing_of(key).map(|pairing| pairing.public_key),
+                )
+            })
+            .collect()
+    }
+
+    /// The security key holding `key`, as far as its binding knows it.
+    async fn bound(&self, key: &CredentialKey) -> Option<SecurityKey> {
+        let (serial, pairing) = {
+            let bindings = self.router.bindings().await;
+            (
+                bindings.serial_of(key),
+                bindings.pairing_of(key).map(|pairing| pairing.public_key),
+            )
+        };
+        self.seen(serial, pairing)
     }
 
     /// The YubiKey with `serial` as the popup shows it: its configured name
@@ -542,25 +584,28 @@ impl Signer {
     /// How the routed security key is named in prompts and logs: the
     /// YubiKey's name, or its device path if it reports no serial.
     fn device_name(&self, routed: &RoutedDevice) -> String {
-        routed.serial.map_or_else(
+        self.security_key(routed).map_or_else(
             || routed.identity.path().to_owned(),
-            |serial| self.config.yubikey_name(serial),
+            |security_key| security_key.name,
         )
     }
 
     /// Tells the user which security key to plug in while a request waits
     /// for it: in the popup if there is one, else in a notification. `key`:
-    /// the SSH key, its label and what is asked, unless loading.
+    /// the SSH key, its label and what is asked, unless loading. `wanted`:
+    /// the security key bound to it, if known.
     fn on_wait(
         &self,
         session: Option<&PopupSession>,
         key: Option<(Key, String, Request)>,
+        wanted: Option<SecurityKey>,
     ) -> Result<Option<OnWait>> {
         if let Some(session) = session {
             return Ok(Some(wait_in_popup(
                 session,
                 key.as_ref()
                     .map(|(key, _, request)| (key.clone(), request.clone())),
+                wanted,
                 Arc::clone(&self.config),
                 self.router.models(),
             )?));
@@ -569,37 +614,45 @@ impl Signer {
             wait_notified(
                 Arc::clone(notifier),
                 key.map(|(_, label, _)| label),
+                wanted.map(|wanted| wanted.name),
                 Arc::clone(&self.config),
             )
         }))
     }
 
-    /// Passes routing's outcome on. If routing failed over a known YubiKey
-    /// (not plugged in, its serial claimed twice or without the pairing),
-    /// the result names it.
+    /// Passes routing's outcome on. If routing failed over the security key
+    /// bound to the request's key (not plugged in, its serial claimed twice
+    /// or without the pairing), the result names it: as `wanted`, else by
+    /// the serial the failure names.
     fn waited_for(
         &self,
         routed: Result<RoutedDevice>,
+        wanted: Option<&SecurityKey>,
         security_key: &mut Option<SecurityKey>,
     ) -> Result<RoutedDevice> {
         routed.inspect_err(|error| {
-            let serial = error.chain().find_map(|cause| {
+            let failed_over = error.chain().find_map(|cause| {
                 cause
                     .downcast_ref::<NotPluggedIn>()
-                    .and_then(|missing| missing.serial)
+                    .map(|missing| missing.serial)
                     .or_else(|| {
                         cause
                             .downcast_ref::<SerialClaimedTwice>()
-                            .and_then(|claimed| claimed.serial)
+                            .map(|claimed| claimed.serial)
                     })
                     .or_else(|| {
                         cause
                             .downcast_ref::<Unrecognized>()
-                            .map(|unrecognized| unrecognized.serial)
+                            .map(|unrecognized| Some(unrecognized.serial))
                     })
             });
-            if let Some(serial) = serial {
-                *security_key = Some(self.yubikey(serial));
+            if let Some(serial) = failed_over {
+                let named = wanted
+                    .cloned()
+                    .or_else(|| serial.map(|serial| self.yubikey(serial)));
+                if named.is_some() {
+                    *security_key = named;
+                }
             }
         })
     }
@@ -831,13 +884,13 @@ impl Signer {
             Some(session) => Some(select_in_popup(session, None, Arc::clone(&self.config))?),
             None => None,
         };
-        let on_wait = self.on_wait(session.as_deref(), None)?;
+        let on_wait = self.on_wait(session.as_deref(), None, None)?;
         let mut routed = tokio::select! {
             biased;
             () = ticket.revoked() => bail!("resident loading cancelled by PIN eviction"),
             () = popup_cancelled(session.as_deref_mut()) => return Err(anyhow::Error::new(CancelledInPopup)),
             routed = self.router.for_load(ticket.clone(), on_select, on_wait) => {
-                self.waited_for(routed, security_key)?
+                self.waited_for(routed, None, security_key)?
             }
         };
         *security_key = self.security_key(&routed);
@@ -1101,8 +1154,8 @@ impl Signer {
             let mut session = self.popup_session(&ticket, queued).await?;
             if let Some(session) = session.as_mut() {
                 tracing::debug!(elapsed_ms = ticket.elapsed_ms(), "the popup is ready");
-                // The YubiKey bound to the key, if skagent knows it.
-                let bound = self.router.bindings().await.serial_of(job.credential());
+                // The security key bound to the key, if skagent knows it.
+                let bound = self.bound(job.credential()).await;
                 // On the screen while the security key is looked for: the
                 // window opens meanwhile, which can take a GPU's wake-up.
                 show_best_effort(
@@ -1110,7 +1163,7 @@ impl Signer {
                     Shown::Finding {
                         key: job.popup_key(),
                         request: job.popup_request(),
-                        security_key: bound.map(|serial| self.yubikey(serial)),
+                        security_key: bound,
                     },
                 );
             }
@@ -1199,16 +1252,18 @@ impl Signer {
             )?),
             None => None,
         };
+        let wanted = self.bound(&key).await;
         let on_wait = self.on_wait(
             session.as_deref(),
             Some((job.popup_key(), job.name().to_owned(), job.popup_request())),
+            wanted.clone(),
         )?;
         let mut routed = tokio::select! {
             biased;
             () = ticket.revoked() => bail!("device selection cancelled by PIN eviction or key removal"),
             () = popup_cancelled(session.as_deref_mut()) => return Err(anyhow::Error::new(CancelledInPopup)),
             routed = self.router.route(&key, ticket.clone(), job.described(), on_select, on_wait) => {
-                self.waited_for(routed, security_key)?
+                self.waited_for(routed, wanted.as_ref(), security_key)?
             }
         };
         *security_key = self.security_key(&routed);
@@ -1571,18 +1626,8 @@ impl Signer {
                     keys = keys.len(),
                     "waiting for a security key holding one of the keys asked for"
                 );
-                let (names, holders) = {
-                    let bindings = self.router.bindings().await;
-                    let serials: Vec<Option<u32>> =
-                        keys.iter().map(|key| bindings.serial_of(key)).collect();
-                    let names: Vec<SecurityKey> =
-                        crate::at_hand::names_of_all(&serials, |serial| self.yubikey(serial));
-                    let holders: Vec<Option<SecurityKey>> = serials
-                        .iter()
-                        .map(|serial| serial.map(|serial| self.yubikey(serial)))
-                        .collect();
-                    (names, holders)
-                };
+                let holders = self.holders(&keys).await;
+                let names = crate::at_hand::names_of_all(&holders, Clone::clone);
                 if session.is_none() {
                     let queued = Queued {
                         key: candidates.first().map(|candidate| candidate.popup.clone()),
@@ -1672,8 +1717,11 @@ impl Signer {
         .context("the pairing thread failed")?;
         match found {
             Ok(Some(pairing)) => {
+                let mut routed = routed;
+                routed.pairing = Some(pairing.public_key);
                 tracing::info!(
                     security_key = %self.device_name(&routed),
+                    pairing = %crate::config::pairing_name(&pairing.public_key),
                     "found skagent's pairing on the security key"
                 );
                 return Ok((routed, Some(pairing)));
@@ -1742,8 +1790,10 @@ impl Signer {
         drop(notification);
         match (created, ended) {
             (Ok(pairing), Ended::Finished) => {
+                routed.pairing = Some(pairing.public_key);
                 tracing::info!(
                     security_key = %self.device_name(&routed),
+                    pairing = %crate::config::pairing_name(&pairing.public_key),
                     "paired with the security key"
                 );
                 Ok((routed, Some(pairing)))
@@ -2135,10 +2185,18 @@ fn select_in_popup(
     Ok(Box::new(move |plugged: Vec<Plugged>| {
         let security_keys = plugged
             .into_iter()
-            .map(|plugged| match (plugged.serial, plugged.make) {
-                (Some(serial), model) => Some(config.yubikey(serial, model)),
-                (None, Some(make)) => Some(SecurityKey::named(make)),
-                (None, None) => None,
+            .map(|plugged| {
+                // A YubiKey's make is its model.
+                let (model, make) = match plugged.serial {
+                    Some(_) => (plugged.make, None),
+                    None => (None, plugged.make),
+                };
+                config.security_key(Seen {
+                    serial: plugged.serial,
+                    pairing: plugged.pairing,
+                    model,
+                    make,
+                })
             })
             .collect::<Vec<_>>();
         let (key, request) = key.map_or((None, None), |(key, request)| (Some(key), Some(request)));
@@ -2163,23 +2221,26 @@ fn select_in_popup(
 fn wait_in_popup(
     session: &PopupSession,
     key: Option<(Key, Request)>,
+    wanted: Option<SecurityKey>,
     config: Arc<Config>,
     models: HashMap<u32, String>,
 ) -> Result<OnWait> {
     let shower = session.shower()?;
     Ok(Box::new(move |missing| {
         let name = |serial: u32| config.yubikey(serial, models.get(&serial).cloned());
+        // What is waited for is the key's binding: `wanted`.
+        let waited_for = wanted.clone().or_else(|| missing.serial().map(name));
         let request = key.as_ref().map(|(_, request)| request.clone());
         let state = match (missing, key.as_ref().map(|(key, _)| key.clone())) {
-            (Missing::Elsewhere { serial, other }, Some(key)) => Shown::WrongKey {
+            (Missing::Elsewhere { other, .. }, Some(key)) => Shown::WrongKey {
                 key,
-                security_key: serial.map(name),
+                security_key: waited_for,
                 other: other.map(name),
                 request,
             },
-            (missing, key) => Shown::NoKey {
+            (_, key) => Shown::NoKey {
                 key,
-                security_key: missing.serial().map(name),
+                security_key: waited_for,
                 request,
             },
         };
@@ -2192,13 +2253,21 @@ fn wait_in_popup(
 /// Shows which security key to plug in, in a desktop notification that
 /// closes once the request stops waiting. `label`: the SSH key's, unless
 /// loading.
-fn wait_notified(notifier: Arc<Notifier>, label: Option<String>, config: Arc<Config>) -> OnWait {
+fn wait_notified(
+    notifier: Arc<Notifier>,
+    label: Option<String>,
+    wanted: Option<String>,
+    config: Arc<Config>,
+) -> OnWait {
     let mut shown: Option<Notification> = None;
     Box::new(move |missing| {
-        let summary = missing.serial().map_or_else(
-            || "Plug in your security key".to_owned(),
-            |serial| format!("Plug in {}", config.yubikey_name(serial)),
-        );
+        let summary = wanted
+            .clone()
+            .or_else(|| missing.serial().map(|serial| config.yubikey_name(serial)))
+            .map_or_else(
+                || "Plug in your security key".to_owned(),
+                |name| format!("Plug in {name}"),
+            );
         let body = match (missing, &label) {
             (Missing::Elsewhere { other, .. }, Some(label)) => format!(
                 "{} doesn't hold {label}.",
