@@ -365,11 +365,17 @@ fn a_decryption_says_who_asks() -> Result<()> {
         (
             Requester::Program {
                 name: Some("agenix".to_owned()),
+                file: None,
+                directory: None,
             },
             r#""by":{"kind":"program","name":"agenix"}"#,
         ),
         (
-            Requester::Program { name: None },
+            Requester::Program {
+                name: None,
+                file: None,
+                directory: None,
+            },
             r#""by":{"kind":"program","name":null}"#,
         ),
         (
@@ -462,6 +468,7 @@ fn a_batch_is_a_request_kind_of_its_own() -> Result<()> {
                 command: "agenix rekey".to_owned(),
                 seconds: 600,
                 files: None,
+                directory: None,
             },
             security_key: None,
             timeout_ms: 15_000,
@@ -514,7 +521,11 @@ fn a_failure_says_what_was_asked_unless_it_was_loading() -> Result<()> {
         String::from_utf8(encode_message(&failed(None))?)?.trim_end() == failed_line("refused")
     );
     let decryption = failed(Some(Request::Decrypt {
-        by: Requester::Program { name: None },
+        by: Requester::Program {
+            name: None,
+            file: None,
+            directory: None,
+        },
     }));
     let text = String::from_utf8(encode_message(&decryption)?)?;
     ensure!(

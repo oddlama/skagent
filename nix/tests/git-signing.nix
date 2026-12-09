@@ -147,12 +147,17 @@ pkgs.testers.runNixOSTest {
 
     with subtest("with both plugged in, the first one listed signs"):
         before = (touches("work"), touches("personal"))
+        mark = len(popup_log())
         touch("work")
         status, out = commit()
         assert status == 0, out
         assert signed_with() == fingerprint("work")
         assert (touches("work"), touches("personal")) == (before[0] + 1, before[1]), "touched the wrong key"
         closed()
+        # Who asks: git's subcommand, in the repository, from the process list.
+        touch_state = next(state for state in shown(mark) if state["name"] == "touch")
+        assert touch_state["request"]["by"] == {"program": "git", "action": "commit", "directory": "~/repo"}, touch_state
+        assert 'by="git commit, in ~/repo"' in journal("skagent")
 
     with subtest("with the first one unplugged, the second signs, without being waited for"):
         unplug("work")

@@ -18,6 +18,8 @@ let
     environment.systemPackages = [
       package
       common.makeSkStub
+      # A repository to push to over ssh.
+      pkgs.git
     ];
   };
 in
@@ -31,6 +33,7 @@ pkgs.testers.runNixOSTest {
         package
         testkey
         common.testAskpass
+        pkgs.git
         pkgs.libfido2
         pkgs.openssh
       ];
@@ -141,9 +144,25 @@ pkgs.testers.runNixOSTest {
         # The host comes from the session binding, verified by its host key,
         # and is called what alice's known_hosts calls that key; who asks and
         # where it said it connects, from the process list.
-        assert 'to log in as "alice" to jump (asked by ssh, for jump), then touch' in prompts(), prompts()
+        assert 'to log in as "alice" to jump (asked by ssh, for jump, running hostname), then touch' in prompts(), prompts()
         assert "bound the connection to an SSH session" in journal("skagent")
         assert signed('log in as "alice" to target') == 1
+
+    with subtest("a git push over ssh says what it pushes, where to"):
+        run_as_alice(jump, "git init -q --bare ~/project.git")
+        alice(
+            "git init -q ~/project && cd ~/project && git config user.email alice@example.com"
+            " && git config user.name alice && git commit -q --allow-empty -m first"
+        )
+        before = signed('log in as "alice" to jump')
+        alice(
+            # ssh as git runs it by default, without a shell between them.
+            "cd ~/project && SSH_AUTH_SOCK=${socket} git push -q alice@jump:project.git HEAD:main"
+        )
+        assert signed('log in as "alice" to jump') == before + 1
+        # git's subcommand from git, the repository from what git told ssh to run.
+        assert 'by="git push (project.git), for alice@jump"' in journal("skagent"), journal("skagent")
+        assert "main" in run_as_alice(jump, "git -C ~/project.git branch")
 
     with subtest("a host known_hosts doesn't hold is shown by its key, a hashed name found by what ssh was told"):
         # ssh reads another file than the agent, which finds nothing in its own.

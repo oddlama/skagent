@@ -199,7 +199,9 @@ pkgs.testers.runNixOSTest {
         retry(lambda _last_try: "any-key" in names(mark), timeout_seconds=10)
         asked = shown(mark)[names(mark).index("any-key")]
         assert [key["name"] for key in asked["security_keys"]] == ["YubiKey 11 111 111", "YubiKey 22 222 222"], asked
-        assert asked["request"] == {"kind": "decrypt", "by": {"kind": "program", "name": "age"}}, asked
+        # Which file, from age's command line, and where age runs.
+        by = {"kind": "program", "name": "age", "file": "~/both.age", "directory": "~"}
+        assert asked["request"] == {"kind": "decrypt", "by": by}, asked
         plug_in("backup")
         retry(lambda _last_try: touches("backup") > before, timeout_seconds=20)
         touch("backup")

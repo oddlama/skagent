@@ -6,7 +6,7 @@ use anyhow::{Context as _, Result, ensure};
 use skagent_pinentry::fixtures::{NAMES, fixture};
 use skagent_pinentry::screen::{
     Anchor, Badge, Body, Close, Glyph, Screen, Tone, about, caller_line, glyph, one_of,
-    request_subtitle, short_fingerprint, tries_left,
+    request_subtitle, short_fingerprint, short_path, tries_left,
 };
 use skagent_popup::{Caller, Failure, Host, Key, Request, Requester, SecurityKey, State};
 
@@ -187,6 +187,33 @@ fn who_asks_for_a_signature_is_said_apart() -> Result<()> {
         ..Caller::default()
     };
     assert_eq!(caller_line(&signing), "from git · in ~/projects/skagent");
+    let commit = Caller {
+        action: Some("commit".to_owned()),
+        ..signing.clone()
+    };
+    assert_eq!(
+        caller_line(&commit),
+        "from git commit · in ~/projects/skagent"
+    );
+    let push = Caller {
+        program: "git".to_owned(),
+        action: Some("push".to_owned()),
+        started_by: Some("lazygit".to_owned()),
+        repository: Some("oddlama/skagent.git".to_owned()),
+        destination: Some("git@github.com".to_owned()),
+        ..Caller::default()
+    };
+    assert_eq!(
+        caller_line(&push),
+        "from git push (started by lazygit) · oddlama/skagent.git · git@github.com"
+    );
+    let login = Caller {
+        program: "ssh".to_owned(),
+        destination: Some("jump".to_owned()),
+        remote_command: Some("uptime".to_owned()),
+        ..Caller::default()
+    };
+    assert_eq!(caller_line(&login), "from ssh · jump · runs uptime");
     let shared = Caller {
         program: "ssh".to_owned(),
         shared: Some("alice@host:22".to_owned()),
@@ -282,6 +309,8 @@ fn any_of_several_age_identities_is_asked_for_once() {
         request: Some(Request::Decrypt {
             by: Requester::Program {
                 name: Some("age".to_owned()),
+                file: None,
+                directory: None,
             },
         }),
     };
@@ -324,7 +353,11 @@ fn none_of_several_keys_coming_is_said_for_the_request() {
     assert_eq!(signature.title, "Couldn't sign");
     assert_eq!(signature.subtitle.text(), "No security key was plugged in");
     let decryption = failed(Request::Decrypt {
-        by: Requester::Program { name: None },
+        by: Requester::Program {
+            name: None,
+            file: None,
+            directory: None,
+        },
     });
     assert_eq!(decryption.title, "Couldn't decrypt");
 }
@@ -398,13 +431,19 @@ fn a_decryption_names_who_asks() {
             Request::Decrypt {
                 by: Requester::Program {
                     name: Some("agenix".to_owned()),
+                    file: None,
+                    directory: None,
                 },
             },
             "Decrypt a file · agenix",
         ),
         (
             Request::Decrypt {
-                by: Requester::Program { name: None },
+                by: Requester::Program {
+                    name: None,
+                    file: None,
+                    directory: None,
+                },
             },
             "Decrypt a file",
         ),
@@ -482,6 +521,8 @@ fn a_decryption_is_decrypted_not_signed() {
     let request = || Request::Decrypt {
         by: Requester::Program {
             name: Some("agenix".to_owned()),
+            file: None,
+            directory: None,
         },
     };
     let done = Screen::of(&State::Signed {
@@ -553,6 +594,8 @@ fn a_forwarded_decryption_is_named_with_the_touch() {
     // A program on this machine: the touch screen names the key to touch.
     let local = Requester::Program {
         name: Some("agenix".to_owned()),
+        file: None,
+        directory: None,
     };
     assert_eq!(touch(local, false).subtitle.text(), "Desk 5C NFC");
 }
@@ -570,6 +613,7 @@ fn a_batch_is_named_wherever_the_user_agrees_to_it() {
         command: "agenix rekey".to_owned(),
         seconds: 600,
         files: None,
+        directory: None,
     };
     let said = "Decrypt files for 10 min · agenix rekey";
     assert_eq!(request_subtitle(&request()).text(), said);
@@ -617,6 +661,7 @@ fn a_batch_for_a_number_of_files_says_how_many() {
         command: "agenix rekey".to_owned(),
         seconds: 600,
         files,
+        directory: None,
     };
     assert_eq!(
         request_subtitle(&request(Some(30))).text(),
@@ -743,12 +788,17 @@ fn failures_are_worded_for_what_was_asked() {
         })
     };
     let decrypt = || Request::Decrypt {
-        by: Requester::Program { name: None },
+        by: Requester::Program {
+            name: None,
+            file: None,
+            directory: None,
+        },
     };
     let batch = || Request::Batch {
         command: "agenix rekey".to_owned(),
         seconds: 600,
         files: None,
+        directory: None,
     };
     for (reason, request, title, subtitle) in [
         (
@@ -921,4 +971,70 @@ fn no_final_screen_stays_longer_than_the_agent_waits() -> Result<()> {
     }
     ensure!(screen("failed")?.lingers == Some(skagent_popup::LONGEST_LINGER));
     Ok(())
+}
+
+/// A decryption on this machine names its file under the request, where
+/// the process list tells: a hint, like who asks for a signature.
+#[test]
+fn a_decryption_names_its_file_on_the_line_under_it() {
+    let decrypt = |file: Option<&str>| Request::Decrypt {
+        by: Requester::Program {
+            name: Some("agenix".to_owned()),
+            file: file.map(str::to_owned),
+            directory: Some("~/nixos-config".to_owned()),
+        },
+    };
+    let pin = |request| {
+        Screen::of(&State::Pin {
+            key: work_key(),
+            request,
+            security_key: None,
+            mistake: None,
+        })
+    };
+    let named = pin(decrypt(Some("~/nixos-config/secrets/db.age")));
+    assert_eq!(named.subtitle.text(), "Decrypt a file · agenix");
+    assert_eq!(named.note.as_deref(), Some("~/nixos-config/secrets/db.age"));
+    assert_eq!(pin(decrypt(None)).note, None);
+    // A long path keeps its end, where the file's name is.
+    let long = pin(decrypt(Some(
+        "~/projects/customer/infrastructure-live/secrets/production/database.age",
+    )));
+    assert_eq!(
+        long.note.as_deref(),
+        Some("…/secrets/production/database.age")
+    );
+}
+
+#[test]
+fn a_short_path_keeps_its_last_parts() {
+    assert_eq!(short_path("~/a/b.age", 20), "~/a/b.age");
+    assert_eq!(short_path("/srv/one/two/three.age", 16), "…/two/three.age");
+    // A name longer than the room is cut at its start.
+    assert_eq!(short_path("~/a/abcdefghij.age", 8), "…hij.age");
+    assert_eq!(short_path("abcdefghij.age", 8), "…hij.age");
+}
+
+/// A batch says where its command runs, on the line under the request.
+#[test]
+fn a_batch_says_where_its_command_runs() {
+    let touch = |directory: Option<&str>| {
+        Screen::of(&State::Touch {
+            key: work_key(),
+            security_key: None,
+            request: Request::Batch {
+                command: "agenix rekey".to_owned(),
+                seconds: 600,
+                files: None,
+                directory: directory.map(str::to_owned),
+            },
+            timeout_ms: 15_000,
+            again: false,
+        })
+    };
+    assert_eq!(
+        touch(Some("~/nixos-config")).note.as_deref(),
+        Some("in ~/nixos-config")
+    );
+    assert_eq!(touch(None).note, None);
 }

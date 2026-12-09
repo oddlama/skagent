@@ -241,7 +241,8 @@ pkgs.testers.runNixOSTest {
         assert (status, out.strip()) == (0, "from-age"), out
         expect(before, 1, 1, "the first decryption after a restart")
         assert "Enter PIN for age identity (age1pq1" in machine.succeed("tail -n 1 ${promptLog}")
-        assert "to decrypt a file for age, then touch the key" in machine.succeed("tail -n 1 ${promptLog}")
+        # Which file, as age's command line says.
+        assert "to decrypt ~/age.age for age, then touch the key" in machine.succeed("tail -n 1 ${promptLog}")
 
     with subtest("each further file takes one touch and no PIN, with age and with rage"):
         for client, file, content in [
@@ -272,7 +273,20 @@ pkgs.testers.runNixOSTest {
         status, out = alice("~/agenix-edit-view ~/age.age")
         assert (status, out.strip()) == (0, "from-age"), out
         # By its whole name, of which the process list keeps 15 bytes.
-        assert "purpose=decrypt a file for agenix-edit-view stanzas" in journal("skagent"), journal("skagent")
+        assert "purpose=decrypt ~/age.age for agenix-edit-view stanzas" in journal("skagent"), journal("skagent")
+
+    with subtest("the file comes from age's command line or its standard input, and a pipe has none"):
+        def decrypted_for(purpose: str) -> int:
+            return journal("skagent").count(f"purpose={purpose} stanzas")
+        before = (decrypted_for("decrypt ~/age.age for age"), decrypted_for("decrypt a file for age"))
+        touch()
+        status, out = alice("age -d -i ~/id.txt < ~/age.age")
+        assert (status, out.strip()) == (0, "from-age"), out
+        touch()
+        status, out = alice("cat ~/age.age | age -d -i ~/id.txt")
+        assert (status, out.strip()) == (0, "from-age"), out
+        after = (decrypted_for("decrypt ~/age.age for age"), decrypted_for("decrypt a file for age"))
+        assert after == (before[0] + 1, before[1] + 1), (before, after)
 
     with subtest("without a touch there is no file key"):
         touched = touches()

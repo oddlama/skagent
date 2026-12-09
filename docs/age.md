@@ -542,7 +542,9 @@ Extension messages of the ssh-agent protocol, so forwarding carries them:
   ([`design.md`](design.md)).
 - **What the user can't see:** which file. A stanza says nothing about its
   content, so a host can ask for any file it has a copy of. One touch, one
-  file.
+  file. On this machine the process list tells, as a hint: the file age's
+  command line names, or its standard input ("decrypt
+  ~/secrets/db.age for agenix"); through a forwarded agent nothing does.
 
 ## batches
 

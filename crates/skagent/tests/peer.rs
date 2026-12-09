@@ -7,8 +7,9 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, ensure};
 use skagent::peer::{
-    Client, FileId, OwnPrograms, PLUGIN_BINARY, Peer, Program, asked_by, completed_name, described,
-    home_relative, parse_stat, requester, shared_connection, ssh_destination,
+    Client, FileId, OwnPrograms, PLUGIN_BINARY, Peer, Program, age_input, asked_by, completed_name,
+    described, git_over_ssh, git_subcommand, home_relative, parse_stat, requester,
+    shared_connection, ssh_destination, ssh_invocation,
 };
 use skagent_popup::Caller;
 use tokio::net::UnixStream;
@@ -254,6 +255,159 @@ fn where_ssh_connects_is_its_first_argument_that_isnt_an_option() {
 }
 
 #[test]
+fn what_ssh_runs_on_the_host_is_the_rest_after_the_destination() {
+    let invoked = |arguments: &[&str]| {
+        let (destination, command) = ssh_invocation(&command_line(arguments));
+        (destination, command)
+    };
+    let some = |text: &str| Some(text.to_owned());
+    assert_eq!(invoked(&["ssh", "jump"]), (some("jump"), None));
+    assert_eq!(
+        invoked(&["ssh", "-A", "jump", "sudo", "nixos-rebuild", "switch"]),
+        (some("jump"), some("sudo nixos-rebuild switch"))
+    );
+    // Options after the destination are ssh's, up to the command.
+    assert_eq!(
+        invoked(&["ssh", "host", "-p", "2222", "-t", "uptime", "-s"]),
+        (some("host"), some("uptime -s"))
+    );
+    // A command in one argument, as git and scripts hand it over.
+    assert_eq!(
+        invoked(&["ssh", "host", "age -d -i ~/id.txt ~/secret.age"]),
+        (some("host"), some("age -d -i ~/id.txt ~/secret.age"))
+    );
+    // After `--` nothing is an option.
+    assert_eq!(
+        invoked(&["ssh", "--", "host", "-v"]),
+        (some("host"), some("-v"))
+    );
+    assert_eq!(invoked(&["ssh", "-p", "22"]), (None, None));
+}
+
+#[test]
+fn what_age_decrypts_is_its_one_argument_that_isnt_an_option() {
+    let input = |arguments: &[&str]| age_input(&command_line(arguments));
+    // age, and agenix-rekey's call of rage.
+    assert_eq!(
+        input(&["age", "-d", "-i", "id.txt", "secret.age"]).as_deref(),
+        Some("secret.age")
+    );
+    assert_eq!(
+        input(&[
+            "rage",
+            "-d",
+            "-i",
+            "/run/agenix/master",
+            "-o",
+            "/tmp/out",
+            "/home/alice/nixos-config/secrets/db.age"
+        ])
+        .as_deref(),
+        Some("/home/alice/nixos-config/secrets/db.age")
+    );
+    // Values attached, several letters in one, age's long options after
+    // one dash or two.
+    assert_eq!(
+        input(&["age", "--decrypt", "--identity=id.txt", "x.age"]).as_deref(),
+        Some("x.age")
+    );
+    assert_eq!(
+        input(&["rage", "-di", "id.txt", "x.age"]).as_deref(),
+        Some("x.age")
+    );
+    assert_eq!(
+        input(&["rage", "-did.txt", "x.age"]).as_deref(),
+        Some("x.age")
+    );
+    assert_eq!(
+        input(&["age", "-identity", "id.txt", "-d", "x.age"]).as_deref(),
+        Some("x.age")
+    );
+    assert_eq!(
+        input(&[
+            "rage",
+            "-d",
+            "-j",
+            "skagent",
+            "--max-work-factor",
+            "22",
+            "x.age"
+        ])
+        .as_deref(),
+        Some("x.age")
+    );
+    assert_eq!(
+        input(&["age", "-d", "--", "-x.age"]).as_deref(),
+        Some("-x.age")
+    );
+    // Standard input, said or not.
+    assert_eq!(
+        input(&["age", "-d", "-i", "id.txt", "-"]).as_deref(),
+        Some("-")
+    );
+    assert_eq!(input(&["age", "-d", "-i", "id.txt"]), None);
+    assert_eq!(input(&["age", "-d", "-i"]), None);
+}
+
+#[test]
+fn gits_subcommand_comes_after_its_own_options() {
+    let subcommand = |arguments: &[&str]| git_subcommand(&command_line(arguments));
+    assert_eq!(
+        subcommand(&["git", "commit", "-S", "-m", "x"]).as_deref(),
+        Some("commit")
+    );
+    assert_eq!(
+        subcommand(&[
+            "/run/current-system/sw/bin/git",
+            "-C",
+            "repo",
+            "-c",
+            "user.signingkey=x",
+            "--no-pager",
+            "--git-dir=.git",
+            "tag",
+            "-s",
+            "v1"
+        ])
+        .as_deref(),
+        Some("tag")
+    );
+    assert_eq!(
+        subcommand(&["git", "--work-tree", "/srv", "push", "--signed"]).as_deref(),
+        Some("push")
+    );
+    assert_eq!(subcommand(&["git"]), None);
+    assert_eq!(subcommand(&["git", "-C"]), None);
+    assert_eq!(subcommand(&["git", "--version"]), None);
+}
+
+#[test]
+fn git_over_ssh_says_what_it_does_and_where() {
+    let service = |command: &str| git_over_ssh(command);
+    assert_eq!(
+        service("git-upload-pack 'oddlama/skagent.git'"),
+        Some(("fetch", "oddlama/skagent.git".to_owned()))
+    );
+    assert_eq!(
+        service("git-receive-pack '/srv/git/it'\\''s.git'"),
+        Some(("push", "/srv/git/it's.git".to_owned()))
+    );
+    assert_eq!(
+        service("git-upload-archive 'a'\\!'b'"),
+        Some(("archive", "a!b".to_owned()))
+    );
+    // Without quotes, as other clients may send it.
+    assert_eq!(
+        service("git-receive-pack repo.git"),
+        Some(("push", "repo.git".to_owned()))
+    );
+    assert_eq!(service("git-upload-pack ''"), None);
+    assert_eq!(service("git-upload-pack"), None);
+    assert_eq!(service("sudo git-receive-pack 'x'"), None);
+    assert_eq!(service("uptime"), None);
+}
+
+#[test]
 fn a_connection_ssh_shares_is_told_by_its_title() {
     let title = |title: &[u8]| shared_connection(title);
     assert_eq!(
@@ -286,6 +440,9 @@ fn who_asks_is_what_started_ssh_unless_that_was_a_shell() {
     // Nothing above it, or the service manager.
     assert_eq!(asked_by(&["ssh"]), (0, None));
     assert_eq!(asked_by(&["ssh", "systemd"]), (0, None));
+    // `git pull` runs `git fetch`: started by what started the pull.
+    assert_eq!(asked_by(&["ssh", "git", "git", "zsh"]), (1, None));
+    assert_eq!(asked_by(&["ssh", "git", "git", "lazygit"]), (1, Some(3)));
 }
 
 #[test]
@@ -319,6 +476,25 @@ fn who_asks_is_said_in_words_for_prompts_and_the_log() {
         ..Caller::default()
     };
     assert_eq!(described(&signing), "ssh-keygen, in ~/docs");
+    let push = Caller {
+        program: "git".to_owned(),
+        action: Some("push".to_owned()),
+        repository: Some("oddlama/skagent.git".to_owned()),
+        started_by: Some("lazygit".to_owned()),
+        destination: Some("git@github.com".to_owned()),
+        ..Caller::default()
+    };
+    assert_eq!(
+        described(&push),
+        "git push (oddlama/skagent.git), started by lazygit, for git@github.com"
+    );
+    let login = Caller {
+        program: "ssh".to_owned(),
+        destination: Some("jump".to_owned()),
+        remote_command: Some("uptime".to_owned()),
+        ..Caller::default()
+    };
+    assert_eq!(described(&login), "ssh, for jump, running uptime");
     let shared = Caller {
         program: "ssh".to_owned(),
         shared: Some("alice@host:22".to_owned()),

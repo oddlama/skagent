@@ -345,6 +345,10 @@ pub enum Request {
         /// part of what the user agrees to.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         files: Option<u64>,
+        /// Where the command runs, the home directory as `~`: a hint from
+        /// the process list.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        directory: Option<String>,
     },
     /// Creating an age identity on a security key: the PIN, a touch for the
     /// credential and one more to read its recipient. The [`Key`] of the
@@ -380,17 +384,38 @@ pub struct Caller {
     /// Who opened that connection, the process list doesn't tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared: Option<String>,
+    /// What the program does, as its command line says: git's subcommand
+    /// (`commit`, `tag`, `push`), or for git over ssh run by another
+    /// program, whether it pushes or fetches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    /// For git over ssh: the repository on the host, as git names it to
+    /// ssh (`oddlama/skagent.git`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    /// For a login by ssh: what ssh was told to run on the host, as typed
+    /// (`sudo nixos-rebuild switch`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_command: Option<String>,
 }
 
 /// Who asks for a decryption.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Requester {
-    /// A program on this machine.
+    /// A program on this machine. Everything about it is a hint from the
+    /// process list, nothing the agent can verify.
     Program {
-        /// The program that started age, e.g. `agenix`, as the process list
-        /// names it. A hint, nothing the agent can verify.
+        /// The program that started age, e.g. `agenix`.
         name: Option<String>,
+        /// The file age decrypts: the one its command line names, or its
+        /// standard input, the home directory as `~`
+        /// (`~/nixos-config/secrets/db.age`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<String>,
+        /// Where age runs, the home directory as `~`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        directory: Option<String>,
     },
     /// Another machine, through a forwarded agent. A popup has to say so
     /// with the PIN and with the touch: which file that machine wants

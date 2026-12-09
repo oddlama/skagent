@@ -221,6 +221,15 @@ impl Peer {
         self.pidfd.is_some()
     }
 
+    /// The peer's working directory, with `home` as `~`. `None` if the
+    /// process list doesn't tell.
+    #[must_use]
+    pub fn directory(&self, home: Option<&Path>) -> Option<String> {
+        fs::read_link(proc_path(self.pid, "cwd"))
+            .ok()
+            .map(|directory| display::plain(&home_relative(&directory, home), MAX_PLACE_CHARS))
+    }
+
     /// The pidfd that pins the peer, where the kernel has them for peers.
     #[must_use]
     pub fn pidfd(&self) -> Option<&OwnedFd> {
@@ -249,6 +258,95 @@ impl Peer {
         let above: Vec<&str> = above.iter().map(String::as_str).collect();
         Some(requester(&client, &above))
     }
+}
+
+impl Peer {
+    /// What the age client this peer (the plugin) works for decrypts, and
+    /// where it runs: the file its command line names (see [`age_input`]),
+    /// else the file its standard input is (`age -d < db.age`), and its
+    /// working directory, with `home` as `~`. Hints like
+    /// [`Peer::started_by`]; `None` where nothing tells, as for a pipe.
+    #[must_use]
+    pub fn decrypting(&self, home: Option<&Path>) -> (Option<String>, Option<String>) {
+        let Some((_, client)) = process(self.pid) else {
+            return (None, None);
+        };
+        let directory = fs::read_link(proc_path(client, "cwd")).ok();
+        let named = fs::read(proc_path(client, "cmdline"))
+            .ok()
+            .and_then(|command_line| age_input(&command_line))
+            .filter(|input| input != "-")
+            .map(PathBuf::from);
+        let file = match named {
+            Some(file) if file.is_absolute() => Some(file),
+            Some(file) => directory.as_ref().map(|directory| directory.join(file)),
+            None => {
+                // Only a file: a pipe or a terminal has no name to show.
+                let input = proc_path(client, "fd/0");
+                fs::metadata(&input)
+                    .is_ok_and(|metadata| metadata.is_file())
+                    .then(|| fs::read_link(&input).ok())
+                    .flatten()
+                    .filter(|file| file.is_absolute())
+            }
+        };
+        let shown = |path: &Path| display::plain(&home_relative(path, home), MAX_PLACE_CHARS);
+        (file.as_deref().map(shown), directory.as_deref().map(shown))
+    }
+}
+
+/// The options of age and rage that take the next argument for a value:
+/// their short names, and their long ones (age takes those after one dash
+/// too, `-identity`).
+const AGE_SHORT_OPTIONS_WITH_VALUES: &str = "ioRrj";
+const AGE_LONG_OPTIONS_WITH_VALUES: [&str; 6] = [
+    "identity",
+    "output",
+    "recipient",
+    "recipients-file",
+    "plugin-name",
+    "max-work-factor",
+];
+
+/// The input age or rage was told to read, from its command line: its one
+/// argument that is no option nor an option's value. `-` for standard
+/// input, as written; `None` if there is none.
+#[must_use]
+pub fn age_input(command_line: &[u8]) -> Option<String> {
+    let mut arguments = arguments(command_line).skip(1);
+    while let Some(argument) = arguments.next() {
+        if argument == "--" {
+            return arguments.next();
+        }
+        let Some(options) = argument
+            .strip_prefix('-')
+            .filter(|options| !options.is_empty())
+        else {
+            return Some(argument);
+        };
+        let long = options.strip_prefix('-');
+        let name = long.unwrap_or(options);
+        let (name, attached) = name
+            .split_once('=')
+            .map_or((name, false), |(name, _)| (name, true));
+        if AGE_LONG_OPTIONS_WITH_VALUES.contains(&name) {
+            if !attached {
+                arguments.next();
+            }
+        } else if long.is_none() {
+            // Short ones, maybe several (`-di id.txt`, `-iid.txt`).
+            let mut letters = options.chars();
+            while let Some(letter) = letters.next() {
+                if AGE_SHORT_OPTIONS_WITH_VALUES.contains(letter) {
+                    if letters.as_str().is_empty() {
+                        arguments.next();
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    None
 }
 
 fn proc_path(pid: u32, file: &str) -> PathBuf {
@@ -329,6 +427,28 @@ const MAX_PLACE_CHARS: usize = 128;
 /// `ssh.c`).
 const SSH_OPTIONS_WITH_VALUES: &[u8] = b"bceilmopBDEFIJLOPQRSwW";
 
+/// git's options before its subcommand that take the next argument for a
+/// value (`git.c`, `handle_options`). Any other one stands alone, or has its
+/// value after `=`.
+const GIT_OPTIONS_WITH_VALUES: [&str; 8] = [
+    "-C",
+    "-c",
+    "--git-dir",
+    "--work-tree",
+    "--namespace",
+    "--super-prefix",
+    "--config-env",
+    "--attr-source",
+];
+
+/// What git runs on the host for a fetch, a push and `git archive
+/// --remote`, and what that is called here.
+const GIT_SERVICES: [(&str, &str); 3] = [
+    ("git-upload-pack", "fetch"),
+    ("git-receive-pack", "push"),
+    ("git-upload-archive", "archive"),
+];
+
 /// The process that connected to the ssh-agent socket, pinned where the
 /// kernel can: who asks for a signature is read from it when it asks. A
 /// connection lives as long as an `ssh` session.
@@ -386,14 +506,22 @@ impl Client {
             let (program, program_pid) = chain.get(asking)?;
             let ssh = names.first().is_some_and(|name| *name == "ssh");
             let home = std::env::var_os("HOME").map(PathBuf::from);
+            // Where ssh connects and what it runs there, for a login.
+            let invoked = (!data && ssh).then(|| ssh_invocation(&command_line));
+            let (destination, remote) = invoked.unwrap_or_default();
+            let transport = remote.as_deref().and_then(git_over_ssh);
+            // git's subcommand, else what git over ssh does.
+            let action = (program == "git")
+                .then(|| fs::read(proc_path(*program_pid, "cmdline")).ok())
+                .flatten()
+                .and_then(|git| git_subcommand(&git))
+                .or_else(|| transport.as_ref().map(|(action, _)| (*action).to_owned()));
             Caller {
                 program: display::plain(program, MAX_PROGRAM_CHARS),
                 started_by: started
                     .and_then(|index| chain.get(index))
                     .map(|(name, _)| display::plain(name, MAX_PROGRAM_CHARS)),
-                destination: (!data && ssh)
-                    .then(|| ssh_destination(&command_line))
-                    .flatten()
+                destination: destination
                     .map(|destination| display::plain(&destination, MAX_PLACE_CHARS)),
                 directory: data
                     .then(|| fs::read_link(proc_path(*program_pid, "cwd")).ok())
@@ -402,6 +530,13 @@ impl Client {
                         display::plain(&home_relative(&directory, home.as_deref()), MAX_PLACE_CHARS)
                     }),
                 shared: None,
+                action: action.map(|action| display::plain(&action, MAX_PROGRAM_CHARS)),
+                repository: transport
+                    .as_ref()
+                    .map(|(_, repository)| display::plain(repository, MAX_PLACE_CHARS)),
+                remote_command: remote
+                    .filter(|_| transport.is_none())
+                    .map(|command| display::plain(&command, MAX_PLACE_CHARS)),
             }
         };
         // What was read about the pid was about the client only if it still
@@ -418,20 +553,68 @@ impl Client {
 /// Which process of `chain` (the client, its parent, that one's parent…)
 /// asks, and which one started it: the client's starter unless that is a
 /// shell or the like (then the client itself), and that one's starter
-/// unless it is a shell. Wrappers are passed over.
+/// unless it is a shell. Wrappers are passed over, and so is a starter of
+/// the same name as the one asking (`git fetch` run by `git pull`).
 #[must_use]
 pub fn asked_by(chain: &[&str]) -> (usize, Option<usize>) {
-    let starter = |from: usize| {
+    let starter = |from: usize, skipped: Option<&str>| {
         chain
             .iter()
             .enumerate()
             .skip(from)
-            .find(|(_, name)| !WRAPPERS.contains(name))
+            .find(|(_, name)| !WRAPPERS.contains(name) && Some(**name) != skipped)
             .filter(|(_, name)| !LAUNCHERS.contains(name))
             .map(|(index, _)| index)
     };
-    let asking = starter(1).unwrap_or(0);
-    (asking, starter(asking.saturating_add(1)))
+    let asking = starter(1, None).unwrap_or(0);
+    let name = chain.get(asking).copied();
+    (asking, starter(asking.saturating_add(1), name))
+}
+
+/// The arguments of a command line as `/proc/<pid>/cmdline` has it (each
+/// ending in NUL), the program's own included.
+fn arguments(command_line: &[u8]) -> impl Iterator<Item = String> + '_ {
+    command_line
+        .strip_suffix(&[0])
+        .unwrap_or(command_line)
+        .split(|byte| *byte == 0)
+        .map(|argument| String::from_utf8_lossy(argument).into_owned())
+}
+
+/// git's subcommand, from its command line: the first argument after the
+/// options that come before it (`commit` of `git -C x commit -S`). `None`
+/// for git without one.
+#[must_use]
+pub fn git_subcommand(command_line: &[u8]) -> Option<String> {
+    let mut arguments = arguments(command_line).skip(1);
+    while let Some(argument) = arguments.next() {
+        if GIT_OPTIONS_WITH_VALUES.contains(&argument.as_str()) {
+            arguments.next();
+        } else if !argument.starts_with('-') && !argument.is_empty() {
+            return Some(argument);
+        }
+    }
+    None
+}
+
+/// What a command ssh runs on a host does if it is git's side of a fetch or
+/// a push (`git-upload-pack 'oddlama/skagent.git'`, as git hands it to
+/// ssh): `fetch`, `push` or `archive`, and the repository.
+#[must_use]
+pub fn git_over_ssh(command: &str) -> Option<(&'static str, String)> {
+    let (service, repository) = command.trim().split_once(' ')?;
+    let (_, action) = GIT_SERVICES.iter().find(|(name, _)| *name == service)?;
+    let repository = repository.trim();
+    // git quotes it for a shell: in single quotes, a quote or an
+    // exclamation mark in it as `'\''` and `'\!'`.
+    let repository = repository
+        .strip_prefix('\'')
+        .and_then(|quoted| quoted.strip_suffix('\''))
+        .map_or_else(
+            || repository.to_owned(),
+            |quoted| quoted.replace("'\\''", "'").replace("'\\!'", "!"),
+        );
+    (!repository.is_empty()).then_some((*action, repository))
 }
 
 /// Where `ssh` was told to connect, from its command line
@@ -439,18 +622,27 @@ pub fn asked_by(chain: &[&str]) -> (usize, Option<usize>) {
 /// that is no option nor an option's value.
 #[must_use]
 pub fn ssh_destination(command_line: &[u8]) -> Option<String> {
-    let mut arguments = command_line
-        .split(|byte| *byte == 0)
+    ssh_invocation(command_line).0
+}
+
+/// Where `ssh` was told to connect, and what to run there, from its
+/// command line. Like ssh, options are read before the destination and
+/// again after it, up to `--` or the first argument that is none: that one
+/// and the rest are the command, which ssh joins with spaces.
+#[must_use]
+pub fn ssh_invocation(command_line: &[u8]) -> (Option<String>, Option<String>) {
+    let mut arguments = arguments(command_line)
         .skip(1)
         .filter(|argument| !argument.is_empty());
+    let mut destination = None;
+    let mut options = true;
     while let Some(argument) = arguments.next() {
-        if argument == b"--" {
-            return arguments
-                .next()
-                .map(|destination| String::from_utf8_lossy(destination).into_owned());
+        if options && argument == "--" {
+            options = false;
+            continue;
         }
-        match argument.split_first() {
-            Some((b'-', letters)) if !letters.is_empty() => {
+        match argument.as_bytes().split_first() {
+            Some((b'-', letters)) if options && !letters.is_empty() => {
                 let mut rest = letters;
                 while let Some((letter, after)) = rest.split_first() {
                     if SSH_OPTIONS_WITH_VALUES.contains(letter) {
@@ -463,10 +655,14 @@ pub fn ssh_destination(command_line: &[u8]) -> Option<String> {
                     rest = after;
                 }
             }
-            _ => return Some(String::from_utf8_lossy(argument).into_owned()),
+            _ if destination.is_none() => destination = Some(argument),
+            _ => {
+                let command: Vec<String> = std::iter::once(argument).chain(arguments).collect();
+                return (destination, Some(command.join(" ")));
+            }
         }
     }
-    None
+    (destination, None)
 }
 
 /// The control socket an `ssh` that shares its connection serves, from its
@@ -494,14 +690,24 @@ pub fn home_relative(path: &Path, home: Option<&Path>) -> String {
     }
 }
 
-/// `caller` in words, for text prompts and the log: "git, started by code,
-/// for git@github.com", "a shared ssh connection (alice@host:22)".
+/// `caller` in words, for text prompts and the log: "git push
+/// (oddlama/skagent.git), started by code, for git@github.com", "ssh, for
+/// jump, running uptime", "a shared ssh connection (alice@host:22)".
 #[must_use]
 pub fn described(caller: &Caller) -> String {
     if let Some(shared) = &caller.shared {
         return format!("a shared ssh connection ({shared})");
     }
     let mut text = caller.program.clone();
+    if let Some(action) = &caller.action {
+        text.push(' ');
+        text.push_str(action);
+    }
+    if let Some(repository) = &caller.repository {
+        text.push_str(" (");
+        text.push_str(repository);
+        text.push(')');
+    }
     if let Some(started_by) = &caller.started_by {
         text.push_str(", started by ");
         text.push_str(started_by);
@@ -509,6 +715,10 @@ pub fn described(caller: &Caller) -> String {
     if let Some(destination) = &caller.destination {
         text.push_str(", for ");
         text.push_str(destination);
+    }
+    if let Some(remote_command) = &caller.remote_command {
+        text.push_str(", running ");
+        text.push_str(remote_command);
     }
     if let Some(directory) = &caller.directory {
         text.push_str(", in ");

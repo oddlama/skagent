@@ -31,8 +31,8 @@ use crate::routing::RoutedDevice;
 const IDENTITY_NAME: &str = "age identity";
 
 /// Who asks for a decryption, in a sentence: "decrypt a file for agenix",
-/// "decrypt a file for the host with key … (through your forwarded
-/// agent)".
+/// "decrypt ~/secrets/db.age for agenix", "decrypt a file for the host with
+/// key … (through your forwarded agent)".
 #[must_use]
 pub fn purpose(by: &Requester) -> String {
     let host = |host: &Host| match host {
@@ -41,8 +41,13 @@ pub fn purpose(by: &Requester) -> String {
         Host::Unverified => "an unverified host".to_owned(),
     };
     match by {
-        Requester::Program { name: Some(name) } => format!("decrypt a file for {name}"),
-        Requester::Program { name: None } => "decrypt a file".to_owned(),
+        Requester::Program { name, file, .. } => {
+            let what = file.as_deref().unwrap_or("a file");
+            match name {
+                Some(name) => format!("decrypt {what} for {name}"),
+                None => format!("decrypt {what}"),
+            }
+        }
         Requester::Forwarded { host: from, via } => match via {
             Some(via) => format!(
                 "decrypt a file for {} (through your agent forwarded to {})",
@@ -63,6 +68,8 @@ pub fn purpose(by: &Requester) -> String {
 pub(crate) struct Offer {
     /// The command, as the popup shows it.
     command: String,
+    /// Where it runs, if known.
+    directory: Option<String>,
     /// How long the batch still lasts at most.
     seconds: u64,
     /// How many files it decrypts at most, if it was started with a number.
@@ -74,6 +81,7 @@ impl Offer {
     pub fn of(member: &Member) -> Self {
         Self {
             command: member.command.clone(),
+            directory: member.directory.clone(),
             // Never less than what is granted.
             seconds: member
                 .remaining
@@ -163,6 +171,7 @@ impl Job for DeriveJob {
                 command: offer.command.clone(),
                 seconds: offer.seconds,
                 files: offer.files,
+                directory: offer.directory.clone(),
             },
             None => Request::Decrypt {
                 by: self.by.clone(),
@@ -354,6 +363,7 @@ impl Signer {
                 command: offer.command,
                 seconds: offer.seconds,
                 files: offer.files,
+                directory: offer.directory,
             },
             None => Request::Decrypt { by },
         }

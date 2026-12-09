@@ -64,6 +64,7 @@ fn batch() -> Request {
         command: "agenix rekey".to_owned(),
         seconds: 600,
         files: None,
+        directory: None,
     }
 }
 

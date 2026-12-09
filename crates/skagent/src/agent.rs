@@ -49,7 +49,7 @@ use zeroize::Zeroize as _;
 
 use crate::age::{AgeIdentities, AgeIdentity, MAX_IDENTITIES, NotChosen};
 use crate::at_hand::{KEY_AT_HAND_EXTENSION, KeyAtHandReply, KeyAtHandRequest};
-use crate::batch::{BatchId, Member, Membership, Served, UsedUp};
+use crate::batch::{BatchId, Command, Member, Membership, Served, UsedUp};
 use crate::bindings::{NotPluggedIn, Presence};
 use crate::cancel::Hangup;
 use crate::destination::{
@@ -750,8 +750,12 @@ impl AgentSession {
             Ok(peer) => {
                 let request =
                     UnwrapRequest::decode(details).context("decoding the request to unwrap")?;
+                let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+                let (file, directory) = peer.decrypting(home.as_deref());
                 let by = Requester::Program {
                     name: peer.started_by().map(|name| Signer::shown_program(&name)),
+                    file,
+                    directory,
                 };
                 // Without a pidfd nobody is proven anybody's descendant.
                 let membership = match peer.pidfd() {
@@ -1405,7 +1409,11 @@ impl AgentSession {
             .try_clone()
             .context("keeping a pidfd of the batch's tool")?;
         let tool_pid = peer.pid();
-        let command = display::plain(&request.command, MAX_COMMAND_CHARS);
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let command = Command {
+            words: display::plain(&request.command, MAX_COMMAND_CHARS),
+            directory: peer.directory(home.as_deref()),
+        };
         let opened = {
             let (state, _now) = self.shared.state_now().await;
             ensure!(state.lock.is_none(), "the agent is locked");
@@ -1425,6 +1433,7 @@ impl AgentSession {
         tracing::info!(
             batch = %opened.id,
             command = %opened.command,
+            directory = opened.directory.as_deref(),
             seconds,
             files = opened.allowed,
             pid = tool_pid,

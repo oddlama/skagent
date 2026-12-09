@@ -118,10 +118,28 @@ fn a_decryption_says_who_asks_and_through_what() {
         (
             Requester::Program {
                 name: Some("agenix".to_owned()),
+                file: None,
+                directory: None,
             },
             "decrypt a file for agenix",
         ),
-        (Requester::Program { name: None }, "decrypt a file"),
+        (
+            Requester::Program {
+                name: None,
+                file: None,
+                directory: None,
+            },
+            "decrypt a file",
+        ),
+        // The file, where the process list tells.
+        (
+            Requester::Program {
+                name: Some("agenix".to_owned()),
+                file: Some("~/nixos-config/secrets/db.age".to_owned()),
+                directory: Some("~/nixos-config".to_owned()),
+            },
+            "decrypt ~/nixos-config/secrets/db.age for agenix",
+        ),
         (
             Requester::Forwarded {
                 host: key("jump"),

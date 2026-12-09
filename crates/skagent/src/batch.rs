@@ -171,6 +171,26 @@ impl Notice {
     }
 }
 
+/// What a batch is for, as the user is shown it: its command, and where
+/// that runs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Command {
+    /// The command's words, as shown.
+    pub words: String,
+    /// The directory it runs in, the home directory as `~`, if known. A
+    /// hint, like who asks for a signature: read from the process list.
+    pub directory: Option<String>,
+}
+
+impl From<String> for Command {
+    fn from(words: String) -> Self {
+        Self {
+            words,
+            directory: None,
+        }
+    }
+}
+
 /// A batch that was just opened.
 #[derive(Debug)]
 pub struct Opened {
@@ -184,6 +204,8 @@ pub struct Opened {
     pub deadline: Instant,
     /// The command it is for, as shown.
     pub command: String,
+    /// Where the command runs, if known.
+    pub directory: Option<String>,
     /// What happens to it. Closed when the batch is.
     pub progress: watch::Receiver<Progress>,
 }
@@ -195,6 +217,8 @@ pub struct Member {
     pub id: BatchId,
     /// The command the batch is for, as shown.
     pub command: String,
+    /// Where the command runs, if known.
+    pub directory: Option<String>,
     /// How long the batch still lasts at most.
     pub remaining: Duration,
     /// How many files it decrypts at most, if it was started with a number.
@@ -259,7 +283,7 @@ struct Kept {
 struct Batch<P> {
     tool_pid: u32,
     tool: P,
-    command: String,
+    command: Command,
     deadline: Instant,
     ended: Option<Ended>,
     seeds: HashMap<CredentialKey, Kept>,
@@ -355,10 +379,11 @@ impl<T: Processes> Batches<T> {
     pub fn open(
         &mut self,
         (tool_pid, tool): (u32, T::Pinned),
-        command: String,
+        command: impl Into<Command>,
         (asked, allowed): (Duration, Option<u64>),
         now: Instant,
     ) -> Result<Opened> {
+        let command = command.into();
         ensure!(
             !self.limit.is_zero(),
             "batches are turned off (--batch-lifetime 0)"
@@ -409,7 +434,8 @@ impl<T: Processes> Batches<T> {
             lasts,
             allowed,
             deadline,
-            command,
+            command: command.words,
+            directory: command.directory,
             progress: shown,
         })
     }
@@ -503,7 +529,8 @@ impl<T: Processes> Batches<T> {
                 Ok(()) => {
                     return Some(Membership::Running(Member {
                         id: *id,
-                        command: batch.command.clone(),
+                        command: batch.command.words.clone(),
+                        directory: batch.command.directory.clone(),
                         remaining: batch.deadline.saturating_duration_since(now),
                         allowed: batch.allowed,
                         turn: Arc::clone(&batch.turn),

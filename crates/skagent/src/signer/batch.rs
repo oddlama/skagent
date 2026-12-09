@@ -12,7 +12,7 @@ use tokio::sync::watch;
 
 use super::{Caching, Signer, SigningTicket, still_plugged_in};
 use crate::ancestry::Pinned;
-use crate::batch::{BatchId, Ended, Membership, Notice, Opened, Progress, Served};
+use crate::batch::{BatchId, Command, Ended, Membership, Notice, Opened, Progress, Served};
 use crate::device::DeviceIdentity;
 use crate::notify::{Answer, Notifier, Standing};
 use crate::pin_cache::CredentialKey;
@@ -153,7 +153,7 @@ impl Signer {
     pub async fn open_batch(
         &self,
         tool: (u32, OwnedFd),
-        command: String,
+        command: impl Into<Command>,
         (asked, allowed): (Duration, Option<u64>),
     ) -> Result<Opened> {
         let mut state = self.state.lock().await;

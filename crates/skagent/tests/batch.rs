@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail, ensure};
 use skagent::ancestry::{Pinned, Processes};
 use skagent::batch::{
-    Batches, Ended, MAX_BATCHES, Member, Membership, Notice, Opened, Progress, Served, UsedUp,
+    Batches, Command, Ended, MAX_BATCHES, Member, Membership, Notice, Opened, Progress, Served,
+    UsedUp,
 };
 use skagent::device::DeviceIdentity;
 use skagent::pin_cache::CredentialKey;
@@ -277,6 +278,7 @@ fn members_are_what_the_tool_started() -> Result<()> {
     // How long the batch still lasts is told with it.
     let member = running_member(&mut batches, 30, later(now, 100)?).context("a member")?;
     ensure!(member.id == opened.id && member.remaining == Duration::from_secs(500));
+    ensure!(member.directory.is_none() && opened.directory.is_none());
 
     // Of two batches around a process, the inner one is its own.
     let inner = open(&mut batches, 20, now)?;
@@ -290,6 +292,27 @@ fn members_are_what_the_tool_started() -> Result<()> {
     table.exit(30);
     table.reuse(30, 20);
     ensure!(member_of(&mut batches, 30, now).is_none(), "by pid alone");
+    Ok(())
+}
+
+#[test]
+fn a_batch_tells_its_members_where_its_command_runs() -> Result<()> {
+    let now = Instant::now();
+    let mut batches = Batches::new(Table::usual(), LIMIT);
+    let opened = batches.open(
+        process(10),
+        Command {
+            words: "agenix rekey".to_owned(),
+            directory: Some("~/nixos-config".to_owned()),
+        },
+        (Duration::ZERO, None),
+        now,
+    )?;
+    ensure!(opened.command == "agenix rekey");
+    ensure!(opened.directory.as_deref() == Some("~/nixos-config"));
+    let member = running_member(&mut batches, 30, now).context("a member")?;
+    ensure!(member.command == "agenix rekey");
+    ensure!(member.directory.as_deref() == Some("~/nixos-config"));
     Ok(())
 }
 

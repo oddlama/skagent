@@ -229,7 +229,7 @@ pkgs.testers.runNixOSTest {
         expect(before, pins, 2, reason)
         if pins:
             # Asked like for any single file: the batch is over for good.
-            assert "to decrypt a file for gated, then touch the key" in last_prompt(), last_prompt()
+            assert re.search(r"to decrypt ~/f[23]\.age for gated, then touch the key", last_prompt()), last_prompt()
 
     machine.wait_for_unit("multi-user.target")
     machine.wait_until_succeeds("loginctl show-user alice -p Sessions --value | grep . >/dev/null")
@@ -490,7 +490,7 @@ pkgs.testers.runNixOSTest {
         assert status == 0 and decrypted(out) == ["file-1", "file-2"], out
         # Like the PIN: asked for with every file, and so is the touch.
         expect(before, 2, 2, "a batch without monitoring")
-        assert "to decrypt a file for decrypt-all, then touch the key" in last_prompt(), last_prompt()
+        assert "to decrypt ~/f2.age for decrypt-all, then touch the key" in last_prompt(), last_prompt()
         assert "not using a batch" in journal("skagent")
         machine.succeed("systemctl unmask --runtime systemd-logind.service && systemctl start systemd-logind.service")
         retry(lambda _last_try: journal("skagent").count("machine sleeps (logind)") == 2, timeout_seconds=40)
@@ -511,6 +511,8 @@ pkgs.testers.runNixOSTest {
             assert (request["kind"], request["command"]) == ("batch", "./decrypt-all f1.age f2.age"), state
             # What is left of the two minutes when the request asks.
             assert 100 <= request["seconds"] <= 120, state
+            # Where the command runs: where `skagent batch` was started.
+            assert request["directory"] == "~", state
             assert state["key"]["label"] == "age identity", state
         # The popup is gone after the touch; the notification shows the batch.
         notification_of("./decrypt-all f1.age f2.age")

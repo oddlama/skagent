@@ -255,7 +255,10 @@ impl Screen {
         | State::Pin { request, .. }
         | State::Touch { request, .. } = state
         {
-            screen.note = caller(request).map(caller_line);
+            screen.note = caller(request)
+                .map(caller_line)
+                .or_else(|| decrypted_file(request).map(|file| short_path(file, NOTE_CHARS)))
+                .or_else(|| batch_directory(request).map(|directory| format!("in {directory}")));
         }
         screen
     }
@@ -396,6 +399,56 @@ fn name_or(security_key: Option<&SecurityKey>, fallback: &str) -> String {
 }
 
 /// Who asks for `request`, if the agent could tell.
+/// The file a decryption on this machine opens, if the process list says.
+fn decrypted_file(request: &Request) -> Option<&str> {
+    match request {
+        Request::Decrypt {
+            by: Requester::Program { file, .. },
+        } => file.as_deref(),
+        _ => None,
+    }
+}
+
+/// Where a batch's command runs, if the process list says.
+fn batch_directory(request: &Request) -> Option<&str> {
+    match request {
+        Request::Batch { directory, .. } => directory.as_deref(),
+        _ => None,
+    }
+}
+
+/// Characters the note line holds, about: the popup cuts it at its end.
+const NOTE_CHARS: usize = 52;
+
+/// `path` in at most `max` characters, keeping its end, where the file's
+/// name is: its last parts after `…/`. A last part longer than that is cut
+/// at its start.
+#[must_use]
+pub fn short_path(path: &str, max: usize) -> String {
+    if path.chars().count() <= max {
+        return path.to_owned();
+    }
+    let mut kept = String::new();
+    for part in path.rsplit('/') {
+        let longer = if kept.is_empty() {
+            part.to_owned()
+        } else {
+            format!("{part}/{kept}")
+        };
+        // "…/" takes two characters.
+        if longer.chars().count().saturating_add(2) > max {
+            break;
+        }
+        kept = longer;
+    }
+    if kept.is_empty() {
+        let last = path.rsplit('/').next().unwrap_or(path);
+        let skip = last.chars().count().saturating_sub(max.saturating_sub(1));
+        return format!("…{}", last.chars().skip(skip).collect::<String>());
+    }
+    format!("…/{kept}")
+}
+
 fn caller(request: &Request) -> Option<&Caller> {
     match request {
         Request::Login { by, .. } | Request::Sign { by, .. } => by.as_ref(),
@@ -404,29 +457,43 @@ fn caller(request: &Request) -> Option<&Caller> {
 }
 
 /// Who asks, as its line says it: "from git (started by code) ·
-/// git@github.com", "from git · in ~/projects/skagent", "from a shared
-/// ssh connection · alice@host:22".
+/// git@github.com", "from git commit · in ~/projects/skagent", "from git
+/// push · oddlama/skagent.git · git@github.com", "from ssh · jump · runs
+/// uptime", "from a shared ssh connection · alice@host:22". What tells
+/// most comes first: the line is cut at its end.
 #[must_use]
 pub fn caller_line(caller: &Caller) -> String {
     if let Some(shared) = &caller.shared {
         return format!("from a shared ssh connection · {shared}");
     }
+    let action = caller.action.as_ref().map(|action| format!(" {action}"));
     let started_by = caller
         .started_by
         .as_ref()
         .map(|started_by| format!(" (started by {started_by})"));
+    let repository = caller
+        .repository
+        .as_ref()
+        .map(|repository| format!(" · {repository}"));
     let destination = caller
         .destination
         .as_ref()
         .map(|destination| format!(" · {destination}"));
+    let remote_command = caller
+        .remote_command
+        .as_ref()
+        .map(|command| format!(" · runs {command}"));
     let directory = caller
         .directory
         .as_ref()
         .map(|directory| format!(" · in {directory}"));
     [
         Some(format!("from {}", caller.program)),
+        action,
         started_by,
+        repository,
         destination,
+        remote_command,
         directory,
     ]
     .into_iter()
@@ -458,6 +525,7 @@ pub fn request_subtitle(request: &Request) -> Subtitle {
             command,
             seconds,
             files,
+            ..
         } => {
             let files = match files {
                 Some(1) => "1 file".to_owned(),
@@ -475,8 +543,10 @@ pub fn request_subtitle(request: &Request) -> Subtitle {
         Request::Decrypt { by } => {
             let mut spans = vec![Span::text("Decrypt a file")];
             match by {
-                Requester::Program { name: None } => {}
-                Requester::Program { name: Some(name) } => {
+                Requester::Program { name: None, .. } => {}
+                Requester::Program {
+                    name: Some(name), ..
+                } => {
                     spans.push(Span::text(format!(" · {name}")));
                 }
                 // One host fits the line, by its key alone if it has no
