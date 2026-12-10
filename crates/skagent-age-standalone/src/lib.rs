@@ -100,7 +100,6 @@ fn run(state_machine: &str) -> Result<()> {
 
 /// The plugin's `main`: `--age-plugin=STATE_MACHINE` runs one, anything else
 /// prints what the plugin is.
-#[must_use]
 pub fn main() -> ExitCode {
     let mut arguments = std::env::args().skip(1);
     let state_machine = match (arguments.next(), arguments.next()) {

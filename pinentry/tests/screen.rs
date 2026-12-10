@@ -621,7 +621,7 @@ fn failures_say_why_in_the_words_of_what_was_asked() -> Result<()> {
         });
         (
             screen.title,
-            screen.status.map(|status| status.text).unwrap_or_default(),
+            screen.status.map_or_default(|status| status.text),
         )
     };
     let decrypt = Request::Decrypt {

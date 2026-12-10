@@ -10,7 +10,7 @@ description = "skagent's popup: PIN, touch and errors of a request in one window
 edition = "2024"
 license = "MIT"
 publish = false
-rust-version = "1.98"
+rust-version = "1.100"
 version = "0.1.0"
 
 [dependencies]

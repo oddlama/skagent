@@ -288,8 +288,7 @@ fn configured_renderer(path: Option<&Path>) -> Renderer {
     popup_table(path)
         .ok()
         .flatten()
-        .map(|(_, popup)| Style::from_table(&popup).0.renderer)
-        .unwrap_or_default()
+        .map_or_default(|(_, popup)| Style::from_table(&popup).0.renderer)
 }
 
 /// The `[popup]` table of the configuration at `path`, or at the default

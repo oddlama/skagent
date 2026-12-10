@@ -1053,8 +1053,7 @@ fn wrong_key(
             let emoji = other
                 .emoji
                 .as_ref()
-                .map(|emoji| format!("{emoji} "))
-                .unwrap_or_default();
+                .map_or_default(|emoji| format!("{emoji} "));
             format!("{emoji}{} doesn't have {}", in_text(other), key.label)
         }
         None => format!("This security key doesn't have {}", key.label),
@@ -1432,8 +1431,7 @@ fn requester(request: &Request) -> Option<Fact> {
 
 /// ` · ` and `text`, if there is one.
 fn place(text: Option<&str>, look: Look, cut: Cut) -> Vec<Part> {
-    text.map(|text| vec![Part::soft(" · "), Part::new(text, look, cut)])
-        .unwrap_or_default()
+    text.map_or_default(|text| vec![Part::soft(" · "), Part::new(text, look, cut)])
 }
 
 /// Who asks for a signature: the program and what it does, where (the
