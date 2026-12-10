@@ -1,8 +1,8 @@
 """Fails if skagent-pinentry links a crate that isn't permissively licensed.
 
-GPUI comes from Zed's repository, where Apache-2.0, GPL-3.0 and AGPL-3.0
-crates sit side by side, so a GPUI update could pull a copyleft crate into
-the popup. Reads `cargo metadata` on stdin and checks every package reachable
+GPUI is Apache-2.0, but Zed, whose repository it grew out of, holds GPL-3.0
+and AGPL-3.0 crates next to it, and a GPUI update could pull a copyleft crate
+into the popup. Reads `cargo metadata` on stdin and checks every package reachable
 from the root through normal and build dependencies (not dev-dependencies:
 they never reach the binary).
 """

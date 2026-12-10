@@ -137,9 +137,10 @@ protocol is the `skagent-popup` crate, shared with the popup.
 
 ## the typed PIN's way
 
-Where a PIN is while it is typed into the popup, read in GPUI at the pinned
-rev (`6983685`, `gpui_linux/src/linux/wayland/client.rs`, `gpui/src/window.rs`)
-and in the popup. Look again when the rev changes.
+Where a PIN is while it is typed into the popup, read in GPUI 0.3.0
+(`gpui_platform_linux/src/linux/wayland/client.rs`, `gpui/src/window.rs`,
+`gpui/src/key_dispatch.rs`) and in the popup. Look again when GPUI's version
+changes.
 
 - **Key by key through ordinary memory.** The compositor sends key codes,
   which pass through the Wayland client library's read buffer. xkbcommon
@@ -319,7 +320,7 @@ line; anything else points to the log. The title says what was asked.
    request and retrying a timed-out touch (both moved here from later steps),
    tested with a fake popup in `checks.vm-popup`.
 4. ~~**`skagent-pinentry`**~~ Done: the program in `pinentry/`, a Cargo
-   workspace of its own (GPUI from Zed's repository, pinned), every state in
+   workspace of its own (GPUI's releases from crates.io), every state in
    both themes compared against the design's screenshots, Inter and
    JetBrains Mono bundled by the Nix package, `services.skagent.popup`, and
    `checks.vm-pinentry` with the agent on a headless sway. CI builds it in

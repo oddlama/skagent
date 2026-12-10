@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result, ensure};
 use gpui::{TextSystem, WindowTextSystem};
-use gpui_wgpu::CosmicTextSystem;
+use gpui_renderer_wgpu::CosmicTextSystem;
 use skagent_pinentry::fit::{Breaks, CHIP_TEXT, Measure as _, Run, Style, fit_fact, shown};
 use skagent_pinentry::screen::{Cut, Fact, FactKind, Icon, Look, Part};
 use skagent_pinentry::theme::{Mode, Theme};

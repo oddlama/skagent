@@ -63,9 +63,9 @@ rustPlatform.buildRustPackage (
     inherit src;
     cargoRoot = "pinentry";
     buildAndTestSubdir = "pinentry";
-    # Every dependency of pinentry/Cargo.lock, Zed's git checkout included.
+    # Every dependency of pinentry/Cargo.lock, the patches from git included.
     # Update it whenever the lockfile changes.
-    cargoHash = "sha256-PppbmNvRQ2zSMMbGnEZoBGde59Hhi0pusmJrWHd7Wgc=";
+    cargoHash = "sha256-VAlBEX5+mVsjoNAJbyCs261VS3A70pBwvSy9bvOlhns=";
 
     nativeBuildInputs = [ pkg-config ];
     buildInputs = [

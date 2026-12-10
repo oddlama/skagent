@@ -146,13 +146,16 @@ fn run(cli: Cli) -> Result<()> {
         app.run(move |cx: &mut App| {
             fonts::load_bundled(cx);
             let fonts = fonts::available(&style, cx);
-            match open(cx, Answers::Preview, mode, style, fonts, renderer) {
-                Ok(popup) => popup.update(cx, |popup, cx| popup.show(1, state, waiting, cx)),
-                Err(error) => {
-                    tracing::error!(error = %format!("{error:#}"), "{NOT_SHOWN}");
-                    cx.quit();
+            cx.spawn(async move |cx| {
+                match open(cx, Answers::Preview, mode, style, fonts, renderer).await {
+                    Ok(popup) => popup.update(cx, |popup, cx| popup.show(1, state, waiting, cx)),
+                    Err(error) => {
+                        tracing::error!(error = %format!("{error:#}"), "{NOT_SHOWN}");
+                        cx.update(|cx| cx.quit());
+                    }
                 }
-            }
+            })
+            .detach();
         });
         return Ok(());
     }
@@ -230,7 +233,7 @@ async fn serve(
                 if popup.is_none() {
                     let (style, fonts) = (style.clone(), fonts.clone());
                     let opening = std::time::Instant::now();
-                    match cx.update(|cx| open(cx, Answers::Agent, mode, style, fonts, renderer)) {
+                    match open(cx, Answers::Agent, mode, style, fonts, renderer).await {
                         Ok(opened) => {
                             tracing::debug!(
                                 duration_ms = u64::try_from(opening.elapsed().as_millis())
@@ -337,8 +340,8 @@ fn default_config_path() -> Option<PathBuf> {
 /// Opens the popup: a centred overlay that takes the keyboard where the
 /// compositor offers layer shell, else an ordinary window. A window that
 /// isn't drawn with what `renderer` asks for is closed again, and an error.
-fn open(
-    cx: &mut App,
+async fn open(
+    cx: &mut AsyncApp,
     answers: Answers,
     mode: Option<Mode>,
     style: Style,
@@ -377,16 +380,18 @@ fn open(
             popup
         }
     };
-    let opened = match cx.open_window(overlay, build(style.clone(), fonts.clone())) {
+    let overlay = cx.update(|cx| cx.open_window(overlay, build(style.clone(), fonts.clone())));
+    let opened = match overlay.await {
         Ok(window) => {
             tracing::debug!("opened a layer-shell overlay");
             window
         }
         Err(error) if error.is::<layer_shell::LayerShellNotSupportedError>() => {
             tracing::info!("no layer shell, opening an ordinary window");
+            let bounds = cx.update(|cx| Bounds::centered(None, window, cx));
             let window = WindowOptions {
                 titlebar: None,
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, window, cx))),
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
                 app_id: Some("skagent-pinentry".to_owned()),
                 window_background: WindowBackgroundAppearance::Transparent,
                 is_resizable: false,
@@ -395,7 +400,8 @@ fn open(
                 show: true,
                 ..Default::default()
             };
-            cx.open_window(window, build(style, fonts))
+            cx.update(|cx| cx.open_window(window, build(style, fonts)))
+                .await
                 .with_context(cant_open)?
         }
         Err(error) => return Err(error.context(cant_open())),
