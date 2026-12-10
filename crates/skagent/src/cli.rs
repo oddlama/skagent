@@ -51,6 +51,24 @@ pub enum Command {
     /// in git's configuration whose security key is plugged in, waiting for
     /// one if none is. For `git config gpg.ssh.defaultKeyCommand`.
     GitSigningKey(GitSigningKeyArgs),
+    /// List the keys the running agent holds, under the security keys that
+    /// hold them: each security key's name, serial and pairing (what
+    /// `[security-keys.…]` in the configuration takes), whether it is
+    /// plugged in, and for each key whether its PIN is cached and for how
+    /// long.
+    List(ListArgs),
+}
+
+/// Arguments of `skagent list`.
+#[derive(Debug, Args)]
+pub struct ListArgs {
+    /// Where the agent listens for age requests, which `skagent list` asks.
+    #[command(flatten)]
+    pub socket: AgeSocketArgs,
+
+    /// Print JSON instead: the same listing, times as Unix seconds.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Arguments of `skagent git-signing-key`.

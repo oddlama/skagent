@@ -325,6 +325,14 @@ impl Bindings {
             .and_then(|binding| binding.pairing.as_ref())
     }
 
+    /// The plug-in `key` was last used on, if this run of the agent used it.
+    #[must_use]
+    pub fn device_of(&self, key: &CredentialKey) -> Option<&DeviceIdentity> {
+        self.entries
+            .get(&key.digest())
+            .and_then(|binding| binding.device.as_ref())
+    }
+
     /// The pairing of a binding made on the plug-in `device`: what it holds,
     /// since a plug-in can't become another device.
     #[must_use]

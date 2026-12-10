@@ -112,6 +112,44 @@ it for these keys. With several security keys connected, touch the one to load.
   (`ssh-add -t`), with destinations (`ssh-add -h`) or through a forwarded agent
   aren't remembered.
 
+### What the agent holds
+
+`skagent list` shows the keys the agent holds, under the security keys that
+hold them:
+
+```console
+$ skagent list
+🦊 Desk 5C NFC · plugged in
+   YubiKey 5C NFC · 41 183 222 · pairing-52f213b3d3495e3d
+   🐙 github-work · SHA256:4NU8jDPe… · PIN kept for 12 min
+   🖋️ github-sign · SHA256:Kx81fqQ2…
+   age identity · age1pq1x34nzs…fzv49zc0k
+
+🐸 Travel key · not plugged in
+   pairing-9f86d081884c7d65
+   🛰️ deploy-prod · SHA256:Zx6RsvKW… · removed in 2 h 10 min · only for jump
+
+Not known which security key holds them
+   🔑 backup · SHA256:fIJKnM9I…
+   found on their first use
+```
+
+- **Security keys:** plugged in or holding a key, each with its serial and
+  skagent's pairing with it, which is what
+  [`[security-keys.…]`](#naming-keys) takes.
+- **Keys:** whether their PIN is cached and for how long, when a key added
+  with a lifetime is removed, and where a key added with destinations may be
+  used (as `ssh-add -h` took it).
+- **`--json`** prints the same as JSON, times as Unix seconds:
+  `security_keys` (`name`, `emoji`, `model`, `make`, `serial`, `pairing`,
+  `plugged_in`, `ssh_keys`, `age_identities`) and `unbound` (`ssh_keys`,
+  `age_identities`). An SSH key has `label`, `emoji`, `comment`,
+  `fingerprint`, `pin_kept_until`, `expires_at` and `destinations`, an age
+  identity `recipient` and `pin_kept_until`.
+- **Only skagent's own command line** gets an answer, on the agent's socket
+  for age requests. Nothing is answered through a forwarded agent or while
+  the agent is locked.
+
 ### PIN caching
 
 skagent caches each PIN for 8 hours, and using it doesn't extend that. A cached
@@ -170,7 +208,8 @@ the popup. A YubiKey without a name is called by its model and serial number
 calls itself (`Nitrokey 3`).
 
 A YubiKey is named by its serial. Any security key, YubiKey or not, can also
-be named by skagent's pairing with it: the agent logs its name
+be named by skagent's pairing with it: [`skagent list`](#what-the-agent-holds)
+shows its name, and the agent logs it
 (`pairing=pairing-9f86d081884c7d65`) when it pairs with the key, on the first
 signature with a typed PIN, and when it finds the pairing there on another
 machine.

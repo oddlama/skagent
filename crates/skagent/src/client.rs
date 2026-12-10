@@ -192,6 +192,17 @@ pub async fn age_list(socket: &Path) -> Result<Vec<Option<Recipient>>> {
     Ok(ListReply::decode(&details)?.identities)
 }
 
+/// What the agent holds, by security key (`skagent list`).
+///
+/// # Errors
+///
+/// Returns an error if the agent can't be reached, refuses, or answers
+/// something else than a listing.
+pub async fn list(socket: &Path) -> Result<crate::listing::Listing> {
+    let details = age_request(socket, crate::listing::EXTENSION, wire::simple_request()).await?;
+    serde_json::from_slice(&details).context("reading the agent's listing")
+}
+
 /// A batch the agent opened. It lasts while this is kept: dropping it
 /// closes the connection, and the agent ends the batch.
 pub struct Batch {

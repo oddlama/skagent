@@ -24,7 +24,8 @@ fn serve(args: &[&str]) -> Result<ServeArgs> {
         | Command::CheckConfig(_)
         | Command::Age(_)
         | Command::Batch(_)
-        | Command::GitSigningKey(_) => {
+        | Command::GitSigningKey(_)
+        | Command::List(_) => {
             bail!("not parsed as serve")
         }
     }

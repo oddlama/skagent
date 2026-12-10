@@ -194,6 +194,27 @@ impl DestinationConstraint {
     }
 }
 
+impl DestinationConstraint {
+    /// Where the key may be used, as `ssh-add -h` takes it: `jump` from this
+    /// machine, `jump>alice@target` onwards.
+    #[must_use]
+    pub fn described(&self) -> String {
+        let to = format!(
+            "{}{}",
+            self.to
+                .user
+                .as_deref()
+                .map(|user| format!("{user}@"))
+                .unwrap_or_default(),
+            self.to.hostname.as_deref().unwrap_or("?")
+        );
+        match self.from.hostname.as_deref() {
+            Some(from) => format!("{from}>{to}"),
+            None => to,
+        }
+    }
+}
+
 impl fmt::Debug for DestinationConstraint {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let from = self.from.hostname.as_deref().unwrap_or("(this machine)");

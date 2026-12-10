@@ -23,7 +23,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use async_trait::async_trait;
@@ -61,10 +61,12 @@ use crate::identities::{
     AcceptedConstraints, IdentityStore, Origin, SkIdentity, evaluate_constraints,
 };
 use crate::known_hosts::{self, KnownHosts};
+use crate::listing::{self, Held, Holder};
 use crate::peer::{self, Client, OwnPrograms, Peer, Program};
+use crate::pin_cache::CredentialKey;
 use crate::popup::cancelled_in_popup;
 use crate::signer::{
-    Candidate, Derived, LastWord, Offer, Signer, SigningTicket, decryption_purpose,
+    self, Candidate, Derived, LastWord, Offer, Signer, SigningTicket, decryption_purpose,
 };
 use crate::socket::PeerCheckedListener;
 
@@ -89,12 +91,13 @@ const SUPPORTED_EXTENSIONS: [&str; 5] = [
 ];
 
 /// What `query` answers on the socket for age requests.
-const AGE_EXTENSIONS: [&str; 5] = [
+const AGE_EXTENSIONS: [&str; 6] = [
     QUERY_EXTENSION,
     UNWRAP_EXTENSION,
     NEW_EXTENSION,
     LIST_EXTENSION,
     BATCH_EXTENSION,
+    listing::EXTENSION,
 ];
 
 /// How long reading the `known_hosts` files may take. A request then goes
@@ -1482,6 +1485,60 @@ impl AgentSession {
         })
     }
 
+    /// Answers `list@skagent`: the keys the agent holds, under their
+    /// security keys (`skagent list`). For skagent's command line only, and
+    /// not while the agent is locked.
+    async fn list(&self, details: &[u8]) -> Result<Extension> {
+        self.age_peer(Program::Agent)?;
+        wire::check_simple_request(details)?;
+        let keys = {
+            let (mut state, now) = self.shared.state_now().await;
+            ensure!(state.lock.is_none(), "the agent is locked");
+            let wall = SystemTime::now();
+            let mut keys: Vec<(CredentialKey, Held)> = state
+                .identities
+                .identities(now)
+                .iter()
+                .map(|identity| {
+                    let shown = self.shared.signer.popup_key(identity);
+                    let key = listing::SshKey {
+                        label: shown.label,
+                        emoji: shown.emoji,
+                        comment: identity.comment().to_owned(),
+                        fingerprint: shown.fingerprint,
+                        pin_kept_until: None,
+                        expires_at: identity
+                            .expires_at()
+                            .map(|at| listing::unix_at(wall, at.saturating_duration_since(now))),
+                        destinations: identity
+                            .destinations()
+                            .iter()
+                            .map(destination::DestinationConstraint::described)
+                            .collect(),
+                    };
+                    (
+                        signer::credential_key(identity),
+                        Held::Ssh(Holder::default(), key),
+                    )
+                })
+                .collect();
+            keys.extend(state.age.all().iter().map(|identity| {
+                let listed = listing::AgeIdentity {
+                    recipient: identity.recipient().map(ToString::to_string),
+                    pin_kept_until: None,
+                };
+                (identity.key(), Held::Age(Holder::default(), listed))
+            }));
+            keys
+        };
+        let listed = self.shared.signer.listing(keys).await;
+        let details = serde_json::to_vec(&listed).context("encoding the listing")?;
+        Ok(Extension {
+            name: listing::EXTENSION.to_owned(),
+            details: Unparsed::from(details),
+        })
+    }
+
     async fn lock_with(&self, mut passphrase: String) -> Result<()> {
         let stored = Self::store_passphrase(passphrase.as_bytes());
         passphrase.zeroize();
@@ -1556,6 +1613,7 @@ impl AgentSession {
             NEW_EXTENSION => self.age_new(details).await,
             LIST_EXTENSION => self.age_list(details).await,
             BATCH_EXTENSION => self.age_batch(details).await,
+            listing::EXTENSION => self.list(details).await,
             SESSION_BIND_EXTENSION => {
                 // ssh binds the connections it forwards. None of skagent's
                 // programs does: this one is relayed, and gets nothing more.

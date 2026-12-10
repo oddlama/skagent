@@ -8,10 +8,12 @@ use std::process::ExitCode;
 
 use anyhow::{Context as _, Result, bail};
 use clap::Parser as _;
-use skagent::cli::{AgeCommand, AgeSocketArgs, CheckConfigArgs, Cli, Command};
+use skagent::cli::{AgeCommand, AgeSocketArgs, CheckConfigArgs, Cli, Command, ListArgs};
 use skagent::config::Config;
 use skagent::serve::Activated;
-use skagent::{batch_tool, client, git_signing, hardening, logging, output, serve, socket};
+use skagent::{
+    batch_tool, client, git_signing, hardening, listing, logging, output, serve, socket,
+};
 use skagent_age::Recipient;
 
 fn main() -> ExitCode {
@@ -34,13 +36,15 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli, color: bool) -> Result<ExitCode> {
-    // First, before any secret can enter the process. `skagent age` and
-    // `skagent batch` hold none, and the agent has to be able to see which
-    // program asks it. `skagent batch` changes nothing at all: the command
-    // it runs would inherit it.
+    // First, before any secret can enter the process. `skagent age`,
+    // `skagent list` and `skagent batch` hold none, and the agent has to be
+    // able to see which program asks it. `skagent batch` changes nothing at
+    // all: the command it runs would inherit it.
     match cli.command {
         Command::Batch(_) => {}
-        Command::Age(_) | Command::GitSigningKey(_) => hardening::disable_core_dumps()?,
+        Command::Age(_) | Command::GitSigningKey(_) | Command::List(_) => {
+            hardening::disable_core_dumps()?;
+        }
         Command::Serve(_) | Command::Forget(_) | Command::Load(_) | Command::CheckConfig(_) => {
             hardening::harden_process()?;
         }
@@ -58,7 +62,8 @@ fn run(cli: Cli, color: bool) -> Result<ExitCode> {
         | Command::CheckConfig(_)
         | Command::Age(_)
         | Command::Batch(_)
-        | Command::GitSigningKey(_) => Activated::default(),
+        | Command::GitSigningKey(_)
+        | Command::List(_) => Activated::default(),
     };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -98,6 +103,7 @@ fn run(cli: Cli, color: bool) -> Result<ExitCode> {
                 .context("writing the key for git")
         }
         Command::Age(args) => age(&runtime, args.command),
+        Command::List(args) => list(&runtime, args),
     }
     .map(|()| ExitCode::SUCCESS)
 }
@@ -111,6 +117,43 @@ fn age_socket(args: AgeSocketArgs) -> Result<PathBuf> {
             std::env::var_os("XDG_RUNTIME_DIR").as_deref(),
         )?)),
     }
+}
+
+/// `skagent list`: the listing on stdout, as text or JSON; a hint on stderr
+/// when there is nothing to list.
+fn list(runtime: &tokio::runtime::Runtime, args: ListArgs) -> Result<()> {
+    let listed = runtime.block_on(client::list(&age_socket(args.socket)?))?;
+    let mut stdout = io::stdout().lock();
+    if args.json {
+        serde_json::to_writer_pretty(&mut stdout, &listed).context("writing the listing")?;
+        writeln!(stdout).context("writing the listing")?;
+    } else {
+        // Bold names only where the listing goes to a terminal.
+        let color = output::color_enabled(
+            io::stdout().is_terminal(),
+            std::env::var_os("NO_COLOR").as_deref(),
+        );
+        output::configure(color);
+        let now = listing::unix_at(std::time::SystemTime::now(), std::time::Duration::ZERO);
+        let text = listing::render(&listed, now);
+        output::configure(output::color_enabled(
+            io::stderr().is_terminal(),
+            std::env::var_os("NO_COLOR").as_deref(),
+        ));
+        write!(stdout, "{text}").context("writing the listing")?;
+    }
+    if listed.security_keys.is_empty()
+        && listed.unbound.ssh_keys.is_empty()
+        && listed.unbound.age_identities.is_empty()
+    {
+        writeln!(
+            io::stderr(),
+            "No keys and no security key plugged in. `ssh-add` adds a key, `skagent load` loads \
+             a security key's."
+        )
+        .context("writing the hints")?;
+    }
+    Ok(())
 }
 
 /// `skagent age`: what the user needs on stdout, hints on stderr.

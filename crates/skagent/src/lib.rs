@@ -26,6 +26,7 @@ pub mod hardening;
 pub mod hotplug;
 pub mod identities;
 pub mod known_hosts;
+pub mod listing;
 mod loading;
 pub mod logging;
 pub mod logind;

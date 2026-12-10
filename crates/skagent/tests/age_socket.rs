@@ -12,6 +12,7 @@ use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use skagent::age::AgeIdentities;
 use skagent::agent::SkAgent;
 use skagent::identities::IdentityStore;
+use skagent::listing::{self, Listing};
 use skagent::peer::{FileId, OwnPrograms};
 use skagent::serve::{Listening, serve_sockets_until};
 use skagent::signer::Signer;
@@ -189,6 +190,33 @@ async fn the_command_line_may_list_and_create_but_not_decrypt() -> Result<()> {
         .await?
         .context("the list was refused")?;
     ensure!(ListReply::decode(&listed)?.identities == [Some(recipient(1)?), None]);
+    // All the agent holds: no security key is plugged in for the tests, so
+    // neither identity's is known.
+    let all: Listing = serde_json::from_slice(
+        &Running::ask(&agent.age, listing::EXTENSION, wire::simple_request())
+            .await?
+            .context("the listing was refused")?,
+    )?;
+    ensure!(
+        all.security_keys.is_empty() && all.unbound.ssh_keys.is_empty(),
+        "{all:?}"
+    );
+    let recipients: Vec<Option<String>> = all
+        .unbound
+        .age_identities
+        .iter()
+        .map(|identity| identity.recipient.clone())
+        .collect();
+    ensure!(
+        recipients == [Some(recipient(1)?.to_string()), None],
+        "{recipients:?}"
+    );
+    ensure!(
+        Running::ask(&agent.age, listing::EXTENSION, vec![2])
+            .await?
+            .is_none(),
+        "a malformed listing request was answered"
+    );
     // The plugin's request, from the wrong program: refused before anything.
     ensure!(refused(agent.unwrap(&agent.age, Identity::AtHand).await?)? == Refusal::NotAllowed);
     // Malformed requests are failures.
@@ -219,6 +247,12 @@ async fn the_plugin_may_ask_for_file_keys_and_nothing_else() -> Result<()> {
             .await?
             .is_none(),
         "the plugin listed identities"
+    );
+    ensure!(
+        Running::ask(&agent.age, listing::EXTENSION, wire::simple_request())
+            .await?
+            .is_none(),
+        "the plugin listed the agent's keys"
     );
     ensure!(
         Running::ask(&agent.age, NEW_EXTENSION, wire::new_request(false))
@@ -309,6 +343,11 @@ async fn a_locked_agent_answers_no_age_request() -> Result<()> {
             .await?
             .is_none()
     );
+    ensure!(
+        Running::ask(&agent.age, listing::EXTENSION, wire::simple_request())
+            .await?
+            .is_none()
+    );
     agent.stop().await
 }
 
@@ -323,6 +362,11 @@ async fn a_stranger_is_answered_nothing() -> Result<()> {
     );
     ensure!(
         Running::ask(&agent.age, NEW_EXTENSION, wire::new_request(true))
+            .await?
+            .is_none()
+    );
+    ensure!(
+        Running::ask(&agent.age, listing::EXTENSION, wire::simple_request())
             .await?
             .is_none()
     );
@@ -413,6 +457,7 @@ async fn the_ssh_agent_socket_answers_no_age_request() -> Result<()> {
         (LIST_EXTENSION, wire::simple_request()),
         (NEW_EXTENSION, wire::new_request(false)),
         (BATCH_EXTENSION, batch_request(0, None)?),
+        (listing::EXTENSION, wire::simple_request()),
     ] {
         ensure!(
             Running::ask(&agent.ssh, name, details).await?.is_none(),
@@ -456,6 +501,7 @@ async fn with_age_forwarding_the_ssh_agent_socket_decrypts_and_nothing_more() ->
         (LIST_EXTENSION, wire::simple_request()),
         (NEW_EXTENSION, wire::new_request(false)),
         (BATCH_EXTENSION, batch_request(0, None)?),
+        (listing::EXTENSION, wire::simple_request()),
     ] {
         ensure!(
             Running::ask(&agent.ssh, name, details).await?.is_none(),
@@ -775,12 +821,14 @@ async fn each_socket_names_its_own_extensions() -> Result<()> {
             UNWRAP_EXTENSION,
             NEW_EXTENSION,
             LIST_EXTENSION,
-            BATCH_EXTENSION
+            BATCH_EXTENSION,
+            listing::EXTENSION
         ],
         "{age:?}"
     );
     let ssh = query(agent.ssh.clone()).await?;
     ensure!(ssh.iter().all(|name| !name.starts_with("age-")), "{ssh:?}");
+    ensure!(!ssh.contains(&listing::EXTENSION.to_owned()), "{ssh:?}");
     ensure!(
         ssh.contains(&"session-bind@openssh.com".to_owned()),
         "{ssh:?}"

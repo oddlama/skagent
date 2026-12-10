@@ -375,3 +375,26 @@ fn entries_expire_by_the_policy_they_were_stored_with() -> Result<()> {
     );
     expect_hit(cache.lookup(&work(), &device(), 8, at(start, 61)?)?)
 }
+
+#[test]
+fn how_long_a_pin_is_kept_is_told_without_using_it() -> Result<()> {
+    let start = Instant::now();
+    // Ten minutes at most, five unused.
+    let mut cache = cache_with_work_pin(policy(600, Some(300)), start)?;
+    ensure!(cache.kept(&work(), at(start, 60)?) == Some(Duration::from_secs(240)));
+    // Asking isn't using: the idle time runs on.
+    ensure!(cache.kept(&work(), at(start, 120)?) == Some(Duration::from_secs(180)));
+    expect_hit(cache.lookup(&work(), &device(), 8, at(start, 200)?)?)?;
+    cache.mark_used(&work(), at(start, 200)?);
+    // Used: five more minutes unused, still before the lifetime ends.
+    ensure!(cache.kept(&work(), at(start, 400)?) == Some(Duration::from_secs(100)));
+    // Used later: the lifetime ends first.
+    cache.mark_used(&work(), at(start, 450)?);
+    ensure!(cache.kept(&work(), at(start, 500)?) == Some(Duration::from_secs(100)));
+    ensure!(cache.kept(&work(), at(start, 600)?).is_none());
+    ensure!(cache.kept(&personal(), start).is_none());
+    // Without an idle time, the lifetime.
+    let cache = cache_with_work_pin(policy(600, None), start)?;
+    ensure!(cache.kept(&work(), at(start, 100)?) == Some(Duration::from_secs(500)));
+    Ok(())
+}

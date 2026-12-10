@@ -307,6 +307,27 @@ impl PinCache {
         Ok(Lookup::Hit(pin))
     }
 
+    /// How long the PIN cached for `key` stays from `now`, if one is cached
+    /// and still usable: until its lifetime ends or, unused, its idle time.
+    /// Looks, uses nothing.
+    #[must_use]
+    pub fn kept(&self, key: &CredentialKey, now: Instant) -> Option<Duration> {
+        let entry = self.entries.get(key)?;
+        if entry.ended(now).is_some() {
+            return None;
+        }
+        let lifetime = entry.created_at.checked_add(entry.policy.lifetime)?;
+        let end = match entry
+            .policy
+            .idle()
+            .and_then(|idle| entry.last_used.checked_add(idle))
+        {
+            Some(idle) => lifetime.min(idle),
+            None => lifetime,
+        };
+        Some(end.saturating_duration_since(now))
+    }
+
     /// Stores `pin` for `key` after `device` accepted it at `now` and its
     /// retry counter read `retries` afterwards. Replaces an existing entry and
     /// restarts its lifetime, which with idle timeout comes from `policy`.

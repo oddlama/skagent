@@ -581,6 +581,33 @@ pkgs.testers.runNixOSTest {
         machine.succeed("rm -f ${otherUnpluggedFile} ${otherTouchFile}")
         plug_in("popup key", "${unpluggedFile}")
 
+    with subtest("skagent list shows the keys under their security keys"):
+        # The desk key plugged in, its PIN cached by a signature; the travel
+        # key gone, named by its pairing; a key never used, apart.
+        touch()
+        sign_ok()
+        closed()
+        listed = alice_ok("skagent list --age-socket ${dir}/agent-age.sock")
+        # Named in the configuration, without an emoji of its own.
+        assert listed.startswith("Desk 5C NFC · plugged in\n   12 345 678 · pairing-"), listed
+        assert "github-work · SHA256:" in listed and "PIN kept for" in listed, listed
+        assert "🐸 Travel key · not plugged in" in listed, listed
+        assert f"   {pairing}\n" in listed, listed
+        assert "Not known which security key holds them" in listed, listed
+        assert "\x1b" not in listed, "colored, though not on a terminal"
+        as_json = json.loads(alice_ok("skagent list --age-socket ${dir}/agent-age.sock --json 2>/dev/null"))
+        by_name = {security_key["name"]: security_key for security_key in as_json["security_keys"]}
+        desk_key, travel_key = by_name["Desk 5C NFC"], by_name["Travel key"]
+        assert desk_key["serial"] == 12345678 and desk_key["plugged_in"], desk_key
+        assert [key["label"] for key in desk_key["ssh_keys"]] == ["github-work"], desk_key
+        assert desk_key["ssh_keys"][0]["pin_kept_until"] > time.time(), desk_key
+        assert travel_key["pairing"] == pairing and not travel_key["plugged_in"], travel_key
+        assert [key["label"] for key in travel_key["ssh_keys"]] == ["travel"], travel_key
+        assert "other" in [key["label"] for key in as_json["unbound"]["ssh_keys"]], as_json
+        # Asked over the ssh-agent socket, by a forwarded agent say: nothing.
+        status, out = alice("skagent list --age-socket ${socket}")
+        assert status != 0, out
+
     with subtest("a security key unplugged while its PIN is asked for fails as unplugged"):
         alice_ok("skagent forget --socket ${socket}")
         alice_ok("touch ${dir}/hold-pin")

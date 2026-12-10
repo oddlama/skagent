@@ -536,6 +536,65 @@ impl Signer {
         })
     }
 
+    /// What `skagent list` shows: `keys` (the agent's, each with its
+    /// credential) under the security keys holding them, with the PINs
+    /// cached for them. Learns what plugged-in security keys say they are,
+    /// as a request would, without waiting long for a busy one.
+    pub(crate) async fn listing(
+        &self,
+        keys: Vec<(CredentialKey, crate::listing::Held)>,
+    ) -> crate::listing::Listing {
+        use crate::listing::{Holder, Plugged};
+        let (devices, plugged): (Vec<DeviceIdentity>, Vec<Plugged>) = self
+            .router
+            .plugged_in()
+            .await
+            .into_iter()
+            .map(|(device, plugged)| {
+                (
+                    device,
+                    Plugged {
+                        serial: plugged.serial,
+                        make: plugged.make,
+                        pairing: plugged.pairing,
+                    },
+                )
+            })
+            .unzip();
+        let placed: Vec<(CredentialKey, crate::listing::Held)> = {
+            let bindings = self.router.bindings().await;
+            keys.into_iter()
+                .map(|(key, held)| {
+                    let holder = Holder {
+                        plugged: bindings.device_of(&key).and_then(|device| {
+                            devices.iter().position(|plugged| plugged == device)
+                        }),
+                        serial: bindings.serial_of(&key),
+                        pairing: bindings.pairing_of(&key).map(|pairing| pairing.public_key),
+                    };
+                    (key, held.held_by(holder))
+                })
+                .collect()
+        };
+        let held = {
+            let state = self.state.lock().await;
+            let (now, wall) = (Instant::now(), std::time::SystemTime::now());
+            placed
+                .into_iter()
+                .map(|(key, held)| {
+                    let kept = state
+                        .cache
+                        .kept(&key, now)
+                        .map(|kept| crate::listing::unix_at(wall, kept));
+                    held.pin_kept_until(kept)
+                })
+                .collect()
+        };
+        crate::listing::group(&self.config, &plugged, held, |serial| {
+            self.router.model_of(serial)
+        })
+    }
+
     /// The security keys holding `keys`, as far as their bindings know them.
     async fn holders(&self, keys: &[CredentialKey]) -> Vec<Option<SecurityKey>> {
         let bindings = self.router.bindings().await;
@@ -2424,7 +2483,7 @@ fn with_tries_left<T>(
     })
 }
 
-fn credential_key(identity: &SkIdentity) -> CredentialKey {
+pub(crate) fn credential_key(identity: &SkIdentity) -> CredentialKey {
     CredentialKey::new(identity.application(), identity.key_handle())
 }
 

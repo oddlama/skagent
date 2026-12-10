@@ -370,6 +370,22 @@ impl Router {
         }
     }
 
+    /// The plugged-in security keys, each with what it says it is and the
+    /// pairing it holds: learned first, as a request would (serials, the
+    /// bindings' pairings), never waiting long for a busy device.
+    pub async fn plugged_in(&self) -> Vec<(DeviceIdentity, Plugged)> {
+        self.learn().await;
+        let candidates = match self.connected().await {
+            Ok(candidates) => candidates,
+            Err(error) => {
+                tracing::debug!(error = %format!("{error:#}"), "can't list security keys");
+                return Vec::new();
+            }
+        };
+        let plugged = self.plugged(&candidates).await;
+        candidates.into_iter().zip(plugged).collect()
+    }
+
     /// Where each of `keys` is right now, to list the ones on a plugged-in
     /// security key first. Reads the serials and pairing proofs the bindings
     /// need, like routing does (once per plug-in); touches no device when
