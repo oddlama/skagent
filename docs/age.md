@@ -215,24 +215,77 @@ has no other recipient.
 5. The recipient is the ML-KEM-768 encapsulation key followed by the X25519
    public key, as Bech32 with the prefix `age1pq`.
 
+### creating
+
+`skagent age new`, with the popup. Without it, the configured prompt asks
+for the PIN and says the key blinks twice.
+
+```mermaid
+sequenceDiagram
+    participant U as you
+    participant C as skagent age new
+    participant S as skagent (agent)
+    participant P as popup
+    participant Y as security key
+    C->>S: age-new@skagent (age socket, skagent's own executable)
+    Note over S: a random 16-byte user id
+    S->>P: finding
+    opt several security keys plugged in
+        S->>P: select
+        U->>Y: touch the one to use
+    end
+    S->>Y: PIN retries left (no PIN, no touch)
+    S->>P: pin (Create a new age identity)
+    U->>P: PIN
+    P-->>S: PIN
+    S->>P: touch
+    P-->>S: SHOWN (only then is the key asked)
+    S->>Y: list skagent:age credentials (PIN, no touch)
+    Note over S: refuses if one exists,<br/>unless --another
+    S->>Y: makeCredential: skagent:age, the user id,<br/>discoverable, credProtect 3, hmac-secret
+    U->>Y: touch
+    Note over Y: generates CredRandom
+    S->>Y: list again: kept with credProtect 3?
+    S->>P: touch, once more
+    P-->>S: SHOWN
+    S->>Y: getAssertion + hmac-secret(salt)
+    U->>Y: touch
+    Y-->>S: out (encrypted), after PIN + touch
+    Note over S: seed = HKDF(out) → X-Wing keys → recipient<br/>out and seed wiped
+    Note over S: credential bound to this key, PIN cached,<br/>id + recipient in age.toml (nothing secret)
+    S->>P: created (closes by itself)
+    S-->>C: age1pq1…
+```
+
 ### decrypting
 
 ```mermaid
 sequenceDiagram
-    participant A as age
-    participant P as age-plugin-skagent
-    participant S as skagent
+    participant A as age / rage
+    participant G as age-plugin-skagent
+    participant S as skagent (agent)
+    participant P as popup
     participant Y as security key
-    A->>P: identity, stanzas from the file header
-    P->>S: mlkem768x25519 stanzas
-    S->>S: who asks, which key, PIN from cache or prompt
-    S->>Y: getAssertion (PIN token, touch, salt)
+    A->>G: identity line + the header's stanzas
+    G->>S: age-unwrap@skagent (age socket)
+    Note over S: plugin checked by its executable<br/>who asks, from /proc (command, file)<br/>which identity, which security key
+    S->>P: finding (Decrypt wifi.age, the command)
+    alt PIN cached
+        Note over S: use it
+    else
+        S->>P: pin
+        P-->>S: PIN
+    end
+    S->>P: touch
+    P-->>S: SHOWN (only then is the key asked)
+    S->>Y: getAssertion + hmac-secret(salt)
     Note over Y: out = HMAC-SHA-256(CredRandom, salt)
-    Y-->>S: out, encrypted for this request
-    Note over S: seed = HKDF-SHA-256(out)<br/>keys = X-Wing(seed)<br/>file key = HPKE open(keys, stanza)<br/>wipe out, seed and keys
-    S-->>P: file key (16 bytes)
-    P-->>A: file key
-    Note over A: checks the header MAC, decrypts the payload
+    Y-->>S: out (encrypted), after PIN + touch
+    Note over S: seed = HKDF(out), X-Wing keys = SHAKE256(seed)<br/>the identity the line names? then<br/>decapsulate + HPKE open → file key<br/>out, seed and keys wiped
+    S->>P: decrypted (closes by itself)
+    S-->>G: file key (16 bytes), or a reason code
+    G-->>A: file key
+    Note over A: checks the header MAC,<br/>decrypts the payload
 ```
 
 The agent treats the request like a signature: state lock and ticket first,
