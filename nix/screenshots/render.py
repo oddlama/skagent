@@ -79,6 +79,8 @@ U2 = unnamed("YubiKey 5 Nano", 12345678)
 U3 = unnamed("YubiKey 5C", 28461937)
 U4 = unnamed("YubiKey 5 NFC", 30805412)
 NITROKEY = {"name": "Nitrokey 3"}
+# Another make, named by skagent's pairing with it.
+TRAVEL = {"name": "Travel key", "own_name": True, "emoji": "🐸"}
 
 
 def named(name: str, others: int = 0) -> dict:
@@ -253,8 +255,10 @@ VARIANTS: list[tuple[str, dict, list[dict], str]] = [
     ("touch-git-signature", touch(request=GIT), [], ""),
     ("touch-unnamed-yubikey", touch(security_key=U1), [], ""),
     ("touch-other-security-key", touch(security_key=NITROKEY), [], ""),
+    ("touch-paired-other-make", touch(security_key=TRAVEL), [], ""),
     ("touch-long-name", touch(security_key=LONG_NAME), [], ""),
     ("select", select(OCTOPUS, [DESK, NANO, U2]), [], ""),
+    ("select-other-make", select(OCTOPUS, [DESK, NITROKEY]), [], ""),
     ("signed", signed(), [], ""),
     ("signed-git", signed(request=GIT), [], ""),
     # A decryption.
@@ -303,12 +307,14 @@ VARIANTS: list[tuple[str, dict, list[dict], str]] = [
     ("no-key-loading", stuck("no-key", None, None, None), [], ""),
     ("wrong-key", stuck("wrong-key", other=NANO), [], ""),
     ("wrong-key-other-unnamed", stuck("wrong-key", other=U2), [], ""),
+    ("wrong-key-other-unknown", stuck("wrong-key", other=None), [], ""),
     ("any-key", any_key([OCTOPUS, OCTOPUS], [DESK, NANO], GIT, holders=[DESK, NANO]), [], ""),
     ("any-key-two-ssh-keys", any_key([OCTOPUS, PEN], [DESK, NANO], GIT, holders=[DESK, NANO]), [], ""),
     ("any-key-unnamed", any_key([OCTOPUS, OCTOPUS], [U2, U3], GIT, holders=[U2, U3]), [], ""),
     ("any-key-age", any_key([IDENTITY, OTHER_IDENTITY], [DESK, NANO], AGENIX, holders=[DESK, NANO]), [], ""),
     ("any-key-serials", any_key([IDENTITY, OTHER_IDENTITY], [U3, U4], REKEY, holders=[U3, U4]), [], ""),
     ("any-key-three", any_key([OCTOPUS] * 3, [U2, U3, U4], GIT, holders=[U2, U3, U4]), [], ""),
+    ("any-key-none-known", any_key([OCTOPUS], [], GIT), [], ""),
     (
         "any-key-four",
         any_key([IDENTITY] * 4, [DESK, NANO, OFFICE, U2], decrypt("agenix", file="secrets/db.age"), holders=[DESK, NANO, OFFICE, U2]),
@@ -320,6 +326,7 @@ VARIANTS: list[tuple[str, dict, list[dict], str]] = [
     # Dead ends.
     ("locked", stuck("locked"), [], ""),
     ("new-pin", stuck("new-pin"), [], ""),
+    ("new-pin-other-make", stuck("new-pin", security_key=NITROKEY), [], ""),
     ("timeout", stuck("timeout"), [], ""),
     # Failures.
     ("failed-unplugged", failed("unplugged"), [], ""),
