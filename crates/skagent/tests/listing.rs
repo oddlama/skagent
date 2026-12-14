@@ -17,6 +17,9 @@ const NOW: u64 = 1_800_000_000;
 
 const TRAVEL: [u8; 32] = [7; 32];
 
+/// A recipient, shorter than a real one.
+const RECIPIENT: &str = "age1pq1x34nzsabcdefghijklmnopqrstuvwxyzfzv49zc0k";
+
 fn key(label: &str) -> SshKey {
     SshKey {
         label: label.to_owned(),
@@ -97,7 +100,8 @@ fn listing() -> Result<Listing> {
         Held::Age(
             by_serial,
             AgeIdentity {
-                recipient: Some("age1pq1x34nzsabcdefghijklmnopqrstuvwxyzfzv49zc0k".to_owned()),
+                recipient: Some(RECIPIENT.to_owned()),
+                recipient_hash: Some("9f86d081884c7d65b2f0a1c3e4d5f607".to_owned()),
                 pin_kept_until: None,
             },
         ),
@@ -166,13 +170,13 @@ fn the_text_names_each_security_key_and_what_tells_it_apart() -> Result<()> {
     github.pin_kept_until = Some(NOW + 12 * 60);
     github.expires_at = Some(NOW + 2 * 3600 + 10 * 60);
     github.destinations = vec!["jump".to_owned(), "jump>alice@target".to_owned()];
-    let text = render(&listing, NOW);
+    let text = render(&listing, NOW, false);
     let expected = "\
 🦊 Desk 5C NFC · plugged in
    YubiKey 5C NFC · 41 183 222
-   🐙 github-work · SHA256:4NU8jDPe… · PIN kept for 12 min · removed in 2 h 10 min · only for jump, jump>alice@target
-   🔑 github-sign · SHA256:4NU8jDPe…
-   age identity · age1pq1x34nzs…fzv49zc0k
+   🐙 github-work · SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ · PIN kept for 12 min · removed in 2 h 10 min · only for jump, jump>alice@target
+   🔑 github-sign · SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ
+   age identity · hash 9f86d081884c7d65b2f0a1c3e4d5f607
 
 YubiKey 5 Nano · plugged in
    12 345 678
@@ -186,15 +190,39 @@ YubiKey 5 Nano · plugged in
             "\
 YubiKey 5 NFC · not plugged in
    30 805 412
-   🔑 old-laptop · SHA256:4NU8jDPe…
+   🔑 old-laptop · SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ
 
 Not known which security key holds them
-   🔑 backup · SHA256:4NU8jDPe…
+   🔑 backup · SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ
    found on their first use
 "
         ),
         "{text}"
     );
+    // Nothing cut short.
+    ensure!(!text.contains('…'), "{text}");
+    // Asked for all: the recipient in full.
+    let all = render(&listing, NOW, true);
+    ensure!(
+        all.contains(&format!("   age identity · {RECIPIENT}\n")),
+        "{all}"
+    );
+    ensure!(!all.contains("hash "), "{all}");
+    Ok(())
+}
+
+#[test]
+fn long_labels_are_shown_whole() -> Result<()> {
+    colored::control::set_override(false);
+    let long = "a-label-that-goes-on-".repeat(10);
+    let listing = group(
+        &Config::default(),
+        &[],
+        vec![Held::Ssh(Holder::default(), key(&long))],
+        |_| None,
+    );
+    let text = render(&listing, NOW, false);
+    ensure!(text.contains(&format!("🔑 {long} · SHA256:")), "{text}");
     Ok(())
 }
 
@@ -220,7 +248,7 @@ fn what_came_from_elsewhere_is_shown_safely() -> Result<()> {
         )],
         |_| None,
     );
-    let text = render(&listing, NOW);
+    let text = render(&listing, NOW, false);
     ensure!(
         !text.contains('\u{1b}') && !text.contains('\u{7}'),
         "{text:?}"

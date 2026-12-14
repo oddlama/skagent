@@ -135,7 +135,7 @@ fn list(runtime: &tokio::runtime::Runtime, args: ListArgs) -> Result<()> {
         );
         output::configure(color);
         let now = listing::unix_at(std::time::SystemTime::now(), std::time::Duration::ZERO);
-        let text = listing::render(&listed, now);
+        let text = listing::render(&listed, now, args.all);
         output::configure(output::color_enabled(
             io::stderr().is_terminal(),
             std::env::var_os("NO_COLOR").as_deref(),

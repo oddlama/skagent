@@ -20,7 +20,7 @@ use skagent_age::wire::{
     self, BATCH_EXTENSION, BatchReply, BatchRequest, LIST_EXTENSION, ListReply, NEW_EXTENSION,
     Refusal, UNWRAP_EXTENSION, UnwrapReply, UnwrapRequest,
 };
-use skagent_age::{FileKey, Identity, Recipient, Seed};
+use skagent_age::{FileKey, Identity, Recipient, RecipientHash, Seed};
 use skagent_fido::AgeCredential;
 use ssh_agent_lib::agent::Session as _;
 use ssh_agent_lib::client::Client;
@@ -210,6 +210,22 @@ async fn the_command_line_may_list_and_create_but_not_decrypt() -> Result<()> {
     ensure!(
         recipients == [Some(recipient(1)?.to_string()), None],
         "{recipients:?}"
+    );
+    // Named by the hash an identity line names it by, once its recipient is
+    // known.
+    let hashes: Vec<Option<String>> = all
+        .unbound
+        .age_identities
+        .iter()
+        .map(|identity| identity.recipient_hash.clone())
+        .collect();
+    ensure!(
+        hashes
+            == [
+                Some(listing::hex(RecipientHash::of(&recipient(1)?).as_bytes())),
+                None
+            ],
+        "{hashes:?}"
     );
     ensure!(
         Running::ask(&agent.age, listing::EXTENSION, vec![2])

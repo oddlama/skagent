@@ -8,6 +8,10 @@
 //! said. Times are Unix seconds: when a cached PIN is dropped, when a key
 //! with a lifetime is removed.
 //!
+//! Nothing is cut short. An age identity's recipient, about 2000
+//! characters long, is printed as its hash (the one an identity line names
+//! a key by with `skagent age identity --short`) unless asked for in full.
+//!
 //! What a security key is grouped by: the plug-in a key was last used on,
 //! a YubiKey's serial, skagent's pairing with it ([`group`]). Keys whose
 //! security key isn't known yet (never used on this machine, or used on a
@@ -20,7 +24,7 @@ use colored::Colorize as _;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{Config, Seen, grouped_digits, pairing_name};
-use crate::display::{self, MAX_COMMENT_CHARS, MAX_NAME_CHARS};
+use crate::display;
 
 /// The extension `skagent list` asks the agent with, on the socket for age
 /// requests.
@@ -103,6 +107,11 @@ pub struct SshKey {
 pub struct AgeIdentity {
     /// Its recipient (`age1pq1…`), once derived on this machine.
     pub recipient: Option<String>,
+    /// The recipient's hash in hex (`skagent_age::RecipientHash`): what an
+    /// identity line written with `skagent age identity --short` names it
+    /// by.
+    #[serde(default)]
+    pub recipient_hash: Option<String>,
     /// When its cached PIN is dropped, if one is cached: Unix seconds.
     pub pin_kept_until: Option<u64>,
 }
@@ -293,39 +302,40 @@ fn named(config: &Config, group: Group, model_of: impl Fn(u32) -> Option<String>
 }
 
 /// `listing` as text, at Unix time `now`: a security key's name in bold,
-/// what tells it apart under it, then its keys. Everything that came from
-/// elsewhere (comments, product strings, host names) is made safe to show.
+/// what tells it apart under it, then its keys, nothing cut short. An age
+/// identity by its recipient's hash, or with `all` by its recipient.
+/// Everything that came from elsewhere (comments, product strings, host
+/// names) is made safe to show.
 #[must_use]
-pub fn render(listing: &Listing, now: u64) -> String {
+pub fn render(listing: &Listing, now: u64, all: bool) -> String {
     let mut text = String::new();
     for security_key in &listing.security_keys {
         if !text.is_empty() {
             text.push('\n');
         }
-        render_security_key(&mut text, security_key, now);
+        render_security_key(&mut text, security_key, now, all);
     }
     if !listing.unbound.is_empty() {
         if !text.is_empty() {
             text.push('\n');
         }
         let _ = writeln!(text, "{}", "Not known which security key holds them".bold());
-        render_keys(&mut text, &listing.unbound, now);
+        render_keys(&mut text, &listing.unbound, now, all);
         let _ = writeln!(text, "   found on their first use");
     }
     text
 }
 
-fn render_security_key(text: &mut String, security_key: &SecurityKey, now: u64) {
-    let shown = |value: &str| display::plain(value, MAX_NAME_CHARS);
+fn render_security_key(text: &mut String, security_key: &SecurityKey, now: u64, all: bool) {
     // An unnamed YubiKey by its model, its serial under it.
     let heading = match (&security_key.model, security_key.named) {
-        (Some(model), false) => shown(model),
-        _ => shown(&security_key.name),
+        (Some(model), false) => safe(model),
+        _ => safe(&security_key.name),
     };
     let emoji = security_key
         .emoji
         .as_deref()
-        .map(|emoji| format!("{} ", shown(emoji)))
+        .map(|emoji| format!("{} ", safe(emoji)))
         .unwrap_or_default();
     let plugged = if security_key.plugged_in {
         "plugged in"
@@ -337,31 +347,28 @@ fn render_security_key(text: &mut String, security_key: &SecurityKey, now: u64) 
     // a serial unless the heading is `YubiKey 12 345 678`.
     let mut details: Vec<String> = Vec::new();
     if security_key.named {
-        details.extend(security_key.model.as_deref().map(shown));
-        details.extend(security_key.make.as_deref().map(shown));
+        details.extend(security_key.model.as_deref().map(safe));
+        details.extend(security_key.make.as_deref().map(safe));
     }
     if security_key.named || security_key.model.is_some() {
         details.extend(security_key.serial.map(grouped_digits));
     }
-    details.extend(security_key.pairing.as_deref().map(shown));
+    details.extend(security_key.pairing.as_deref().map(safe));
     if !details.is_empty() {
         let _ = writeln!(text, "   {}", details.join(" · "));
     }
     if security_key.keys.is_empty() {
         let _ = writeln!(text, "   no keys of skagent's known on it");
     }
-    render_keys(text, &security_key.keys, now);
+    render_keys(text, &security_key.keys, now, all);
 }
 
-fn render_keys(text: &mut String, keys: &Keys, now: u64) {
+fn render_keys(text: &mut String, keys: &Keys, now: u64, all: bool) {
     for key in &keys.ssh_keys {
-        let emoji = key.emoji.as_deref().map_or_else(
-            || "🔑".to_owned(),
-            |emoji| display::plain(emoji, MAX_NAME_CHARS),
-        );
+        let emoji = key.emoji.as_deref().map_or_else(|| "🔑".to_owned(), safe);
         let mut parts = vec![
-            format!("{emoji} {}", display::plain(&key.label, MAX_COMMENT_CHARS)),
-            short_fingerprint(&key.fingerprint),
+            format!("{emoji} {}", safe(&key.label)),
+            safe(&key.fingerprint),
         ];
         parts.extend(pin_kept(key.pin_kept_until, now));
         if let Some(expires_at) = key.expires_at {
@@ -371,20 +378,19 @@ fn render_keys(text: &mut String, keys: &Keys, now: u64) {
             let destinations: Vec<String> = key
                 .destinations
                 .iter()
-                .map(|destination| display::plain(destination, MAX_COMMENT_CHARS))
+                .map(|destination| safe(destination))
                 .collect();
             parts.push(format!("only for {}", destinations.join(", ")));
         }
         let _ = writeln!(text, "   {}", parts.join(" · "));
     }
     for identity in &keys.age_identities {
-        let mut parts = vec![
-            "age identity".to_owned(),
-            identity.recipient.as_deref().map_or_else(
-                || "recipient not derived on this machine yet".to_owned(),
-                short_recipient,
-            ),
-        ];
+        let named = match (&identity.recipient, &identity.recipient_hash, all) {
+            (Some(recipient), _, true) | (Some(recipient), None, false) => safe(recipient),
+            (_, Some(hash), _) => format!("hash {}", safe(hash)),
+            (None, None, _) => "recipient not derived on this machine yet".to_owned(),
+        };
+        let mut parts = vec!["age identity".to_owned(), named];
         parts.extend(pin_kept(identity.pin_kept_until, now));
         let _ = writeln!(text, "   {}", parts.join(" · "));
     }
@@ -412,30 +418,17 @@ pub fn lasting(until: u64, now: u64) -> String {
     }
 }
 
-/// `SHA256:4NU8jDPe…`.
-fn short_fingerprint(fingerprint: &str) -> String {
-    /// Base64 characters kept.
-    const KEPT: usize = 8;
-    let (algorithm, hash) = fingerprint.split_once(':').unwrap_or(("", fingerprint));
-    let head: String = hash.chars().take(KEPT).collect();
-    let cut = if hash.chars().count() > KEPT {
-        "…"
-    } else {
-        ""
-    };
-    display::plain(&format!("{algorithm}:{head}{cut}"), MAX_COMMENT_CHARS)
+/// `text` safe to show on a terminal, whole.
+fn safe(text: &str) -> String {
+    display::plain(text, usize::MAX)
 }
 
-/// `age1pq1x34nzs…fzv49zc0k`.
-fn short_recipient(recipient: &str) -> String {
-    /// Characters kept at either end.
-    const HEAD: usize = 13;
-    const TAIL: usize = 9;
-    let count = recipient.chars().count();
-    if count <= HEAD.saturating_add(TAIL).saturating_add(1) {
-        return display::plain(recipient, MAX_COMMENT_CHARS);
+/// `bytes` in lower-case hex.
+#[must_use]
+pub fn hex(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len().saturating_mul(2));
+    for byte in bytes {
+        let _ = write!(text, "{byte:02x}");
     }
-    let head: String = recipient.chars().take(HEAD).collect();
-    let tail: String = recipient.chars().skip(count.saturating_sub(TAIL)).collect();
-    display::plain(&format!("{head}…{tail}"), MAX_COMMENT_CHARS)
+    text
 }

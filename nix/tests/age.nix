@@ -288,6 +288,21 @@ pkgs.testers.runNixOSTest {
         after = (decrypted_for("decrypt ~/age.age for age"), decrypted_for("decrypt a file for age"))
         assert after == (before[0] + 1, before[1] + 1), (before, after)
 
+    with subtest("skagent list names an identity by its recipient's hash, or in full"):
+        listed = alice_ok("skagent list")
+        hashed = re.search(r"age identity · hash ([0-9a-f]{32})", listed)
+        assert hashed and recipient not in listed and "…" not in listed, listed
+        everything = alice_ok("skagent list --all")
+        assert f"age identity · {recipient}" in everything and "hash " not in everything, everything
+        as_json = json.loads(alice_ok("skagent list --json 2>/dev/null"))
+        identities = [
+            identity
+            for holder in as_json["security_keys"] + [as_json["unbound"]]
+            for identity in holder["age_identities"]
+        ]
+        mine = [identity for identity in identities if identity["recipient"] == recipient]
+        assert len(mine) == 1 and mine[0]["recipient_hash"] == hashed.group(1), identities
+
     with subtest("without a touch there is no file key"):
         touched = touches()
         status, out = alice("age -d -i ~/id.txt ~/age.age")

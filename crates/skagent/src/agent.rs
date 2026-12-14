@@ -31,7 +31,7 @@ use skagent_age::wire::{
     self, BATCH_EXTENSION, BatchReply, BatchRequest, LIST_EXTENSION, ListReply, NEW_EXTENSION,
     NewReply, Refusal, UNWRAP_EXTENSION, UnwrapReply, UnwrapRequest,
 };
-use skagent_age::{FileKey, Recipient, Seed};
+use skagent_age::{FileKey, Recipient, RecipientHash, Seed};
 use skagent_fido::{AGE_USER_ID_BYTES, AgeCredential, ErrorKind, error_kind};
 use skagent_popup::{Failure, Host, Requester};
 use skagent_secret::SecretBuffer;
@@ -1502,7 +1502,7 @@ impl AgentSession {
                 .map(|identity| {
                     let shown = self.shared.signer.popup_key(identity);
                     let key = listing::SshKey {
-                        label: shown.label,
+                        label: self.shared.signer.listed_label(identity),
                         emoji: shown.emoji,
                         comment: identity.comment().to_owned(),
                         fingerprint: shown.fingerprint,
@@ -1525,6 +1525,9 @@ impl AgentSession {
             keys.extend(state.age.all().iter().map(|identity| {
                 let listed = listing::AgeIdentity {
                     recipient: identity.recipient().map(ToString::to_string),
+                    recipient_hash: identity
+                        .recipient()
+                        .map(|recipient| listing::hex(RecipientHash::of(recipient).as_bytes())),
                     pin_kept_until: None,
                 };
                 (identity.key(), Held::Age(Holder::default(), listed))

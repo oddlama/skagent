@@ -595,6 +595,7 @@ pkgs.testers.runNixOSTest {
         assert f"   {pairing}\n" in listed, listed
         assert "Not known which security key holds them" in listed, listed
         assert "\x1b" not in listed, "colored, though not on a terminal"
+        assert "…" not in listed, listed
         as_json = json.loads(alice_ok("skagent list --age-socket ${dir}/agent-age.sock --json 2>/dev/null"))
         by_name = {security_key["name"]: security_key for security_key in as_json["security_keys"]}
         desk_key, travel_key = by_name["Desk 5C NFC"], by_name["Travel key"]

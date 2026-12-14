@@ -66,8 +66,14 @@ pub struct ListArgs {
     #[command(flatten)]
     pub socket: AgeSocketArgs,
 
-    /// Print JSON instead: the same listing, times as Unix seconds.
+    /// Print age identities by their whole recipients, about 2000
+    /// characters each, rather than by their hashes.
     #[arg(long)]
+    pub all: bool,
+
+    /// Print JSON instead: the same listing, times as Unix seconds, age
+    /// identities by their recipients and hashes both.
+    #[arg(long, conflicts_with = "all")]
     pub json: bool,
 }
 

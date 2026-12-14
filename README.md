@@ -121,16 +121,16 @@ hold them:
 $ skagent list
 🦊 Desk 5C NFC · plugged in
    YubiKey 5C NFC · 41 183 222 · pairing-52f213b3d3495e3d
-   🐙 github-work · SHA256:4NU8jDPe… · PIN kept for 12 min
-   🖋️ github-sign · SHA256:Kx81fqQ2…
-   age identity · age1pq1x34nzs…fzv49zc0k
+   🐙 github-work · SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ · PIN kept for 12 min
+   🖋️ github-sign · SHA256:Kx81fqQ2bWnL0rTj3vHq8YdPmXs5cEaUoZiG7NfR1wk
+   age identity · hash 9f86d081884c7d65b2f0a1c3e4d5f607
 
 🐸 Travel key · not plugged in
    pairing-9f86d081884c7d65
-   🛰️ deploy-prod · SHA256:Zx6RsvKW… · removed in 2 h 10 min · only for jump
+   🛰️ deploy-prod · SHA256:Zx6RsvKWz3HmC1Kcn+eGqvPG2Zf3M2JfXw5Yk8kq2aA · removed in 2 h 10 min · only for jump
 
 Not known which security key holds them
-   🔑 backup · SHA256:fIJKnM9I…
+   🔑 backup · SHA256:fIJKnM9IHXDog3tJaMK5ISqcH8d55Z88XlNijDHelsI
    found on their first use
 ```
 
@@ -139,13 +139,16 @@ Not known which security key holds them
   [`[security-keys.…]`](#naming-keys) takes.
 - **Keys:** whether their PIN is cached and for how long, when a key added
   with a lifetime is removed, and where a key added with destinations may be
-  used (as `ssh-add -h` took it).
+  used (as `ssh-add -h` took it). Nothing is cut short, but an age identity's
+  recipient, about 2000 characters, is shown by its hash, the one
+  `skagent age identity --short` names it by. **`--all`** shows the
+  recipients in full.
 - **`--json`** prints the same as JSON, times as Unix seconds:
   `security_keys` (`name`, `emoji`, `model`, `make`, `serial`, `pairing`,
   `plugged_in`, `ssh_keys`, `age_identities`) and `unbound` (`ssh_keys`,
   `age_identities`). An SSH key has `label`, `emoji`, `comment`,
   `fingerprint`, `pin_kept_until`, `expires_at` and `destinations`, an age
-  identity `recipient` and `pin_kept_until`.
+  identity `recipient`, `recipient_hash` and `pin_kept_until`.
 - **Only skagent's own command line** gets an answer, on the agent's socket
   for age requests. Nothing is answered through a forwarded agent or while
   the agent is locked.

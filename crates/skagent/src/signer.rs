@@ -640,6 +640,14 @@ impl Signer {
         self.config.label(&identity.fingerprint())
     }
 
+    /// `identity`'s configured label, else its comment, whole and as it
+    /// is: for `skagent list`, which makes it safe where it prints it.
+    pub(crate) fn listed_label(&self, identity: &SkIdentity) -> String {
+        self.label(identity)
+            .unwrap_or(identity.comment())
+            .to_owned()
+    }
+
     /// How the routed security key is named in prompts and logs: the
     /// YubiKey's name, or its device path if it reports no serial.
     fn device_name(&self, routed: &RoutedDevice) -> String {
