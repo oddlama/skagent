@@ -11,8 +11,12 @@ import tarfile
 
 RUNTIME = "/run/alice-wayland"
 SHOTS = "/tmp/shots"
-# The popup is 360 × 400 logical pixels, centred on the 500 px output.
-REGION = "70,50 360x400"
+# The popup is 360 × 400 logical pixels, centred on the 500 × 700 output.
+REGION = "70,150 360x400"
+# With the card under it: the window grows as much above as below, so the
+# popup stays, and the card takes at most this much under it: the popup,
+# the gap and two fingerprints, down to the output's bottom edge.
+CARD_REGION = "70,150 360x550"
 # What the sheets are laid on, and their labels.
 PAGE = {"light": "#f4f4f6", "dark": "#303036"}
 INK = {"light": "#3a3a40", "dark": "#c8c8d0"}
@@ -37,7 +41,7 @@ def backdrop(colour: str) -> None:
 
 # ---------------------------------------------------------------- the data
 #
-# The values of design v6's reference screens: what a desk shows on a busy
+# The values of design v7's reference screens: what a desk shows on a busy
 # day, with hosts, paths and commands at the lengths they have.
 
 
@@ -105,16 +109,45 @@ BASTION = "bastion.example.com"
 LONG_BASTION = "bastion.eu-central-1.corp.example.com"
 
 
-def caller(program: str, **known: str) -> dict:
-    """Who asks for a signature: the program, and `action`, `repository`, `remote_command`, `directory`, `started_by`, `destination` or `shared` where known."""
+def ran(words: str, wrappers: str = "") -> dict:
+    """A command line as the agent sends it: the program's words, and the wrappers' in front."""
+    command: dict = {"words": words.split()}
+    if wrappers:
+        command["wrappers"] = wrappers.split()
+    return command
+
+
+def caller(program: str, **known) -> dict:
+    """Who asks for a signature: the program, and `command`, `action`, `repository`, `remote_command`, `directory`, `started_by`, `destination` or `shared` where known."""
     return {"program": program, **known}
 
 
-PUSH = caller("git", action="push", repository="oddlama/skagent.git", started_by="code", destination="git@github.com")
-COMMIT = caller("git", action="commit", directory="~/projects/skagent", started_by="code")
-LONG_COMMIT = caller("git", action="commit", directory="~/projects/customer-portal-frontend/skagent-integration", started_by="lazygit")
-REBUILD = caller("ssh", remote_command="sudo nixos-rebuild switch", started_by="nixos-rebuild", destination=f"root@{BUILD}")
-UPTIME = caller("ssh", remote_command="uptime")
+PUSH = caller(
+    "git", action="push", repository="oddlama/skagent.git", destination="git@github.com", command=ran("git push origin main")
+)
+FETCH = caller(
+    "git",
+    action="fetch",
+    repository="oddlama/skagent.git",
+    started_by="code",
+    destination="git@github.com",
+    command=ran("git fetch origin"),
+)
+COMMIT = caller("git", action="commit", directory="~/projects/skagent", started_by="code", command=ran("git commit"))
+LONG_COMMIT = caller(
+    "git",
+    action="commit",
+    directory="~/projects/customer-portal-frontend/skagent-integration",
+    started_by="lazygit",
+    command=ran("git commit"),
+)
+REBUILD = caller(
+    "ssh",
+    remote_command="sudo nixos-rebuild switch",
+    destination="build01",
+    command=ran("ssh build01 sudo nixos-rebuild switch", "timeout 40"),
+)
+UPTIME = caller("ssh", remote_command="uptime", destination="web1", command=ran("ssh web1 uptime"))
 
 
 def login(host: dict, via: dict | None = None, by: dict | None = PUSH, user: str = "git") -> dict:
@@ -131,12 +164,19 @@ def sign(namespace: str, by: dict | None = COMMIT) -> dict:
     return request
 
 
-def decrypt(name: str | None, file: str | None = "~/nixos-config/secrets/wifi.age", directory: str | None = "~/nixos-config") -> dict:
-    by = {"kind": "program", "name": name}
+def decrypt(
+    name: str | None,
+    file: str | None = "~/nixos-config/secrets/wifi.age",
+    directory: str | None = "~/nixos-config",
+    command: dict | None = None,
+) -> dict:
+    by: dict = {"kind": "program", "name": name}
     if file is not None:
         by["file"] = file
     if directory is not None:
         by["directory"] = directory
+    if command is not None:
+        by["command"] = command
     return {"kind": "decrypt", "by": by}
 
 
@@ -154,7 +194,7 @@ def batch(command: str, seconds: int = 600, files: int | None = None) -> dict:
 GITHUB = login(named("github.com"))
 GIT = sign("git")
 CREATE = {"kind": "create"}
-AGENIX = decrypt("agenix")
+AGENIX = decrypt("agenix", command=ran("agenix -e secrets/wifi.age"))
 REKEY = batch("agenix rekey")
 LONG_COMMAND = "nix run .#agenix-rekey.x86_64-linux.rekey"
 
@@ -240,9 +280,14 @@ VARIANTS: list[tuple[str, dict, list[dict], str]] = [
     ("pin-shared-host", pin(request=login(named("web1.example.com", others=2), by=UPTIME)), [], ""),
     ("pin-git", pin(request=GIT), [], ""),
     ("pin-from-ssh", pin(SATELLITE, login(JUMP_KEY, by=REBUILD, user="root")), [], ""),
-    ("pin-from-editor", pin(request=login(named("github.com"), by={**PUSH, "action": "fetch"})), [], ""),
+    ("pin-from-editor", pin(request=login(named("github.com"), by=FETCH)), [], ""),
     ("pin-shared-connection", pin(request=login(named("github.com"), by=caller("ssh", shared="~/.ssh/cm/git@github.com:22"))), [], ""),
-    ("pin-sshsig-file", pin(PEN, sign("file", by=caller("ssh-keygen", directory="~/release"))), [], ""),
+    (
+        "pin-sshsig-file",
+        pin(PEN, sign("file", by=caller("ssh-keygen", directory="~/release", command=ran("ssh-keygen -Y sign -n file -f id notes.txt")))),
+        [],
+        "",
+    ),
     ("pin-unknown-request", pin(request={"kind": "unknown"}), [], ""),
     ("pin-no-emoji", pin(NO_EMOJI), [], ""),
     ("pin-long-label", pin(LONG_LABEL), [], ""),
@@ -250,6 +295,9 @@ VARIANTS: list[tuple[str, dict, list[dict], str]] = [
     ("pin-queue-5", pin(), queued(5), ""),
     ("wrong-pin", pin(tries=6), [], ""),
     ("wrong-pin-1-left", pin(tries=1), [], ""),
+    # Details, opened with Alt alone.
+    ("pin-details", pin(request=login(named("github.com"), by={**PUSH, "directory": "~/projects/skagent", "started_by": "code"})), [], "-M alt -m alt"),
+    ("pin-host-key-details", pin(request=login(JUMP_KEY)), [], "-M alt -m alt"),
     ("touch", touch(), [], ""),
     ("touch-again", touch(again=True), [], ""),
     ("touch-git-signature", touch(request=GIT), [], ""),
@@ -354,6 +402,7 @@ VARIANTS: list[tuple[str, dict, list[dict], str]] = [
                     "ssh",
                     remote_command="sudo systemctl restart postgresql-replication.service && journalctl -fu postgresql",
                     started_by="nixos-rebuild",
+                    command=ran("ssh build01 sudo systemctl restart postgresql-replication.service ; journalctl -fu postgresql"),
                 ),
                 user="root",
             ),
@@ -371,7 +420,7 @@ VARIANTS: list[tuple[str, dict, list[dict], str]] = [
     ("decrypt-touch-forwarded-long-host", touch(IDENTITY, forwarded(named(CLOUD)), security_key=U1), [], ""),
     (
         "decrypt-touch-long-file",
-        touch(IDENTITY, decrypt("agenix", file="~/nixos-config/hosts/build01/secrets/services/postgresql/replication-password.age")),
+        touch(IDENTITY, decrypt(None, file="~/nixos-config/hosts/build01/secrets/services/postgresql/replication-password.age", directory=None)),
         [],
         "",
     ),
@@ -417,8 +466,8 @@ GAP = 48
 shot_number = 0
 
 
-def shoot(path: str, command: str, typed: str = "") -> None:
-    """Runs the popup with `command`, lets it settle, and saves its window."""
+def shoot(path: str, command: str, typed: str = "", region: str = REGION) -> None:
+    """Runs the popup with `command`, lets it settle, and saves `region` of the output: the popup's window, or more."""
     global shot_number
     shot_number += 1
     unit = f"popup-{shot_number}"
@@ -432,10 +481,12 @@ def shoot(path: str, command: str, typed: str = "") -> None:
     machine.sleep(2)
     if typed:
         # wtype uploads a keymap first; a Shift press and a pause let the
-        # popup take it in before the keys that count.
-        on_display(f"wtype -k Shift_L -s 300 {typed}")
+        # popup take it in before the keys that count. Text to type, or
+        # wtype's own arguments (`-M alt -m alt`: Alt pressed alone).
+        keys = typed if typed.startswith("-") else shlex.quote(typed)
+        on_display(f"wtype -k Shift_L -s 300 {keys}")
         machine.sleep(1)
-    on_display(f"grim -g '{REGION}' {path}")
+    on_display(f"grim -g '{region}' {path}")
     machine.succeed(f"systemctl stop {unit}")
     said = machine.succeed(f"journalctl -u {unit} -o cat")
     assert "skipped a setting" not in said and "the agent sent something else" not in said, said
@@ -448,9 +499,37 @@ def in_protocol(theme: str, state: dict, waiting: list[dict]) -> str:
     return f"(cat {SHOTS}/input; sleep 600) | {PINENTRY} --theme {theme}"
 
 
-def cut_out(raw: str, final: str) -> None:
+# The states that ask with a host nobody named: a card under the popup.
+ASKING = {"finding", "pin", "touch", "select", "wrong-key", "any-key", "no-key", "replug", "timeout"}
+
+
+def has_card(state: dict) -> bool:
+    """Whether the popup shows a host key's fingerprint under it for `state`."""
+    request = state.get("request") or {}
+    if state["name"] not in ASKING:
+        return False
+    if request.get("kind") == "login":
+        hosts = [request.get("host"), request.get("via")]
+    elif request.get("kind") == "decrypt" and request["by"]["kind"] == "forwarded":
+        hosts = [request["by"].get("host"), request["by"].get("via")]
+    else:
+        return False
+    return any(host and host.get("kind") == "host-key" for host in hosts)
+
+
+def shoot_with_card(raw: str, final: str, command: str, typed: str) -> None:
+    """A popup with its card: taller, and cut out by a mask of its own, from a shot on white and one on black."""
+    white, mask = f"{SHOTS}/card-white.png", f"{SHOTS}/card-alpha.png"
+    backdrop("#ffffff")
+    shoot(white, command, typed, CARD_REGION)
+    backdrop("#000000")
+    shoot(raw, command, typed, CARD_REGION)
+    machine.succeed(f"magick {white} {raw} -compose difference -composite -colorspace Gray -negate {mask}")
+    cut_out(raw, final, mask)
+
+
+def cut_out(raw: str, final: str, mask: str = f"{SHOTS}/alpha.png") -> None:
     """The popup alone, on nothing: where the black behind it showed through, it goes, and the colours it dimmed get their own back."""
-    mask = f"{SHOTS}/alpha.png"
     machine.succeed(
         f"magick {raw} {mask} -alpha off -compose CopyAlpha -composite -alpha disassociate"
         f" '(' {mask} -alpha off ')' -compose CopyAlpha -composite -strip PNG32:{final}"
@@ -491,8 +570,12 @@ with subtest("every state, light and dark"):
         machine.succeed(f"install -d -o alice -g users {SHOTS}/raw-{theme} {SHOTS}/matrix/{theme}")
         for name, state, waiting, typed in VARIANTS:
             raw = f"{SHOTS}/raw-{theme}/{name}.png"
-            shoot(raw, in_protocol(theme, state, waiting), typed)
-            cut_out(raw, f"{SHOTS}/matrix/{theme}/{name}.png")
+            final = f"{SHOTS}/matrix/{theme}/{name}.png"
+            if has_card(state):
+                shoot_with_card(raw, final, in_protocol(theme, state, waiting), typed)
+            else:
+                shoot(raw, in_protocol(theme, state, waiting), typed)
+                cut_out(raw, final)
 
 with subtest("styled: a configuration each, as --preview shows it"):
     machine.succeed(f"install -d -o alice -g users {SHOTS}/raw-styled {SHOTS}/styled")
@@ -507,7 +590,7 @@ with subtest("the sheets and the README's picture"):
         files = " ".join(f"{SHOTS}/matrix/{theme}/{name}.png" for name, _, _, _ in VARIANTS)
         machine.succeed(
             f"magick montage -background '{PAGE[theme]}' -fill '{INK[theme]}' -font {LABEL_FONT} -pointsize 20"
-            f" -label '%t' {files} -tile 8x -geometry 360x400+20+14 -strip {SHOTS}/matrix/sheet-{theme}.png"
+            f" -label '%t' {files} -tile 8x -gravity north -geometry 360x560+20+14 -strip {SHOTS}/matrix/sheet-{theme}.png"
         )
     rows = " ".join(
         "'(' "
