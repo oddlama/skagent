@@ -64,25 +64,31 @@ let
     "success"
     "warning"
     "error"
+    "secondary-text"
     "muted-text"
+    "faint-text"
     "placeholder"
     "border"
     "field"
     "field-error"
+    "field-warning"
     "on-accent"
     "on-success"
     "on-warning"
     "avatar"
-    "avatar-warning"
-    "avatar-error"
     "avatar-missing"
     "device"
     "ring-track"
-    "dot"
-    "dot-hollow"
+    "ring-close"
+    "ring-close-track"
     "chip"
     "chip-warning"
+    "card"
+    "card-border"
+    "accent-text"
     "warning-text"
+    "error-text"
+    "success-text"
   ];
   color = types.strMatching "#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})";
   colorsOption =
@@ -118,6 +124,7 @@ let
     renderer = if cfg.popup.renderer == "auto" then null else cfg.popup.renderer;
     appearance = if cfg.popup.appearance == "system" then null else cfg.popup.appearance;
     inherit (cfg.popup) font scale;
+    details-key = if cfg.popup.detailsKey == "alt" then null else cfg.popup.detailsKey;
     monospace-font = cfg.popup.monospaceFont;
     font-features = cfg.popup.fontFeatures;
     monospace-font-features = cfg.popup.monospaceFontFeatures;
@@ -298,6 +305,21 @@ in
         example = 1.25;
         description = ''
           Size of the whole popup, text included; 1 is the design's.
+        '';
+      };
+      detailsKey = mkOption {
+        type = types.enum [
+          "alt"
+          "control"
+          "super"
+          "none"
+        ];
+        default = "alt";
+        description = ''
+          The key that opens the popup's Details (who asks, the whole
+          command, the security key), pressed and let go on its own. `none`:
+          only a click on Details opens them. Pick another one if your
+          window manager takes Alt for itself.
         '';
       };
       light = colorsOption "light";

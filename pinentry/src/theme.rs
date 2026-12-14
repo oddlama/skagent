@@ -1,6 +1,5 @@
-//! The colours, fonts and size the popup is drawn with: design B+'s presets
-//! (`tokens.json`), or what the agent's configuration made of them
-//! (`skagent_popup::style`).
+//! The colours, fonts and size the popup is drawn with: design v7's presets,
+//! or what the agent's configuration made of them (`skagent_popup::style`).
 
 use std::sync::Arc;
 
@@ -60,56 +59,66 @@ pub struct Theme {
     pub mode: Mode,
     /// `surface`.
     pub surface: Hsla,
-    /// `border`.
-    pub border: Hsla,
     /// `text`.
     pub text: Hsla,
+    /// `accent`.
+    pub accent: Hsla,
+    /// `success`.
+    pub success: Hsla,
+    /// `warning`.
+    pub warning: Hsla,
+    /// `error`.
+    pub error: Hsla,
+    /// `secondary-text`.
+    pub text_secondary: Hsla,
     /// `muted-text`.
     pub text_muted: Hsla,
+    /// `faint-text`.
+    pub text_faint: Hsla,
     /// `placeholder`.
     pub placeholder: Hsla,
+    /// `border`.
+    pub border: Hsla,
     /// `field`.
     pub field: Hsla,
     /// `field-error`.
     pub field_error: Hsla,
-    /// `accent`.
-    pub accent: Hsla,
+    /// `field-warning`.
+    pub field_warning: Hsla,
     /// `on-accent`.
     pub on_accent: Hsla,
-    /// `error`.
-    pub error: Hsla,
-    /// `warning`.
-    pub warning: Hsla,
-    /// `on-warning`.
-    pub on_warning: Hsla,
-    /// `success`.
-    pub success: Hsla,
     /// `on-success`.
     pub on_success: Hsla,
+    /// `on-warning`.
+    pub on_warning: Hsla,
     /// `avatar`.
-    pub avatar_tint: Hsla,
-    /// `avatar-warning`.
-    pub avatar_tint_warning: Hsla,
-    /// `avatar-error`.
-    pub avatar_tint_error: Hsla,
+    pub avatar: Hsla,
     /// `avatar-missing`.
-    pub avatar_missing_border: Hsla,
+    pub avatar_missing: Hsla,
     /// `device`.
-    pub device_tint: Hsla,
+    pub device: Hsla,
     /// `ring-track`.
     pub ring_track: Hsla,
-    /// `dot`.
-    pub dot_filled: Hsla,
-    /// `dot-hollow`.
-    pub dot_hollow: Hsla,
+    /// `ring-close`.
+    pub ring_close: Hsla,
+    /// `ring-close-track`.
+    pub ring_close_track: Hsla,
     /// `chip`.
     pub chip: Hsla,
     /// `chip-warning`.
     pub chip_warning: Hsla,
+    /// `card`.
+    pub card: Hsla,
+    /// `card-border`.
+    pub card_border: Hsla,
+    /// `accent-text`.
+    pub accent_text: Hsla,
     /// `warning-text`.
     pub warning_text: Hsla,
-    /// Peak opacity of the pulse rings.
-    pub pulse_opacity: f32,
+    /// `error-text`.
+    pub error_text: Hsla,
+    /// `success-text`.
+    pub success_text: Hsla,
     /// The font family for text.
     pub font: SharedString,
     /// Its OpenType features.
@@ -153,38 +162,43 @@ impl Theme {
     /// `style`'s theme for `mode`, drawn with `fonts`.
     #[must_use]
     pub fn styled(style: &Style, mode: Mode, fonts: &Fonts) -> Self {
-        let (palette, pulse_opacity): (&Palette, f32) = match mode {
-            Mode::Light => (&style.light, 0.35),
-            Mode::Dark => (&style.dark, 0.4),
+        let palette: &Palette = match mode {
+            Mode::Light => &style.light,
+            Mode::Dark => &style.dark,
         };
         Self {
             mode,
             surface: hsla(palette.surface),
-            border: hsla(palette.border),
             text: hsla(palette.text),
+            accent: hsla(palette.accent),
+            success: hsla(palette.success),
+            warning: hsla(palette.warning),
+            error: hsla(palette.error),
+            text_secondary: hsla(palette.secondary_text),
             text_muted: hsla(palette.muted_text),
+            text_faint: hsla(palette.faint_text),
             placeholder: hsla(palette.placeholder),
+            border: hsla(palette.border),
             field: hsla(palette.field),
             field_error: hsla(palette.field_error),
-            accent: hsla(palette.accent),
+            field_warning: hsla(palette.field_warning),
             on_accent: hsla(palette.on_accent),
-            error: hsla(palette.error),
-            warning: hsla(palette.warning),
-            on_warning: hsla(palette.on_warning),
-            success: hsla(palette.success),
             on_success: hsla(palette.on_success),
-            avatar_tint: hsla(palette.avatar),
-            avatar_tint_warning: hsla(palette.avatar_warning),
-            avatar_tint_error: hsla(palette.avatar_error),
-            avatar_missing_border: hsla(palette.avatar_missing),
-            device_tint: hsla(palette.device),
+            on_warning: hsla(palette.on_warning),
+            avatar: hsla(palette.avatar),
+            avatar_missing: hsla(palette.avatar_missing),
+            device: hsla(palette.device),
             ring_track: hsla(palette.ring_track),
-            dot_filled: hsla(palette.dot),
-            dot_hollow: hsla(palette.dot_hollow),
+            ring_close: hsla(palette.ring_close),
+            ring_close_track: hsla(palette.ring_close_track),
             chip: hsla(palette.chip),
             chip_warning: hsla(palette.chip_warning),
+            card: hsla(palette.card),
+            card_border: hsla(palette.card_border),
+            accent_text: hsla(palette.accent_text),
             warning_text: hsla(palette.warning_text),
-            pulse_opacity,
+            error_text: hsla(palette.error_text),
+            success_text: hsla(palette.success_text),
             font: fonts.text.clone(),
             font_features: features(&style.font_features),
             mono: fonts.mono.clone(),

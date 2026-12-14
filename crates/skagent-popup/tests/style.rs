@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context as _, Result, ensure};
-use skagent_popup::style::{Appearance, Color, Palette, Renderer, Rule, Style, Token};
+use skagent_popup::style::{Appearance, Color, DetailsKey, Palette, Renderer, Rule, Style, Token};
 use skagent_popup::{Message, decode_message, encode_message};
 
 fn table(text: &str) -> Result<toml::Table> {
@@ -92,7 +92,7 @@ fn the_mixes_come_close_to_the_design() -> Result<()> {
     for (mode, preset) in [("light", Palette::LIGHT), ("dark", Palette::DARK)] {
         for token in Token::ALL {
             let rule = token.rule();
-            if rule == Rule::Base {
+            if !matches!(rule, Rule::Tint { .. }) {
                 continue;
             }
             let (designed, mixed) = (preset.get(token), rule.apply(&preset));
@@ -102,6 +102,40 @@ fn the_mixes_come_close_to_the_design() -> Result<()> {
                 "{mode} {}: designed {designed}, mixed {mixed}",
                 token.name()
             );
+        }
+    }
+    Ok(())
+}
+
+/// Ink and text are picked by contrast, not mixed: the design lifts its
+/// text colours further than the rule's minimum, so they are held to what
+/// they are for rather than to the rule's colour.
+#[test]
+fn the_designs_ink_and_text_read_as_the_rules_ask() -> Result<()> {
+    use skagent_popup::style::{MIN_ICON_CONTRAST, READABLE_CONTRAST};
+    for (mode, preset) in [("light", Palette::LIGHT), ("dark", Palette::DARK)] {
+        for token in Token::ALL {
+            let (designed, made) = (preset.get(token), token.rule().apply(&preset));
+            match token.rule() {
+                // The design's white on its amber is a hair under 3:1.
+                Rule::On(fill) => {
+                    let fill = preset.get(fill);
+                    ensure!(
+                        designed.contrast(fill) >= MIN_ICON_CONTRAST - 0.15
+                            && made.contrast(fill) >= MIN_ICON_CONTRAST,
+                        "{mode} {}: {designed} and {made} on {fill}",
+                        token.name()
+                    );
+                }
+                // WCAG's minimum for text, and the rule's own.
+                Rule::Readable(_) => ensure!(
+                    designed.contrast(preset.surface) >= 4.5
+                        && made.contrast(preset.surface) >= READABLE_CONTRAST,
+                    "{mode} {}: {designed} and {made}",
+                    token.name()
+                ),
+                Rule::Base | Rule::Tint { .. } => {}
+            }
         }
     }
     Ok(())
@@ -127,15 +161,22 @@ fn without_settings_the_popup_looks_as_designed() -> Result<()> {
 
 #[test]
 fn a_new_accent_brings_its_own_ink_and_leaves_the_rest() -> Result<()> {
+    use skagent_popup::style::READABLE_CONTRAST;
     // A pale accent needs dark icons on it.
     let pale = Color::rgb(0x00a0_c4ff);
     let palette = Palette::resolve(&Palette::LIGHT, &BTreeMap::from([(Token::Accent, pale)]));
     ensure!(palette.accent == pale);
     ensure!(palette.on_accent == Palette::LIGHT.text);
-    // What a request allows is tinted with the accent.
-    ensure!(palette.chip == Palette::LIGHT.surface.mix(pale, 12));
+    // The program, the touch and its ring are tinted with the accent, and
+    // its text is the accent dark enough to read.
+    ensure!(palette.chip == Palette::LIGHT.surface.mix(pale, 10));
+    ensure!(palette.ring_track == Palette::LIGHT.surface.mix(pale, 14));
+    ensure!(palette.accent_text.contrast(palette.surface) >= READABLE_CONTRAST);
     for token in Token::ALL {
-        if !matches!(token, Token::Accent | Token::OnAccent | Token::Chip) {
+        if !matches!(
+            token,
+            Token::Accent | Token::OnAccent | Token::Chip | Token::RingTrack | Token::AccentText
+        ) {
             ensure!(
                 palette.get(token) == Palette::LIGHT.get(token),
                 "{}",
@@ -158,9 +199,9 @@ fn a_new_surface_remixes_what_is_made_from_it_unless_set() -> Result<()> {
     ensure!(palette.field == field, "set explicitly");
     ensure!(palette.border == nord.mix(Palette::DARK.text, 11));
     ensure!(palette.avatar == nord.mix(Palette::DARK.warning, 11));
-    ensure!(palette.avatar_error == palette.field_error);
+    ensure!(palette.ring_close == nord.mix(Palette::DARK.text, 38));
     // Not made from the surface.
-    ensure!(palette.accent == Palette::DARK.accent && palette.dot == Palette::DARK.dot);
+    ensure!(palette.accent == Palette::DARK.accent);
     Ok(())
 }
 
@@ -201,7 +242,8 @@ fn a_whole_configuration_applies() -> Result<()> {
     ensure!(style.light.accent == Color::rgb(0x002f_6feb));
     ensure!(style.dark.surface == Color::rgb(0x002e_3440));
     ensure!(style.dark.text == Color::rgb(0x00ec_eff4));
-    ensure!(style.dark.dot == style.dark.text);
+    // Mixed from the new text.
+    ensure!(style.dark.secondary_text == style.dark.surface.mix(style.dark.text, 75));
     Ok(())
 }
 
@@ -216,6 +258,7 @@ fn unusable_settings_are_skipped_with_a_warning_and_the_rest_applies() -> Result
         monospace-font = "Mono\u0007"
         font-features = { cv11 = 1, toolong = 1, liga = -1 }
         scale = 9
+        details-key = "f1"
         colour = "blue"
 
         [popup.light]
@@ -232,6 +275,7 @@ fn unusable_settings_are_skipped_with_a_warning_and_the_rest_applies() -> Result
         "popup.font-features.toolong: not an OpenType feature tag",
         "popup.font-features.liga: -1 isn't",
         "popup.scale: 9 isn't a size between 0.5 and 3",
+        "popup.details-key: \"f1\" isn't \"alt\", \"control\", \"super\" or \"none\"",
         "popup.colour: no such setting",
         "popup.light.acent: no such colour (known: surface, text,",
         "popup.light.accent: \"2f6feb\" isn't a colour",
@@ -246,6 +290,7 @@ fn unusable_settings_are_skipped_with_a_warning_and_the_rest_applies() -> Result
     ensure!(style.appearance == Appearance::System && style.font.is_none());
     ensure!(style.renderer == Renderer::Auto);
     ensure!(style.monospace_font.is_none() && style.scale_percent == 100);
+    ensure!(style.details_key == DetailsKey::Alt);
     ensure!(style.font_features == BTreeMap::from([("cv11".to_owned(), 1)]));
     ensure!(style.light.accent == Palette::LIGHT.accent);
     ensure!(style.light.surface == Color::rgb(0x00fa_fafa));
@@ -341,5 +386,34 @@ fn warning_text_is_the_warning_dark_or_light_enough_to_read() -> Result<()> {
     // On a dark surface a warning that reads already stays as it is.
     let dark = Palette::resolve(&Palette::DARK, &BTreeMap::from([(Token::Warning, pale)]));
     ensure!(dark.warning_text == pale);
+    Ok(())
+}
+
+/// Details opens with Alt unless the configuration names another key, and
+/// a popup told by an older agent, which doesn't say, takes Alt too.
+#[test]
+fn the_key_for_details_is_alt_unless_set() -> Result<()> {
+    ensure!(Style::default().details_key == DetailsKey::Alt);
+    for (name, key) in [
+        ("alt", DetailsKey::Alt),
+        ("control", DetailsKey::Control),
+        ("super", DetailsKey::Super),
+        ("none", DetailsKey::None),
+    ] {
+        let (style, warnings) =
+            Style::from_table(&table(&format!("[popup]\ndetails-key = \"{name}\"\n"))?);
+        ensure!(warnings.is_empty(), "{warnings:?}");
+        ensure!(style.details_key == key, "{name}");
+    }
+    ensure!(DetailsKey::Control.cap() == Some("Ctrl") && DetailsKey::None.cap().is_none());
+    let line = String::from_utf8(encode_message(&Message::Style {
+        style: Box::new(Style::default()),
+    })?)?;
+    ensure!(line.contains(r#""details-key":"alt""#), "{line}");
+    let older = line.replace(r#""details-key":"alt","#, "");
+    let Message::Style { style } = decode_message(older.trim_end())? else {
+        anyhow::bail!("not a style");
+    };
+    ensure!(style.details_key == DetailsKey::Alt);
     Ok(())
 }

@@ -1,15 +1,18 @@
 //! The design's screens with example data, for `--preview`: one of each
-//! kind, with the values of design v6's reference screens.
+//! kind, with the values of design v7's reference screens.
 
 use skagent_popup::{
-    Caller, Failure, Host, Key, Mistake, Queued, Request, Requester, SecurityKey, State,
+    Caller, CommandLine, Failure, Host, Key, Mistake, Queued, Request, Requester, SecurityKey,
+    State,
 };
 
 /// The screens, by name.
-pub const NAMES: [&str; 26] = [
+pub const NAMES: [&str; 28] = [
     "finding",
     "finding-unknown",
     "pin",
+    "pin-details",
+    "pin-host-key",
     "wrong-pin",
     "touch",
     "touch-again",
@@ -92,35 +95,47 @@ fn rekey() -> Request {
     }
 }
 
+/// A command line of `words`, with nothing in front.
+fn ran(words: &str) -> CommandLine {
+    CommandLine {
+        wrappers: Vec::new(),
+        words: words.split_whitespace().map(str::to_owned).collect(),
+    }
+}
+
 fn agenix() -> Request {
     Request::Decrypt {
         by: Requester::Program {
             name: Some("agenix".to_owned()),
             file: Some("~/nixos-config/secrets/wifi.age".to_owned()),
             directory: Some("~/nixos-config".to_owned()),
-            command: None,
+            command: Some(ran("agenix -e secrets/wifi.age")),
         },
     }
 }
 
-/// `git push` from an editor, to GitHub.
-fn github() -> Request {
+/// `git push origin main`, to GitHub.
+fn github_from(host: Host) -> Request {
     Request::Login {
         user: "git".to_owned(),
-        host: Host::Named {
-            name: "github.com".to_owned(),
-            others: 0,
-        },
+        host,
         via: None,
         by: Some(Caller {
             program: "git".to_owned(),
             action: Some("push".to_owned()),
             repository: Some("oddlama/skagent.git".to_owned()),
-            started_by: Some("code".to_owned()),
             destination: Some("git@github.com".to_owned()),
+            command: Some(ran("git push origin main")),
             ..Caller::default()
         }),
     }
+}
+
+fn github() -> Request {
+    github_from(Host::Named {
+        name: "github.com".to_owned(),
+        others: 0,
+    })
 }
 
 /// `git commit`, signed.
@@ -131,22 +146,42 @@ fn commit() -> Request {
             program: "git".to_owned(),
             action: Some("commit".to_owned()),
             directory: Some("~/projects/skagent".to_owned()),
-            started_by: Some("code".to_owned()),
+            command: Some(ran("git commit")),
             ..Caller::default()
         }),
     }
 }
 
-/// The state and the waiting requests of the screen `name`.
+/// A screen to preview.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fixture {
+    /// What the agent would send.
+    pub state: State,
+    /// The requests waiting behind it.
+    pub waiting: Vec<Queued>,
+    /// Whether Details is open.
+    pub details: bool,
+}
+
+/// The screen `name`.
 #[must_use]
-pub fn fixture(name: &str) -> Option<(State, Vec<Queued>)> {
+pub fn fixture(name: &str) -> Option<Fixture> {
     if name == "queue" {
-        return Some(queue());
+        let (state, waiting) = queue();
+        return Some(Fixture {
+            state,
+            waiting,
+            details: false,
+        });
     }
     signing(name)
         .or_else(|| others(name))
         .or_else(|| waiting(name))
-        .map(|state| (state, Vec::new()))
+        .map(|state| Fixture {
+            state,
+            waiting: Vec::new(),
+            details: name.ends_with("-details"),
+        })
 }
 
 fn touch(key: Key, request: Request, security_key: SecurityKey, again: bool) -> State {
@@ -167,11 +202,19 @@ fn signing(name: &str) -> Option<State> {
             request: github(),
             security_key: (name == "finding").then(desk),
         },
-        "pin" | "wrong-pin" => State::Pin {
+        "pin" | "pin-details" | "wrong-pin" => State::Pin {
             key: octopus(),
             request: github(),
             security_key: Some(desk()),
             mistake: (name == "wrong-pin").then_some(Mistake { tries_left: 6 }),
+        },
+        "pin-host-key" => State::Pin {
+            key: octopus(),
+            request: github_from(Host::HostKey {
+                fingerprint: "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU".to_owned(),
+            }),
+            security_key: Some(desk()),
+            mistake: None,
         },
         "touch" | "touch-again" => touch(octopus(), github(), desk(), name == "touch-again"),
         "touch-unnamed-yubikey" => touch(octopus(), github(), unnamed(), false),

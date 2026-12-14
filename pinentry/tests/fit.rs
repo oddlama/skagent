@@ -1,272 +1,384 @@
-//! What fits of a screen, by design v6's rules: values take a second line,
-//! then give way by their kind, then whole parts give way in order.
+//! Where everything sits and what fits, by design v7's rules: the headline
+//! at 21 px for two lines or 18 px for three, a host whole on its line if
+//! it fits there, the command word by word with its program never cut, and
+//! the slot never moving.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![forbid(unsafe_code)]
 
-use anyhow::{Context as _, Result, ensure};
+mod support;
+
+use anyhow::{Context as _, Result, bail, ensure};
 use skagent_pinentry::fit::{
-    HEIGHT, Measure, Run, Style, TILE, TILE_SMALLER, cut_value, fit, fit_fact, height,
+    COMMAND_WIDTH, FOOTER_TOP, Fitted, HEIGHT, Kind, Laid, MESSAGE_GAP, MESSAGE_LINE, Row,
+    SLOT_TOP, WORD_JOINER, ZERO_WIDTH_SPACE, bottom, breakable, card_height, command_rows, fit,
+    middle_of_host, shortened_path, window_height,
 };
 use skagent_pinentry::fixtures::{NAMES, fixture};
-use skagent_pinentry::screen::{Cut, Fact, FactKind, Icon, Look, Screen};
-use skagent_popup::{Caller, Host, Key, Request, SecurityKey, State};
+use skagent_pinentry::screen::{Breaks, Command, Line, Look, Screen, Slot, Words, text_of};
+use skagent_popup::{Caller, Host, Request, Requester, State};
+use support::{
+    Fixed, commit, desk, git_commit, github, host_key, identity, named, octopus, own, pin, push,
+    ran, touch,
+};
 
-/// Every character as wide as its style's average: wraps anywhere.
-struct Fixed;
-
-impl Fixed {
-    fn width(style: Style) -> f32 {
-        match style {
-            Style::Title => 10.,
-            Style::Name => 6.5,
-            Style::RowName => 6.,
-            Style::Chip {
-                look: Look::Mono, ..
-            } => 8.5,
-            Style::Chip { target: true, .. } => 8.,
-            Style::Status | Style::Chip { target: false, .. } => 7.,
-        }
-    }
+fn fitted(state: &State) -> Fitted {
+    fit(&Screen::of(state), &Fixed)
 }
 
-impl Measure for Fixed {
-    fn lines(&self, runs: &[Run<'_>], width: f32) -> usize {
-        let total: f32 = runs
-            .iter()
-            .map(|run| Self::width(run.style) * count(run.text))
-            .sum();
-        if total <= 0. {
-            return 0;
-        }
-        // Whole lines, rounded up.
-        let lines = (total / width).ceil();
-        (1..=u8::MAX)
-            .find(|candidate| f32::from(*candidate) >= lines)
-            .map_or(usize::MAX, usize::from)
-    }
-}
-
-/// Characters that take room: a word joiner and a zero-width space don't.
-fn count(text: &str) -> f32 {
-    let visible = text
-        .chars()
-        .filter(|character| !matches!(character, '\u{200b}' | '\u{2060}'))
-        .count();
-    u16::try_from(visible).map_or(f32::MAX, f32::from)
-}
-
-fn octopus() -> Key {
-    Key {
-        emoji: Some("🐙".to_owned()),
-        label: "github-work".to_owned(),
-        fingerprint: "SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ".to_owned(),
-    }
-}
-
-fn named(name: &str) -> Host {
-    Host::Named {
-        name: name.to_owned(),
-        others: 0,
-    }
-}
-
-/// Every value at its longest, as on a busy desk: the touch, or with
-/// `pin` the PIN with its field.
-fn everything_long(pin: bool) -> Screen {
-    let key = Key {
-        label: "infrastructure-deploy-production-eu-west-1-bastion-access-key-01".to_owned(),
-        ..octopus()
-    };
-    let request = Request::Login {
-        user: "ec2-user".to_owned(),
-        host: named("ec2-203-0-113-25.eu-central-1.compute.amazonaws.com"),
-        via: Some(named("bastion.eu-central-1.corp.example.com")),
-        by: Some(Caller {
-            program: "git".to_owned(),
-            action: Some("commit".to_owned()),
-            directory: Some("~/projects/customer-portal-frontend/skagent-integration".to_owned()),
-            started_by: Some("lazygit".to_owned()),
-            ..Caller::default()
-        }),
-    };
-    let security_key = Some(SecurityKey {
-        emoji: Some("🗄️".to_owned()),
-        own_name: true,
-        ..SecurityKey::named("Office YubiKey 5C NFC, the backup in the top drawer, left side")
-    });
-    Screen::of(&if pin {
-        State::Pin {
-            key,
-            request,
-            security_key,
-            mistake: None,
-        }
+/// How far a fitted screen's text may reach.
+fn room(fitted: &Fitted) -> f32 {
+    let screen = &fitted.screen;
+    if screen.message.is_some() {
+        SLOT_TOP - MESSAGE_GAP - MESSAGE_LINE
+    } else if screen.slot == Slot::None {
+        FOOTER_TOP
     } else {
-        State::Touch {
-            key,
-            request,
-            security_key,
-            timeout_ms: 15_000,
-            again: false,
-        }
+        SLOT_TOP
+    }
+}
+
+fn rows(fitted: &Fitted) -> Result<Vec<String>> {
+    match &fitted.line {
+        Some(Laid::Command { rows, .. }) => Ok(rows.iter().map(Row::text).collect()),
+        line => bail!("no command: {line:?}"),
+    }
+}
+
+/// Text as read: without what says where lines break.
+fn read(text: &str) -> String {
+    text.replace([ZERO_WIDTH_SPACE, WORD_JOINER], "")
+        .replace('\u{a0}', " ")
+}
+
+fn login(user: &str, host: &str, via: Option<&str>, caller: Option<Caller>) -> State {
+    pin(Request::Login {
+        user: user.to_owned(),
+        host: named(host),
+        via: via.map(named),
+        by: caller,
     })
 }
 
 #[test]
-fn the_designs_screens_fit_as_they_are() -> Result<()> {
+fn every_screen_of_the_design_fits_above_its_slot() -> Result<()> {
     for name in NAMES {
-        let (state, waiting) = fixture(name).with_context(|| format!("no fixture {name}"))?;
-        let screen = Screen::of(&state);
-        let fitted = fit(&screen, &Fixed, !waiting.is_empty());
+        let fixture = fixture(name).context("a fixture without data")?;
+        let fitted = fitted(&fixture.state);
         ensure!(
-            fitted.screen.facts.len() == screen.facts.len() && fitted.tile == TILE,
-            "{name} gave way: {fitted:?}"
-        );
-        ensure!(
-            height(&fitted, &Fixed, !waiting.is_empty()) <= HEIGHT,
-            "{name}"
+            bottom(&fitted) <= room(&fitted),
+            "{name}: {} > {}",
+            bottom(&fitted),
+            room(&fitted)
         );
     }
     Ok(())
 }
 
 #[test]
-fn a_host_keeps_its_last_two_labels() {
-    let host = "ec2-203-0-113-25.eu-central-1.compute.amazonaws.com";
-    assert_eq!(
-        cut_value(host, Cut::Host, 30),
-        "ec2-203-0-113-25…amazonaws.com"
-    );
-    // Nothing that would read like another domain: whole labels or the
-    // start of the first.
-    assert_eq!(cut_value(host, Cut::Host, 20), "ec2-20…amazonaws.com");
-    assert_eq!(cut_value("github.com", Cut::Host, 5), "githu…");
-    assert_eq!(cut_value(host, Cut::Host, 100), host);
+fn a_short_headline_takes_one_line_at_21_px() {
+    let fitted = fitted(&pin(github()));
+    assert!(!fitted.small);
+    assert_eq!(fitted.headline_lines, 1);
+    assert_eq!(fitted.window_height(), HEIGHT);
 }
 
 #[test]
-fn a_path_keeps_its_last_part_and_a_command_its_start() {
-    let path = "~/projects/customer-portal-frontend/skagent-integration";
-    assert_eq!(
-        cut_value(path, Cut::Path, 30),
-        "~/projects…/skagent-integration"
-    );
-    // Too short for the last part: its end.
-    assert_eq!(cut_value(path, Cut::Path, 12), "…-integration");
-    assert_eq!(
-        cut_value(
-            "nix run .#agenix-rekey.x86_64-linux.rekey",
-            Cut::Command,
-            20
-        ),
-        "nix run .#agenix-rek…"
-    );
-    assert_eq!(cut_value("fixed words", Cut::Keep, 3), "fixed words");
+fn a_host_that_fits_on_a_line_moves_there_whole() -> Result<()> {
+    // "Log in as root to" and the host on the next line, not
+    // "build01.prod." and "example.com".
+    let fitted = fitted(&login("root", "build01.prod.example.com", None, None));
+    ensure!(!fitted.small && fitted.headline_lines == 2);
+    let host = fitted
+        .screen
+        .headline
+        .iter()
+        .find(|words| words.look == Look::Target)
+        .context("no host")?;
+    ensure!(!host.text.contains(ZERO_WIDTH_SPACE), "{:?}", host.text);
+    ensure!(read(&host.text) == "build01.prod.example.com");
+    Ok(())
 }
 
 #[test]
-fn a_value_takes_a_second_line_before_it_is_cut() -> Result<()> {
-    let fact = Fact {
-        kind: FactKind::Target,
-        icon: Icon::Globe,
-        parts: vec![
-            skagent_pinentry::screen::Part {
-                text: "root@".to_owned(),
-                look: Look::Soft,
-                cut: Cut::Keep,
-            },
-            skagent_pinentry::screen::Part {
-                text: "build01.prod.example.com.internal".to_owned(),
-                look: Look::Strong,
-                cut: Cut::Host,
-            },
-        ],
-    };
-    let (two, lines) = fit_fact(&fact, &Fixed, 2);
-    // Whole, as drawn: broken at its dots.
-    ensure!(lines == 2 && visible(&two) == visible(&fact), "{two:?}");
-    let (one, lines) = fit_fact(&fact, &Fixed, 1);
-    ensure!(lines == 1);
-    let host = one.parts.get(1).context("no host")?;
+fn a_long_host_breaks_after_its_dots_at_18_px() -> Result<()> {
+    let fitted = fitted(&login(
+        "ec2-user",
+        "ec2-203-0-113-25.eu-central-1.compute.amazonaws.com",
+        None,
+        None,
+    ));
+    ensure!(fitted.small && fitted.headline_lines == 3, "{fitted:?}");
+    let host = fitted
+        .screen
+        .headline
+        .iter()
+        .find(|words| words.look == Look::Target)
+        .context("no host")?;
+    // After each dot but the last, never at a hyphen.
     ensure!(
-        visible_text(&host.text).ends_with("…example.com.internal")
-            || visible_text(&host.text).ends_with("…com.internal"),
-        "{}",
+        host.text
+            == "ec2\u{2060}-\u{2060}203\u{2060}-\u{2060}0\u{2060}-\u{2060}113\u{2060}-\u{2060}25.\u{200b}eu\u{2060}-\u{2060}central\u{2060}-\u{2060}1.\u{200b}compute.\u{200b}amazonaws.com"
+            .replace("\u{2060}-\u{2060}", "-\u{2060}"),
+        "{:?}",
         host.text
     );
     Ok(())
 }
 
 #[test]
-fn who_asks_lets_started_by_go_before_its_directory_is_cut() -> Result<()> {
-    let screen = everything_long(false);
-    let requester = screen
-        .facts
+fn a_host_too_long_for_three_lines_is_shortened_in_the_middle() -> Result<()> {
+    let long = "a-very-long-label.with-another-long-label.and-yet-another-label.and-more.and-even-more-labels.ec2.eu-central-1.compute.amazonaws.com";
+    let fitted = fitted(&login("ec2-user", long, None, None));
+    ensure!(fitted.small && fitted.headline_lines == 3);
+    let headline = read(&text_of(&fitted.screen.headline));
+    // Its start and whose it is stay.
+    ensure!(headline.contains("a-very-long-label"), "{headline}");
+    ensure!(
+        headline.contains('…') && headline.ends_with("amazonaws.com"),
+        "{headline}"
+    );
+    ensure!(
+        middle_of_host("ec2-203-0-113-25.eu-central-1.compute.amazonaws.com", 30)
+            == "ec2-203-0-113-25…amazonaws.com"
+    );
+    ensure!(middle_of_host("short.example.com", 30) == "short.example.com");
+    Ok(())
+}
+
+#[test]
+fn breaks_go_where_the_value_allows() {
+    let words = |text: &str, breaks| Words {
+        text: text.to_owned(),
+        look: Look::Target,
+        breaks,
+    };
+    // A host: after its dots but between its last two labels.
+    assert_eq!(
+        breakable(&words("bastion.eu-central-1.example.com", Breaks::Host)),
+        "bastion.\u{200b}eu-\u{2060}central-\u{2060}1.\u{200b}example.com"
+    );
+    // A path: after its slashes.
+    assert_eq!(
+        breakable(&words("~/a/b-c", Breaks::Path)),
+        "~/\u{200b}a/\u{200b}b-\u{2060}c"
+    );
+    // A name: nowhere.
+    assert_eq!(
+        breakable(&words("Desk 5C NFC", Breaks::Never)),
+        "Desk\u{a0}5C\u{a0}NFC"
+    );
+    assert_eq!(
+        breakable(&words("replication-password.age", Breaks::Never)),
+        "replication-\u{2060}password.\u{2060}age"
+    );
+}
+
+#[test]
+fn the_command_is_laid_out_word_by_word_and_its_program_is_never_cut() -> Result<()> {
+    let fitted = fitted(&login(
+        "root",
+        "build01.prod.example.com",
+        None,
+        Some(Caller {
+            program: "ssh".to_owned(),
+            command: Some(ran("timeout 40", "ssh build01 sudo nixos-rebuild switch")),
+            ..Caller::default()
+        }),
+    ));
+    ensure!(
+        rows(&fitted)? == ["timeout 40 ssh build01 sudo", "nixos-rebuild switch"],
+        "{:?}",
+        rows(&fitted)?
+    );
+    let Some(Laid::Command { rows, .. }) = &fitted.line else {
+        bail!("no command");
+    };
+    let kinds: Vec<Kind> = rows
         .iter()
-        .find(|fact| fact.kind == FactKind::Claim)
-        .context("no requester")?;
-    let (cut, lines) = fit_fact(requester, &Fixed, 1);
-    ensure!(lines == 1);
-    ensure!(!cut.text().contains("started by"), "{}", cut.text());
-    ensure!(cut.text().starts_with("git commit · "), "{}", cut.text());
+        .flat_map(|row| row.pieces.iter().map(|piece| piece.kind))
+        .collect();
+    ensure!(kinds == [Kind::Faint, Kind::Program, Kind::Argument, Kind::Argument]);
+    Ok(())
+}
+
+#[test]
+fn a_command_too_long_for_two_rows_ends_in_an_ellipsis() -> Result<()> {
+    let words: Vec<String> = "ssh build01 sudo systemctl restart postgresql-replication.service && journalctl -fu postgresql && echo all done here and there"
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    let command = Command::of(None, &[], &words).context("no command")?;
+    let rows = command_rows(&command, &Fixed, COMMAND_WIDTH, 2);
+    ensure!(rows.len() == 2);
+    let last = rows.last().context("no rows")?.text();
+    ensure!(last.ends_with('…'), "{last}");
+    // As many as it takes, for Details.
+    ensure!(command_rows(&command, &Fixed, 200., 0).len() > 2);
+    Ok(())
+}
+
+#[test]
+fn a_long_directory_is_shortened_in_the_middle_beside_its_program() -> Result<()> {
+    let caller = Caller {
+        directory: Some("~/projects/customer-portal-frontend/skagent-integration".to_owned()),
+        ..commit()
+    };
+    let fitted = fitted(&touch(
+        Request::Sign {
+            namespace: "git".to_owned(),
+            by: Some(caller),
+        },
+        Some(desk()),
+    ));
+    let rows = rows(&fitted)?;
+    let [first] = rows.as_slice() else {
+        bail!("{rows:?}");
+    };
     ensure!(
-        cut.text().ends_with("/skagent-integration"),
-        "{}",
-        cut.text()
+        first.starts_with("~/") && first.contains("…/skagent-integration $ git commit"),
+        "{first}"
+    );
+    ensure!(shortened_path("~/projects/x", |_| true) == "~/projects/x");
+    ensure!(
+        shortened_path("~/projects/customer/skagent", |text| text.chars().count()
+            <= 16)
+            == "~/proje…/skagent"
+    );
+    ensure!(
+        shortened_path("~/projects/customer/skagent", |text| text.chars().count()
+            <= 6)
+            == "…agent"
     );
     Ok(())
 }
 
 #[test]
-fn a_tall_screen_gives_way_in_order() -> Result<()> {
-    let screen = everything_long(false);
-    let fitted = fit(&screen, &Fixed, false);
-    ensure!(height(&fitted, &Fixed, false) <= HEIGHT, "{fitted:?}");
-    // Who asks goes first; the SSH key and the hop stay.
-    ensure!(fitted.dropped_requester);
-    ensure!(
-        !fitted
-            .screen
-            .facts
-            .iter()
-            .any(|fact| fact.kind == FactKind::Claim)
-    );
-    ensure!(
-        fitted
-            .screen
-            .facts
-            .iter()
-            .filter(|fact| fact.kind == FactKind::Neutral)
-            .count()
-            == 2
-    );
-    // The security key's name is never dropped.
-    ensure!(fitted.screen.picture == screen.picture);
+fn a_word_wider_than_a_row_is_broken_in_it() -> Result<()> {
+    let words = vec![
+        "nix".to_owned(),
+        "run".to_owned(),
+        ".#a-flake-output-whose-name-is-far-too-long-for-any-single-row-of-the-popup".to_owned(),
+    ];
+    let command = Command::of(None, &[], &words).context("no command")?;
+    let rows = command_rows(&command, &Fixed, COMMAND_WIDTH, 0);
+    ensure!(rows.len() >= 3, "{rows:?}");
+    ensure!(rows.first().map(Row::text).as_deref() == Some("nix run"));
+    let whole: String = rows.iter().skip(1).map(Row::text).collect();
+    ensure!(whole == words.get(2).cloned().unwrap_or_default());
     Ok(())
 }
 
 #[test]
-fn with_more_still_the_title_takes_one_line_and_the_picture_shrinks() -> Result<()> {
-    // The PIN field below, a title of three lines' worth, every fact at two
-    // lines.
-    let mut screen = everything_long(true);
-    screen.title = "Enter the PIN to log in with a security key whose title runs long".to_owned();
-    let fitted = fit(&screen, &Fixed, false);
-    ensure!(fitted.dropped_requester);
-    ensure!(fitted.title_lines == 1, "{fitted:?}");
-    ensure!(fitted.tile <= TILE_SMALLER, "{}", fitted.tile);
-    ensure!(height(&fitted, &Fixed, false) <= HEIGHT);
-    // What it says stays: the target, the hop, the key.
-    ensure!(fitted.screen.facts.len() == 3 && !fitted.dropped_neutral);
+fn the_command_gives_way_before_the_hop_that_was_verified() -> Result<()> {
+    let caller = Caller {
+        command: Some(ran(
+            "",
+            "git commit --amend --no-edit --reset-author --date now",
+        )),
+        directory: Some("~/projects/customer-portal-frontend/skagent-integration".to_owned()),
+        ..commit()
+    };
+    let state = State::Touch {
+        key: octopus(),
+        request: Request::Login {
+            user: "ec2-user".to_owned(),
+            host: named("ec2-203-0-113-25.eu-central-1.compute.amazonaws.com"),
+            via: Some(named("bastion.eu-central-1.corp.example.com")),
+            by: Some(caller),
+        },
+        security_key: Some(own(
+            "Office YubiKey 5C NFC, the backup in the top drawer, left side",
+            "🗄️",
+            31_415_926,
+        )),
+        timeout_ms: 15_000,
+        again: false,
+    };
+    let fitted = fitted(&state);
+    ensure!(bottom(&fitted) <= room(&fitted));
+    ensure!(fitted.via_lines >= 1, "the hop gave way: {fitted:?}");
+    let shortened = match &fitted.line {
+        Some(Laid::Command { rows, .. }) => rows.len() < 2,
+        _ => true,
+    };
+    ensure!(shortened, "{:?}", fitted.line);
     Ok(())
 }
 
-/// `text` without what marks where its lines may break.
-fn visible_text(text: &str) -> String {
-    text.replace(['\u{200b}', '\u{2060}'], "")
+#[test]
+fn the_slots_words_get_smaller_before_they_are_cut() -> Result<()> {
+    let state = State::AnyKey {
+        keys: vec![octopus(), octopus()],
+        security_keys: vec![desk(), own("Keychain 5 Nano", "🐢", 1)],
+        holders: Vec::new(),
+        request: Some(git_commit()),
+    };
+    ensure!(fitted(&state).slot_small);
+    ensure!(!fitted(&touch(github(), Some(desk()))).slot_small);
+    Ok(())
 }
 
-/// `fact`'s text without what marks where its lines may break.
-fn visible(fact: &Fact) -> String {
-    visible_text(&fact.text())
+#[test]
+fn the_card_grows_the_window_as_much_above_as_below() -> Result<()> {
+    let one = fitted(&pin(Request::Login {
+        user: "git".to_owned(),
+        host: host_key(),
+        via: None,
+        by: Some(push()),
+    }));
+    // A label, the fingerprint on one line, the hint.
+    ensure!((one.card - 87.).abs() < 0.01, "{}", one.card);
+    ensure!((one.window_height() - (HEIGHT + 2. * (8. + 87.))).abs() < 0.01);
+    let two = fitted(&pin(Request::Login {
+        user: "root".to_owned(),
+        host: Host::HostKey {
+            fingerprint: "SHA256:Zx6RsvKWz3HmC1Kcn+eGqvPG2Zf3M2JfXw5Yk8kq2aA".to_owned(),
+        },
+        via: Some(host_key()),
+        by: None,
+    }));
+    ensure!(two.card > one.card);
+    ensure!(card_height(&Screen::of(&pin(github())), &Fixed).abs() < f32::EPSILON);
+    ensure!((window_height(0.) - HEIGHT).abs() < f32::EPSILON);
+    Ok(())
+}
+
+#[test]
+fn plain_lines_keep_a_host_whole_when_it_fits() -> Result<()> {
+    let state = pin(Request::Decrypt {
+        by: Requester::Forwarded {
+            host: named("build01.prod.example.com"),
+            via: Some(named("bastion.example.com")),
+        },
+    });
+    let hop = fitted(&state);
+    ensure!(hop.via_lines == 1);
+    let via = hop.screen.via.as_ref().context("no hop")?;
+    ensure!(!text_of(&via.words).contains(ZERO_WIDTH_SPACE));
+    // The file of a decryption with nothing else known: its directory,
+    // broken after slashes.
+    let file = State::Touch {
+        key: identity(),
+        request: Request::Decrypt {
+            by: Requester::Program {
+                name: None,
+                file: Some(
+                    "~/nixos-config/hosts/build01/secrets/services/postgresql/replication-password.age"
+                        .to_owned(),
+                ),
+                directory: None,
+                command: None,
+            },
+        },
+        security_key: Some(desk()),
+        timeout_ms: 15_000,
+        again: false,
+    };
+    let place = fitted(&file);
+    ensure!(place.line == Some(Laid::Plain(2)), "{:?}", place.line);
+    let Some(Line::Plain(plain)) = &place.screen.line else {
+        bail!("no plain line");
+    };
+    ensure!(text_of(&plain.words).contains("/\u{200b}"));
+    Ok(())
 }

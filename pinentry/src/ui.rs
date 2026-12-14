@@ -1,42 +1,82 @@
-//! The popup window: renders a [`Screen`] in design v6 and turns keys and
+//! The popup window: renders a [`Screen`] in design v7 and turns keys and
 //! clicks into answers for the agent.
 //!
-//! What fits is decided once per screen ([`crate::fit`]), measured with the
-//! fonts it is drawn with. Every motion is computed from the time since the
-//! screen appeared, and the window asks for another frame while anything
-//! moves.
+//! Everything sits where the design puts it, on every screen: the picture,
+//! the headline's top, the message, the slot and the footer. What fits is
+//! decided once per screen ([`crate::fit`]), measured with the fonts it is
+//! drawn with. Every motion is computed from the time since the screen
+//! appeared, and the window asks for another frame while anything moves.
+//!
+//! A screen with a card (a host key's fingerprint) makes the window taller
+//! by the card and as much again above the popup: the window stays centred
+//! where the compositor centres it, and so does the popup.
 
 use std::f32::consts::PI;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Context, FocusHandle, Font, FontStyle, FontWeight, Hsla, IntoElement, KeyDownEvent,
-    LineCap, LineJoin, PathBuilder, PathStyle, Pixels, Render, SharedString, StrokeOptions,
-    StyledText, TextRun, Window, WindowAppearance, WindowTextSystem, canvas, div, point,
-    prelude::*, px, relative, svg,
+    AnyElement, ClipboardItem, Context, FocusHandle, Font, FontStyle, FontWeight, Hsla,
+    IntoElement, KeyDownEvent, LineCap, LineJoin, ModifiersChangedEvent, PathBuilder, PathStyle,
+    Pixels, Render, SharedString, StrokeOptions, StyledText, TextRun, Transformation, Window,
+    WindowAppearance, WindowTextSystem, canvas, div, point, prelude::*, px, radians, size, svg,
 };
-use skagent_popup::style::Style;
+use skagent_popup::style::{DetailsKey, Style};
 use skagent_popup::{Queued, State};
 
 use crate::answers::Answers;
 use crate::fit::{
-    self, Fitted, GAP_BODY, GAP_EXTRA, GAP_FACT, GAP_FACTS, GAP_NAME, GAP_STATUS, GAP_TITLE,
-    HEIGHT, LINE_NAME, LINE_SERIAL, LINE_STATUS, LINE_TITLE, Measure, PAD_BOTTOM, PAD_TOP, PAD_X,
-    QUEUED_OFFSET, ROW_GAP, ROW_HEIGHT, ROW_SLOT, ROW_TOP, Run, SLOT_MARGIN, TILE, WIDTH,
+    self, BADGE, CARD_PAD, COMMAND_GAP, CONTENT, FOOTER, FOOTER_TOP, Fitted, HEADLINE,
+    HEADLINE_SMALL, HEADLINE_TOP, HEIGHT, Kind, LINE, LOADED, LOADED_GAP, Laid, MESSAGE_GAP,
+    MESSAGE_LINE, Measure, PAD_X, PICTURE, PICTURE_TOP, PILL_PAD, PLAIN_GAP, RADIUS, RING_RADIUS,
+    RING_STROKE, Row, Run, SLOT_HEIGHT, SLOT_TOP, SMALL_TILE, TILE, TILE_GAP, TILE_RADIUS, WIDTH,
 };
-use crate::motion::{CROSSFADE, Pose, Tween, ease_in_out, ease_out, fraction, phase, row_size};
+use crate::motion::{CROSSFADE, Pose, Tween, ease_in_out, ease_out, fraction, phase};
 use crate::pin::PinInput;
 use crate::screen::{
-    Badge, Body, Close, Extra, Face, Fact, FactKind, Frame, Glyph, Icon, Look, More, Picture,
-    RowMode, Screen, TOTAL_TRIES, Tile, Tone, glyph,
+    Badge, Close, Detail, Face, Field, Fingerprint, Frame, Glyph, Identity, Line, Look, Picture,
+    Plain, Ring, Screen, Slot, Tone, Value, glyph,
 };
 use crate::theme::{Fonts, Mode, Theme};
 
-/// Short motions (pop, shake, tiles) are over by then.
+/// Short motions (pops, shakes) are over by then.
 const INTRO: Duration = Duration::from_millis(1200);
 
-/// The width of the names under the large picture.
-const NAMES: f32 = 300.;
+/// How long the window may take to grow for a card. A window manager that
+/// doesn't let it grow gets the popup without the card (the fingerprint is
+/// in Details all the same), rather than a popup that never says SHOWN.
+const GROWING: Duration = Duration::from_millis(600);
+
+/// Details, open: the picture and the headline beside it.
+const DETAILS_PAD: f32 = 22.;
+/// The small picture of Details.
+const DETAILS_PICTURE: f32 = 48.;
+/// The labels' column of Details.
+const DETAILS_LABEL: f32 = 88.;
+/// Between the labels and the values.
+const DETAILS_GAP: f32 = 12.;
+/// Where the list of Details starts.
+const DETAILS_TOP: f32 = DETAILS_PAD + DETAILS_PICTURE + 18.;
+
+/// Where the keyboard is, once Tab moved it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Focus {
+    /// The PIN field, or the slot's button.
+    Slot,
+    /// The PIN's submit button.
+    Submit,
+    /// Details.
+    Details,
+    /// The ✕.
+    Close,
+}
+
+/// Whether Details is open, and its key held.
+#[derive(Debug, Clone, Copy, Default)]
+struct Details {
+    open: bool,
+    /// The key that opens Details is down, and no other key came since.
+    held: bool,
+}
 
 /// What is shown right now.
 struct Shown {
@@ -45,11 +85,10 @@ struct Shown {
     since: Instant,
     /// The screen it replaced, if any: what looks the same stays as it is
     /// while the rest fades in, so states swap in place. A window's first
-    /// screen fades in whole, card included.
+    /// screen fades in whole.
     before: Option<Screen>,
-    /// What fits of `screen`, and whether the queue pill showed when it
-    /// was measured.
-    fitted: Option<(Fitted, bool)>,
+    /// What fits of `screen`.
+    fitted: Option<Fitted>,
 }
 
 /// The popup's one view.
@@ -76,6 +115,14 @@ pub struct Popup {
     /// The state the agent was told is on the screen. Answers come after
     /// that: the agent takes none for a prompt it can't know is there.
     shown_said: Option<u64>,
+    /// Details: open or not.
+    details: Details,
+    /// Where Tab moved the keyboard, if it did.
+    focused: Option<Focus>,
+    /// The window's height asked for, in design pixels, and when.
+    height: (f32, Instant),
+    /// When something was copied: the copy button says so for a moment.
+    copied: Option<Instant>,
 }
 
 impl Popup {
@@ -109,6 +156,10 @@ impl Popup {
             ended: false,
             shown_due: None,
             shown_said: None,
+            details: Details::default(),
+            focused: None,
+            height: (HEIGHT, Instant::now()),
+            copied: None,
         }
     }
 
@@ -146,7 +197,7 @@ impl Popup {
         cx.notify();
     }
 
-    /// Draws in `style` with `fonts` from now on. The window keeps its size.
+    /// Draws in `style` with `fonts` from now on.
     pub fn restyle(&mut self, style: Style, fonts: Fonts, cx: &mut Context<Self>) {
         self.style = style;
         self.fonts = fonts;
@@ -180,10 +231,22 @@ impl Popup {
 
     fn apply(&mut self, seq: u64, state: &State) {
         let screen = Screen::of(state);
-        self.field_error = matches!(screen.body, Body::Pin { error: true, .. });
+        self.field_error = matches!(
+            screen.slot,
+            Slot::Pin {
+                tone: Field::Error,
+                ..
+            }
+        );
         if let Some(pin) = self.pin.as_mut() {
             pin.clear();
         }
+        // Details stays open for the next screen of a request, if it has
+        // them and nothing needs saying above the slot, which Details
+        // covers: a wrong PIN closes them. The keyboard goes back to the
+        // slot.
+        self.details.open &= screen.has_details() && screen.message.is_none();
+        self.focused = None;
         let before = self.shown.take().map(|shown| shown.screen);
         self.shown = Some(Shown {
             seq,
@@ -222,8 +285,8 @@ impl Popup {
         if self.shown_said != Some(shown.seq) {
             return;
         }
-        match shown.screen.body {
-            Body::Pin { .. } => {
+        match shown.screen.slot {
+            Slot::Pin { .. } => {
                 let seq = shown.seq;
                 let Some(pin) = self.pin.as_mut() else {
                     return;
@@ -241,12 +304,16 @@ impl Popup {
                     }
                 }
             }
-            Body::TryAgain => {
+            Slot::TryAgain => {
                 self.answers
                     .send(skagent_popup::retry_line(shown.seq).as_bytes());
                 tracing::debug!(seq = shown.seq, "asked to try again");
             }
-            _ => return,
+            Slot::Close => return self.close(cx),
+            Slot::Copy(command) => return self.copy(command, cx),
+            Slot::None | Slot::Touch { .. } | Slot::Plug { .. } | Slot::Looking { .. } => {
+                return;
+            }
         }
         cx.notify();
     }
@@ -256,7 +323,6 @@ impl Popup {
             return;
         };
         match shown.screen.close {
-            Close::None => {}
             Close::Cancel => {
                 self.answers
                     .send(skagent_popup::cancel_line(shown.seq).as_bytes());
@@ -278,11 +344,80 @@ impl Popup {
         cx.notify();
     }
 
+    /// Opens Details, if the screen has them: for previews.
+    pub fn open_details(&mut self, cx: &mut Context<Self>) {
+        if !self.details.open {
+            self.toggle_details(cx);
+        }
+    }
+
+    fn toggle_details(&mut self, cx: &mut Context<Self>) {
+        if self
+            .shown
+            .as_ref()
+            .is_some_and(|shown| shown.screen.has_details())
+        {
+            self.details.open = !self.details.open;
+            cx.notify();
+        }
+    }
+
+    fn copy(&mut self, text: &str, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+        self.copied = Some(Instant::now());
+        cx.notify();
+    }
+
+    /// What Tab moves through on this screen, in order.
+    fn focus_order(&self) -> Vec<Focus> {
+        let Some(shown) = self.shown.as_ref() else {
+            return Vec::new();
+        };
+        let mut order = Vec::new();
+        match shown.screen.slot {
+            Slot::Pin { .. } => order.extend([Focus::Slot, Focus::Submit]),
+            Slot::TryAgain | Slot::Close | Slot::Copy(_) => order.push(Focus::Slot),
+            Slot::None | Slot::Touch { .. } | Slot::Plug { .. } | Slot::Looking { .. } => {}
+        }
+        if shown.screen.has_details() {
+            order.push(Focus::Details);
+        }
+        order.push(Focus::Close);
+        order
+    }
+
+    fn move_focus(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let order = self.focus_order();
+        let now = self
+            .focused
+            .and_then(|focused| order.iter().position(|focus| *focus == focused));
+        let next = match (now, forward) {
+            (None, true) => order.get(1).or_else(|| order.first()),
+            (None | Some(0), false) => order.last(),
+            (Some(at), true) => order.get(at.saturating_add(1)).or_else(|| order.first()),
+            (Some(at), false) => order.get(at.saturating_sub(1)),
+        };
+        self.focused = next.copied();
+        cx.notify();
+    }
+
+    /// Enter: what the keyboard is on.
+    fn activate(&mut self, cx: &mut Context<Self>) {
+        match self.focused {
+            None | Some(Focus::Slot | Focus::Submit) => self.submit(cx),
+            Some(Focus::Details) => self.toggle_details(cx),
+            Some(Focus::Close) => self.close(cx),
+        }
+    }
+
     fn key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        // Another key: the one for Details wasn't pressed alone.
+        self.details.held = false;
         let keystroke = &event.keystroke;
         match keystroke.key.as_str() {
             "escape" => self.close(cx),
-            "enter" => self.submit(cx),
+            "enter" => self.activate(cx),
+            "tab" => self.move_focus(!keystroke.modifiers.shift, cx),
             "backspace" => {
                 if let Some(pin) = self.pin.as_mut() {
                     pin.pop();
@@ -294,7 +429,7 @@ impl Popup {
                 let typing = self
                     .shown
                     .as_ref()
-                    .is_some_and(|shown| matches!(shown.screen.body, Body::Pin { .. }));
+                    .is_some_and(|shown| matches!(shown.screen.slot, Slot::Pin { .. }));
                 let modified = keystroke.modifiers.control
                     || keystroke.modifiers.alt
                     || keystroke.modifiers.platform;
@@ -311,6 +446,27 @@ impl Popup {
             }
         }
     }
+
+    /// The key for Details opens or closes it when it is let go with no
+    /// other key in between.
+    fn modifiers_changed(&mut self, event: &ModifiersChangedEvent, cx: &mut Context<Self>) {
+        let held = event.modifiers;
+        let alone = match self.style.details_key {
+            DetailsKey::Alt => held.alt && !held.control && !held.shift && !held.platform,
+            DetailsKey::Control => held.control && !held.alt && !held.shift && !held.platform,
+            DetailsKey::Super => held.platform && !held.alt && !held.shift && !held.control,
+            DetailsKey::None => false,
+        };
+        let none = !(held.alt || held.control || held.shift || held.platform);
+        if alone {
+            self.details.held = true;
+        } else {
+            if none && self.details.held {
+                self.toggle_details(cx);
+            }
+            self.details.held = false;
+        }
+    }
 }
 
 impl Render for Popup {
@@ -323,83 +479,95 @@ impl Render for Popup {
                 WindowAppearance::Light | WindowAppearance::VibrantLight => Mode::Light,
             });
         let theme = Theme::styled(&self.style, mode, &self.fonts);
+        let viewport = f32::from(window.viewport_size().height) / theme.scale;
         let root = div()
             .id("popup")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.key_down(event, cx)))
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
+                this.modifiers_changed(event, cx);
+            }))
             .w(theme.px(WIDTH))
-            .h(theme.px(HEIGHT))
+            .h(theme.px(viewport.max(HEIGHT)))
+            .flex()
+            .flex_col()
             .font_family(theme.font.clone())
             .font_features(theme.font_features.clone())
             .text_color(theme.text);
-        self.tell_shown(window, cx);
-        let queued = !self.waiting.is_empty();
         let Some(shown) = self.shown.as_mut() else {
             return root;
         };
-        if shown.fitted.as_ref().is_none_or(|(_, was)| *was != queued) {
+        if shown.fitted.is_none() {
             let measure = Measured {
                 text_system: window.text_system(),
                 theme: &theme,
             };
-            shown.fitted = Some((fit::fit(&shown.screen, &measure, queued), queued));
+            shown.fitted = Some(fit::fit(&shown.screen, &measure));
         }
-        let Some((fitted, _)) = shown.fitted.as_ref() else {
+        let Some(fitted) = shown.fitted.as_ref() else {
             return root;
         };
+        // The window grows by the card below and as much above, or back.
+        let wanted = fitted.window_height();
+        if (wanted - self.height.0).abs() > 0.5 {
+            self.height = (wanted, Instant::now());
+            let scale = theme.scale;
+            cx.defer_in(window, move |_, window, _| {
+                window.resize(size(px(WIDTH * scale), px(wanted * scale)));
+            });
+        }
+        let grown = viewport + 0.5 >= wanted;
+        let gave_up = self.height.1.elapsed() >= GROWING;
         let elapsed = shown.since.elapsed();
-        if moves(&fitted.screen) || elapsed < INTRO {
+        if moves(&fitted.screen) || elapsed < INTRO || !(grown || gave_up) {
             window.request_animation_frame();
         }
-        let screen = &fitted.screen;
-        let typed = self.pin.as_ref().map_or(0, PinInput::chars);
         let fade = Fade {
             before: shown.before.as_ref(),
             elapsed,
         };
-        let tween = Tween::between(fade.before, screen);
-        let column = column(fitted, &fade, tween, &theme, queued);
-        let bottom = match &screen.body {
-            Body::Pin { error, .. } => Some(pin_field(
-                &theme,
-                elapsed,
-                typed,
-                *error && self.field_error,
-                cx,
-            )),
-            Body::Command(command) => Some(command_box(&theme, command).into_any_element()),
-            Body::TryAgain => Some(try_again(&theme, cx).into_any_element()),
-            Body::Empty | Body::Tiles { .. } => None,
+        let tween = Tween::between(fade.before, &fitted.screen);
+        let state = Drawn {
+            fitted,
+            fade: &fade,
+            tween,
+            theme: &theme,
+            typed: self.pin.as_ref().map_or(0, PinInput::chars),
+            field_error: self.field_error,
+            focused: self.focused,
+            details_key: self.style.details_key,
+            details_open: self.details.open,
+            copied: self
+                .copied
+                .is_some_and(|copied| copied.elapsed() < Duration::from_millis(1500)),
+            waiting: &self.waiting,
         };
-        let content = div()
-            .size_full()
-            .relative()
-            .flex()
-            .flex_col()
-            .items_center()
-            .bg(theme.surface)
-            .border_1()
-            .border_color(theme.border)
-            .rounded(theme.px(24.))
-            .opacity(fade.of(|_| true))
-            .pt(theme.px(PAD_TOP))
-            .px(theme.px(PAD_X))
-            .pb(theme.px(PAD_BOTTOM))
-            .child(column)
-            // The free space stays above what is typed into.
-            .child(div().flex_1())
-            .children(bottom.map(|bottom| {
-                part(fade.of(|before| before.body == screen.body), bottom).mt(theme.px(GAP_BODY))
-            }))
-            .children(close_button(
-                screen,
-                &theme,
-                fade.of(|before| before.close == screen.close),
-                cx,
-            ))
-            .children(departing(fade.before, tween, &theme, elapsed, queued))
-            .children(queue_pill(&self.waiting, &theme));
-        root.child(content)
+        let details_rows = if self.details.open {
+            let measure = Measured {
+                text_system: window.text_system(),
+                theme: &theme,
+            };
+            Some(details_layout(&fitted.screen.details, &measure))
+        } else {
+            None
+        };
+        let card_shown = fitted.card > 0. && grown;
+        let above = if grown {
+            ((viewport - HEIGHT) / 2.).max(0.)
+        } else {
+            0.
+        };
+        let popup = match details_rows {
+            Some(rows) => state.details_view(&rows, cx),
+            None => state.asking_view(cx),
+        };
+        let card = card_shown.then(|| state.card(cx));
+        let root = root
+            .child(div().flex_none().h(theme.px(above)))
+            .child(popup)
+            .children(card);
+        self.tell_shown(window, grown || gave_up, cx);
+        root
     }
 }
 
@@ -421,199 +589,778 @@ impl Fade<'_> {
     }
 }
 
-/// The column: the picture, the title, the loaded keys, the facts and the
-/// status.
-fn column(
-    fitted: &Fitted,
-    fade: &Fade<'_>,
+/// Everything a frame is drawn from.
+struct Drawn<'frame> {
+    fitted: &'frame Fitted,
+    fade: &'frame Fade<'frame>,
     tween: Tween,
-    theme: &Theme,
-    queued: bool,
-) -> gpui::Div {
-    let screen = &fitted.screen;
-    let elapsed = fade.elapsed;
-    // A picture that moves from the one before doesn't fade in as well.
-    let picture_fade = if tween == Tween::Fade {
-        fade.of(|before| before.picture == screen.picture)
-    } else {
-        1.
-    };
-    let mut column = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .items_center()
-        .child(part(
-            picture_fade,
-            picture(fitted, tween, theme, elapsed, queued),
-        ))
-        .child(part(
-            fade.of(|before| before.title == screen.title),
-            div()
-                .mt(theme.px(GAP_TITLE))
-                .w_full()
-                .text_size(theme.px(19.))
-                .line_height(theme.px(LINE_TITLE))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_center()
-                .text_ellipsis()
-                .line_clamp(fitted.title_lines)
-                .child(screen.title.clone()),
-        ));
-    if let Body::Tiles { glyphs, more } = &screen.body {
-        column = column.child(part(
-            fade.of(|before| before.body == screen.body),
-            tiles(theme, elapsed, glyphs, *more),
-        ));
-    }
-    if !screen.facts.is_empty() {
-        column = column.child(part(
-            fade.of(|before| before.facts == screen.facts),
-            div()
-                .mt(theme.px(GAP_FACTS))
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(theme.px(GAP_FACT))
-                .children(
-                    screen
-                        .facts
-                        .iter()
-                        .zip(&fitted.fact_lines)
-                        .map(|(fact, lines)| chip(fact, *lines, theme)),
-                ),
-        ));
-    }
-    if let Some(status) = &screen.status {
-        column = column.child(part(
-            fade.of(|before| before.status == screen.status),
-            status_line(status, theme, elapsed),
-        ));
-    }
-    column
+    theme: &'frame Theme,
+    typed: usize,
+    field_error: bool,
+    focused: Option<Focus>,
+    details_key: DetailsKey,
+    details_open: bool,
+    copied: bool,
+    waiting: &'frame [Queued],
 }
 
-impl Popup {
-    /// Tells the agent that the state is on the screen, once per state:
-    /// when it has faded in (a screen starts transparent), and the frame
-    /// drawn now was taken. The display server asks for the next frame only
-    /// once it took this one, and never for a window it doesn't show.
-    fn tell_shown(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let Some((seq, faded)) = self
-            .shown
-            .as_ref()
-            .map(|shown| (shown.seq, shown.since.elapsed()))
-            .filter(|(_, faded)| *faded >= CROSSFADE)
-            .filter(|(seq, _)| self.shown_due != Some(*seq))
-        else {
-            return;
+impl Drawn<'_> {
+    fn screen(&self) -> &Screen {
+        &self.fitted.screen
+    }
+
+    /// The popup's card: 360 × 400, the zones at their places.
+    fn frame(&self) -> gpui::Div {
+        let theme = self.theme;
+        div()
+            .flex_none()
+            .relative()
+            .w(theme.px(WIDTH))
+            .h(theme.px(HEIGHT))
+            .bg(theme.surface)
+            .border_1()
+            .border_color(theme.border)
+            .rounded(theme.px(RADIUS))
+            .opacity(self.fade.of(|_| true))
+    }
+
+    /// What is asked, who asked, and the user's move.
+    fn asking_view(&self, cx: &mut Context<Popup>) -> gpui::Div {
+        let theme = self.theme;
+        let screen = self.screen();
+        let picture_fade = if self.tween == Tween::Fade {
+            self.fade.of(|before| before.picture == screen.picture)
+        } else {
+            1.
         };
-        self.shown_due = Some(seq);
-        let answers = self.answers;
-        let this = cx.weak_entity();
-        window.on_next_frame(move |_, cx| {
-            answers.send(skagent_popup::shown_line(seq).as_bytes());
-            tracing::debug!(seq, faded_ms = faded.as_millis(), "shown");
-            // Gone with its window: nothing left to answer.
-            let _gone = this.update(cx, |popup, _| popup.shown_said = Some(seq));
-        });
+        self.frame()
+            .child(
+                div()
+                    .absolute()
+                    .top(theme.px(PICTURE_TOP))
+                    .left(theme.px(0.))
+                    .w(theme.px(WIDTH - 2. * fit::BORDER))
+                    .h(theme.px(PICTURE))
+                    .flex()
+                    .justify_center()
+                    .opacity(picture_fade)
+                    .child(self.picture()),
+            )
+            .children(self.departing())
+            .child(
+                div()
+                    .absolute()
+                    .top(theme.px(HEADLINE_TOP))
+                    .left(theme.px(PAD_X))
+                    .w(theme.px(CONTENT))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(part(
+                        self.fade.of(|before| before.headline == screen.headline),
+                        self.headline(false),
+                    ))
+                    .children(self.line())
+                    .children(self.via())
+                    .children(self.loaded()),
+            )
+            .children(self.message())
+            .child(self.slot(cx))
+            .child(self.footer(cx))
+            .child(self.close_button(cx))
+            .children(self.queue_chip())
     }
-}
 
-/// Measures text with the theme's fonts, as GPUI shapes it for the window.
-pub struct Measured<'window> {
-    /// The window's text system.
-    pub text_system: &'window WindowTextSystem,
-    /// The fonts and the scale.
-    pub theme: &'window Theme,
-}
-
-impl Measure for Measured<'_> {
-    fn lines(&self, runs: &[Run<'_>], width: f32) -> usize {
-        let Some(first) = runs.first() else {
-            return 0;
+    /// Details, open in place: the picture small beside the headline, the
+    /// facts under them; the slot and the footer where they were.
+    fn details_view(&self, rows: &[DetailRow], cx: &mut Context<Popup>) -> gpui::Div {
+        let theme = self.theme;
+        let screen = self.screen();
+        let face = match &screen.picture {
+            Picture::One(tile) => tile.face.clone(),
+            Picture::Several { faces, .. } => faces
+                .first()
+                .cloned()
+                .unwrap_or(Face::Device { yubikey: false }),
         };
-        let text: String = runs.iter().map(|run| run.text).collect();
-        if text.is_empty() {
-            return 0;
-        }
-        let (size, _) = text_style(first.style, self.theme);
-        let text_runs: Vec<TextRun> = runs
-            .iter()
-            .filter(|run| !run.text.is_empty())
-            .map(|run| {
-                let (_, font) = text_style(run.style, self.theme);
-                TextRun {
-                    len: run.text.len(),
-                    font,
-                    color: self.theme.text,
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
+        let list_height = SLOT_TOP - MESSAGE_GAP - DETAILS_TOP;
+        self.frame()
+            .child(
+                div()
+                    .absolute()
+                    .top(theme.px(DETAILS_PAD))
+                    .left(theme.px(DETAILS_PAD))
+                    .right(theme.px(DETAILS_PAD + 30.))
+                    .flex()
+                    .items_center()
+                    .gap(theme.px(14.))
+                    .child(
+                        tile_shape(&face, DETAILS_PICTURE, DETAILS_PICTURE, 15., theme).flex_none(),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(theme.px(0.))
+                            .child(self.headline(true)),
+                    ),
+            )
+            .child(
+                div()
+                    .id("details")
+                    .absolute()
+                    .top(theme.px(DETAILS_TOP))
+                    .left(theme.px(DETAILS_PAD))
+                    .right(theme.px(DETAILS_PAD))
+                    .h(theme.px(list_height))
+                    .overflow_y_scroll()
+                    .child(details_list(rows, theme)),
+            )
+            .child(self.slot(cx))
+            .child(self.footer(cx))
+            .child(self.close_button(cx))
+    }
+
+    /// The picture in its box: one security key in its pose, or several.
+    fn picture(&self) -> AnyElement {
+        let theme = self.theme;
+        let elapsed = self.fade.elapsed;
+        match &self.screen().picture {
+            Picture::One(tile) => {
+                let pose = Pose::of(tile.frame, self.tween, self.tween.progress(elapsed));
+                let mut picture = div()
+                    .relative()
+                    .size(theme.px(PICTURE))
+                    .flex()
+                    .items_center()
+                    .justify_center();
+                match tile.frame {
+                    Frame::Ring { ring, duration } => {
+                        let (track, arc) = ring_colors(ring, theme);
+                        let remaining = 1. - fraction(elapsed, duration);
+                        picture = picture.child(
+                            div()
+                                .absolute()
+                                .size_full()
+                                .opacity(pose.shown)
+                                .child(arc_canvas(theme, track, arc, 0., remaining)),
+                        );
+                    }
+                    Frame::Looking { .. } => {
+                        let start = phase(elapsed, Duration::from_millis(1200), Duration::ZERO);
+                        picture = picture.child(div().absolute().size_full().child(arc_canvas(
+                            theme,
+                            theme.ring_track,
+                            theme.accent,
+                            start,
+                            0.18,
+                        )));
+                    }
+                    Frame::Tile | Frame::Dashed => {}
                 }
+                let radius = TILE_RADIUS + (TILE / 2. - TILE_RADIUS) * pose.round;
+                let shape = tile_element(&tile.face, tile.frame, pose, radius, theme, elapsed);
+                picture
+                    .child(div().relative().left(theme.px(pose.offset)).child(shape))
+                    .children(tile.badge.map(|badge| {
+                        div()
+                            .absolute()
+                            .size_full()
+                            .opacity(pose.shown)
+                            .child(badge_element(badge, theme, elapsed))
+                    }))
+                    .into_any_element()
+            }
+            Picture::Several {
+                faces,
+                more,
+                dashed,
+            } => several(faces, *more, *dashed, None, theme, elapsed).into_any_element(),
+        }
+    }
+
+    /// The other tiles of the row a security key was picked from, fading
+    /// out where they were.
+    fn departing(&self) -> Option<AnyElement> {
+        let Tween::FromRow { index, .. } = self.tween else {
+            return None;
+        };
+        let left = 1. - self.tween.progress(self.fade.elapsed);
+        let Picture::Several {
+            faces,
+            more,
+            dashed,
+        } = &self.fade.before?.picture
+        else {
+            return None;
+        };
+        if left <= 0. {
+            return None;
+        }
+        let theme = self.theme;
+        Some(
+            div()
+                .absolute()
+                .top(theme.px(PICTURE_TOP))
+                .left(theme.px(0.))
+                .w(theme.px(WIDTH - 2. * fit::BORDER))
+                .h(theme.px(PICTURE))
+                .flex()
+                .justify_center()
+                .opacity(left)
+                .child(several(
+                    faces,
+                    *more,
+                    *dashed,
+                    Some(index),
+                    theme,
+                    self.fade.elapsed,
+                ))
+                .into_any_element(),
+        )
+    }
+
+    /// The headline: centred under the picture, or beside it in Details.
+    fn headline(&self, beside: bool) -> gpui::Div {
+        let theme = self.theme;
+        let fitted = self.fitted;
+        let (size, line_height) = match (beside, fitted.small) {
+            (true, _) => (17., 23.),
+            (false, true) => HEADLINE_SMALL,
+            (false, false) => HEADLINE,
+        };
+        let words = &fitted.screen.headline;
+        let text: String = words.iter().map(|words| words.text.as_str()).collect();
+        let runs: Vec<TextRun> = words
+            .iter()
+            .filter(|words| !words.text.is_empty())
+            .map(|words| {
+                let (color, weight) = match words.look {
+                    Look::Plain => (theme.text_secondary, FontWeight::NORMAL),
+                    Look::Target => (theme.text, FontWeight::SEMIBOLD),
+                    Look::Warning => (theme.warning_text, FontWeight::SEMIBOLD),
+                };
+                run(words.text.len(), font(theme, false, weight), color)
             })
             .collect();
-        match self.text_system.shape_text(
-            SharedString::from(text),
-            self.theme.px(size),
-            &text_runs,
-            Some(self.theme.px(width)),
-            None,
-        ) {
-            Ok(lines) => lines
-                .iter()
-                .map(|line| line.wrap_boundaries().len().saturating_add(1))
-                .sum(),
-            Err(error) => {
-                tracing::debug!(%error, "measuring text failed");
-                1
+        let element = div()
+            .w_full()
+            .text_size(theme.px(size))
+            .line_height(theme.px(line_height))
+            .text_ellipsis()
+            .child(StyledText::new(SharedString::from(text)).with_runs(runs));
+        if beside {
+            element.line_clamp(3)
+        } else {
+            element
+                .text_center()
+                .line_clamp(fitted.headline_lines.max(1))
+        }
+    }
+
+    /// Who asked, under the headline.
+    fn line(&self) -> Option<gpui::Div> {
+        let theme = self.theme;
+        let screen = self.screen();
+        let opacity = self.fade.of(|before| before.line == screen.line);
+        let element = match (&self.fitted.line, &screen.line) {
+            (Some(Laid::Command { rows, space }), Some(Line::Command(_))) => div()
+                .mt(theme.px(COMMAND_GAP))
+                .child(command_element(rows, *space, 13., LINE, true, theme)),
+            (Some(Laid::Plain(lines)), Some(Line::Plain(plain))) => div()
+                .mt(theme.px(PLAIN_GAP))
+                .w_full()
+                .child(plain_element(plain, *lines, theme)),
+            _ => return None,
+        };
+        Some(part(opacity, element))
+    }
+
+    /// The hop, under the line.
+    fn via(&self) -> Option<gpui::Div> {
+        let theme = self.theme;
+        let screen = self.screen();
+        let via = screen.via.as_ref()?;
+        Some(part(
+            self.fade.of(|before| before.via == screen.via),
+            div().mt(theme.px(PLAIN_GAP)).w_full().child(plain_element(
+                via,
+                self.fitted.via_lines,
+                theme,
+            )),
+        ))
+    }
+
+    /// The keys loaded, popping in one after another.
+    fn loaded(&self) -> Option<gpui::Div> {
+        let theme = self.theme;
+        let loaded = self.screen().loaded.as_ref()?;
+        let elapsed = self.fade.elapsed;
+        let tiles = (0_u32..).zip(&loaded.glyphs).map(|(index, glyph)| {
+            let delay = Duration::from_millis(80).saturating_mul(index);
+            let scale = pop(elapsed, delay);
+            let side = LOADED * scale;
+            div()
+                .size(theme.px(LOADED))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .size(theme.px(side))
+                        .rounded(theme.px(11. * scale))
+                        .bg(theme.device)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(theme.px(20. * scale))
+                        .font_weight(match glyph {
+                            Glyph::Emoji(_) => FontWeight::NORMAL,
+                            Glyph::Initial(_) => FontWeight::SEMIBOLD,
+                        })
+                        .children((scale > 0.05).then(|| glyph_text(glyph))),
+                )
+        });
+        Some(
+            div()
+                .mt(theme.px(LOADED_GAP))
+                .flex()
+                .items_center()
+                .gap(theme.px(8.))
+                .children(tiles)
+                .children((loaded.more > 0).then(|| {
+                    div()
+                        .text_size(theme.px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text_muted)
+                        .child(format!("+{}", loaded.more))
+                })),
+        )
+    }
+
+    /// The line above the slot.
+    fn message(&self) -> Option<gpui::Div> {
+        let theme = self.theme;
+        let screen = self.screen();
+        let message = screen.message.as_ref()?;
+        let color = match message.tone {
+            Tone::Error => theme.error_text,
+            Tone::Warning => theme.warning_text,
+            Tone::Muted => theme.text_muted,
+        };
+        Some(
+            div()
+                .absolute()
+                .top(theme.px(SLOT_TOP - MESSAGE_GAP - MESSAGE_LINE))
+                .left(theme.px(PAD_X))
+                .w(theme.px(CONTENT))
+                .h(theme.px(MESSAGE_LINE))
+                .text_size(theme.px(13.5))
+                .line_height(theme.px(MESSAGE_LINE))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(color)
+                .text_center()
+                .truncate()
+                .opacity(self.fade.of(|before| before.message == screen.message))
+                .child(message.text.clone()),
+        )
+    }
+
+    /// The user's move, at the bottom.
+    fn slot(&self, cx: &mut Context<Popup>) -> gpui::Div {
+        let theme = self.theme;
+        let screen = self.screen();
+        let place = div()
+            .absolute()
+            .top(theme.px(SLOT_TOP))
+            .left(theme.px(PAD_X))
+            .w(theme.px(CONTENT))
+            .h(theme.px(SLOT_HEIGHT))
+            .opacity(self.fade.of(|before| before.slot == screen.slot));
+        let focused = self.focused == Some(Focus::Slot);
+        let element: AnyElement = match &screen.slot {
+            Slot::None => return place,
+            Slot::Pin { tone, placeholder } => self.pin_field(*tone, placeholder, cx),
+            Slot::Touch { warning, text } => {
+                let (fill, ink) = if *warning {
+                    (theme.chip_warning, theme.warning_text)
+                } else {
+                    (theme.chip, theme.accent_text)
+                };
+                let glyph = svg().path("icons/touch.svg");
+                move_slot(theme, self.fitted.slot_small, glyph, ink, text)
+                    .bg(fill)
+                    .into_any_element()
             }
-        }
+            Slot::Plug { text } => {
+                let glyph = svg().path("icons/plug.svg");
+                dashed_slot(
+                    move_slot(theme, self.fitted.slot_small, glyph, theme.text, text),
+                    theme,
+                )
+                .into_any_element()
+            }
+            Slot::Looking { text } => {
+                let turn = phase(
+                    self.fade.elapsed,
+                    Duration::from_millis(900),
+                    Duration::ZERO,
+                );
+                let glyph = svg()
+                    .path("icons/spinner.svg")
+                    .with_transformation(Transformation::rotate(radians(turn * 2. * PI)));
+                dashed_slot(
+                    move_slot(theme, self.fitted.slot_small, glyph, theme.accent, text),
+                    theme,
+                )
+                .text_color(theme.text)
+                .into_any_element()
+            }
+            Slot::TryAgain => focus_ring(
+                button("retry", theme.accent, theme.on_accent, theme)
+                    .on_click(cx.listener(|this, _, _, cx| this.submit(cx)))
+                    .child("Try again")
+                    .child(key_cap("Enter", true, theme)),
+                focused,
+                theme,
+            ),
+            Slot::Close => focus_ring(
+                button("quiet-close", theme.field, theme.text, theme)
+                    .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
+                    .child("Close"),
+                focused,
+                theme,
+            ),
+            Slot::Copy(command) => {
+                let command = *command;
+                let icon = if self.copied {
+                    "icons/done.svg"
+                } else {
+                    "icons/copy.svg"
+                };
+                focus_ring(
+                    button("copy-command", theme.field, theme.text, theme)
+                        .font_family(theme.mono.clone())
+                        .font_features(theme.mono_features.clone())
+                        .text_size(theme.px(13.))
+                        .font_weight(FontWeight::NORMAL)
+                        .on_click(cx.listener(move |this, _, _, cx| this.copy(command, cx)))
+                        .child(command)
+                        .child(
+                            svg()
+                                .path(icon)
+                                .size(theme.px(15.))
+                                .text_color(theme.text_muted),
+                        ),
+                    focused,
+                    theme,
+                )
+            }
+        };
+        place.child(element)
     }
-}
 
-/// The size and font of a run of `style`.
-fn text_style(style: fit::Style, theme: &Theme) -> (f32, Font) {
-    let font = |mono: bool, weight: FontWeight| Font {
-        family: if mono {
-            theme.mono.clone()
+    fn pin_field(&self, tone: Field, placeholder: &str, cx: &mut Context<Popup>) -> AnyElement {
+        let theme = self.theme;
+        let error = tone == Field::Error && self.field_error;
+        let tone = if tone == Field::Error && !error {
+            Field::Normal
         } else {
-            theme.font.clone()
-        },
-        features: if mono {
-            theme.mono_features.clone()
+            tone
+        };
+        let (ring, fill, button) = match tone {
+            Field::Normal => (theme.accent, theme.field, theme.accent),
+            Field::Warning => (theme.warning, theme.field_warning, theme.warning),
+            Field::Error => (theme.error, theme.field_error, theme.error),
+        };
+        let ink = match tone {
+            Field::Warning => theme.on_warning,
+            Field::Normal | Field::Error => theme.on_accent,
+        };
+        let shake = if error {
+            shake_offset(fraction(self.fade.elapsed, Duration::from_millis(400)))
         } else {
-            theme.font_features.clone()
-        },
-        fallbacks: None,
-        weight,
-        style: FontStyle::Normal,
-    };
-    match style {
-        fit::Style::Title => (19., font(false, FontWeight::SEMIBOLD)),
-        fit::Style::Name => (12., font(false, FontWeight::MEDIUM)),
-        fit::Style::RowName => (11., font(false, FontWeight::MEDIUM)),
-        fit::Style::Status => (13., font(false, FontWeight::MEDIUM)),
-        fit::Style::Chip { target, look } => {
-            let size = if target { 15. } else { 13. };
-            let plain = if target {
-                FontWeight::SEMIBOLD
+            0.
+        };
+        let text = if self.typed == 0 {
+            div()
+                .min_w(theme.px(0.))
+                .truncate()
+                .text_size(theme.px(16.))
+                .text_color(theme.placeholder)
+                .child(placeholder.to_owned())
+        } else {
+            div()
+                .min_w(theme.px(0.))
+                .truncate()
+                .text_size(theme.px(18.))
+                .text_color(theme.text)
+                .child("•".repeat(self.typed))
+        };
+        let submit_focused = self.focused == Some(Focus::Submit);
+        div()
+            .relative()
+            .left(theme.px(shake))
+            .size_full()
+            .rounded(theme.px(15.))
+            .bg(fill)
+            .border_2()
+            .border_color(ring)
+            .flex()
+            .items_center()
+            .gap(theme.px(8.))
+            .pl(theme.px(16.))
+            .pr(theme.px(4.))
+            .child(div().flex_1().min_w(theme.px(0.)).child(text))
+            .child(
+                div()
+                    .id("submit")
+                    .flex_none()
+                    .size(theme.px(40.))
+                    .rounded(theme.px(11.))
+                    .bg(button)
+                    .opacity(if self.typed == 0 { 0.38 } else { 1. })
+                    .when(submit_focused, |button| {
+                        button.border_2().border_color(theme.text)
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_click(cx.listener(|this, _, _, cx| this.submit(cx)))
+                    .child(
+                        svg()
+                            .path("icons/submit.svg")
+                            .size(theme.px(18.))
+                            .text_color(ink),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// The identity, and Details.
+    fn footer(&self, cx: &mut Context<Popup>) -> gpui::Div {
+        let theme = self.theme;
+        let screen = self.screen();
+        let details = screen.has_details().then(|| {
+            let focused = matches!(self.focused, Some(Focus::Details));
+            let words = if self.details_open {
+                "Hide details"
             } else {
-                FontWeight::MEDIUM
+                "Details"
             };
-            let font = match look {
-                Look::Plain => font(false, plain),
-                Look::Soft => font(false, FontWeight::NORMAL),
-                Look::Strong => font(false, FontWeight::SEMIBOLD),
-                Look::Mono => font(true, FontWeight::MEDIUM),
-            };
-            (size, font)
+            div()
+                .id("details-toggle")
+                .ml_auto()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(theme.px(6.))
+                .px(theme.px(2.))
+                .rounded(theme.px(5.))
+                .when(focused, |toggle| {
+                    toggle.border_1().border_color(theme.accent)
+                })
+                .text_color(theme.text_secondary)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_details(cx)))
+                .child(words)
+                .children(self.details_key.cap().map(|cap| key_cap(cap, false, theme)))
+        });
+        div()
+            .absolute()
+            .top(theme.px(FOOTER_TOP))
+            .left(theme.px(PAD_X))
+            .w(theme.px(CONTENT))
+            .h(theme.px(FOOTER))
+            .flex()
+            .items_center()
+            .gap(theme.px(12.))
+            .text_size(theme.px(12.5))
+            .text_color(theme.text_muted)
+            .whitespace_nowrap()
+            .opacity(self.fade.of(|before| {
+                before.identity == screen.identity && before.has_details() == screen.has_details()
+            }))
+            .children(
+                screen
+                    .identity
+                    .as_ref()
+                    .map(|identity| identity_element(identity, theme)),
+            )
+            .children(details)
+    }
+
+    fn close_button(&self, cx: &mut Context<Popup>) -> AnyElement {
+        let theme = self.theme;
+        let screen = self.screen();
+        let focused = self.focused == Some(Focus::Close);
+        div()
+            .id("close")
+            .absolute()
+            .top(theme.px(10.))
+            .right(theme.px(10.))
+            .size(theme.px(40.))
+            .rounded(theme.px(12.))
+            .when(focused, |button| {
+                button.border_2().border_color(theme.accent)
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .opacity(self.fade.of(|before| before.close == screen.close))
+            .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
+            .child(
+                svg()
+                    .path("icons/close.svg")
+                    .size(theme.px(14.))
+                    .text_color(theme.text_muted),
+            )
+            .into_any_element()
+    }
+
+    /// The chip with the waiting requests' emoji and their number.
+    fn queue_chip(&self) -> Option<AnyElement> {
+        let theme = self.theme;
+        if self.waiting.is_empty() {
+            return None;
         }
+        let glyphs = self.waiting.iter().take(2).map(|queued| match &queued.key {
+            Some(key) => div()
+                .text_size(theme.px(12.))
+                .child(glyph_text(&glyph(key)))
+                .into_any_element(),
+            None => svg()
+                .path("icons/device-outline.svg")
+                .w(theme.px(8.))
+                .h(theme.px(12.))
+                .text_color(theme.text_muted)
+                .into_any_element(),
+        });
+        Some(
+            div()
+                .absolute()
+                .top(theme.px(16.))
+                .left(theme.px(16.))
+                .h(theme.px(28.))
+                .rounded(theme.px(14.))
+                .bg(theme.field)
+                .flex()
+                .items_center()
+                .px(theme.px(10.))
+                .gap(theme.px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(theme.px(1.))
+                        .children(glyphs),
+                )
+                .child(
+                    div()
+                        .text_size(theme.px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text_muted)
+                        .child(format!("{} more waiting", self.waiting.len())),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The card under the popup: the fingerprints, whole.
+    fn card(&self, cx: &mut Context<Popup>) -> AnyElement {
+        let theme = self.theme;
+        let screen = self.screen();
+        let (top, side, bottom) = CARD_PAD;
+        let blocks = screen.card.iter().enumerate().map(|(index, fingerprint)| {
+            fingerprint_block(fingerprint, index, self.copied, theme, cx)
+        });
+        div()
+            .flex_none()
+            .mt(theme.px(fit::CARD_GAP))
+            .w(theme.px(WIDTH))
+            .rounded(theme.px(18.))
+            .bg(theme.card)
+            .border_1()
+            .border_color(theme.card_border)
+            .pt(theme.px(top))
+            .px(theme.px(side))
+            .pb(theme.px(bottom))
+            .flex()
+            .flex_col()
+            .gap(theme.px(fit::CARD_ROW_GAP))
+            .opacity(self.fade.of(|before| before.card == screen.card))
+            .children(blocks)
+            .child(
+                div()
+                    .text_size(theme.px(12.))
+                    .line_height(theme.px(fit::CARD_HINT))
+                    .text_color(theme.warning_text)
+                    .child("Compare it with the one the host’s owner publishes."),
+            )
+            .into_any_element()
     }
 }
 
-/// One part of the card at `opacity`: as wide as the card's content, and
-/// centred in it.
+/// A fingerprint on the card: what it is, a copy button, and the hash.
+fn fingerprint_block(
+    fingerprint: &Fingerprint,
+    index: usize,
+    copied: bool,
+    theme: &Theme,
+    cx: &mut Context<Popup>,
+) -> gpui::Div {
+    let label = match fingerprint.whose {
+        Some(whose) => format!("{whose} key fingerprint ({})", fingerprint.algorithm),
+        None => format!("Host key fingerprint ({})", fingerprint.algorithm),
+    };
+    let whole = format!("{}:{}", fingerprint.algorithm, fingerprint.hash);
+    div()
+        .flex()
+        .flex_col()
+        .gap(theme.px(fit::CARD_ROW_GAP))
+        .child(
+            div()
+                .h(theme.px(fit::CARD_LABEL))
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(theme.px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.warning_text)
+                .child(label)
+                .child(
+                    div()
+                        .id(("copy-fingerprint", index))
+                        .size(theme.px(28.))
+                        .mr(theme.px(-6.))
+                        .rounded(theme.px(8.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .on_click(cx.listener(move |this, _, _, cx| this.copy(&whole, cx)))
+                        .child(
+                            svg()
+                                .path(if copied {
+                                    "icons/done.svg"
+                                } else {
+                                    "icons/copy.svg"
+                                })
+                                .size(theme.px(15.))
+                                .text_color(theme.warning_text),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .font_family(theme.mono.clone())
+                .font_features(theme.mono_features.clone())
+                .text_size(theme.px(12.5))
+                .line_height(theme.px(fit::CARD_VALUE))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.text)
+                .child(fingerprint.hash.clone()),
+        )
+}
+
+/// One part of the text column at `opacity`, centred.
 fn part(opacity: f32, element: impl IntoElement) -> gpui::Div {
     div()
         .w_full()
@@ -624,607 +1371,137 @@ fn part(opacity: f32, element: impl IntoElement) -> gpui::Div {
         .child(element)
 }
 
-/// Whether the screen keeps moving (not just an intro).
-fn moves(screen: &Screen) -> bool {
-    let frames: Vec<Frame> = match &screen.picture {
-        Picture::One(tile) => vec![tile.frame],
-        Picture::Row { tiles, .. } => tiles.iter().map(|tile| tile.frame).collect(),
-        Picture::Swap { from, to } => vec![from.frame, to.frame],
-    };
-    let badges: Vec<Option<Badge>> = match &screen.picture {
-        Picture::One(tile) => vec![tile.badge],
-        Picture::Row { .. } | Picture::Swap { .. } => Vec::new(),
-    };
-    frames.iter().any(|frame| {
-        matches!(
-            frame,
-            Frame::Ring { .. } | Frame::Looking { .. } | Frame::Missing | Frame::Blink
-        )
-    }) || badges.contains(&Some(Badge::Replug))
-        || matches!(
-            screen.status.as_ref().map(|status| status.extra),
-            Some(Extra::Closing(_))
-        )
-}
-
-/// From 1 to `low` and back over `period`, smoothly.
-fn breathe(elapsed: Duration, period: Duration, low: f32) -> f32 {
-    let wave = (2. * ease_in_out(phase(elapsed, period, Duration::ZERO)) - 1.).abs();
-    low + (1. - low) * wave
-}
-
-/// Scale of a pop: 0 to 1.15 to 1 over 350 ms, starting after `delay`.
-fn pop(elapsed: Duration, delay: Duration) -> f32 {
-    let t = fraction(elapsed.saturating_sub(delay), Duration::from_millis(350));
-    if t < 0.7 {
-        1.15 * ease_out(t / 0.7)
+/// A slot that says what to do with the security key, its `glyph` in
+/// front: a touch, a plug-in. Its words are set `small`, on two lines if
+/// they must, where they don't fit on one line as they are, and cut at the
+/// end if not even then: a key's name.
+fn move_slot(theme: &Theme, small: bool, glyph: gpui::Svg, ink: Hsla, text: &str) -> gpui::Div {
+    let words = div().min_w(theme.px(0.));
+    let words = if small {
+        words
+            .line_height(theme.px(16.))
+            .text_center()
+            .text_ellipsis()
+            .line_clamp(2)
     } else {
-        1.15 - 0.15 * ease_out((t - 0.7) / 0.3)
-    }
-}
-
-fn glyph_text(glyph: &Glyph) -> SharedString {
-    match glyph {
-        Glyph::Emoji(emoji) | Glyph::Initial(emoji) => SharedString::from(emoji.clone()),
-    }
-}
-
-/// The picture at the top, with the names under it.
-fn picture(
-    fitted: &Fitted,
-    tween: Tween,
-    theme: &Theme,
-    elapsed: Duration,
-    queued: bool,
-) -> AnyElement {
-    let row_offset = if queued { QUEUED_OFFSET } else { 0. };
-    match &fitted.screen.picture {
-        Picture::One(tile) => {
-            let pose = Pose::of(tile, fitted.tile, tween, tween.progress(elapsed), queued);
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .child(anchor(tile, fitted.tile, pose, theme, elapsed))
-                .child(names(tile, theme).opacity(pose.shown))
-                .into_any_element()
-        }
-        Picture::Row { tiles, more, mode } => {
-            let size = row_size(tiles.len(), more.is_some());
-            div()
-                .mt(theme.px(row_offset))
-                .pt(theme.px(ROW_TOP))
-                .h(theme.px(ROW_HEIGHT))
-                .flex()
-                .items_start()
-                .gap(theme.px(ROW_GAP))
-                .children(
-                    tiles
-                        .iter()
-                        .map(|tile| row_slot(tile, size, *mode, theme, elapsed)),
-                )
-                .children(more.as_ref().map(|more| more_slot(more, size, theme)))
-                .into_any_element()
-        }
-        Picture::Swap { from, to } => div()
-            .mt(theme.px(row_offset))
-            .pt(theme.px(ROW_TOP))
-            .h(theme.px(ROW_HEIGHT))
-            .flex()
-            .items_start()
-            .gap(theme.px(ROW_GAP))
-            .child(row_slot(from, 72., RowMode::Plug, theme, elapsed))
-            .child(
-                div().h(theme.px(72.)).flex().items_center().child(
-                    svg()
-                        .path("icons/arrow.svg")
-                        .size(theme.px(20.))
-                        .text_color(theme.text_muted),
-                ),
-            )
-            .child(row_slot(to, 72., RowMode::Plug, theme, elapsed))
-            .into_any_element(),
-    }
-}
-
-/// The name under the large picture, and an unnamed YubiKey's serial.
-fn names(tile: &Tile, theme: &Theme) -> gpui::Div {
+        words.whitespace_nowrap().truncate()
+    };
     div()
-        .flex()
-        .flex_col()
-        .items_center()
-        .children(tile.name.as_ref().map(|name| {
-            div()
-                .mt(theme.px(GAP_NAME))
-                .w(theme.px(NAMES))
-                .text_size(theme.px(12.))
-                .line_height(theme.px(LINE_NAME))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text_muted)
-                .text_center()
-                .text_ellipsis()
-                .line_clamp(2)
-                .child(name.clone())
-        }))
-        .children(tile.serial.as_ref().map(|serial| {
-            div()
-                .h(theme.px(LINE_SERIAL))
-                .text_size(theme.px(11.))
-                .line_height(theme.px(LINE_SERIAL))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text_muted)
-                .whitespace_nowrap()
-                .child(serial.clone())
-        }))
-}
-
-/// The other tiles of the row a security key was taken from, fading out
-/// where they were.
-fn departing(
-    before: Option<&Screen>,
-    tween: Tween,
-    theme: &Theme,
-    elapsed: Duration,
-    queued: bool,
-) -> Option<AnyElement> {
-    let Tween::FromRow { index, size, .. } = tween else {
-        return None;
-    };
-    let left = 1. - tween.progress(elapsed);
-    let Picture::Row { tiles, more, mode } = &before?.picture else {
-        return None;
-    };
-    if left <= 0. {
-        return None;
-    }
-    let slots = tiles.iter().enumerate().map(|(place, tile)| {
-        if place == index {
-            div().w(theme.px(ROW_SLOT)).into_any_element()
-        } else {
-            row_slot(tile, size, *mode, theme, elapsed)
-        }
-    });
-    Some(
-        div()
-            .absolute()
-            .left(theme.px(0.))
-            .right(theme.px(0.))
-            .top(theme.px(PAD_TOP + if queued { QUEUED_OFFSET } else { 0. }))
-            .pt(theme.px(ROW_TOP))
-            .flex()
-            .justify_center()
-            .items_start()
-            .gap(theme.px(ROW_GAP))
-            .opacity(left)
-            .children(slots)
-            .children(more.as_ref().map(|more| more_slot(more, size, theme)))
-            .into_any_element(),
-    )
-}
-
-/// A tile's fill.
-fn tint(face: &Face, theme: &Theme) -> Hsla {
-    match face {
-        Face::Emoji(_) => theme.avatar_tint,
-        Face::Device { .. } => theme.device_tint,
-    }
-}
-
-/// A tile's face at `size`.
-fn face_element(face: &Face, size: f32, theme: &Theme) -> AnyElement {
-    match face {
-        Face::Emoji(emoji) => div()
-            .text_size(theme.px(size * 0.52))
-            .child(SharedString::from(emoji.clone()))
-            .into_any_element(),
-        Face::Device { yubikey } => {
-            device(size * 0.4, size * 0.62, *yubikey, theme).into_any_element()
-        }
-    }
-}
-
-/// The large picture in its slot, `size` wide when still, drawn in `pose`:
-/// a rounded square, or a circle in the touch's ring.
-fn anchor(tile: &Tile, size: f32, pose: Pose, theme: &Theme, elapsed: Duration) -> AnyElement {
-    let scale = size / TILE;
-    let slot = size + SLOT_MARGIN;
-    // The circle is a little larger than the square it was.
-    let circle = 92. * scale;
-    let across = pose.side + (circle - pose.side) * pose.round;
-    let square_radius = pose.side * 26. / 88.;
-    let radius = square_radius + (across / 2. - square_radius) * pose.round;
-    let mut element = div()
-        .relative()
-        .size(theme.px(slot))
-        .flex()
-        .items_center()
-        .justify_center();
-    if let Frame::Ring { duration } = tile.frame {
-        let ring_size = 116. * scale;
-        let remaining = 1. - fraction(elapsed, duration);
-        for offset in [Duration::ZERO, Duration::from_millis(900)] {
-            let t = ease_out(phase(elapsed, Duration::from_millis(1800), offset));
-            let pulse = 104. * scale * (0.8 + 0.65 * t);
-            element = element.child(
-                div()
-                    .absolute()
-                    .left(theme.px((slot - pulse) / 2.))
-                    .top(theme.px((slot - pulse) / 2.))
-                    .size(theme.px(pulse))
-                    .rounded_full()
-                    .bg(theme.accent)
-                    .opacity(theme.pulse_opacity * (1. - t) * pose.shown),
-            );
-        }
-        element = element.child(div().absolute().size_full().opacity(pose.shown).child(ring(
-            theme,
-            (slot - ring_size) / 2.,
-            ring_size,
-            remaining,
-        )));
-    }
-    let (dx, dy) = pose.offset;
-    let shape = Shape {
-        side: across,
-        radius,
-        fill: 1. - pose.dashes,
-    };
-    let inset = if matches!(tile.frame, Frame::Ring { .. }) {
-        2.
-    } else {
-        4.
-    } * scale;
-    element
-        .child(
-            div()
-                .relative()
-                .left(theme.px(dx))
-                .top(theme.px(dy))
-                .child(square(tile, tile.frame, shape, theme, elapsed))
-                .children((pose.dashes > 0.).then(|| {
-                    div()
-                        .absolute()
-                        .left(theme.px(0.))
-                        .top(theme.px(0.))
-                        .size(theme.px(across))
-                        .rounded(theme.px(radius))
-                        .border_2()
-                        .border_dashed()
-                        .border_color(theme.avatar_missing_border)
-                        .opacity(pose.dashes)
-                })),
-        )
-        .children(tile.badge.map(|badge| {
-            div()
-                .absolute()
-                .size_full()
-                .opacity(pose.shown)
-                .child(badge_element(badge, theme, elapsed, inset))
-        }))
-        .into_any_element()
-}
-
-/// The outline of a tile at a moment: its side, its corners, and how much
-/// of its fill shows.
-#[derive(Debug, Clone, Copy)]
-struct Shape {
-    side: f32,
-    radius: f32,
-    fill: f32,
-}
-
-impl Shape {
-    /// A still rounded square `side` wide, as a row draws it.
-    fn square(side: f32) -> Self {
-        Self {
-            side,
-            radius: side * 0.3,
-            fill: 1.,
-        }
-    }
-}
-
-/// A tile as a rounded square (or, rounder, a circle), framed by `frame`.
-fn square(tile: &Tile, frame: Frame, shape: Shape, theme: &Theme, elapsed: Duration) -> AnyElement {
-    let Shape { side, radius, fill } = shape;
-    let base = div()
-        .relative()
-        .size(theme.px(side))
-        .rounded(theme.px(radius))
+        .size_full()
+        .rounded(theme.px(15.))
         .flex()
         .items_center()
         .justify_center()
-        .child(face_element(&tile.face, side, theme));
-    let filled = tint(&tile.face, theme).opacity(fill);
-    let dashed = |element: gpui::Div| {
-        element
-            .border_2()
-            .border_dashed()
-            .border_color(theme.avatar_missing_border)
-    };
-    match frame {
-        // A faded tile is faded with its slot, name and all.
-        Frame::Solid | Frame::Ring { .. } | Frame::Faded => base.bg(filled).into_any_element(),
-        Frame::Missing => dashed(base)
-            .opacity(breathe(elapsed, Duration::from_secs(2), 0.5))
-            .into_any_element(),
-        Frame::Looking { known } => {
-            let element = if known { base.bg(filled) } else { dashed(base) };
-            element
-                .child(runner(theme, side, radius, elapsed))
-                .into_any_element()
-        }
-        Frame::Blink => {
-            let blink = breathe(elapsed, Duration::from_secs(1), 0.2);
-            base.bg(filled)
-                .child(
-                    div()
-                        .absolute()
-                        .left(theme.px(-5.))
-                        .top(theme.px(-5.))
-                        .size(theme.px(side + 10.))
-                        .rounded(theme.px(radius + 5.))
-                        .border(theme.px(2.5))
-                        .border_color(theme.accent)
-                        .opacity(blink),
-                )
-                .into_any_element()
-        }
-    }
+        .gap(theme.px(10.))
+        .px(theme.px(12.))
+        .text_size(theme.px(if small { 13. } else { 15. }))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(ink)
+        .child(glyph.flex_none().size(theme.px(18.)).text_color(ink))
+        .child(words.child(text.to_owned()))
 }
 
-/// A segment of the accent running along a rounded square's outline, once
-/// every 1.6 s: being looked for.
-fn runner(theme: &Theme, size: f32, radius: f32, elapsed: Duration) -> impl IntoElement {
-    let (accent, scale) = (theme.accent, theme.scale);
-    let start = phase(elapsed, Duration::from_millis(1600), Duration::ZERO);
+/// A slot without fill, in a dashed outline: something to plug in.
+fn dashed_slot(slot: gpui::Div, theme: &Theme) -> gpui::Div {
+    slot.border_2()
+        .border_dashed()
+        .border_color(theme.avatar_missing)
+}
+
+/// A button filling the slot, `fill` with `ink`.
+fn button(id: &'static str, fill: Hsla, ink: Hsla, theme: &Theme) -> gpui::Stateful<gpui::Div> {
     div()
-        .absolute()
-        .left(theme.px(0.))
-        .top(theme.px(0.))
-        .size(theme.px(size))
-        .child(
-            canvas(
-                |_, _, _| (),
-                move |bounds, (), window, _| {
-                    // On the middle of the 2 px outline.
-                    let inset = scale;
-                    let origin = (
-                        f32::from(bounds.origin.x) + inset,
-                        f32::from(bounds.origin.y) + inset,
-                    );
-                    let points = outline(
-                        origin,
-                        size * scale - 2. * inset,
-                        radius * scale - inset,
-                        start,
-                        0.2,
-                    );
-                    let width = 3.5 * scale;
-                    let mut builder = PathBuilder::stroke(px(width)).with_style(PathStyle::Stroke(
-                        StrokeOptions {
-                            line_width: width,
-                            line_cap: LineCap::Round,
-                            line_join: LineJoin::Round,
-                            ..StrokeOptions::default()
-                        },
-                    ));
-                    builder.add_polygon(&points, false);
-                    match builder.build() {
-                        Ok(path) => window.paint_path(path, accent),
-                        Err(error) => tracing::debug!(%error, "drawing the runner failed"),
-                    }
-                },
-            )
-            .size_full(),
-        )
+        .id(id)
+        .size_full()
+        .rounded(theme.px(15.))
+        .bg(fill)
+        .text_color(ink)
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(theme.px(10.))
+        .text_size(theme.px(15.))
+        .font_weight(FontWeight::SEMIBOLD)
 }
 
-/// Points along the outline of a rounded square at `origin`, `size` wide
-/// with corners of `radius`, from `start` for `length` of its perimeter
-/// (both in turns of the whole), clockwise from the top's middle.
-fn outline(
-    origin: (f32, f32),
-    size: f32,
-    radius: f32,
-    start: f32,
-    length: f32,
-) -> Vec<gpui::Point<Pixels>> {
-    /// Points along the segment.
-    const STEPS: u8 = 48;
-    let straight = (size - 2. * radius).max(0.);
-    let corner = PI * radius / 2.;
-    // From the top's middle: half a side, then corners and sides in turn.
-    let pieces = [
-        straight / 2.,
-        corner,
-        straight,
-        corner,
-        straight,
-        corner,
-        straight,
-        corner,
-        straight / 2.,
-    ];
-    let perimeter: f32 = pieces.iter().sum();
-    if perimeter <= 0. {
-        return Vec::new();
-    }
-    (0..=STEPS)
-        .map(|step| {
-            let distance = (start + length * f32::from(step) / f32::from(STEPS)) * perimeter;
-            let mut left = distance.rem_euclid(perimeter);
-            let mut at = (8, 1.);
-            for (index, piece) in (0_u8..).zip(pieces) {
-                if left <= piece {
-                    at = (index, if piece > 0. { left / piece } else { 0. });
-                    break;
-                }
-                left -= piece;
-            }
-            let (x, y) = piece_point(at.0, at.1, origin, size, radius, straight);
-            point(px(x), px(y))
+/// `element` with a ring when Tab put the keyboard on it.
+fn focus_ring(element: gpui::Stateful<gpui::Div>, focused: bool, theme: &Theme) -> AnyElement {
+    element
+        .when(focused, |element| {
+            element.border_2().border_color(theme.text)
         })
-        .collect()
-}
-
-/// A point `t` (0 to 1) along piece `index` of a rounded square's outline,
-/// see [`outline`].
-fn piece_point(
-    index: u8,
-    t: f32,
-    (x0, y0): (f32, f32),
-    size: f32,
-    radius: f32,
-    straight: f32,
-) -> (f32, f32) {
-    let corner = |cx: f32, cy: f32, from: f32| {
-        let angle = (from + t * 90.).to_radians();
-        (cx + radius * angle.cos(), cy + radius * angle.sin())
-    };
-    let (right, bottom) = (x0 + size, y0 + size);
-    match index {
-        0 => (x0 + size / 2. + t * straight / 2., y0),
-        1 => corner(right - radius, y0 + radius, -90.),
-        2 => (right, y0 + radius + t * straight),
-        3 => corner(right - radius, bottom - radius, 0.),
-        4 => (right - radius - t * straight, bottom),
-        5 => corner(x0 + radius, bottom - radius, 90.),
-        6 => (x0, bottom - radius - t * straight),
-        7 => corner(x0 + radius, y0 + radius, 180.),
-        _ => (x0 + radius + t * straight / 2., y0),
-    }
-}
-
-/// A tile in a row, with its name or serial and the keys it holds under it.
-fn row_slot(tile: &Tile, size: f32, mode: RowMode, theme: &Theme, elapsed: Duration) -> AnyElement {
-    let frame = match mode {
-        RowMode::Select => Frame::Blink,
-        RowMode::Plug => tile.frame,
-    };
-    let small = |element: gpui::Div| {
-        element
-            .text_size(theme.px(11.))
-            .line_height(theme.px(14.))
-            .font_weight(FontWeight::MEDIUM)
-    };
-    let slot = div()
-        .w(theme.px(ROW_SLOT))
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(theme.px(5.))
-        .child(square(tile, frame, Shape::square(size), theme, elapsed))
-        .children(tile.name.clone().map(|name| {
-            small(div())
-                .w_full()
-                .text_color(theme.text_muted)
-                .text_center()
-                .text_ellipsis()
-                .line_clamp(2)
-                .child(name)
-        }))
-        .children(tile.serial.clone().map(|serial| {
-            small(div())
-                .text_color(theme.text_muted)
-                .whitespace_nowrap()
-                .child(serial)
-        }))
-        .children(tile.keys.iter().map(|(glyph, label)| {
-            small(div())
-                .mt(theme.px(-2.))
-                .w_full()
-                .flex()
-                .justify_center()
-                .gap(theme.px(3.))
-                .text_color(theme.text)
-                .child(div().flex_none().child(glyph_text(glyph)))
-                .child(div().min_w(theme.px(0.)).truncate().child(label.clone()))
-        }));
-    // The wrong one is faded whole, its name too.
-    if tile.frame == Frame::Faded {
-        slot.opacity(0.45).into_any_element()
-    } else {
-        slot.into_any_element()
-    }
-}
-
-/// The `+N` tile: the next two faces, small, and how many aren't shown.
-fn more_slot(more: &More, size: f32, theme: &Theme) -> AnyElement {
-    div()
-        .w(theme.px(ROW_SLOT))
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(theme.px(5.))
-        .child(
-            div()
-                .size(theme.px(size))
-                .rounded(theme.px(Shape::square(size).radius))
-                .border_2()
-                .border_dashed()
-                .border_color(theme.avatar_missing_border)
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(theme.px(2.))
-                .child(div().flex().gap(theme.px(2.)).items_center().children(
-                    more.faces.iter().map(|face| {
-                        match face {
-                            Face::Emoji(emoji) => div()
-                                .text_size(theme.px(14.))
-                                .child(SharedString::from(emoji.clone()))
-                                .into_any_element(),
-                            Face::Device { yubikey } => {
-                                device(9., 14., *yubikey, theme).into_any_element()
-                            }
-                        }
-                    }),
-                ))
-                .child(
-                    div()
-                        .text_size(theme.px(12.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.text_muted)
-                        .child(format!("+{}", more.count)),
-                ),
-        )
-        .child(
-            div()
-                .text_size(theme.px(11.))
-                .line_height(theme.px(14.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text_muted)
-                .child("more"),
-        )
         .into_any_element()
 }
 
-/// The countdown ring at `inset` in its slot, `size` wide: a track and an
-/// arc from 12 o'clock that drains counter-clockwise as `remaining` goes
-/// from 1 to 0.
-fn ring(theme: &Theme, inset: f32, size: f32, remaining: f32) -> impl IntoElement {
-    let (track, arc, scale) = (theme.ring_track, theme.accent, theme.scale);
+/// A key cap: `Alt`, `Enter`.
+fn key_cap(text: &'static str, on_accent: bool, theme: &Theme) -> gpui::Div {
+    let (border, ink, fill) = if on_accent {
+        (theme.on_accent.opacity(0.45), theme.on_accent, None)
+    } else {
+        (theme.border, theme.text_muted, Some(theme.surface))
+    };
     div()
-        .absolute()
-        .left(theme.px(inset))
-        .top(theme.px(inset))
-        .size(theme.px(size))
+        .flex_none()
+        .h(theme.px(18.))
+        .px(theme.px(5.))
+        .rounded(theme.px(4.))
+        .border_1()
+        .border_b_2()
+        .border_color(border)
+        .map(|cap| match fill {
+            Some(fill) => cap.bg(fill),
+            None => cap,
+        })
+        .flex()
+        .items_center()
+        .font_family(theme.mono.clone())
+        .font_features(theme.mono_features.clone())
+        .text_size(theme.px(10.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(ink)
+        .child(text)
+}
+
+fn identity_element(identity: &Identity, theme: &Theme) -> gpui::Div {
+    div()
+        .min_w(theme.px(0.))
+        .flex()
+        .items_center()
+        .gap(theme.px(5.))
+        .child(div().flex_none().child(glyph_text(&identity.glyph)))
         .child(
-            canvas(
-                |_, _, _| (),
-                move |bounds, (), window, _| {
-                    let center = bounds.center();
-                    let (radius, width) = ((size / 2. - 3.) * scale, 4. * scale);
-                    paint_arc(window, center, radius, 0., 1., width, track);
-                    if remaining > 0. {
-                        paint_arc(window, center, radius, 0., remaining, width, arc);
-                    }
-                },
-            )
-            .size_full(),
+            div()
+                .min_w(theme.px(0.))
+                .truncate()
+                .child(identity.label.clone()),
         )
+}
+
+/// The ring's track and arc for what it counts down.
+fn ring_colors(ring: Ring, theme: &Theme) -> (Hsla, Hsla) {
+    match ring {
+        Ring::Touch => (theme.ring_track, theme.accent),
+        Ring::Warning => (theme.chip_warning, theme.warning),
+        Ring::Closing => (theme.ring_close_track, theme.ring_close),
+    }
+}
+
+/// The ring in the picture's box: its track, and an arc from `start` for
+/// `length` turns (0 is 12 o'clock, clockwise).
+fn arc_canvas(theme: &Theme, track: Hsla, arc: Hsla, start: f32, length: f32) -> impl IntoElement {
+    let scale = theme.scale;
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let center = bounds.center();
+            let (radius, width) = (RING_RADIUS * scale, RING_STROKE * scale);
+            paint_arc(window, center, radius, 0., 1., width, track);
+            if length > 0. {
+                paint_arc(window, center, radius, start, length, width, arc);
+            }
+        },
+    )
+    .size_full()
 }
 
 /// Strokes an arc around `center`, from `start` to `start + length` turns
@@ -1261,6 +1538,147 @@ fn paint_arc(
     }
 }
 
+/// A tile's fill.
+fn tint(face: &Face, theme: &Theme) -> Hsla {
+    match face {
+        Face::Emoji(_) => theme.avatar,
+        Face::Device { .. } => theme.device,
+    }
+}
+
+/// A face, at a tile `side` high.
+fn face_element(face: &Face, side: f32, theme: &Theme) -> AnyElement {
+    match face {
+        Face::Emoji(emoji) => div()
+            .text_size(theme.px(side * 0.55))
+            .line_height(theme.px(side * 0.6))
+            .child(SharedString::from(emoji.clone()))
+            .into_any_element(),
+        Face::Device { yubikey } => {
+            device(side * 0.4, side * 0.62, *yubikey, theme).into_any_element()
+        }
+    }
+}
+
+/// A filled tile of `face`, `width` by `height`.
+fn tile_shape(face: &Face, width: f32, height: f32, radius: f32, theme: &Theme) -> gpui::Div {
+    div()
+        .w(theme.px(width))
+        .h(theme.px(height))
+        .rounded(theme.px(radius))
+        .bg(tint(face, theme))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(face_element(face, height, theme))
+}
+
+/// The one picture's tile, in its pose: filled, dashed while the key isn't
+/// there, round in the ring.
+fn tile_element(
+    face: &Face,
+    frame: Frame,
+    pose: Pose,
+    radius: f32,
+    theme: &Theme,
+    elapsed: Duration,
+) -> gpui::Div {
+    let base = div()
+        .relative()
+        .w(theme.px(pose.width))
+        .h(theme.px(TILE))
+        .rounded(theme.px(radius))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(face_element(face, TILE, theme));
+    let dashed = |element: gpui::Div| {
+        element
+            .border_2()
+            .border_dashed()
+            .border_color(theme.avatar_missing)
+    };
+    let filled = tint(face, theme).opacity(1. - pose.dashes);
+    let shape = match frame {
+        Frame::Tile | Frame::Ring { .. } | Frame::Looking { known: true } => base.bg(filled),
+        Frame::Dashed => dashed(base).opacity(breathe(elapsed, Duration::from_secs(2), 0.55)),
+        Frame::Looking { known: false } => dashed(base),
+    };
+    // What is left of the row's dashes while a plugged-in key grows.
+    if pose.dashes > 0. {
+        shape.child(
+            dashed(div())
+                .absolute()
+                .left(theme.px(0.))
+                .top(theme.px(0.))
+                .size_full()
+                .rounded(theme.px(radius))
+                .opacity(pose.dashes),
+        )
+    } else {
+        shape
+    }
+}
+
+/// Several security keys in a row; `hidden`: the place of one that left.
+fn several(
+    faces: &[Face],
+    more: usize,
+    dashed: bool,
+    hidden: Option<usize>,
+    theme: &Theme,
+    elapsed: Duration,
+) -> gpui::Div {
+    let breath = if dashed {
+        breathe(elapsed, Duration::from_secs(2), 0.55)
+    } else {
+        1.
+    };
+    let tile = |face: Option<&Face>, index: usize| {
+        let base = div()
+            .w(theme.px(SMALL_TILE))
+            .h(theme.px(TILE))
+            .rounded(theme.px(20.))
+            .flex()
+            .items_center()
+            .justify_center();
+        if Some(index) == hidden {
+            return base;
+        }
+        let base = match face {
+            Some(face) => base.child(face_element(face, SMALL_TILE, theme)),
+            None => base.child(
+                div()
+                    .text_size(theme.px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.text_muted)
+                    .child(format!("+{more}")),
+            ),
+        };
+        match (face, dashed) {
+            (_, true) => base
+                .border_2()
+                .border_dashed()
+                .border_color(theme.avatar_missing)
+                .opacity(breath),
+            (Some(face), false) => base.bg(tint(face, theme)),
+            (None, false) => base.bg(theme.field),
+        }
+    };
+    div()
+        .h(theme.px(PICTURE))
+        .flex()
+        .items_center()
+        .gap(theme.px(TILE_GAP))
+        .children(
+            faces
+                .iter()
+                .enumerate()
+                .map(|(index, face)| tile(Some(face), index)),
+        )
+        .children((more > 0).then(|| tile(None, faces.len())))
+}
+
 /// The drawing of a security key, `width` by `height`: a body with its key
 /// ring hole and a contact, gold for a YubiKey, neutral for another make.
 fn device(width: f32, height: f32, yubikey: bool, theme: &Theme) -> impl IntoElement {
@@ -1291,51 +1709,43 @@ fn device(width: f32, height: f32, yubikey: bool, theme: &Theme) -> impl IntoEle
                 .bg(if yubikey {
                     theme.warning
                 } else {
-                    theme.dot_hollow
+                    theme.ring_close
                 }),
         )
 }
 
-/// A status badge, `inset` from the slot's corner.
-fn badge_element(badge: Badge, theme: &Theme, elapsed: Duration, inset: f32) -> impl IntoElement {
+/// A badge at the picture's bottom right: a 26 px circle in a ring of the
+/// surface colour.
+fn badge_element(badge: Badge, theme: &Theme, elapsed: Duration) -> impl IntoElement {
     let (fill, ink, icon) = match badge {
-        Badge::Plug => (theme.accent, theme.on_accent, Some("icons/plug.svg")),
-        Badge::Replug => (theme.warning, theme.on_warning, Some("icons/replug.svg")),
-        Badge::Clock => (theme.warning, theme.on_warning, Some("icons/clock.svg")),
-        Badge::Pencil => (theme.warning, theme.on_warning, Some("icons/pencil.svg")),
-        Badge::Lock => (theme.error, theme.on_accent, Some("icons/lock.svg")),
-        Badge::Failed => (theme.error, theme.on_accent, Some("icons/failed.svg")),
         Badge::Done => (theme.success, theme.on_success, Some("icons/done.svg")),
-        Badge::Again => match theme.mode {
-            Mode::Light => (theme.accent, theme.on_accent, None),
-            Mode::Dark => (theme.text, theme.surface, None),
-        },
+        Badge::Failed => (theme.error, theme.on_accent, Some("icons/failed.svg")),
+        Badge::Lock => (theme.error, theme.on_accent, Some("icons/lock.svg")),
+        Badge::Clock => (theme.warning, theme.on_warning, Some("icons/clock.svg")),
+        Badge::Replug => (theme.warning, theme.on_warning, Some("icons/replug.svg")),
+        Badge::Pencil => (theme.warning, theme.on_warning, Some("icons/pencil.svg")),
+        Badge::Again => (theme.accent, theme.on_accent, None),
     };
     let scale = if badge == Badge::Done {
-        pop(elapsed, Duration::ZERO)
+        pop(elapsed, Duration::from_millis(120))
     } else {
         1.
     };
-    let lift = if badge == Badge::Replug {
-        -4. * (1.
-            - (2. * ease_in_out(phase(elapsed, Duration::from_millis(1600), Duration::ZERO)) - 1.)
-                .abs())
-    } else {
-        0.
-    };
-    // 32 px: a fill in a 3 px ring of the surface colour. The ring is a
-    // second circle: as a border, the fill's edge would show through it.
-    let size = 32. * scale;
-    let shrink = (32. - size) / 2.;
+    // The badge's outer edge 5 px beyond the tile's corner.
+    let inset = (PICTURE - TILE) / 2. - 5.;
+    let shrink = BADGE * (1. - scale) / 2.;
     let ring = div()
         .absolute()
         .right(theme.px(inset + shrink))
-        .bottom(theme.px(inset + shrink - lift))
+        .bottom(theme.px(inset + shrink))
+        .h(theme.px(BADGE * scale))
+        .min_w(theme.px(BADGE * scale))
         .flex()
         .rounded_full()
         .bg(theme.surface)
         .p(theme.px(3. * scale));
     let fill = div()
+        .flex_1()
         .flex()
         .items_center()
         .justify_center()
@@ -1343,296 +1753,385 @@ fn badge_element(badge: Badge, theme: &Theme, elapsed: Duration, inset: f32) -> 
         .bg(fill)
         .text_color(ink);
     match icon {
-        Some(path) => ring
-            .size(theme.px(size))
-            // Nothing to draw yet at the start of a pop.
-            .child(
-                fill.size_full().children(
-                    (scale > 0.05)
-                        .then(|| svg().path(path).size(theme.px(14. * scale)).text_color(ink)),
-                ),
-            )
-            .into_any_element(),
-        // The design's pill is 32 px high including its ring.
-        None => ring
-            .h(theme.px(32.))
-            .child(
-                fill.h_full()
-                    .min_w(theme.px(26.))
-                    .px(theme.px(6.))
-                    .text_size(theme.px(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("2×"),
-            )
-            .into_any_element(),
+        Some(path) => ring.child(fill.children(
+            (scale > 0.05).then(|| svg().path(path).size(theme.px(12. * scale)).text_color(ink)),
+        )),
+        None => ring.child(
+            fill.px(theme.px(4.))
+                .text_size(theme.px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("2×"),
+        ),
     }
 }
 
-/// A fact as a chip of `lines` lines at most: its icon and its parts in
-/// one text that wraps. The chip's size is its first part's: a command
-/// alone is set a little smaller than the tinted chip's words.
-fn chip(fact: &Fact, lines: usize, theme: &Theme) -> AnyElement {
-    let target = matches!(fact.kind, FactKind::Target | FactKind::Warning);
-    let claim = matches!(fact.kind, FactKind::Claim | FactKind::File);
-    let line_height = if target { 20. } else { 18. };
-    let style = |look: Look| fit::Style::Chip { target, look };
-    let size = fact
-        .parts
-        .first()
-        .map_or(13., |part| text_style(style(part.look), theme).0);
-    // As fitted: a host's text already breaks where it should.
-    let text: String = fact.parts.iter().map(|part| part.text.as_str()).collect();
-    let runs: Vec<TextRun> = fact
-        .parts
-        .iter()
-        .filter(|part| !part.text.is_empty())
-        .map(|part| TextRun {
-            len: part.text.len(),
-            font: text_style(style(part.look), theme).1,
-            // What a process says is muted but for its program.
-            color: match (part.look, claim) {
-                (Look::Soft, _) | (Look::Plain | Look::Mono, true) => theme.text_muted,
-                _ => theme.text,
-            },
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        })
-        .collect();
-    let icon_color = match fact.kind {
-        FactKind::Target => theme.accent,
-        FactKind::Warning => theme.warning_text,
-        FactKind::Neutral | FactKind::Claim | FactKind::File => theme.text_muted,
-    };
-    // The icon sits on the first line.
-    let icon_top = (line_height - 14.) / 2.;
-    let icon: AnyElement = match &fact.icon {
-        Icon::Key(Some(emoji)) => div()
-            .flex_none()
-            .mt(theme.px(icon_top))
-            .w(theme.px(14.))
-            .h(theme.px(14.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(theme.px(13.))
-            .line_height(theme.px(14.))
-            .child(SharedString::from(emoji.clone()))
-            .into_any_element(),
-        icon => svg()
-            .path(icon_path(icon))
-            .flex_none()
-            .mt(theme.px(icon_top))
-            .size(theme.px(14.))
-            .text_color(icon_color)
-            .into_any_element(),
-    };
-    let base = div()
-        .w_full()
-        .rounded(theme.px(8.))
-        .flex()
-        .items_start()
-        .gap(theme.px(8.))
-        .text_size(theme.px(size))
-        .line_height(theme.px(line_height));
-    // A dashed chip's border takes a pixel of its padding.
-    let framed = match fact.kind {
-        FactKind::Target => base.bg(theme.chip).px(theme.px(10.)).py(theme.px(5.)),
-        FactKind::Warning => base
-            .bg(theme.chip_warning)
-            .px(theme.px(10.))
-            .py(theme.px(5.)),
-        FactKind::Neutral => base.bg(theme.field).px(theme.px(10.)).py(theme.px(4.)),
-        FactKind::Claim | FactKind::File => base
-            .px(theme.px(9.))
-            .py(theme.px(3.))
-            .border_1()
-            .border_dashed()
-            .border_color(theme.avatar_missing_border),
-    };
-    framed
-        .child(icon)
-        .child(
-            div()
-                .flex_1()
-                .min_w(theme.px(0.))
-                .text_ellipsis()
-                .line_clamp(lines.max(1))
-                .child(StyledText::new(SharedString::from(text)).with_runs(runs)),
-        )
-        .into_any_element()
-}
-
-/// The asset of a fact's icon.
-fn icon_path(icon: &Icon) -> &'static str {
-    match icon {
-        Icon::Globe => "icons/globe.svg",
-        Icon::Alert => "icons/alert.svg",
-        Icon::Route => "icons/route.svg",
-        Icon::Key(_) => "icons/key.svg",
-        Icon::Git => "icons/git.svg",
-        Icon::Pen => "icons/pen.svg",
-        Icon::File => "icons/file.svg",
-        Icon::Terminal => "icons/terminal.svg",
-        Icon::Clock => "icons/fact-clock.svg",
-        Icon::Window => "icons/window.svg",
-        Icon::Card => "icons/card.svg",
-    }
-}
-
-/// The status line, and the dots or the closing line with it.
-fn status_line(status: &crate::screen::Status, theme: &Theme, elapsed: Duration) -> AnyElement {
-    let color = match status.tone {
-        Tone::Error => theme.error,
-        Tone::Warning => theme.warning_text,
-    };
+/// The command's rows, each centred (or on the left), the program a pill.
+fn command_element(
+    rows: &[Row],
+    space: f32,
+    size: f32,
+    line: f32,
+    centred: bool,
+    theme: &Theme,
+) -> gpui::Div {
     div()
-        .mt(theme.px(GAP_STATUS))
-        .w_full()
         .flex()
         .flex_col()
-        .items_center()
-        .child(
-            div()
-                .w_full()
-                .text_size(theme.px(13.))
-                .line_height(theme.px(LINE_STATUS))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(color)
-                .text_center()
-                .text_ellipsis()
-                .line_clamp(2)
-                .child(status.text.clone()),
-        )
-        .children(match status.extra {
-            Extra::None => None,
-            Extra::Tries(left) => Some(tries(theme, left).into_any_element()),
-            Extra::Closing(duration) => Some(closing(theme, elapsed, duration).into_any_element()),
-        })
-        .into_any_element()
-}
-
-fn try_again(theme: &Theme, cx: &mut Context<Popup>) -> impl IntoElement {
-    div()
-        .id("retry")
-        .h(theme.px(44.))
-        .px(theme.px(20.))
-        .rounded(theme.px(12.))
-        .bg(theme.accent)
-        .text_color(theme.on_accent)
-        .flex()
-        .items_center()
-        .gap(theme.px(10.))
-        .text_size(theme.px(15.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .on_click(cx.listener(|this, _, _, cx| this.submit(cx)))
-        .child("Try again")
-        .child(div().text_size(theme.px(12.)).opacity(0.85).child("↵"))
-}
-
-fn command_box(theme: &Theme, command: &'static str) -> impl IntoElement {
-    div()
-        .w_full()
-        .h(theme.px(fit::COMMAND))
-        .rounded(theme.px(12.))
-        .bg(theme.field)
-        .flex()
-        .items_center()
-        .justify_center()
+        .when(centred, Styled::items_center)
         .font_family(theme.mono.clone())
         .font_features(theme.mono_features.clone())
-        .text_size(theme.px(13.))
-        .child(command)
-}
-
-/// The PIN tries left, as dots, and how many.
-fn tries(theme: &Theme, left: u32) -> impl IntoElement {
-    div()
-        .mt(theme.px(GAP_EXTRA))
-        .flex()
-        .flex_col()
-        .items_center()
-        .child(
+        .text_size(theme.px(size))
+        .line_height(theme.px(line))
+        .children(rows.iter().map(|row| {
             div()
-                .flex()
-                .gap(theme.px(5.))
-                .children((0..TOTAL_TRIES).map(|index| {
-                    let dot = div().size(theme.px(7.)).rounded_full();
-                    if index < left {
-                        dot.bg(theme.dot_filled)
-                    } else {
-                        dot.border(theme.px(1.5)).border_color(theme.dot_hollow)
-                    }
-                })),
-        )
-        .child(
-            div()
-                .mt(theme.px(4.))
-                .text_size(theme.px(12.))
-                .line_height(theme.px(16.))
-                .text_color(theme.text_muted)
-                .child(crate::screen::tries_left(left)),
-        )
-}
-
-/// The loaded keys, popping in one after another.
-fn tiles(theme: &Theme, elapsed: Duration, glyphs: &[Glyph], more: usize) -> impl IntoElement {
-    /// A loaded key's tile.
-    const SIDE: f32 = 32.;
-    div()
-        .mt(theme.px(GAP_FACTS))
-        .flex()
-        .items_center()
-        .gap(theme.px(6.))
-        .children((0_u32..).zip(glyphs).map(|(index, tile)| {
-            let delay = Duration::from_millis(100).saturating_mul(index);
-            let size = SIDE * pop(elapsed, delay);
-            let weight = match tile {
-                Glyph::Emoji(_) => FontWeight::NORMAL,
-                Glyph::Initial(_) => FontWeight::MEDIUM,
-            };
-            div()
-                .size(theme.px(SIDE))
+                .h(theme.px(line))
                 .flex()
                 .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .size(theme.px(size))
-                        .rounded(theme.px(10. * size / SIDE))
-                        .bg(theme.avatar_tint)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(theme.px(17. * size / SIDE))
-                        .font_weight(weight)
-                        .child(glyph_text(tile)),
-                )
-        }))
-        .children((more > 0).then(|| {
-            div()
-                .text_size(theme.px(12.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.text_muted)
-                .child(format!("+{more}"))
+                .gap(theme.px(space))
+                .whitespace_nowrap()
+                .children(row.pieces.iter().map(|piece| {
+                    match piece.kind {
+                        Kind::Faint => div().text_color(theme.text_faint).child(piece.text.clone()),
+                        Kind::Argument => div()
+                            .text_color(theme.text_secondary)
+                            .child(piece.text.clone()),
+                        Kind::Program => div()
+                            .h(theme.px(line - 2.))
+                            .px(theme.px(PILL_PAD))
+                            .rounded(theme.px(5.))
+                            .bg(theme.chip)
+                            .flex()
+                            .items_center()
+                            .text_color(theme.accent_text)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(piece.text.clone()),
+                    }
+                }))
         }))
 }
 
-/// The line that drains until a final screen closes.
-fn closing(theme: &Theme, elapsed: Duration, duration: Duration) -> impl IntoElement {
+/// A plain sentence of `lines` lines at most, centred.
+fn plain_element(plain: &Plain, lines: usize, theme: &Theme) -> gpui::Div {
+    let (color, weight) = match plain.tone {
+        Tone::Muted => (theme.text_muted, FontWeight::NORMAL),
+        Tone::Warning => (theme.warning_text, FontWeight::MEDIUM),
+        Tone::Error => (theme.error_text, FontWeight::MEDIUM),
+    };
+    let text: String = plain
+        .words
+        .iter()
+        .map(|words| words.text.as_str())
+        .collect();
+    let runs: Vec<TextRun> = plain
+        .words
+        .iter()
+        .filter(|words| !words.text.is_empty())
+        .map(|words| {
+            let (color, weight) = if words.look == Look::Warning {
+                (theme.warning_text, FontWeight::SEMIBOLD)
+            } else {
+                (color, weight)
+            };
+            run(words.text.len(), font(theme, false, weight), color)
+        })
+        .collect();
     div()
-        .mt(theme.px(8.))
-        .w(theme.px(64.))
-        .h(theme.px(3.))
-        .rounded(theme.px(2.))
-        .bg(theme.ring_track)
-        .child(
+        .w_full()
+        .text_size(theme.px(14.))
+        .line_height(theme.px(LINE))
+        .text_center()
+        .text_ellipsis()
+        .line_clamp(lines.max(1))
+        .child(StyledText::new(SharedString::from(text)).with_runs(runs))
+}
+
+/// A row of Details, laid out.
+enum DetailRow {
+    /// A label and a value of text.
+    Text(&'static str, Detail),
+    /// A label and a command's rows.
+    Command(&'static str, Vec<Row>, f32),
+}
+
+/// Details with their commands laid out at the values' width.
+fn details_layout(details: &[Detail], measure: &impl Measure) -> Vec<DetailRow> {
+    let width = WIDTH - 2. * DETAILS_PAD - DETAILS_LABEL - DETAILS_GAP;
+    details
+        .iter()
+        .map(|detail| match &detail.value {
+            Value::Command(command) => DetailRow::Command(
+                detail.label,
+                fit::command_rows(command, measure, width, 0),
+                fit::space(measure),
+            ),
+            _ => DetailRow::Text(detail.label, detail.clone()),
+        })
+        .collect()
+}
+
+fn details_list(rows: &[DetailRow], theme: &Theme) -> gpui::Div {
+    let row = |label: &'static str, value: AnyElement| {
+        div()
+            .flex()
+            .gap(theme.px(DETAILS_GAP))
+            .child(
+                div()
+                    .flex_none()
+                    .w(theme.px(DETAILS_LABEL))
+                    .text_color(theme.text_muted)
+                    .child(label),
+            )
+            .child(div().flex_1().min_w(theme.px(0.)).child(value))
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(theme.px(9.))
+        .text_size(theme.px(13.5))
+        .line_height(theme.px(19.))
+        .children(rows.iter().map(|detail| match detail {
+            DetailRow::Command(label, rows, space) => row(
+                label,
+                command_element(rows, *space, 12.5, 19., false, theme).into_any_element(),
+            ),
+            DetailRow::Text(label, detail) => row(label, detail_value(&detail.value, theme)),
+        }))
+}
+
+fn detail_value(value: &Value, theme: &Theme) -> AnyElement {
+    match value {
+        Value::Text(text) => div()
+            .text_color(theme.text)
+            .child(text.clone())
+            .into_any_element(),
+        Value::Noted { text, note, good } => {
+            let whole = format!("{text} {note}");
+            let note_color = if *good {
+                theme.success_text
+            } else {
+                theme.warning_text
+            };
+            let runs = vec![
+                run(
+                    text.len().saturating_add(1),
+                    font(theme, false, FontWeight::NORMAL),
+                    theme.text,
+                ),
+                run(
+                    note.len(),
+                    font(theme, false, FontWeight::NORMAL),
+                    note_color,
+                ),
+            ];
             div()
-                .h(theme.px(3.))
-                .w(theme.px(64. * (1. - fraction(elapsed, duration))))
-                .rounded(theme.px(2.))
-                .bg(theme.dot_hollow),
-        )
+                .child(StyledText::new(SharedString::from(whole)).with_runs(runs))
+                .into_any_element()
+        }
+        Value::Glyphed(glyph, text) => div()
+            .flex()
+            .gap(theme.px(5.))
+            .text_color(theme.text)
+            .child(div().flex_none().child(glyph_text(glyph)))
+            .child(div().min_w(theme.px(0.)).child(text.clone()))
+            .into_any_element(),
+        // Laid out apart.
+        Value::Command(command) => div().child(command.text()).into_any_element(),
+    }
+}
+
+fn glyph_text(glyph: &Glyph) -> SharedString {
+    match glyph {
+        Glyph::Emoji(text) | Glyph::Initial(text) => SharedString::from(text.clone()),
+    }
+}
+
+fn run(len: usize, font: Font, color: Hsla) -> TextRun {
+    TextRun {
+        len,
+        font,
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    }
+}
+
+/// The theme's text or monospaced font at `weight`.
+fn font(theme: &Theme, mono: bool, weight: FontWeight) -> Font {
+    Font {
+        family: if mono {
+            theme.mono.clone()
+        } else {
+            theme.font.clone()
+        },
+        features: if mono {
+            theme.mono_features.clone()
+        } else {
+            theme.font_features.clone()
+        },
+        fallbacks: None,
+        weight,
+        style: FontStyle::Normal,
+    }
+}
+
+impl Popup {
+    /// Tells the agent that the state is on the screen, once per state:
+    /// when it has faded in (a screen starts transparent), the window is
+    /// `sized` as the screen needs (a card under it is on the screen too,
+    /// unless the window manager kept the window from growing), and the
+    /// frame drawn now was taken. The display server asks for the next frame
+    /// only once it took this one, and never for a window it doesn't show.
+    fn tell_shown(&mut self, window: &Window, sized: bool, cx: &mut Context<Self>) {
+        let Some((seq, faded)) = self
+            .shown
+            .as_ref()
+            .map(|shown| (shown.seq, shown.since.elapsed()))
+            .filter(|(_, faded)| *faded >= CROSSFADE)
+            .filter(|_| sized)
+            .filter(|(seq, _)| self.shown_due != Some(*seq))
+        else {
+            return;
+        };
+        self.shown_due = Some(seq);
+        let answers = self.answers;
+        let this = cx.weak_entity();
+        window.on_next_frame(move |_, cx| {
+            answers.send(skagent_popup::shown_line(seq).as_bytes());
+            tracing::debug!(seq, faded_ms = faded.as_millis(), "shown");
+            // Gone with its window: nothing left to answer.
+            let _gone = this.update(cx, |popup, _| popup.shown_said = Some(seq));
+        });
+    }
+}
+
+/// Measures text with the theme's fonts, as GPUI shapes it for the window.
+pub struct Measured<'window> {
+    /// The window's text system.
+    pub text_system: &'window WindowTextSystem,
+    /// The fonts and the scale.
+    pub theme: &'window Theme,
+}
+
+impl Measured<'_> {
+    fn runs(&self, runs: &[Run<'_>]) -> (String, f32, Vec<TextRun>) {
+        let text: String = runs.iter().map(|run| run.text).collect();
+        let size = runs
+            .first()
+            .map_or(14., |first| text_style(first.style, self.theme).0);
+        let text_runs = runs
+            .iter()
+            .filter(|run| !run.text.is_empty())
+            .map(|piece| {
+                let (_, font) = text_style(piece.style, self.theme);
+                run(piece.text.len(), font, self.theme.text)
+            })
+            .collect();
+        (text, size, text_runs)
+    }
+}
+
+impl Measure for Measured<'_> {
+    fn lines(&self, runs: &[Run<'_>], width: f32) -> usize {
+        let (text, size, text_runs) = self.runs(runs);
+        if text.is_empty() {
+            return 0;
+        }
+        match self.text_system.shape_text(
+            SharedString::from(text),
+            self.theme.px(size),
+            &text_runs,
+            Some(self.theme.px(width)),
+            None,
+        ) {
+            Ok(lines) => lines
+                .iter()
+                .map(|line| line.wrap_boundaries().len().saturating_add(1))
+                .sum(),
+            Err(error) => {
+                tracing::debug!(%error, "measuring text failed");
+                1
+            }
+        }
+    }
+
+    fn width(&self, piece: Run<'_>) -> f32 {
+        let (text, size, text_runs) = self.runs(&[piece]);
+        if text.is_empty() {
+            return 0.;
+        }
+        let line = self.text_system.shape_line(
+            SharedString::from(text),
+            self.theme.px(size),
+            &text_runs,
+            None,
+        );
+        f32::from(line.width()) / self.theme.scale
+    }
+}
+
+/// The size and font of a run of `style`.
+fn text_style(style: fit::Style, theme: &Theme) -> (f32, Font) {
+    match style {
+        fit::Style::Headline { small, strong } => (
+            if small { HEADLINE_SMALL.0 } else { HEADLINE.0 },
+            font(
+                theme,
+                false,
+                if strong {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                },
+            ),
+        ),
+        fit::Style::Command { program } => (
+            13.,
+            font(
+                theme,
+                true,
+                if program {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                },
+            ),
+        ),
+        fit::Style::Plain => (14., font(theme, false, FontWeight::NORMAL)),
+        fit::Style::Fingerprint => (12.5, font(theme, true, FontWeight::MEDIUM)),
+        fit::Style::Slot { small } => (
+            if small { 13. } else { 15. },
+            font(theme, false, FontWeight::SEMIBOLD),
+        ),
+    }
+}
+
+/// Whether the screen keeps moving (not just an intro).
+fn moves(screen: &Screen) -> bool {
+    let picture = match &screen.picture {
+        Picture::One(tile) => matches!(
+            tile.frame,
+            Frame::Ring { .. } | Frame::Looking { .. } | Frame::Dashed
+        ),
+        Picture::Several { dashed, .. } => *dashed,
+    };
+    picture || matches!(screen.slot, Slot::Looking { .. })
+}
+
+/// From 1 to `low` and back over `period`, smoothly.
+fn breathe(elapsed: Duration, period: Duration, low: f32) -> f32 {
+    let wave = (2. * ease_in_out(phase(elapsed, period, Duration::ZERO)) - 1.).abs();
+    low + (1. - low) * wave
+}
+
+/// Scale of a pop: 0 to 1.15 to 1 over 350 ms, starting after `delay`.
+fn pop(elapsed: Duration, delay: Duration) -> f32 {
+    let t = fraction(elapsed.saturating_sub(delay), Duration::from_millis(350));
+    if t < 0.7 {
+        1.15 * ease_out(t / 0.7)
+    } else {
+        1.15 - 0.15 * ease_out((t - 0.7) / 0.3)
+    }
 }
 
 /// The PIN field's shake after a wrong PIN: (progress, offset in px).
@@ -1656,169 +2155,4 @@ fn shake_offset(t: f32) -> f32 {
             _ => None,
         })
         .unwrap_or(0.)
-}
-
-/// The 52 px field with its 2 px ring.
-fn field_shell(theme: &Theme, error: bool) -> gpui::Div {
-    div()
-        .w_full()
-        .h(theme.px(52.))
-        .rounded(theme.px(14.))
-        .bg(if error {
-            theme.field_error
-        } else {
-            theme.field
-        })
-        .border_2()
-        .border_color(if error { theme.error } else { theme.accent })
-        .flex()
-        .items_center()
-        .gap(theme.px(10.))
-        .pl(theme.px(14.))
-        .pr(theme.px(4.))
-}
-
-/// The 40 px accent square with an icon, inside a field.
-fn action_square(theme: &Theme, icon: &'static str, opacity: f32) -> impl IntoElement {
-    div()
-        .size(theme.px(40.))
-        .rounded(theme.px(11.))
-        .bg(theme.accent)
-        .opacity(opacity)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            svg()
-                .path(icon)
-                .size(theme.px(18.))
-                .text_color(theme.on_accent),
-        )
-}
-
-fn pin_field(
-    theme: &Theme,
-    elapsed: Duration,
-    typed: usize,
-    error: bool,
-    cx: &mut Context<Popup>,
-) -> AnyElement {
-    let shake = if error {
-        shake_offset(fraction(elapsed, Duration::from_millis(400)))
-    } else {
-        0.
-    };
-    let text = if typed == 0 {
-        div()
-            .text_size(theme.px(15.))
-            .text_color(theme.placeholder)
-            .child("PIN")
-    } else {
-        div()
-            .text_size(theme.px(20.))
-            .text_color(theme.text)
-            .child("•".repeat(typed))
-    };
-    field_shell(theme, error)
-        .relative()
-        .left(theme.px(shake))
-        .child(div().flex_1().line_height(relative(1.21)).child(text))
-        .child(
-            div()
-                .id("submit")
-                .on_click(cx.listener(|this, _, _, cx| this.submit(cx)))
-                .child(action_square(
-                    theme,
-                    "icons/submit.svg",
-                    if typed == 0 { 0.45 } else { 1. },
-                )),
-        )
-        .into_any_element()
-}
-
-fn close_button(
-    screen: &Screen,
-    theme: &Theme,
-    opacity: f32,
-    cx: &mut Context<Popup>,
-) -> Option<AnyElement> {
-    screen.close.label()?;
-    Some(
-        div()
-            .id("close")
-            .opacity(opacity)
-            .absolute()
-            .top(theme.px(10.))
-            .right(theme.px(10.))
-            .size(theme.px(44.))
-            .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
-            .child(
-                svg()
-                    .path("icons/close.svg")
-                    .size(theme.px(16.))
-                    .text_color(theme.text_muted),
-            )
-            .into_any_element(),
-    )
-}
-
-/// The pill with the waiting requests' emoji and their number.
-fn queue_pill(waiting: &[Queued], theme: &Theme) -> Option<AnyElement> {
-    if waiting.is_empty() {
-        return None;
-    }
-    let circles = waiting.iter().take(2).enumerate().map(|(index, queued)| {
-        let circle = div()
-            .size(theme.px(24.))
-            .rounded_full()
-            .bg(theme.device_tint)
-            .border_2()
-            .border_color(theme.field)
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(theme.px(13.))
-            .map(|circle| match &queued.key {
-                Some(key) => circle.child(glyph_text(&glyph(key))),
-                None => circle.child(
-                    svg()
-                        .path("icons/device-outline.svg")
-                        .w(theme.px(8.))
-                        .h(theme.px(12.))
-                        .text_color(theme.text_muted),
-                ),
-            });
-        if index > 0 {
-            circle.ml(theme.px(-8.))
-        } else {
-            circle
-        }
-    });
-    Some(
-        div()
-            .absolute()
-            .top(theme.px(18.))
-            .left(theme.px(16.))
-            .h(theme.px(30.))
-            .rounded(theme.px(15.))
-            .bg(theme.field)
-            .flex()
-            .items_center()
-            .pl(theme.px(3.))
-            .pr(theme.px(10.))
-            .gap(theme.px(6.))
-            .child(div().flex().children(circles))
-            .child(
-                div()
-                    .text_size(theme.px(12.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.text_muted)
-                    .child(format!("+{}", waiting.len())),
-            )
-            .into_any_element(),
-    )
 }

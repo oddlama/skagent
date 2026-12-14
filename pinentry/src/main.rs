@@ -141,14 +141,19 @@ fn run(cli: Cli) -> Result<()> {
     });
     let app = gpui_platform::application().with_assets(Assets);
     if let Some(name) = cli.preview {
-        let (state, waiting) = fixtures::fixture(&name).context("no such screen")?;
+        let fixture = fixtures::fixture(&name).context("no such screen")?;
         let style = preview_style(cli.config.as_deref())?;
         app.run(move |cx: &mut App| {
             fonts::load_bundled(cx);
             let fonts = fonts::available(&style, cx);
             cx.spawn(async move |cx| {
                 match open(cx, Answers::Preview, mode, style, fonts, renderer).await {
-                    Ok(popup) => popup.update(cx, |popup, cx| popup.show(1, state, waiting, cx)),
+                    Ok(popup) => popup.update(cx, |popup, cx| {
+                        popup.show(1, fixture.state, fixture.waiting, cx);
+                        if fixture.details {
+                            popup.open_details(cx);
+                        }
+                    }),
                     Err(error) => {
                         tracing::error!(error = %format!("{error:#}"), "{NOT_SHOWN}");
                         cx.update(|cx| cx.quit());

@@ -1,37 +1,54 @@
 //! What one screen of the popup shows, derived from the agent's state: the
-//! content of design v6 (`docs/pinentry.md`), free of any GUI code so it can
+//! content of design v7 (`docs/pinentry.md`), free of any GUI code so it can
 //! be tested. How much of it fits is decided later ([`crate::fit`]): every
-//! value here is whole, and says how it may be cut.
+//! value here is whole, and says where it may break.
 //!
-//! A screen is the security key's picture, a title that says what to do and
-//! what for, a column of facts (what is allowed, tinted; the hops and the SSH
-//! key, neutral; what processes say about themselves, dashed), a status line
-//! when something needs saying, and at most one element at the bottom.
+//! Every screen answers three questions in the same places: what is being
+//! asked (the headline, whose target is the only bold text), who asked (the
+//! command the user ran, or a plain sentence) and what the user does about
+//! it (the slot at the bottom). The identity sits in the footer, everything
+//! else is in Details. A value too long for the popup, a host key's
+//! fingerprint, goes on a card under it.
 
 use std::time::Duration;
 
-use skagent_popup::{Caller, Failure, Host, Key, Mistake, Request, Requester, SecurityKey, State};
-
-/// PIN tries a YubiKey starts with: the dots of the re-plug screen.
-pub const TOTAL_TRIES: u32 = 8;
+use skagent_popup::{
+    Caller, CommandLine, Failure, Host, Key, Mistake, Request, Requester, SecurityKey, State,
+};
 
 /// Final screens stay this long before the next request or the end.
 const SIGNED_FOR: Duration = Duration::from_millis(900);
 /// As long as the agent gives a popup at all once it closed its input.
 const FAILED_FOR: Duration = skagent_popup::LONGEST_LINGER;
 
-/// Loaded keys shown as tiles; more become `+N`.
-const MAX_TILES: usize = 5;
+/// Loaded keys shown; more become `+N`.
+const MAX_LOADED: usize = 5;
 
-/// Security keys a row shows as tiles; with more, two and a `+N` tile.
-const ROW_TILES: usize = 3;
+/// Security keys a picture shows; with more, two and a `+N` tile.
+const MAX_TILES: usize = 3;
 
-/// Base64 characters of a host key fingerprint shown before the `…`.
-const FINGERPRINT_CHARS: usize = 8;
-
-/// After a host key nobody named: kept together, and on the next line
-/// with its `·` if it doesn't fit.
-const UNKNOWN_HOST: &str = " ·\u{a0}unknown\u{a0}host";
+/// Programs whose first argument, unless it is an option, is part of what
+/// they do: `git push`, `nix run`, `cargo run`. Their program pill takes it.
+const SUBCOMMANDS: [&str; 18] = [
+    "git",
+    "nix",
+    "cargo",
+    "agenix",
+    "jj",
+    "hg",
+    "gh",
+    "docker",
+    "podman",
+    "kubectl",
+    "systemctl",
+    "nixos-rebuild",
+    "home-manager",
+    "npm",
+    "pnpm",
+    "yarn",
+    "go",
+    "just",
+];
 
 /// The command for a YubiKey that wants its PIN changed.
 const YKMAN_CHANGE_PIN: &str = "ykman fido access change-pin";
@@ -41,14 +58,25 @@ const YKMAN_CHANGE_PIN: &str = "ykman fido access change-pin";
 pub struct Screen {
     /// The security key, or several.
     pub picture: Picture,
-    /// What to do, and what for.
-    pub title: String,
-    /// What is allowed, top to bottom.
-    pub facts: Vec<Fact>,
-    /// What went wrong or needs saying, under the facts.
-    pub status: Option<Status>,
-    /// The element at the bottom.
-    pub body: Body,
+    /// What is being asked, or what happened: one sentence.
+    pub headline: Vec<Words>,
+    /// Who asked: the command, or a plain sentence (the reason, for a
+    /// failure).
+    pub line: Option<Line>,
+    /// The hop a request came through, under the line.
+    pub via: Option<Plain>,
+    /// The keys loaded, under the line.
+    pub loaded: Option<Loaded>,
+    /// One line above the slot: what went wrong or needs saying.
+    pub message: Option<Message>,
+    /// What the user does.
+    pub slot: Slot,
+    /// The SSH key, in the footer.
+    pub identity: Option<Identity>,
+    /// What Details shows; empty for a screen without Details.
+    pub details: Vec<Detail>,
+    /// Values on the card under the popup: host key fingerprints.
+    pub card: Vec<Fingerprint>,
     /// The ✕ button.
     pub close: Close,
     /// For screen readers when the screen appears: every value uncut.
@@ -57,48 +85,345 @@ pub struct Screen {
     pub lingers: Option<Duration>,
 }
 
+/// Words of a sentence that look alike and break alike.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Words {
+    /// The text.
+    pub text: String,
+    /// How it looks.
+    pub look: Look,
+    /// Where its lines may break.
+    pub breaks: Breaks,
+}
+
+impl Words {
+    fn new(text: impl Into<String>, look: Look, breaks: Breaks) -> Self {
+        Self {
+            text: text.into(),
+            look,
+            breaks,
+        }
+    }
+
+    /// Words of the sentence around the target.
+    fn plain(text: impl Into<String>) -> Self {
+        Self::new(text, Look::Plain, Breaks::Spaces)
+    }
+
+    /// The thing to check: bold.
+    fn target(text: impl Into<String>, breaks: Breaks) -> Self {
+        Self::new(text, Look::Target, breaks)
+    }
+
+    /// What deserves a second look: bold, amber.
+    fn warning(text: impl Into<String>) -> Self {
+        Self::new(text, Look::Warning, Breaks::Spaces)
+    }
+}
+
+/// The whole text of `words`.
+#[must_use]
+pub fn text_of(words: &[Words]) -> String {
+    words.iter().map(|words| words.text.as_str()).collect()
+}
+
+/// How words look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    /// The sentence's own colour.
+    Plain,
+    /// Bold, in the text colour: the host, the file, the commit.
+    Target,
+    /// Bold, amber: an unknown host, an unknown request.
+    Warning,
+}
+
+/// Where a value's lines may break.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Breaks {
+    /// At its spaces, as text does.
+    Spaces,
+    /// A host: only after its dots, never between its last two labels, never
+    /// at a hyphen. Shortened in the middle if nothing else fits.
+    Host,
+    /// A path: only after its slashes.
+    Path,
+    /// Nowhere: a file's or a key's name.
+    Never,
+}
+
+/// The line under the headline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Line {
+    /// The command the user ran.
+    Command(Command),
+    /// A sentence.
+    Plain(Plain),
+}
+
+/// A command as it is shown: `~/projects/skagent $ timeout 40 [git push]
+/// origin main`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Command {
+    /// The directory it runs in, for a prompt in front: shown where the
+    /// directory is what tells the request apart (commits, files).
+    pub directory: Option<String>,
+    /// What it was run with, in front of it: dimmed.
+    pub wrappers: Vec<String>,
+    /// The program, with what it does (`git push`): highlighted, never cut.
+    pub program: String,
+    /// Its arguments.
+    pub arguments: Vec<String>,
+}
+
+impl Command {
+    /// `words`, run in `directory` with `wrappers`, the program pill taking
+    /// a subcommand. `None` without words.
+    #[must_use]
+    pub fn of(directory: Option<&str>, wrappers: &[String], words: &[String]) -> Option<Self> {
+        let (program, rest) = words.split_first()?;
+        let mut pill = vec![program.clone()];
+        let mut arguments = rest.to_vec();
+        if SUBCOMMANDS.contains(&program.as_str())
+            && let Some(first) = rest.first()
+            && !first.starts_with('-')
+            && !first.is_empty()
+        {
+            pill.push(first.clone());
+            arguments.remove(0);
+        }
+        Some(Self {
+            directory: directory.map(str::to_owned),
+            wrappers: wrappers.iter().map(|word| shell_word(word)).collect(),
+            program: pill.join(" "),
+            arguments: arguments.iter().map(|word| shell_word(word)).collect(),
+        })
+    }
+
+    /// The whole command as one line of text, the prompt included.
+    #[must_use]
+    pub fn text(&self) -> String {
+        let mut words: Vec<&str> = Vec::new();
+        if let Some(directory) = &self.directory {
+            words.push(directory);
+            words.push("$");
+        }
+        words.extend(self.wrappers.iter().map(String::as_str));
+        words.push(&self.program);
+        words.extend(self.arguments.iter().map(String::as_str));
+        words.join(" ")
+    }
+}
+
+/// `word` as a shell would need it typed: in single quotes if it is empty
+/// or holds a space or a character a shell reads. A `~` stays as it is: the
+/// agent writes the home directory that way, as the prompt does.
+#[must_use]
+pub fn shell_word(word: &str) -> String {
+    // `#` starts a comment only in front of a word.
+    let plain = !word.is_empty()
+        && !word.starts_with('#')
+        && word.chars().all(|character| {
+            !character.is_whitespace() && !"'\"\\$`!*?;&|<>()[]".contains(character)
+        });
+    if plain {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
+/// A plain sentence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plain {
+    /// Its words.
+    pub words: Vec<Words>,
+    /// Its colour.
+    pub tone: Tone,
+}
+
+impl Plain {
+    fn muted(words: Vec<Words>) -> Self {
+        Self {
+            words,
+            tone: Tone::Muted,
+        }
+    }
+
+    fn said(text: impl Into<String>) -> Self {
+        Self::muted(vec![Words::plain(no_widow(&text.into()))])
+    }
+
+    fn error(text: impl Into<String>) -> Self {
+        Self {
+            words: vec![Words::plain(no_widow(&text.into()))],
+            tone: Tone::Error,
+        }
+    }
+}
+
+/// `text` with its last two words joined by a non-breaking space: a
+/// sentence that wraps never leaves its last word alone on a line.
+#[must_use]
+pub fn no_widow(text: &str) -> String {
+    match text.rsplit_once(' ') {
+        Some((front, last)) if front.contains(' ') => format!("{front}\u{a0}{last}"),
+        _ => text.to_owned(),
+    }
+}
+
+/// The colour of a plain line or a message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    /// Muted text.
+    Muted,
+    /// Amber: look twice.
+    Warning,
+    /// Red: it failed.
+    Error,
+}
+
+/// The keys loaded, as tiles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Loaded {
+    /// Up to [`MAX_LOADED`].
+    pub glyphs: Vec<Glyph>,
+    /// How many more there are.
+    pub more: usize,
+}
+
+/// The line above the slot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Message {
+    /// What it says.
+    pub text: String,
+    /// Amber or red.
+    pub tone: Tone,
+}
+
+impl Message {
+    fn warning(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            tone: Tone::Warning,
+        }
+    }
+}
+
+/// What the user does, at the bottom.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Slot {
+    /// Nothing: the screen closes by itself.
+    None,
+    /// The PIN field with its submit button.
+    Pin {
+        /// Normal, amber, or red after a wrong PIN.
+        tone: Field,
+        /// What the empty field says: `Desk 5C NFC PIN`.
+        placeholder: String,
+    },
+    /// Touch the security key.
+    Touch {
+        /// Amber, for a request to look at twice.
+        warning: bool,
+        /// `Touch Desk 5C NFC`.
+        text: String,
+    },
+    /// Plug a security key in, or plug it in again.
+    Plug {
+        /// `Plug in Desk 5C NFC`.
+        text: String,
+    },
+    /// The security key is looked for.
+    Looking {
+        /// `Looking for Desk 5C NFC…`.
+        text: String,
+    },
+    /// Try again, with Enter.
+    TryAgain,
+    /// Close, quietly: a dead end.
+    Close,
+    /// A command to copy.
+    Copy(&'static str),
+}
+
+/// How the PIN field looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    /// In the accent.
+    Normal,
+    /// Amber: the request deserves a second look.
+    Warning,
+    /// Red: the PIN was wrong. Cleared.
+    Error,
+}
+
+/// The SSH key, in the footer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    /// Its emoji, or its initial.
+    pub glyph: Glyph,
+    /// Its label, cut at the end if it is long.
+    pub label: String,
+}
+
+/// A row of Details.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Detail {
+    /// What the row is: `Host`.
+    pub label: &'static str,
+    /// Its value, whole.
+    pub value: Value,
+}
+
+/// The value of a row of Details.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Value {
+    /// Text.
+    Text(String),
+    /// Text and a note after it, coloured: `github.com (known host)`.
+    Noted {
+        /// The text.
+        text: String,
+        /// The note.
+        note: String,
+        /// Its colour: green for known, amber for unknown.
+        good: bool,
+    },
+    /// A command, as on the line.
+    Command(Command),
+    /// A key's emoji or initial and its name.
+    Glyphed(Glyph, String),
+}
+
+/// A host key's fingerprint, on the card under the popup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fingerprint {
+    /// Whose: `Host` or `Jump host` when there are two, else none.
+    pub whose: Option<&'static str>,
+    /// `SHA256`.
+    pub algorithm: String,
+    /// The hash, whole.
+    pub hash: String,
+}
+
 /// The picture at the top.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Picture {
     /// One security key, or none known yet.
     One(Tile),
     /// Several, any of which will do, or which blink to be touched.
-    Row {
-        /// Up to [`ROW_TILES`].
-        tiles: Vec<Tile>,
-        /// Those beyond two when there are more than [`ROW_TILES`].
-        more: Option<More>,
-        /// What the row asks for.
-        mode: RowMode,
-    },
-    /// The wrong security key is plugged in: it, an arrow, the one wanted.
-    Swap {
-        /// The one plugged in, faded.
-        from: Tile,
-        /// The one wanted, dashed.
-        to: Tile,
+    Several {
+        /// Up to [`MAX_TILES`].
+        faces: Vec<Face>,
+        /// Those not shown, as a `+N` tile.
+        more: usize,
+        /// Plug one in: dashed and breathing. Else touch one: solid.
+        dashed: bool,
     },
 }
 
-/// The `+N` tile of a row.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct More {
-    /// The faces of the next two.
-    pub faces: Vec<Face>,
-    /// How many aren't shown as tiles.
-    pub count: usize,
-}
-
-/// What a row of security keys asks for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RowMode {
-    /// Plug in any of them: dashed, breathing.
-    Plug,
-    /// Touch the one to use: each with a blinking ring.
-    Select,
-}
-
-/// A security key's picture and its name.
+/// The one security key's picture.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tile {
     /// Its emoji, or the drawing of a security key.
@@ -107,17 +432,9 @@ pub struct Tile {
     pub frame: Frame,
     /// The status badge.
     pub badge: Option<Badge>,
-    /// Its name, or what it is (`YubiKey 5C NFC`). Never dropped.
-    pub name: Option<String>,
-    /// A YubiKey's serial in groups of three digits, on a line of its own
-    /// in tabular figures, never wrapped: for one without a name of its own.
-    pub serial: Option<String>,
-    /// The SSH keys it holds, under it: when several security keys hold
-    /// different keys (`any-key`).
-    pub keys: Vec<(Glyph, String)>,
 }
 
-/// A tile's face.
+/// A picture's face.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Face {
     /// The emoji the user gave it, on the key tint.
@@ -130,28 +447,37 @@ pub enum Face {
     },
 }
 
-/// How a tile is framed.
+/// How the picture is framed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Frame {
     /// A filled rounded square.
-    Solid,
+    Tile,
     /// A dashed outline without fill that breathes: plug it in.
-    Missing,
-    /// Being looked for: a segment of the accent runs along its outline.
+    Dashed,
+    /// Being looked for: a short segment runs round the ring's track.
     /// Dashed and unfilled while no security key is known yet.
     Looking {
         /// Whether skagent knows which security key it is.
         known: bool,
     },
-    /// A circle in a countdown ring, with pulses: touch it.
+    /// A circle in a ring that drains from 12 o'clock.
     Ring {
-        /// How long the ring drains.
+        /// What the ring counts down.
+        ring: Ring,
+        /// How long it drains.
         duration: Duration,
     },
-    /// A blinking accent ring around the square: touch the one to use.
-    Blink,
-    /// Faded: the wrong one.
-    Faded,
+}
+
+/// What a ring counts down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ring {
+    /// The touch, in the accent.
+    Touch,
+    /// The touch of a request to look at twice, amber.
+    Warning,
+    /// Until the result closes, grey.
+    Closing,
 }
 
 /// The SSH key's emoji, or the initial of its label.
@@ -163,224 +489,28 @@ pub enum Glyph {
     Initial(String),
 }
 
-/// A status badge on a tile.
+/// A status badge on the picture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Badge {
-    /// A plug on accent: plug one in.
-    Plug,
-    /// ↻ on warning, bobbing: re-plug.
-    Replug,
-    /// A clock on warning: timed out.
-    Clock,
-    /// A pencil on warning: change the PIN.
-    Pencil,
-    /// A lock on error: locked.
-    Lock,
-    /// ! on error: failed.
-    Failed,
     /// ✓ on success, popping in: done.
     Done,
-    /// "2×": the second touch.
-    Again,
-}
-
-/// One fact of the column.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Fact {
-    /// How it is drawn.
-    pub kind: FactKind,
-    /// Its icon.
-    pub icon: Icon,
-    /// Its text, in parts that look and give way differently.
-    pub parts: Vec<Part>,
-}
-
-impl Fact {
-    fn new(kind: FactKind, icon: Icon, parts: Vec<Part>) -> Self {
-        Self { kind, icon, parts }
-    }
-
-    /// The whole text.
-    #[must_use]
-    pub fn text(&self) -> String {
-        self.parts.iter().map(|part| part.text.as_str()).collect()
-    }
-}
-
-/// How a fact is drawn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FactKind {
-    /// What is allowed, verified: tinted with the accent, larger.
-    Target,
-    /// What is allowed, but its host isn't known or verified: tinted with
-    /// the warning.
-    Warning,
-    /// A hop, the SSH key, a batch's limits.
-    Neutral,
-    /// What a process says about itself: dashed, one line.
-    Claim,
-    /// The file a decryption opens, as a process says it: dashed, two
-    /// lines.
-    File,
-}
-
-impl FactKind {
-    /// How many lines it takes at most before it is cut.
-    #[must_use]
-    pub const fn max_lines(self) -> usize {
-        match self {
-            Self::Claim => 1,
-            Self::Target | Self::Warning | Self::Neutral | Self::File => 2,
-        }
-    }
-}
-
-/// A fact's icon.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Icon {
-    /// A host.
-    Globe,
-    /// A host that isn't known or verified, an unknown request.
-    Alert,
-    /// The host a request goes through.
-    Route,
-    /// The SSH key: its emoji, or 🔑.
-    Key(Option<String>),
-    /// A git signature.
-    Git,
-    /// Another signature.
-    Pen,
-    /// A file.
-    File,
-    /// A command.
-    Terminal,
-    /// How long, how many.
+    /// ! on error: failed.
+    Failed,
+    /// A lock on error: locked.
+    Lock,
+    /// A clock on warning: timed out.
     Clock,
-    /// A program.
-    Window,
-    /// The security key's own: its keys, a new identity, its pairing.
-    Card,
-}
-
-/// A piece of a fact.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Part {
-    /// The text.
-    pub text: String,
-    /// How it looks.
-    pub look: Look,
-    /// How it gives way when it doesn't fit.
-    pub cut: Cut,
-}
-
-impl Part {
-    fn new(text: impl Into<String>, look: Look, cut: Cut) -> Self {
-        Self {
-            text: text.into(),
-            look,
-            cut,
-        }
-    }
-
-    /// Fixed words, muted.
-    fn soft(text: impl Into<String>) -> Self {
-        Self::new(text, Look::Soft, Cut::Keep)
-    }
-}
-
-/// How a part looks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Look {
-    /// The fact's own weight and colour.
-    Plain,
-    /// Muted, regular: fixed words.
-    Soft,
-    /// Semibold: the value that matters.
-    Strong,
-    /// Monospaced: fingerprints and commands.
-    Mono,
-}
-
-/// How a part gives way.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Cut {
-    /// Never: users, fixed words, fingerprints (already short).
-    Keep,
-    /// Dropped whole, the lowest first: "or 2 others", "started by …".
-    Drop(u8),
-    /// A host name, by whole labels: its last two stay.
-    Host,
-    /// A path: its last part stays.
-    Path,
-    /// A command: its start stays.
-    Command,
-    /// The user's own words: cut at the end.
-    Own,
-    /// A program's name: cut at the end, last of all.
-    Program,
-}
-
-/// The status line, under the facts.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Status {
-    /// What it says.
-    pub text: String,
-    /// Its colour.
-    pub tone: Tone,
-    /// What goes with it.
-    pub extra: Extra,
-}
-
-/// How the status line is coloured.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tone {
-    /// `error`.
-    Error,
-    /// `warning-text`.
-    Warning,
-}
-
-/// What goes with the status line.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Extra {
-    /// Nothing.
-    None,
-    /// Tries left out of [`TOTAL_TRIES`], as dots and a caption.
-    Tries(u32),
-    /// A line that drains until the screen closes.
-    Closing(Duration),
-}
-
-/// The element at the bottom.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Body {
-    /// Nothing.
-    Empty,
-    /// The PIN field with its submit button.
-    Pin {
-        /// After a wrong PIN: the error ring, and a shake.
-        error: bool,
-        /// The submit button's accessible name.
-        submit: &'static str,
-    },
-    /// The Try again button.
-    TryAgain,
-    /// A command to copy.
-    Command(&'static str),
-    /// The loaded keys, and how many more there are.
-    Tiles {
-        /// Up to five glyphs.
-        glyphs: Vec<Glyph>,
-        /// Keys beyond those.
-        more: usize,
-    },
+    /// ↻ on warning: re-plug.
+    Replug,
+    /// A pencil on warning: change the PIN.
+    Pencil,
+    /// "2×" on the accent: the second touch.
+    Again,
 }
 
 /// The ✕ button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Close {
-    /// No button.
-    None,
     /// Cancels the request.
     Cancel,
     /// Closes a final screen.
@@ -390,464 +520,318 @@ pub enum Close {
 impl Close {
     /// The accessible name.
     #[must_use]
-    pub fn label(self) -> Option<&'static str> {
+    pub const fn label(self) -> &'static str {
         match self {
-            Self::None => None,
-            Self::Cancel => Some("Cancel"),
-            Self::Close => Some("Close"),
+            Self::Cancel => "Cancel",
+            Self::Close => "Close",
         }
     }
 }
 
 /// What a request does, for the words of its screens.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Doing {
-    LogIn,
-    Sign,
-    Decrypt,
-    Batch,
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Doing<'state> {
+    LogIn {
+        user: &'state str,
+        host: &'state Host,
+    },
+    Sign {
+        what: String,
+    },
+    Unknown,
+    Decrypt {
+        file: Option<String>,
+    },
+    DecryptFor {
+        host: &'state Host,
+    },
+    Batch {
+        seconds: u64,
+        files: Option<u64>,
+    },
     Create,
     Load,
 }
 
-impl Doing {
-    fn of(request: Option<&Request>) -> Self {
+impl<'state> Doing<'state> {
+    fn of(request: Option<&'state Request>) -> Self {
         match request {
-            Some(Request::Login { .. }) => Self::LogIn,
-            Some(Request::Sign { .. } | Request::Unknown) => Self::Sign,
-            Some(Request::Decrypt { .. }) => Self::Decrypt,
-            Some(Request::Batch { .. }) => Self::Batch,
+            Some(Request::Login { user, host, .. }) => Self::LogIn { user, host },
+            Some(Request::Sign { namespace, by }) => Self::Sign {
+                what: signed_thing(namespace, by.as_ref()),
+            },
+            Some(Request::Unknown) => Self::Unknown,
+            Some(Request::Decrypt {
+                by: Requester::Program { file, .. },
+            }) => Self::Decrypt {
+                file: file.as_deref().map(file_name),
+            },
+            Some(Request::Decrypt {
+                by: Requester::Forwarded { host, .. },
+            }) => Self::DecryptFor { host },
+            Some(Request::Batch { seconds, files, .. }) => Self::Batch {
+                seconds: *seconds,
+                files: *files,
+            },
             Some(Request::Create) => Self::Create,
             None => Self::Load,
         }
     }
 
-    /// What it is, as `finding` says it.
-    const fn name(self) -> &'static str {
+    /// What is asked: "Log in as git to **github.com**".
+    fn asking(&self, security_key: Option<&SecurityKey>) -> Vec<Words> {
         match self {
-            Self::LogIn => "Log in",
-            Self::Sign => "Sign",
-            Self::Decrypt => "Decrypt",
-            Self::Batch => "Decrypt files",
-            Self::Create => "Create an identity",
-            Self::Load => "Load keys",
-        }
-    }
-
-    /// What for, after a verb: "to log in".
-    const fn purpose(self) -> &'static str {
-        match self {
-            Self::LogIn => "to log in",
-            Self::Sign => "to sign",
-            Self::Decrypt => "to decrypt",
-            Self::Batch => "to decrypt files",
-            Self::Create => "to create an identity",
-            Self::Load => "to load keys",
-        }
-    }
-
-    fn touch(self, again: bool) -> String {
-        match (self, again) {
-            (Self::Batch, false) => "Touch once to decrypt files".to_owned(),
-            (Self::Batch, true) => "Touch once more to start".to_owned(),
-            (Self::Create, true) => "Touch once more to read it".to_owned(),
-            (_, false) => format!("Touch {}", self.purpose()),
-            (_, true) => format!("Touch once more {}", self.purpose()),
-        }
-    }
-
-    const fn done(self) -> &'static str {
-        match self {
-            Self::LogIn | Self::Sign => "Signed",
-            Self::Decrypt => "Decrypted",
-            Self::Batch => "Batch started",
-            Self::Create => "Created",
-            Self::Load => "Loaded",
-        }
-    }
-
-    const fn failed(self) -> &'static str {
-        match self {
-            Self::LogIn => "Couldn't log in",
-            Self::Sign => "Couldn't sign",
-            Self::Decrypt => "Couldn't decrypt",
-            Self::Batch => "Couldn't start",
-            Self::Create => "Couldn't create it",
-            Self::Load => "Couldn't load keys",
-        }
-    }
-
-    /// Whether the request is about an age identity, which is named after
-    /// its security key: no key chip.
-    const fn age(self) -> bool {
-        matches!(self, Self::Decrypt | Self::Batch | Self::Create)
-    }
-}
-
-impl Screen {
-    /// The screen for `state`.
-    #[must_use]
-    pub fn of(state: &State) -> Self {
-        let mut screen = Self::compose(state);
-        screen.announcement = screen.announce();
-        screen
-    }
-
-    fn compose(state: &State) -> Self {
-        match state {
-            State::Finding {
-                key,
-                request,
-                security_key,
-            } => finding(key, request, security_key.as_ref()),
-            State::Pin {
-                key,
-                request,
-                security_key,
-                mistake,
-            } => pin(key, request, security_key.as_ref(), *mistake),
-            State::LoadPin {
-                security_key,
-                mistake,
-            } => pin_screen(security_key.as_ref(), Doing::Load, Vec::new(), *mistake),
-            State::Touch {
-                key,
-                security_key,
-                timeout_ms,
-                again,
-                request,
-            } => touch_for(key, request, security_key.as_ref(), *timeout_ms, *again),
-            State::Pair {
-                security_key,
-                timeout_ms,
-            } => touch(
-                security_key.as_ref(),
-                *timeout_ms,
-                Some(Badge::Again),
-                "Touch once more to pair it",
-                vec![card("skagent recognizes it from now on")],
-            ),
-            State::Signed {
-                key,
-                request,
-                security_key,
-            } => signed(key, request, security_key.as_ref()),
-            State::Select {
-                key,
-                devices,
-                security_keys,
-                request,
-                ..
-            } => select(key.as_ref(), *devices, security_keys, request.as_ref()),
-            State::Loaded { security_key, keys } => loaded(security_key.as_ref(), keys),
-            State::WrongKey {
-                key,
-                security_key,
-                other,
-                request,
-            } => wrong_key(key, security_key.as_ref(), other.as_ref(), request.as_ref()),
-            State::AnyKey {
-                keys,
-                security_keys,
-                holders,
-                request,
-            } => any_key(keys, security_keys, holders, request.as_ref()),
-            State::NoKey {
-                key,
-                security_key,
-                request,
-            } => no_key(key.as_ref(), security_key.as_ref(), request.as_ref()),
-            State::Replug {
-                key,
-                security_key,
-                tries_left,
-                request,
-            } => Trouble::Replug(*tries_left).screen(
-                key.as_ref(),
-                security_key.as_ref(),
-                request.as_ref(),
-            ),
-            State::Locked {
-                key,
-                security_key,
-                request,
-            } => Trouble::Locked.screen(key.as_ref(), security_key.as_ref(), request.as_ref()),
-            State::NewPin {
-                key,
-                security_key,
-                request,
-            } => Trouble::NewPin.screen(key.as_ref(), security_key.as_ref(), request.as_ref()),
-            State::Timeout {
-                key,
-                security_key,
-                request,
-            } => Trouble::Timeout.screen(key.as_ref(), security_key.as_ref(), request.as_ref()),
-            State::Failed {
-                key,
-                security_key,
-                reason,
-                request,
-            } => failed(
-                key.as_ref(),
-                security_key.as_ref(),
-                *reason,
-                request.as_ref(),
-            ),
-        }
-    }
-
-    /// Everything the screen says, for screen readers.
-    fn announce(&self) -> String {
-        let mut said = vec![self.title.clone()];
-        let tiles: Vec<&Tile> = match &self.picture {
-            Picture::One(tile) => vec![tile],
-            Picture::Row { tiles, .. } => tiles.iter().collect(),
-            Picture::Swap { from, to } => vec![from, to],
-        };
-        for tile in tiles {
-            match (&tile.name, &tile.serial) {
-                (Some(name), Some(serial)) => said.push(format!("{name} {serial}")),
-                (Some(name), None) => said.push(name.clone()),
-                (None, Some(serial)) => said.push(format!("YubiKey {serial}")),
-                (None, None) => {}
+            Self::LogIn { user, host } => {
+                let mut words = vec![Words::plain(format!("Log in as {user} to "))];
+                words.extend(host_words(host, false));
+                words
             }
-        }
-        said.extend(self.facts.iter().map(Fact::text));
-        if let Some(status) = &self.status {
-            said.push(status.text.clone());
-            if let Extra::Tries(tries) = status.extra {
-                said.push(tries_left(tries));
+            Self::Sign { what } => vec![
+                Words::plain(format!("Sign {} ", article(what))),
+                Words::target(what.clone(), Breaks::Spaces),
+            ],
+            Self::Unknown => vec![Words::plain("Sign "), Words::warning("an unknown request")],
+            Self::Decrypt { file } => vec![Words::plain("Decrypt "), file_target(file.as_deref())],
+            Self::DecryptFor { host } => {
+                let mut words = vec![Words::plain("Decrypt a file for ")];
+                words.extend(host_words(host, false));
+                words
             }
+            Self::Batch { seconds, files } => batch_words("Decrypt", *seconds, *files),
+            Self::Create => vec![
+                Words::plain("Create "),
+                Words::target("a new age identity", Breaks::Spaces),
+            ],
+            Self::Load => match security_key {
+                Some(security_key) => vec![
+                    Words::plain("Load keys from "),
+                    Words::target(in_text(security_key), Breaks::Never),
+                ],
+                None => vec![Words::plain("Load keys")],
+            },
         }
-        said.join(", ")
     }
-}
 
-fn finding(key: &Key, request: &Request, security_key: Option<&SecurityKey>) -> Screen {
-    let tile = match security_key {
-        Some(security_key) => tile(security_key, Frame::Looking { known: true }, Place::Anchor),
-        None => Tile {
-            name: Some("Looking for your security key…".to_owned()),
-            ..unknown(Frame::Looking { known: false })
-        },
-    };
-    plain(
-        Picture::One(tile),
-        Doing::of(Some(request)).name(),
-        request_facts(request, Some(key)),
-    )
-}
+    /// What happened: "Logged in as git to **github.com**".
+    fn done(&self, loaded: u64) -> Vec<Words> {
+        match self {
+            Self::LogIn { user, host } => {
+                let mut words = vec![Words::plain(format!("Logged in as {user} to "))];
+                words.extend(host_words(host, false));
+                words
+            }
+            Self::Sign { what } => vec![
+                Words::plain("Signed the "),
+                Words::target(what.clone(), Breaks::Spaces),
+            ],
+            Self::Unknown => vec![
+                Words::plain("Signed "),
+                Words::warning("an unknown request"),
+            ],
+            Self::Decrypt { file } => {
+                vec![Words::plain("Decrypted "), file_target(file.as_deref())]
+            }
+            Self::DecryptFor { host } => {
+                let mut words = vec![Words::plain("Decrypted a file for ")];
+                words.extend(host_words(host, false));
+                words
+            }
+            Self::Batch { seconds, files } => batch_words("Unlocked", *seconds, *files),
+            Self::Create => vec![
+                Words::plain("Created "),
+                Words::target("a new age identity", Breaks::Spaces),
+            ],
+            Self::Load => vec![
+                Words::plain("Loaded "),
+                Words::target(counted(loaded, "key", "keys"), Breaks::Spaces),
+            ],
+        }
+    }
 
-/// The touch for a request, or once more for it.
-fn touch_for(
-    key: &Key,
-    request: &Request,
-    security_key: Option<&SecurityKey>,
-    timeout_ms: u64,
-    again: bool,
-) -> Screen {
-    touch(
-        security_key,
-        timeout_ms,
-        again.then_some(Badge::Again),
-        &Doing::of(Some(request)).touch(again),
-        request_facts(request, Some(key)),
-    )
-}
+    /// What failed: "Couldn't log in to **github.com**".
+    fn failed(&self) -> Vec<Words> {
+        match self {
+            Self::LogIn { host, .. } => {
+                let mut words = vec![Words::plain("Couldn’t log in to ")];
+                words.extend(host_words(host, false));
+                words
+            }
+            Self::Sign { what } => vec![
+                Words::plain("Couldn’t sign the "),
+                Words::target(what.clone(), Breaks::Spaces),
+            ],
+            Self::Unknown => vec![
+                Words::plain("Couldn’t sign "),
+                Words::warning("an unknown request"),
+            ],
+            Self::Decrypt { file } => vec![
+                Words::plain("Couldn’t decrypt "),
+                file_target(file.as_deref()),
+            ],
+            Self::DecryptFor { host } => {
+                let mut words = vec![Words::plain("Couldn’t decrypt a file for ")];
+                words.extend(host_words(host, false));
+                words
+            }
+            Self::Batch { .. } => vec![Words::plain("Couldn’t start decrypting")],
+            Self::Create => vec![Words::plain("Couldn’t create the identity")],
+            Self::Load => vec![Words::plain("Couldn’t load keys")],
+        }
+    }
 
-/// A screen that asks for a touch within `timeout_ms`.
-fn touch(
-    security_key: Option<&SecurityKey>,
-    timeout_ms: u64,
-    badge: Option<Badge>,
-    title: &str,
-    facts: Vec<Fact>,
-) -> Screen {
-    let frame = Frame::Ring {
-        duration: Duration::from_millis(timeout_ms),
-    };
-    plain(
-        Picture::One(anchor(security_key, frame, badge)),
-        title,
-        facts,
-    )
-}
-
-fn signed(key: &Key, request: &Request, security_key: Option<&SecurityKey>) -> Screen {
-    Screen {
-        close: Close::None,
-        lingers: Some(SIGNED_FOR),
-        ..plain(
-            Picture::One(anchor(security_key, Frame::Solid, Some(Badge::Done))),
-            Doing::of(Some(request)).done(),
-            request_facts(request, Some(key)),
+    /// Whether it is about an age identity, which is named after its
+    /// security key and has no label of its own: no identity in the footer.
+    const fn age(&self) -> bool {
+        matches!(
+            self,
+            Self::Decrypt { .. } | Self::DecryptFor { .. } | Self::Batch { .. } | Self::Create
         )
     }
 }
 
-/// What the security key needs done about it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Trouble {
-    /// Re-plugged, after three wrong PINs; the tries left if known.
-    Replug(Option<u32>),
-    /// Nothing helps but a reset.
-    Locked,
-    /// A new PIN, set with the make's own tool.
-    NewPin,
-    /// A touch in time: the request can be tried again.
-    Timeout,
-}
-
-impl Trouble {
-    fn screen(
-        self,
-        key: Option<&Key>,
-        security_key: Option<&SecurityKey>,
-        request: Option<&Request>,
-    ) -> Screen {
-        let status = |text: &str, tone: Tone, extra: Extra| {
-            Some(Status {
-                text: text.to_owned(),
-                tone,
-                extra,
-            })
-        };
-        match self {
-            Self::Replug(tries) => Screen {
-                status: status(
-                    "3 wrong PINs in a row",
-                    Tone::Warning,
-                    tries.map_or(Extra::None, Extra::Tries),
-                ),
-                ..dead_end(
-                    security_key,
-                    Badge::Replug,
-                    "Reinsert the security key",
-                    key,
-                    request,
-                )
-            },
-            Self::Locked => Screen {
-                status: status(
-                    "Only a reset helps, and it erases every key on it",
-                    Tone::Error,
-                    Extra::None,
-                ),
-                close: Close::Close,
-                ..dead_end(security_key, Badge::Lock, "PIN locked", key, request)
-            },
-            Self::NewPin => Screen {
-                status: status(
-                    "The PIN is still the temporary one",
-                    Tone::Warning,
-                    Extra::None,
-                ),
-                // Other makes have tools of their own.
-                body: if security_key.is_some_and(is_yubikey) {
-                    Body::Command(YKMAN_CHANGE_PIN)
-                } else {
-                    Body::Empty
-                },
-                close: Close::Close,
-                ..dead_end(
-                    security_key,
-                    Badge::Pencil,
-                    "Set a new PIN first",
-                    key,
-                    request,
-                )
-            },
-            Self::Timeout => Screen {
-                status: status(
-                    "Not touched in time · the PIN is kept",
-                    Tone::Warning,
-                    Extra::None,
-                ),
-                body: Body::TryAgain,
-                ..dead_end(
-                    security_key,
-                    Badge::Clock,
-                    &format!("Try again {}", Doing::of(request).purpose()),
-                    key,
-                    request,
-                )
-            },
+/// Whether `request` deserves a second look: a host it goes to or through
+/// isn't known or verified, or what it signs isn't.
+fn deserves_second_look(request: Option<&Request>) -> bool {
+    let doubtful = |host: &Host| !matches!(host, Host::Named { .. });
+    match request {
+        Some(Request::Unknown) => true,
+        request => {
+            hops(request).is_some_and(|(host, via)| doubtful(host) || via.is_some_and(doubtful))
         }
     }
 }
 
-/// Where a tile is drawn: its name reads differently.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Place {
-    /// The one large picture: an unnamed YubiKey as its model over its
-    /// serial.
-    Anchor,
-    /// In a row: an unnamed YubiKey as its serial alone.
-    Row,
+/// The host a request goes to, and the one it came through: for a login,
+/// or a decryption for another machine.
+fn hops(request: Option<&Request>) -> Option<(&Host, Option<&Host>)> {
+    match request? {
+        Request::Login { host, via, .. }
+        | Request::Decrypt {
+            by: Requester::Forwarded { host, via },
+        } => Some((host, via.as_ref())),
+        _ => None,
+    }
 }
 
-fn is_yubikey(security_key: &SecurityKey) -> bool {
-    security_key.serial.is_some()
+/// What a signature of `namespace` signs, as the headline names it: in
+/// git's, a tag or a signed push where git says so, else a commit (also for
+/// a rebase, a merge, a cherry-pick).
+fn signed_thing(namespace: &str, by: Option<&Caller>) -> String {
+    if namespace == "git" {
+        match by.and_then(|caller| caller.action.as_deref()) {
+            Some("tag") => "git tag",
+            Some("push") => "git push",
+            _ => "git commit",
+        }
+        .to_owned()
+    } else {
+        namespace.to_owned()
+    }
 }
 
-/// `security_key`'s tile.
-fn tile(security_key: &SecurityKey, frame: Frame, place: Place) -> Tile {
-    let face = security_key.emoji.as_ref().map_or_else(
-        || Face::Device {
-            yubikey: is_yubikey(security_key),
-        },
-        |emoji| Face::Emoji(emoji.clone()),
-    );
-    let serial = security_key.serial.map(grouped_digits);
-    let (name, serial) = match (security_key.own_name, serial, place) {
-        (true, _, _) | (false, None, _) => (Some(security_key.name.clone()), None),
-        (false, Some(serial), Place::Anchor) => (
-            Some(
-                security_key
-                    .model
-                    .clone()
-                    .unwrap_or_else(|| "YubiKey".to_owned()),
-            ),
-            Some(serial),
+/// "a" or "an", for the sound `word` starts with, as far as its letter tells.
+#[must_use]
+pub fn article(word: &str) -> &'static str {
+    match word.chars().next().map(|first| first.to_ascii_lowercase()) {
+        Some('a' | 'e' | 'i' | 'o' | 'u') => "an",
+        _ => "a",
+    }
+}
+
+/// "1 key", "3 keys".
+fn counted(count: impl Into<u64>, one: &str, many: &str) -> String {
+    match count.into() {
+        1 => format!("1 {one}"),
+        count => format!("{count} {many}"),
+    }
+}
+
+/// A file's name, the last part of its path.
+fn file_name(path: &str) -> String {
+    path.rsplit('/')
+        .find(|part| !part.is_empty())
+        .unwrap_or(path)
+        .to_owned()
+}
+
+fn file_target(file: Option<&str>) -> Words {
+    file.map_or_else(
+        || Words::target("a file", Breaks::Spaces),
+        |file| Words::target(file, Breaks::Never),
+    )
+}
+
+/// "Decrypt **up to 30 files** for 10 min", "Decrypt files for **10 min**".
+fn batch_words(verb: &str, seconds: u64, files: Option<u64>) -> Vec<Words> {
+    // "10 min" on one line.
+    let lasting = about(seconds).replace(' ', "\u{a0}");
+    match files {
+        Some(1) => vec![
+            Words::plain(format!("{verb} ")),
+            Words::target("1 file", Breaks::Spaces),
+            Words::plain(format!(" for {lasting}")),
+        ],
+        Some(files) => vec![
+            Words::plain(format!("{verb} ")),
+            Words::target(format!("up to {files} files"), Breaks::Spaces),
+            Words::plain(format!(" for {lasting}")),
+        ],
+        None => vec![
+            Words::plain(format!("{verb} files for ")),
+            Words::target(lasting, Breaks::Spaces),
+        ],
+    }
+}
+
+/// A host in a sentence: its name in bold, or what is wrong with it in
+/// amber. `again`: a second unknown one, after the first.
+fn host_words(host: &Host, again: bool) -> Vec<Words> {
+    match host {
+        Host::Named { name, others } => {
+            let mut words = vec![Words::target(name.clone(), Breaks::Host)];
+            if *others > 0 {
+                let others = counted(*others, "other host", "other hosts");
+                words.push(Words::plain(format!(" or {others}").replace(' ', "\u{a0}")));
+            }
+            words
+        }
+        Host::HostKey { .. } if again => vec![Words::warning("another unknown host")],
+        Host::HostKey { .. } => vec![Words::warning("an unknown host")],
+        Host::Unverified => vec![Words::warning("an unverified host")],
+    }
+}
+
+/// How `security_key` is named in a sentence: its own name, or a YubiKey
+/// nobody named by its model and serial (`YubiKey 5C NFC 41 183 222`),
+/// which never wraps, or what its maker calls it.
+#[must_use]
+pub fn in_text(security_key: &SecurityKey) -> String {
+    match (security_key.own_name, security_key.serial) {
+        (false, Some(serial)) => format!(
+            "{}\u{a0}{}",
+            security_key.model.as_deref().unwrap_or("YubiKey"),
+            grouped_digits(serial)
         ),
-        (false, Some(serial), Place::Row) => (None, Some(serial)),
-    };
-    Tile {
-        face,
-        frame,
-        badge: None,
-        name,
-        serial,
-        keys: Vec::new(),
+        _ => security_key.name.clone(),
     }
 }
 
-/// The tile of a security key nobody knows: the drawing, no name.
-fn unknown(frame: Frame) -> Tile {
-    Tile {
-        face: Face::Device { yubikey: false },
-        frame,
-        badge: None,
-        name: None,
-        serial: None,
-        keys: Vec::new(),
-    }
-}
-
-/// The large picture of `security_key`, or of one nobody knows.
-fn anchor(security_key: Option<&SecurityKey>, frame: Frame, badge: Option<Badge>) -> Tile {
-    let tile = security_key.map_or_else(
-        || unknown(frame),
-        |security_key| tile(security_key, frame, Place::Anchor),
-    );
-    Tile { badge, ..tile }
-}
-
-/// How `security_key` is named in a sentence: its own name, or an unnamed
-/// YubiKey as `YubiKey 12 345 678`, which never wraps.
-fn in_text(security_key: &SecurityKey) -> String {
+/// `security_key` in few words, for the one line above the slot: its own
+/// name, a YubiKey nobody named by its serial alone (`YubiKey 12 345 678`),
+/// else what its maker calls it.
+#[must_use]
+pub fn short_text(security_key: &SecurityKey) -> String {
     match (security_key.own_name, security_key.serial) {
         (false, Some(serial)) => format!("YubiKey\u{a0}{}", grouped_digits(serial)),
+        _ => security_key.name.clone(),
+    }
+}
+
+/// How the PIN field names `security_key`: its own name, else its model,
+/// else what its maker calls it.
+fn for_field(security_key: &SecurityKey) -> String {
+    match (security_key.own_name, &security_key.model) {
+        (false, Some(model)) => model.clone(),
         _ => security_key.name.clone(),
     }
 }
@@ -868,629 +852,46 @@ pub fn grouped_digits(number: u32) -> String {
     grouped
 }
 
-/// A screen of a picture, a title and facts, cancelled with ✕.
-fn plain(picture: Picture, title: &str, facts: Vec<Fact>) -> Screen {
-    Screen {
-        picture,
-        title: title.to_owned(),
-        facts,
-        status: None,
-        body: Body::Empty,
-        close: Close::Cancel,
-        announcement: String::new(),
-        lingers: None,
-    }
+fn is_yubikey(security_key: &SecurityKey) -> bool {
+    security_key.serial.is_some()
 }
 
-fn pin(
-    key: &Key,
-    request: &Request,
-    security_key: Option<&SecurityKey>,
-    mistake: Option<Mistake>,
-) -> Screen {
-    pin_screen(
-        security_key,
-        Doing::of(Some(request)),
-        request_facts(request, Some(key)),
-        mistake,
-    )
-}
-
-/// A PIN screen: for a request (with its facts), or for loading keys.
-fn pin_screen(
-    security_key: Option<&SecurityKey>,
-    doing: Doing,
-    facts: Vec<Fact>,
-    mistake: Option<Mistake>,
-) -> Screen {
-    let (facts, submit) = if doing == Doing::Load {
-        (vec![card("Keys on this security key")], "Load")
-    } else {
-        (facts, "Unlock")
-    };
-    let picture = anchor(security_key, Frame::Solid, None);
-    let (title, status) = match mistake {
-        Some(mistake) => (
-            "Enter the PIN again".to_owned(),
-            Some(Status {
-                text: if mistake.tries_left == 1 {
-                    "Wrong PIN · last try before the PIN locks".to_owned()
-                } else {
-                    format!("Wrong PIN · {}", tries_left(mistake.tries_left))
-                },
-                tone: Tone::Error,
-                extra: Extra::None,
-            }),
-        ),
-        None => (format!("Enter PIN {}", doing.purpose()), None),
-    };
-    Screen {
-        status,
-        body: Body::Pin {
-            error: mistake.is_some(),
-            submit,
+/// The face of `security_key`, or of one nobody knows.
+fn face(security_key: Option<&SecurityKey>) -> Face {
+    match security_key {
+        Some(SecurityKey {
+            emoji: Some(emoji), ..
+        }) => Face::Emoji(emoji.clone()),
+        Some(security_key) => Face::Device {
+            yubikey: is_yubikey(security_key),
         },
-        ..plain(Picture::One(picture), &title, facts)
+        None => Face::Device { yubikey: false },
     }
 }
 
-/// A screen that waits for the user to do something about the security
-/// key: re-plug it, give up on it, change its PIN, try again.
-fn dead_end(
-    security_key: Option<&SecurityKey>,
-    badge: Badge,
-    title: &str,
-    key: Option<&Key>,
-    request: Option<&Request>,
-) -> Screen {
-    let facts = request.map_or_else(
-        || key.map(key_chip).into_iter().collect(),
-        |request| request_facts(request, key),
-    );
-    plain(
-        Picture::One(anchor(security_key, Frame::Solid, Some(badge))),
-        title,
-        facts,
-    )
+fn one(security_key: Option<&SecurityKey>, frame: Frame, badge: Option<Badge>) -> Picture {
+    Picture::One(Tile {
+        face: face(security_key),
+        frame,
+        badge,
+    })
 }
 
-fn select(
-    key: Option<&Key>,
-    devices: usize,
-    security_keys: &[Option<SecurityKey>],
-    request: Option<&Request>,
-) -> Screen {
-    let tiles: Vec<Tile> = if security_keys.is_empty() {
-        (0..devices).map(|_| unknown(Frame::Blink)).collect()
-    } else {
-        security_keys
-            .iter()
-            .map(|security_key| match security_key {
-                Some(security_key) => tile(security_key, Frame::Blink, Place::Row),
-                None => unknown(Frame::Blink),
-            })
-            .collect()
-    };
-    let (title, facts) = match (key, request) {
-        (Some(key), Some(request)) => (
-            format!("Touch the security key with {}", key.label),
-            request_facts(request, Some(key)),
-        ),
-        (Some(key), None) => (
-            format!("Touch the security key with {}", key.label),
-            vec![key_chip(key)],
-        ),
-        (None, _) => (
-            "Touch a security key to load its keys".to_owned(),
-            Vec::new(),
-        ),
-    };
-    plain(row(tiles, RowMode::Select), &title, facts)
-}
-
-/// A row of `tiles`: up to [`ROW_TILES`], else two and a `+N` tile.
-fn row(tiles: Vec<Tile>, mode: RowMode) -> Picture {
-    if tiles.len() <= ROW_TILES {
-        return Picture::Row {
-            tiles,
-            more: None,
-            mode,
+/// Several security keys: up to [`MAX_TILES`], else two and `+N`.
+fn several(faces: Vec<Face>, dashed: bool) -> Picture {
+    if faces.len() <= MAX_TILES {
+        return Picture::Several {
+            faces,
+            more: 0,
+            dashed,
         };
     }
-    let mut shown = tiles;
-    let rest = shown.split_off(2);
-    Picture::Row {
-        tiles: shown,
-        more: Some(More {
-            faces: rest.iter().take(2).map(|tile| tile.face.clone()).collect(),
-            count: rest.len(),
-        }),
-        mode,
+    let more = faces.len().saturating_sub(2);
+    Picture::Several {
+        faces: faces.into_iter().take(2).collect(),
+        more,
+        dashed,
     }
-}
-
-fn loaded(security_key: Option<&SecurityKey>, keys: &[Key]) -> Screen {
-    let title = if keys.len() == 1 {
-        "Loaded 1 key".to_owned()
-    } else {
-        format!("Loaded {} keys", keys.len())
-    };
-    Screen {
-        body: Body::Tiles {
-            glyphs: keys.iter().take(MAX_TILES).map(glyph).collect(),
-            more: keys.len().saturating_sub(MAX_TILES),
-        },
-        close: Close::None,
-        lingers: Some(SIGNED_FOR),
-        ..plain(
-            Picture::One(anchor(security_key, Frame::Solid, Some(Badge::Done))),
-            &title,
-            Vec::new(),
-        )
-    }
-}
-
-fn wrong_key(
-    key: &Key,
-    security_key: Option<&SecurityKey>,
-    other: Option<&SecurityKey>,
-    request: Option<&Request>,
-) -> Screen {
-    let from = other.map_or_else(
-        || unknown(Frame::Faded),
-        |other| tile(other, Frame::Faded, Place::Row),
-    );
-    let to = security_key.map_or_else(
-        || unknown(Frame::Missing),
-        |wanted| tile(wanted, Frame::Missing, Place::Row),
-    );
-    let title = security_key.map_or_else(
-        || "Plug in your security key".to_owned(),
-        |wanted| format!("Plug in {}", in_text(wanted)),
-    );
-    let status = match other {
-        Some(other) => {
-            let emoji = other
-                .emoji
-                .as_ref()
-                .map_or_default(|emoji| format!("{emoji} "));
-            format!("{emoji}{} doesn't have {}", in_text(other), key.label)
-        }
-        None => format!("This security key doesn't have {}", key.label),
-    };
-    let facts = request.map_or_else(
-        || vec![key_chip(key)],
-        |request| request_facts(request, Some(key)),
-    );
-    Screen {
-        status: Some(Status {
-            text: status,
-            tone: Tone::Warning,
-            extra: Extra::None,
-        }),
-        ..plain(Picture::Swap { from, to }, &title, facts)
-    }
-}
-
-/// A row of the security keys any of which will do: each with the SSH key
-/// it holds under it when they hold different ones, and then no key chip.
-fn any_key(
-    keys: &[Key],
-    security_keys: &[SecurityKey],
-    holders: &[Option<SecurityKey>],
-    request: Option<&Request>,
-) -> Screen {
-    let doing = Doing::of(request);
-    let labels: Vec<&str> = {
-        let mut labels: Vec<&str> = Vec::new();
-        for key in keys {
-            if !labels.contains(&key.label.as_str()) {
-                labels.push(&key.label);
-            }
-        }
-        labels
-    };
-    let under = !doing.age() && labels.len() > 1;
-    let mut tiles: Vec<Tile> = Vec::new();
-    if holders.len() == keys.len() && holders.iter().all(Option::is_some) {
-        // Each security key once, with the keys it holds.
-        let mut owners: Vec<&SecurityKey> = Vec::new();
-        for (key, holder) in keys.iter().zip(holders.iter().flatten()) {
-            let held = (glyph(key), key.label.clone());
-            let known = owners
-                .iter()
-                .position(|owner| owner.name == holder.name && owner.serial == holder.serial);
-            if let Some(index) = known {
-                if let (true, Some(existing)) = (under, tiles.get_mut(index)) {
-                    existing.keys.push(held);
-                }
-            } else {
-                let mut new = tile(holder, Frame::Missing, Place::Row);
-                if under {
-                    new.keys.push(held);
-                }
-                owners.push(holder);
-                tiles.push(new);
-            }
-        }
-    } else {
-        tiles = security_keys
-            .iter()
-            .map(|security_key| tile(security_key, Frame::Missing, Place::Row))
-            .collect();
-    }
-    let picture = if tiles.is_empty() {
-        Picture::One(Tile {
-            badge: Some(Badge::Plug),
-            ..unknown(Frame::Missing)
-        })
-    } else {
-        row(tiles, RowMode::Plug)
-    };
-    let title = match request {
-        Some(_) => format!("Plug in a security key {}", doing.purpose()),
-        None => "Plug in a security key".to_owned(),
-    };
-    // The key chip only when it says something the tiles don't.
-    let chip_key = (!under && labels.len() == 1)
-        .then(|| keys.first())
-        .flatten();
-    let facts = request.map_or_else(
-        || chip_key.map(key_chip).into_iter().collect(),
-        |request| request_facts(request, chip_key),
-    );
-    plain(picture, &title, facts)
-}
-
-fn no_key(
-    key: Option<&Key>,
-    security_key: Option<&SecurityKey>,
-    request: Option<&Request>,
-) -> Screen {
-    let picture = Picture::One(anchor(security_key, Frame::Missing, Some(Badge::Plug)));
-    let title = match (security_key, key) {
-        (Some(security_key), _) => format!("Plug in {}", in_text(security_key)),
-        (None, Some(key)) => format!("Plug in the security key with {}", key.label),
-        (None, None) => "Plug in a security key to load keys".to_owned(),
-    };
-    let facts = match (request, key) {
-        (Some(request), _) => request_facts(request, key),
-        (None, Some(key)) => vec![key_chip(key)],
-        (None, None) => Vec::new(),
-    };
-    plain(picture, &title, facts)
-}
-
-fn failed(
-    key: Option<&Key>,
-    security_key: Option<&SecurityKey>,
-    reason: Failure,
-    request: Option<&Request>,
-) -> Screen {
-    let doing = Doing::of(request);
-    let label = key.map_or("the key", |key| key.label.as_str());
-    let text = match reason {
-        Failure::Unplugged => "Unplugged too early".to_owned(),
-        Failure::Refused => "The security key refused".to_owned(),
-        Failure::NotOnKey if doing.age() => "It doesn't have this identity".to_owned(),
-        Failure::NotOnKey if doing == Doing::Load => "It holds no SSH keys".to_owned(),
-        Failure::NotOnKey => format!("It doesn't have {label}"),
-        Failure::NoPin => "It has no PIN set".to_owned(),
-        Failure::NotForIdentity => "The file isn't encrypted to this identity".to_owned(),
-        Failure::AnotherIdentity => "It has another identity".to_owned(),
-        Failure::Unrecognized => "Not the security key skagent paired".to_owned(),
-        Failure::Duplicate => "Two security keys claim to be this one".to_owned(),
-        Failure::NotPluggedIn => match (security_key, key) {
-            (Some(_), _) => "It wasn't plugged in".to_owned(),
-            (None, None) if request.is_some() => {
-                "No security key was plugged in in time".to_owned()
-            }
-            (None, _) => "No security key was plugged in".to_owned(),
-        },
-        Failure::Other => "Something went wrong · see skagent's log".to_owned(),
-    };
-    let facts = request.map_or_else(
-        || key.map(key_chip).into_iter().collect(),
-        |request| request_facts(request, key),
-    );
-    Screen {
-        status: Some(Status {
-            text,
-            tone: Tone::Error,
-            extra: Extra::Closing(FAILED_FOR),
-        }),
-        close: Close::Close,
-        lingers: Some(FAILED_FOR),
-        ..plain(
-            Picture::One(anchor(security_key, Frame::Solid, Some(Badge::Failed))),
-            doing.failed(),
-            facts,
-        )
-    }
-}
-
-/// A fact of the security key's own, tinted.
-fn card(text: &str) -> Fact {
-    Fact::new(
-        FactKind::Target,
-        Icon::Card,
-        vec![Part::new(text, Look::Strong, Cut::Own)],
-    )
-}
-
-/// The SSH key's chip: its emoji and label.
-fn key_chip(key: &Key) -> Fact {
-    Fact::new(
-        FactKind::Neutral,
-        Icon::Key(key.emoji.clone()),
-        vec![Part::new(key.label.clone(), Look::Plain, Cut::Own)],
-    )
-}
-
-/// The facts of `request`, top to bottom: what is allowed, the hop it
-/// goes through, the SSH key (`key`, unless an age identity's, which is
-/// named after its security key), the file, who asks.
-#[must_use]
-pub fn request_facts(request: &Request, key: Option<&Key>) -> Vec<Fact> {
-    let mut facts = Vec::new();
-    match request {
-        Request::Login {
-            user, host, via, ..
-        } => {
-            facts.push(login_target(user, host));
-            facts.extend(via.as_ref().map(via_fact));
-        }
-        Request::Sign { namespace, .. } if namespace == "git" => facts.push(Fact::new(
-            FactKind::Target,
-            Icon::Git,
-            vec![Part::new("Git signature", Look::Strong, Cut::Keep)],
-        )),
-        Request::Sign { namespace, .. } => facts.push(Fact::new(
-            FactKind::Target,
-            Icon::Pen,
-            vec![
-                Part::new(format!("“{namespace}”"), Look::Strong, Cut::Own),
-                Part::soft(" signature"),
-            ],
-        )),
-        Request::Unknown => facts.push(Fact::new(
-            FactKind::Warning,
-            Icon::Alert,
-            vec![Part::new("Unknown request", Look::Strong, Cut::Keep)],
-        )),
-        Request::Decrypt { by } => match by {
-            Requester::Program { file, .. } => {
-                facts.push(Fact::new(
-                    FactKind::Target,
-                    Icon::File,
-                    vec![
-                        Part::soft("1 file · for "),
-                        Part::new("this computer", Look::Strong, Cut::Keep),
-                    ],
-                ));
-                facts.extend(file.as_ref().map(|file| {
-                    Fact::new(
-                        FactKind::File,
-                        Icon::File,
-                        vec![Part::new(file.clone(), Look::Plain, Cut::Path)],
-                    )
-                }));
-            }
-            Requester::Forwarded { host, via } => {
-                facts.push(host_fact("1 file · for ", host, Icon::File));
-                facts.extend(via.as_ref().map(via_fact));
-            }
-        },
-        Request::Batch {
-            command,
-            seconds,
-            files,
-            ..
-        } => {
-            facts.push(Fact::new(
-                FactKind::Target,
-                Icon::Terminal,
-                vec![Part::new(command.clone(), Look::Mono, Cut::Command)],
-            ));
-            let mut limits = vec![Part::new(about(*seconds), Look::Plain, Cut::Keep)];
-            if let Some(files) = files {
-                let files = if *files == 1 {
-                    " · 1 file".to_owned()
-                } else {
-                    format!(" · up to {files} files")
-                };
-                limits.push(Part::new(files, Look::Plain, Cut::Keep));
-            }
-            facts.push(Fact::new(FactKind::Neutral, Icon::Clock, limits));
-        }
-        Request::Create => facts.push(card("New age identity on this security key")),
-    }
-    if !Doing::of(Some(request)).age() {
-        facts.extend(key.map(key_chip));
-    }
-    facts.extend(requester(request));
-    facts
-}
-
-/// What a login allows: as which user, on which host.
-fn login_target(user: &str, host: &Host) -> Fact {
-    host_fact(&format!("{user}@"), host, Icon::Globe)
-}
-
-/// A host after `before` (`git@`, `1 file · for `): tinted with its name,
-/// in the warning tint without one.
-fn host_fact(before: &str, host: &Host, icon: Icon) -> Fact {
-    let lead = Part::soft(before);
-    match host {
-        Host::Named { name, others } => {
-            let mut parts = vec![lead, Part::new(name.clone(), Look::Strong, Cut::Host)];
-            if *others > 0 {
-                parts.push(Part::new(
-                    with_others("", *others),
-                    Look::Soft,
-                    Cut::Drop(1),
-                ));
-            }
-            Fact::new(FactKind::Target, icon, parts)
-        }
-        Host::HostKey { fingerprint } => Fact::new(
-            FactKind::Warning,
-            Icon::Alert,
-            vec![
-                lead,
-                Part::new(short_fingerprint(fingerprint), Look::Mono, Cut::Keep),
-                Part::soft(UNKNOWN_HOST),
-            ],
-        ),
-        Host::Unverified => Fact::new(
-            FactKind::Warning,
-            Icon::Alert,
-            vec![
-                lead,
-                Part::new("an unverified host", Look::Plain, Cut::Keep),
-            ],
-        ),
-    }
-}
-
-/// The host a request comes through.
-fn via_fact(host: &Host) -> Fact {
-    let parts = match host {
-        Host::Named { name, others } => {
-            let mut parts = vec![
-                Part::soft("via "),
-                Part::new(name.clone(), Look::Strong, Cut::Host),
-            ];
-            if *others > 0 {
-                parts.push(Part::new(
-                    with_others("", *others),
-                    Look::Soft,
-                    Cut::Drop(1),
-                ));
-            }
-            parts
-        }
-        Host::HostKey { fingerprint } => vec![
-            Part::soft("via "),
-            Part::new(short_fingerprint(fingerprint), Look::Mono, Cut::Keep),
-            Part::soft(UNKNOWN_HOST),
-        ],
-        Host::Unverified => vec![Part::soft("via an unverified host")],
-    };
-    Fact::new(FactKind::Neutral, Icon::Route, parts)
-}
-
-/// " or 2 others" after `name`.
-fn with_others(name: &str, others: u32) -> String {
-    match others {
-        0 => name.to_owned(),
-        1 => format!("{name} or 1 other"),
-        others => format!("{name} or {others} others"),
-    }
-}
-
-/// Who asks, as processes say it: a claim, dashed. `None` for a request
-/// from another machine, about which nothing here tells.
-fn requester(request: &Request) -> Option<Fact> {
-    let parts = match request {
-        Request::Login { by, .. } | Request::Sign { by, .. } => caller_parts(by.as_ref()?),
-        Request::Decrypt {
-            by: Requester::Program {
-                name, directory, ..
-            },
-        } => match (name, directory) {
-            (None, None) => vec![Part::soft("a program skagent can't name")],
-            (name, directory) => {
-                let mut parts = vec![Part::new(
-                    name.clone().unwrap_or_else(|| "a program".to_owned()),
-                    Look::Strong,
-                    Cut::Program,
-                )];
-                parts.extend(place(directory.as_deref(), Look::Plain, Cut::Path));
-                parts
-            }
-        },
-        Request::Decrypt {
-            by: Requester::Forwarded { .. },
-        }
-        | Request::Unknown => return None,
-        Request::Batch {
-            command, directory, ..
-        } => {
-            // The command is verified and tinted above; its program and
-            // where it was started are the claim.
-            let program = command.split_whitespace().next()?;
-            let mut parts = vec![Part::new(program, Look::Strong, Cut::Program)];
-            parts.extend(place(directory.as_deref(), Look::Plain, Cut::Path));
-            parts
-        }
-        Request::Create => vec![Part::new("skagent", Look::Strong, Cut::Keep)],
-    };
-    Some(Fact::new(FactKind::Claim, Icon::Window, parts))
-}
-
-/// ` · ` and `text`, if there is one.
-fn place(text: Option<&str>, look: Look, cut: Cut) -> Vec<Part> {
-    text.map_or_default(|text| vec![Part::soft(" · "), Part::new(text, look, cut)])
-}
-
-/// Who asks for a signature: the program and what it does, where (the
-/// repository, the command run on the host, the directory), what started
-/// it.
-fn caller_parts(caller: &Caller) -> Vec<Part> {
-    if let Some(shared) = &caller.shared {
-        let program = Part::new(caller.program.clone(), Look::Strong, Cut::Program);
-        // A socket named by a hash (`%C`) says nothing about whose it is.
-        if named_by_hash(shared) {
-            return vec![program, Part::soft(" · a shared connection")];
-        }
-        return vec![
-            program,
-            Part::soft(" · shared connection "),
-            Part::new(shared.clone(), Look::Plain, Cut::Path),
-        ];
-    }
-    let mut program = caller.program.clone();
-    if let Some(action) = &caller.action {
-        program.push(' ');
-        program.push_str(action);
-    }
-    let mut parts = vec![Part::new(program, Look::Strong, Cut::Program)];
-    if let Some(repository) = &caller.repository {
-        parts.extend(place(Some(repository), Look::Plain, Cut::Path));
-    } else if let Some(command) = &caller.remote_command {
-        parts.extend(place(Some(command), Look::Mono, Cut::Command));
-    } else if let Some(directory) = &caller.directory {
-        parts.extend(place(Some(directory), Look::Plain, Cut::Path));
-    }
-    if let Some(started_by) = &caller.started_by {
-        parts.push(Part::new(
-            format!(" · started by {started_by}"),
-            Look::Soft,
-            Cut::Drop(1),
-        ));
-    }
-    parts
-}
-
-/// Whether the file name of `path` holds OpenSSH's `%C`: 40 hexadecimal
-/// digits in a row.
-fn named_by_hash(path: &str) -> bool {
-    /// SHA-1 in hex.
-    const DIGITS: usize = 40;
-    let name = path.rsplit('/').next().unwrap_or(path);
-    let mut run = 0_usize;
-    for character in name.chars() {
-        run = if character.is_ascii_hexdigit() {
-            run.saturating_add(1)
-        } else {
-            0
-        };
-        if run >= DIGITS {
-            return true;
-        }
-    }
-    false
 }
 
 /// The key's emoji, or the initial of its label.
@@ -1510,20 +911,10 @@ pub fn glyph(key: &Key) -> Glyph {
     }
 }
 
-/// `SHA256:+DiY3wvv…`: the algorithm and the first few characters.
-#[must_use]
-pub fn short_fingerprint(fingerprint: &str) -> String {
-    let (algorithm, hash) = fingerprint.split_once(':').unwrap_or(("", fingerprint));
-    let head: String = hash.chars().take(FINGERPRINT_CHARS).collect();
-    let cut = if hash.chars().count() > FINGERPRINT_CHARS {
-        "…"
-    } else {
-        ""
-    };
-    if algorithm.is_empty() {
-        format!("{head}{cut}")
-    } else {
-        format!("{algorithm}:{head}{cut}")
+fn identity(key: &Key) -> Identity {
+    Identity {
+        glyph: glyph(key),
+        label: key.label.clone(),
     }
 }
 
@@ -1539,12 +930,987 @@ pub fn about(seconds: u64) -> String {
     }
 }
 
-/// "6 tries left", "1 try left".
+/// "Wrong PIN, 6 tries left", or the last try said as such.
 #[must_use]
-pub fn tries_left(tries: u32) -> String {
-    if tries == 1 {
-        "1 try left".to_owned()
+pub fn wrong_pin(tries_left: u32) -> String {
+    if tries_left == 1 {
+        "Wrong PIN, last try before it locks".to_owned()
     } else {
-        format!("{tries} tries left")
+        format!(
+            "Wrong PIN, {}",
+            counted(tries_left, "try left", "tries left")
+        )
     }
+}
+
+/// What one request shows on every screen, whatever the state: the line,
+/// the hop, the identity, Details and the card.
+struct Context<'state> {
+    doing: Doing<'state>,
+    request: Option<&'state Request>,
+    key: Option<&'state Key>,
+    security_key: Option<&'state SecurityKey>,
+}
+
+impl<'state> Context<'state> {
+    fn new(
+        request: Option<&'state Request>,
+        key: Option<&'state Key>,
+        security_key: Option<&'state SecurityKey>,
+    ) -> Self {
+        Self {
+            doing: Doing::of(request),
+            request,
+            key,
+            security_key,
+        }
+    }
+
+    fn warning(&self) -> bool {
+        deserves_second_look(self.request)
+    }
+
+    /// Who asked: the command, or a sentence.
+    fn line(&self) -> Option<Line> {
+        match self.request? {
+            Request::Login { by, .. } | Request::Sign { by, .. } => {
+                let caller = by.as_ref()?;
+                if caller.shared.is_some() {
+                    return Some(Line::Plain(Plain::said("over a shared SSH connection")));
+                }
+                caller_command(caller).map(Line::Command)
+            }
+            Request::Unknown => Some(Line::Plain(Plain::said(
+                "skagent can’t tell what this signature is for",
+            ))),
+            Request::Decrypt {
+                by:
+                    Requester::Program {
+                        name,
+                        file,
+                        directory,
+                        command,
+                    },
+            } => {
+                let command = command
+                    .as_ref()
+                    .and_then(|command| {
+                        Command::of(directory.as_deref(), &command.wrappers, &command.words)
+                    })
+                    .or_else(|| {
+                        let name = name.clone()?;
+                        Command::of(directory.as_deref(), &[], &[name])
+                    });
+                match (command, file) {
+                    (Some(command), _) => Some(Line::Command(command)),
+                    (None, Some(file)) => {
+                        let folder = file.rsplit_once('/').map_or(".", |(folder, _)| folder);
+                        Some(Line::Plain(Plain::muted(vec![
+                            Words::plain("in "),
+                            Words::new(folder, Look::Plain, Breaks::Path),
+                        ])))
+                    }
+                    (None, None) => {
+                        Some(Line::Plain(Plain::said("for a program skagent can’t name")))
+                    }
+                }
+            }
+            Request::Decrypt {
+                by: Requester::Forwarded { .. },
+            } => None,
+            Request::Batch {
+                command, directory, ..
+            } => {
+                let words: Vec<String> = command.split_whitespace().map(str::to_owned).collect();
+                Command::of(directory.as_deref(), &[], &words).map(Line::Command)
+            }
+            Request::Create => Command::of(
+                None,
+                &[],
+                &["skagent".to_owned(), "age".to_owned(), "new".to_owned()],
+            )
+            .map(Line::Command),
+        }
+    }
+
+    /// The hop a request came through.
+    fn via(&self) -> Option<Plain> {
+        let (host, via) = hops(self.request)?;
+        let via = via?;
+        let again = matches!(host, Host::HostKey { .. });
+        let mut words = vec![Words::plain("via ")];
+        words.extend(host_words(via, again).into_iter().map(|words| Words {
+            // A plain line has no bold.
+            look: if words.look == Look::Warning {
+                Look::Warning
+            } else {
+                Look::Plain
+            },
+            ..words
+        }));
+        Some(Plain::muted(words))
+    }
+
+    /// The SSH key, for the footer: an age identity has no name of its own.
+    fn identity(&self) -> Option<Identity> {
+        if self.doing.age() {
+            return None;
+        }
+        self.key.map(identity)
+    }
+
+    /// The host key fingerprints of hosts nobody named.
+    fn card(&self) -> Vec<Fingerprint> {
+        let Some((host, via)) = hops(self.request) else {
+            return Vec::new();
+        };
+        let fingerprint = |host: &Host| match host {
+            Host::HostKey { fingerprint } => Some(fingerprint.clone()),
+            Host::Named { .. } | Host::Unverified => None,
+        };
+        let found: Vec<(&'static str, String)> = [("Host", Some(host)), ("Jump host", via)]
+            .into_iter()
+            .filter_map(|(whose, host)| Some((whose, fingerprint(host?)?)))
+            .collect();
+        let named = found.len() > 1;
+        found
+            .into_iter()
+            .map(|(whose, fingerprint)| {
+                let (algorithm, hash) = fingerprint
+                    .split_once(':')
+                    .unwrap_or(("SHA256", fingerprint.as_str()));
+                Fingerprint {
+                    whose: named.then_some(whose),
+                    algorithm: algorithm.to_owned(),
+                    hash: hash.to_owned(),
+                }
+            })
+            .collect()
+    }
+
+    /// Everything known about the request, whole.
+    fn details(&self) -> Vec<Detail> {
+        let mut rows = Vec::new();
+        let mut row = |label: &'static str, value: Value| rows.push(Detail { label, value });
+        if let Some(request) = self.request {
+            request_details(request, &mut row);
+        }
+        if let Some(key) = self.key {
+            if self.doing.age() {
+                if !key.fingerprint.is_empty() {
+                    row("Identity", Value::Text(key.fingerprint.clone()));
+                }
+            } else {
+                row("Identity", Value::Glyphed(glyph(key), key.label.clone()));
+            }
+        }
+        if let Some(security_key) = self.security_key {
+            row("Security key", security_key_value(security_key));
+        }
+        rows
+    }
+
+    /// The touch, the plug-in or the search, naming the security key.
+    fn named(&self) -> String {
+        self.security_key
+            .map_or_else(|| "your security key".to_owned(), in_text)
+    }
+
+    fn placeholder(&self) -> String {
+        self.security_key
+            .map_or_else(|| "PIN".to_owned(), |key| format!("{} PIN", for_field(key)))
+    }
+
+    /// A screen of this request with `headline`, `picture` and `slot`, its
+    /// line, hop, identity, Details and card.
+    fn asking(&self, picture: Picture, slot: Slot) -> Screen {
+        Screen {
+            picture,
+            headline: self.doing.asking(self.security_key),
+            line: self.line(),
+            via: self.via(),
+            loaded: None,
+            message: None,
+            slot,
+            identity: self.identity(),
+            details: self.details(),
+            card: self.card(),
+            close: Close::Cancel,
+            announcement: String::new(),
+            lingers: None,
+        }
+    }
+
+    /// A final screen: what happened, closing by itself. No Details, no
+    /// card: nothing is asked any more.
+    fn ending(
+        &self,
+        headline: Vec<Words>,
+        line: Option<Line>,
+        badge: Badge,
+        lasts: Duration,
+    ) -> Screen {
+        Screen {
+            picture: one(
+                self.security_key,
+                Frame::Ring {
+                    ring: Ring::Closing,
+                    duration: lasts,
+                },
+                Some(badge),
+            ),
+            headline,
+            line,
+            via: None,
+            loaded: None,
+            message: None,
+            slot: Slot::None,
+            identity: self.identity(),
+            details: Vec::new(),
+            card: Vec::new(),
+            close: Close::Close,
+            announcement: String::new(),
+            lingers: Some(lasts),
+        }
+    }
+}
+
+/// A host in Details: its name and whether it is known, or what is wrong.
+fn host_value(host: &Host) -> Value {
+    match host {
+        Host::Named { name, others: 0 } => Value::Noted {
+            text: name.clone(),
+            note: "(known host)".to_owned(),
+            good: true,
+        },
+        Host::Named { name, others } => Value::Noted {
+            text: name.clone(),
+            note: format!(
+                "(known host, and {} with its key)",
+                counted(*others, "other", "others")
+            ),
+            good: true,
+        },
+        Host::HostKey { fingerprint } => Value::Noted {
+            text: fingerprint.clone(),
+            note: "(unknown host)".to_owned(),
+            good: false,
+        },
+        Host::Unverified => Value::Noted {
+            text: "not verified".to_owned(),
+            note: "(the session isn’t bound to a host key)".to_owned(),
+            good: false,
+        },
+    }
+}
+
+/// The rows of Details about `request`.
+fn request_details(request: &Request, row: &mut impl FnMut(&'static str, Value)) {
+    match request {
+        Request::Login {
+            user,
+            host,
+            via,
+            by,
+        } => {
+            row("Host", host_value(host));
+            row("User", Value::Text(user.clone()));
+            if let Some(via) = via {
+                row("Via", host_value(via));
+            }
+            if let Some(caller) = by {
+                caller_details(caller, row);
+            }
+        }
+        Request::Sign { namespace, by } => {
+            row("Signs", Value::Text(signed_thing(namespace, by.as_ref())));
+            if let Some(caller) = by {
+                caller_details(caller, row);
+            }
+        }
+        Request::Unknown => row(
+            "Signs",
+            Value::Text("data of no kind skagent knows".to_owned()),
+        ),
+        Request::Decrypt {
+            by:
+                Requester::Program {
+                    name,
+                    file,
+                    directory,
+                    command,
+                },
+        } => {
+            if let Some(file) = file {
+                row("File", Value::Text(file.clone()));
+            }
+            let command = command
+                .as_ref()
+                .and_then(|command| Command::of(None, &command.wrappers, &command.words));
+            match (command, name) {
+                (Some(command), _) => row("Command", Value::Command(command)),
+                (None, Some(name)) => row("Program", Value::Text(name.clone())),
+                (None, None) => {}
+            }
+            if let Some(directory) = directory {
+                row("Directory", Value::Text(directory.clone()));
+            }
+        }
+        Request::Decrypt {
+            by: Requester::Forwarded { host, via },
+        } => {
+            row("Host", host_value(host));
+            if let Some(via) = via {
+                row("Via", host_value(via));
+            }
+        }
+        Request::Batch {
+            command,
+            seconds,
+            files,
+            directory,
+        } => {
+            let words: Vec<String> = command.split_whitespace().map(str::to_owned).collect();
+            if let Some(command) = Command::of(None, &[], &words) {
+                row("Command", Value::Command(command));
+            }
+            if let Some(directory) = directory {
+                row("Directory", Value::Text(directory.clone()));
+            }
+            row("Lasts", Value::Text(format!("up to {}", about(*seconds))));
+            row(
+                "Files",
+                Value::Text(files.map_or_else(
+                    || "as many as it asks for".to_owned(),
+                    |files| format!("up to {files}"),
+                )),
+            );
+        }
+        Request::Create => {}
+    }
+}
+
+/// A security key in Details: its emoji and name, what its maker calls it
+/// and its serial.
+fn security_key_value(security_key: &SecurityKey) -> Value {
+    let name = in_text(security_key).replace('\u{a0}', " ");
+    let make = security_key
+        .model
+        .as_deref()
+        .filter(|model| !name.starts_with(model));
+    let mut parts = vec![name];
+    parts.extend(make.map(str::to_owned));
+    if security_key.own_name || make.is_some() {
+        parts.extend(
+            security_key
+                .serial
+                .map(|serial| format!("serial\u{a0}{}", grouped(serial))),
+        );
+    }
+    let text = parts.join(", ");
+    match &security_key.emoji {
+        Some(emoji) => Value::Glyphed(Glyph::Emoji(emoji.clone()), text),
+        None => Value::Text(text),
+    }
+}
+
+/// Rows of Details about who asked.
+fn caller_details(caller: &Caller, row: &mut impl FnMut(&'static str, Value)) {
+    if let Some(shared) = &caller.shared {
+        row("Connection", Value::Text(format!("shared, {shared}")));
+    }
+    if let Some(command) = caller
+        .command
+        .as_ref()
+        .and_then(|command| Command::of(None, &command.wrappers, &command.words))
+    {
+        row("Command", Value::Command(command));
+    } else if caller.shared.is_none() {
+        let mut program = caller.program.clone();
+        if let Some(action) = &caller.action {
+            program.push(' ');
+            program.push_str(action);
+        }
+        row("Program", Value::Text(program));
+    }
+    if let Some(remote) = &caller.remote_command {
+        row("Runs there", Value::Text(remote.clone()));
+    }
+    if let Some(directory) = &caller.directory {
+        row("Directory", Value::Text(directory.clone()));
+    }
+    if let Some(repository) = &caller.repository {
+        row("Repository", Value::Text(repository.clone()));
+    }
+    if let Some(started_by) = &caller.started_by {
+        row("Started by", Value::Text(started_by.clone()));
+    }
+}
+
+/// The command `caller` was run as, with its directory for a signature;
+/// what the process list names it if its command line isn't known.
+fn caller_command(caller: &Caller) -> Option<Command> {
+    let directory = caller.directory.as_deref();
+    caller
+        .command
+        .as_ref()
+        .and_then(|CommandLine { wrappers, words }| Command::of(directory, wrappers, words))
+        .or_else(|| {
+            let mut words = vec![caller.program.clone()];
+            words.extend(caller.action.clone());
+            Command::of(directory, &[], &words)
+        })
+}
+
+/// `12345678` as `12 345 678`, never wrapped, for Details.
+fn grouped(serial: u32) -> String {
+    grouped_digits(serial)
+}
+
+impl Screen {
+    /// The screen for `state`.
+    #[must_use]
+    pub fn of(state: &State) -> Self {
+        let mut screen = compose(state);
+        screen.announcement = screen.announce();
+        screen
+    }
+
+    /// Whether the screen has Details to open.
+    #[must_use]
+    pub fn has_details(&self) -> bool {
+        !self.details.is_empty()
+    }
+
+    /// What the screen says, for screen readers: the headline, who asked,
+    /// the message and what to do.
+    fn announce(&self) -> String {
+        let mut said = vec![text_of(&self.headline)];
+        match &self.line {
+            Some(Line::Command(command)) => said.push(command.text()),
+            Some(Line::Plain(plain)) => said.push(text_of(&plain.words)),
+            None => {}
+        }
+        said.extend(self.via.as_ref().map(|via| text_of(&via.words)));
+        said.extend(self.message.as_ref().map(|message| message.text.clone()));
+        match &self.slot {
+            Slot::Pin { placeholder, .. } => said.push(format!("Enter the {placeholder}")),
+            Slot::Touch { text, .. } | Slot::Plug { text } | Slot::Looking { text } => {
+                said.push(text.clone());
+            }
+            Slot::TryAgain => said.push("Try again with Enter".to_owned()),
+            Slot::Copy(command) => said.push((*command).to_owned()),
+            Slot::None | Slot::Close => {}
+        }
+        said.into_iter()
+            .map(|text| text.replace(['\u{a0}', '\u{200b}', '\u{2060}'], " "))
+            .collect::<Vec<_>>()
+            .join(". ")
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one arm per state, each a few lines: apart they say less"
+)]
+fn compose(state: &State) -> Screen {
+    match state {
+        State::Finding {
+            key,
+            request,
+            security_key,
+        } => {
+            let context = Context::new(Some(request), Some(key), security_key.as_ref());
+            let text = match security_key {
+                Some(security_key) => format!("Looking for {}…", in_text(security_key)),
+                None => "Looking for your security key…".to_owned(),
+            };
+            context.asking(
+                one(
+                    security_key.as_ref(),
+                    Frame::Looking {
+                        known: security_key.is_some(),
+                    },
+                    None,
+                ),
+                Slot::Looking { text },
+            )
+        }
+        State::Pin {
+            key,
+            request,
+            security_key,
+            mistake,
+        } => {
+            let context = Context::new(Some(request), Some(key), security_key.as_ref());
+            pin(&context, *mistake)
+        }
+        State::LoadPin {
+            security_key,
+            mistake,
+        } => {
+            let context = Context::new(None, None, security_key.as_ref());
+            Screen {
+                line: Some(Line::Plain(Plain::said("into skagent"))),
+                ..pin(&context, *mistake)
+            }
+        }
+        State::Touch {
+            key,
+            request,
+            security_key,
+            timeout_ms,
+            again,
+        } => {
+            let context = Context::new(Some(request), Some(key), security_key.as_ref());
+            let warning = context.warning();
+            let text = if *again {
+                format!("Touch {} once more", context.named())
+            } else {
+                format!("Touch {}", context.named())
+            };
+            context.asking(
+                one(
+                    security_key.as_ref(),
+                    Frame::Ring {
+                        ring: if warning { Ring::Warning } else { Ring::Touch },
+                        duration: Duration::from_millis(*timeout_ms),
+                    },
+                    again.then_some(Badge::Again),
+                ),
+                Slot::Touch { warning, text },
+            )
+        }
+        State::Pair {
+            security_key,
+            timeout_ms,
+        } => {
+            let context = Context::new(None, None, security_key.as_ref());
+            let text = match security_key {
+                Some(security_key) if security_key.own_name => {
+                    format!("Touch {} once more", security_key.name)
+                }
+                _ => "Touch it once more".to_owned(),
+            };
+            let headline = match security_key {
+                Some(security_key) => vec![
+                    Words::plain("Pair "),
+                    Words::target(in_text(security_key), Breaks::Never),
+                ],
+                None => vec![Words::plain("Pair your security key")],
+            };
+            Screen {
+                headline,
+                line: Some(Line::Plain(Plain::said(
+                    "skagent will recognize it from now on",
+                ))),
+                ..context.asking(
+                    one(
+                        security_key.as_ref(),
+                        Frame::Ring {
+                            ring: Ring::Touch,
+                            duration: Duration::from_millis(*timeout_ms),
+                        },
+                        Some(Badge::Again),
+                    ),
+                    Slot::Touch {
+                        warning: false,
+                        text,
+                    },
+                )
+            }
+        }
+        State::Signed {
+            key,
+            request,
+            security_key,
+        } => {
+            let context = Context::new(Some(request), Some(key), security_key.as_ref());
+            context.ending(
+                context.doing.done(0),
+                context.line(),
+                Badge::Done,
+                SIGNED_FOR,
+            )
+        }
+        State::Select {
+            key,
+            security_keys,
+            devices,
+            request,
+            ..
+        } => {
+            let context = Context::new(request.as_ref(), key.as_ref(), None);
+            let faces: Vec<Face> = if security_keys.is_empty() {
+                (0..*devices).map(|_| face(None)).collect()
+            } else {
+                security_keys
+                    .iter()
+                    .map(|security_key| face(security_key.as_ref()))
+                    .collect()
+            };
+            let text = match key {
+                Some(key) => format!("Touch the key with {}", key.label),
+                None => "Touch the key to load from".to_owned(),
+            };
+            let screen = context.asking(
+                several(faces, false),
+                Slot::Touch {
+                    warning: context.warning(),
+                    text,
+                },
+            );
+            match (key, request) {
+                (_, Some(_)) => screen,
+                // Before the request said what it is, or to load keys.
+                (Some(_), None) => Screen {
+                    headline: vec![Words::plain("Choose the security key")],
+                    ..screen
+                },
+                (None, None) => Screen {
+                    line: Some(Line::Plain(Plain::said("into skagent"))),
+                    ..screen
+                },
+            }
+        }
+        State::Loaded { security_key, keys } => {
+            let context = Context::new(None, None, security_key.as_ref());
+            let from = security_key.as_ref().map(|security_key| {
+                Line::Plain(Plain::muted(vec![
+                    Words::plain("from "),
+                    Words::new(in_text(security_key), Look::Plain, Breaks::Never),
+                ]))
+            });
+            Screen {
+                loaded: Some(Loaded {
+                    glyphs: keys.iter().take(MAX_LOADED).map(glyph).collect(),
+                    more: keys.len().saturating_sub(MAX_LOADED),
+                }),
+                ..context.ending(
+                    context
+                        .doing
+                        .done(u64::try_from(keys.len()).unwrap_or(u64::MAX)),
+                    from,
+                    Badge::Done,
+                    SIGNED_FOR,
+                )
+            }
+        }
+        State::WrongKey {
+            key,
+            security_key,
+            other,
+            request,
+        } => {
+            let context = Context::new(request.as_ref(), Some(key), security_key.as_ref());
+            let text = match security_key {
+                Some(security_key) => format!("Plug in {}", in_text(security_key)),
+                None => format!("Plug in the key with {}", key.label),
+            };
+            let message = match other {
+                Some(other) => {
+                    let emoji = other
+                        .emoji
+                        .as_ref()
+                        .map_or_default(|emoji| format!("{emoji} "));
+                    format!("{emoji}{} doesn’t have {}", short_text(other), key.label)
+                }
+                None => format!("This security key doesn’t have {}", key.label),
+            };
+            Screen {
+                message: Some(Message::warning(message)),
+                ..context.asking(
+                    one(security_key.as_ref(), Frame::Dashed, None),
+                    Slot::Plug { text },
+                )
+            }
+        }
+        State::AnyKey {
+            keys,
+            security_keys,
+            holders,
+            request,
+        } => any_key(keys, security_keys, holders, request.as_ref()),
+        State::NoKey {
+            key,
+            security_key,
+            request,
+        } => {
+            let context = Context::new(request.as_ref(), key.as_ref(), security_key.as_ref());
+            let text = match (security_key, key) {
+                (Some(security_key), _) => format!("Plug in {}", in_text(security_key)),
+                (None, Some(key)) => format!("Plug in the key with {}", key.label),
+                (None, None) => "Plug in a security key".to_owned(),
+            };
+            let screen = context.asking(
+                one(security_key.as_ref(), Frame::Dashed, None),
+                Slot::Plug { text },
+            );
+            if request.is_none() && key.is_none() {
+                // Loading keys, from whichever comes.
+                Screen {
+                    headline: vec![Words::plain("Load keys")],
+                    line: Some(Line::Plain(Plain::said("into skagent"))),
+                    ..screen
+                }
+            } else {
+                screen
+            }
+        }
+        State::Replug {
+            key,
+            security_key,
+            tries_left,
+            request,
+        } => {
+            let context = Context::new(request.as_ref(), key.as_ref(), security_key.as_ref());
+            let message = match tries_left {
+                Some(tries) => format!(
+                    "3 wrong PINs in a row, {}",
+                    counted(*tries, "try left", "tries left")
+                ),
+                None => "3 wrong PINs in a row".to_owned(),
+            };
+            Screen {
+                message: Some(Message::warning(message)),
+                ..context.asking(
+                    one(security_key.as_ref(), Frame::Tile, Some(Badge::Replug)),
+                    Slot::Plug {
+                        text: format!("Reinsert {}", context.named()),
+                    },
+                )
+            }
+        }
+        State::Locked {
+            key,
+            security_key,
+            request,
+        } => {
+            let context = Context::new(request.as_ref(), key.as_ref(), security_key.as_ref());
+            dead_end(
+                &context,
+                vec![
+                    Words::plain("The PIN of "),
+                    Words::target(context.named(), Breaks::Never),
+                    Words::plain(" is locked"),
+                ],
+                "Only a reset helps, and it erases every key on it",
+                Badge::Lock,
+                Slot::Close,
+            )
+        }
+        State::NewPin {
+            key,
+            security_key,
+            request,
+        } => {
+            let context = Context::new(request.as_ref(), key.as_ref(), security_key.as_ref());
+            // Other makes have tools of their own.
+            let slot = if security_key.as_ref().is_some_and(is_yubikey) {
+                Slot::Copy(YKMAN_CHANGE_PIN)
+            } else {
+                Slot::Close
+            };
+            dead_end(
+                &context,
+                vec![
+                    Words::plain("Set a new PIN on "),
+                    Words::target(context.named(), Breaks::Never),
+                    Words::plain(" first"),
+                ],
+                "It still has the temporary PIN",
+                Badge::Pencil,
+                slot,
+            )
+        }
+        State::Timeout {
+            key,
+            security_key,
+            request,
+        } => {
+            let context = Context::new(request.as_ref(), key.as_ref(), security_key.as_ref());
+            Screen {
+                message: Some(Message::warning("Not touched in time. Your PIN is kept.")),
+                ..context.asking(
+                    one(security_key.as_ref(), Frame::Tile, Some(Badge::Clock)),
+                    Slot::TryAgain,
+                )
+            }
+        }
+        State::Failed {
+            key,
+            security_key,
+            reason,
+            request,
+        } => failed(
+            key.as_ref(),
+            security_key.as_ref(),
+            *reason,
+            request.as_ref(),
+        ),
+    }
+}
+
+/// The PIN, for a request or to load keys.
+fn pin(context: &Context<'_>, mistake: Option<Mistake>) -> Screen {
+    let tone = match (mistake, context.warning()) {
+        (Some(_), _) => Field::Error,
+        (None, true) => Field::Warning,
+        (None, false) => Field::Normal,
+    };
+    Screen {
+        message: mistake.map(|mistake| Message {
+            text: wrong_pin(mistake.tries_left),
+            tone: Tone::Error,
+        }),
+        ..context.asking(
+            one(context.security_key, Frame::Tile, None),
+            Slot::Pin {
+                tone,
+                placeholder: context.placeholder(),
+            },
+        )
+    }
+}
+
+/// A screen where only a step the user takes elsewhere helps: no Details.
+fn dead_end(
+    context: &Context<'_>,
+    headline: Vec<Words>,
+    line: &str,
+    badge: Badge,
+    slot: Slot,
+) -> Screen {
+    Screen {
+        headline,
+        line: Some(Line::Plain(Plain::said(line))),
+        via: None,
+        details: Vec::new(),
+        card: Vec::new(),
+        identity: None,
+        close: Close::Close,
+        ..context.asking(one(context.security_key, Frame::Tile, Some(badge)), slot)
+    }
+}
+
+/// Security keys any of which will do.
+fn any_key(
+    keys: &[Key],
+    security_keys: &[SecurityKey],
+    holders: &[Option<SecurityKey>],
+    request: Option<&Request>,
+) -> Screen {
+    // Each security key once, in the order asked for.
+    let mut known: Vec<&SecurityKey> = Vec::new();
+    let complete = holders.len() == keys.len() && holders.iter().all(Option::is_some);
+    let listed: Vec<&SecurityKey> = if complete {
+        holders.iter().flatten().collect()
+    } else {
+        security_keys.iter().collect()
+    };
+    for security_key in listed {
+        let seen = known
+            .iter()
+            .any(|other| other.name == security_key.name && other.serial == security_key.serial);
+        if !seen {
+            known.push(security_key);
+        }
+    }
+    let mut labels: Vec<&str> = Vec::new();
+    for key in keys {
+        if !labels.contains(&key.label.as_str()) {
+            labels.push(&key.label);
+        }
+    }
+    // The identity in the footer only when there is one.
+    let key = (labels.len() == 1).then(|| keys.first()).flatten();
+    let context = Context::new(request, key, None);
+    let text = match known.as_slice() {
+        [] => "Plug in a security key".to_owned(),
+        [only] => format!("Plug in {}", in_text(only)),
+        // Two YubiKeys nobody named: their serials after one "YubiKey".
+        [
+            SecurityKey {
+                own_name: false,
+                serial: Some(first),
+                ..
+            },
+            SecurityKey {
+                own_name: false,
+                serial: Some(second),
+                ..
+            },
+        ] => format!(
+            "Plug in YubiKey\u{a0}{} or {}",
+            grouped_digits(*first),
+            grouped_digits(*second)
+        ),
+        [first, second] => format!("Plug in {} or {}", in_text(first), in_text(second)),
+        all => format!("Plug in one of {} security keys", all.len()),
+    };
+    let picture = if known.is_empty() {
+        one(None, Frame::Dashed, None)
+    } else {
+        several(
+            known
+                .iter()
+                .map(|security_key| face(Some(security_key)))
+                .collect(),
+            true,
+        )
+    };
+    let mut screen = context.asking(picture, Slot::Plug { text });
+    // Which key holds which identity.
+    if complete && known.len() > 1 {
+        for (key, holder) in keys.iter().zip(holders.iter().flatten()) {
+            screen.details.push(Detail {
+                label: "Holds",
+                value: Value::Text(format!("{}: {}", in_text(holder), key.label)),
+            });
+        }
+    }
+    if request.is_none() {
+        screen.headline = vec![Words::plain("Plug in a security key")];
+    }
+    screen
+}
+
+fn failed(
+    key: Option<&Key>,
+    security_key: Option<&SecurityKey>,
+    reason: Failure,
+    request: Option<&Request>,
+) -> Screen {
+    let context = Context::new(request, key, security_key);
+    let named = security_key.map_or_else(|| "The security key".to_owned(), in_text);
+    let label = key.map_or("the key", |key| key.label.as_str());
+    let text = match reason {
+        Failure::Unplugged => format!("{named} was unplugged too early"),
+        Failure::Refused => format!("{named} refused"),
+        Failure::NotOnKey if context.doing.age() => format!("{named} doesn’t have this identity"),
+        Failure::NotOnKey if context.doing == Doing::Load => format!("{named} holds no SSH keys"),
+        Failure::NotOnKey => format!("{named} doesn’t have {label}"),
+        Failure::NoPin => format!("{named} has no PIN set"),
+        Failure::NotForIdentity => "The file isn’t encrypted to this identity".to_owned(),
+        Failure::AnotherIdentity => format!("{named} holds a different identity"),
+        Failure::Unrecognized => "It isn’t the security key skagent paired".to_owned(),
+        Failure::Duplicate => format!(
+            "Two security keys claim to be {}",
+            security_key.map_or_else(|| "this one".to_owned(), in_text)
+        ),
+        Failure::NotPluggedIn => match (security_key, key) {
+            (Some(security_key), _) => format!("{} wasn’t plugged in", in_text(security_key)),
+            (None, None) if request.is_some() => {
+                "No security key was plugged in in time".to_owned()
+            }
+            (None, _) => "No security key was plugged in".to_owned(),
+        },
+        Failure::Other => "Something went wrong. See skagent’s log.".to_owned(),
+    };
+    context.ending(
+        context.doing.failed(),
+        Some(Line::Plain(Plain::error(text))),
+        Badge::Failed,
+        FAILED_FOR,
+    )
 }

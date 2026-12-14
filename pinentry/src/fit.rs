@@ -1,121 +1,143 @@
-//! How much of a [`Screen`] fits the window, by design v6's rules: a value
-//! first takes a second line in its chip, then gives way by its kind (a
-//! host keeps its last two labels, a path its last part, a command its
-//! start), and if the screen is still too tall, whole parts give way in a
-//! fixed order: who asks, the title's second line, the picture's size.
+//! Where everything of a [`Screen`] sits, and how much of it fits, by
+//! design v7's rules. Positions are fixed: the picture, the headline's top,
+//! the slot and the footer never move. What is between the headline and
+//! the slot gives way when it doesn't fit, in a fixed order.
+//!
+//! - The headline takes up to two lines at 21 px, else up to three at 18 px.
+//!   Beyond that a host is shortened in the middle. A host breaks only after
+//!   its dots, a path only after its slashes, nothing at a hyphen.
+//! - The command is laid out word by word in up to two rows: the program is
+//!   a pill that is never cut, a long directory in front is shortened in the
+//!   middle, the arguments give way at the end.
 //!
 //! Text is measured through [`Measure`]: the popup measures with the fonts
 //! it draws with, tests with a fixed width per character. Sizes are design
-//! pixels; the window is [`WIDTH`] × [`HEIGHT`] whatever the scale, which
-//! the popup applies to everything, and to what it measures.
+//! pixels; the popup scales them all.
 
-use std::borrow::Cow;
+use crate::screen::{Breaks, Command, Line, Screen, Slot, Words};
 
-use crate::screen::{Body, Cut, Extra, Fact, FactKind, Icon, Look, Part, Picture, Screen};
-
-/// The window's size, the same for every state.
+/// The window's size, without the card.
 pub const WIDTH: f32 = 360.;
 /// The window's height.
 pub const HEIGHT: f32 = 400.;
-
-/// Padding of the window: above, at the sides, below.
-pub const PAD_TOP: f32 = 20.;
-/// At the sides.
-pub const PAD_X: f32 = 24.;
-/// Below.
-pub const PAD_BOTTOM: f32 = 20.;
-
-/// The card's border, inside the window.
+/// The popup's corners.
+pub const RADIUS: f32 = 22.;
+/// Its edge.
 pub const BORDER: f32 = 1.;
+/// The padding at the sides.
+pub const PAD_X: f32 = 24.;
+/// The width inside it: the slot's, the headline's.
+pub const CONTENT: f32 = WIDTH - 2. * PAD_X;
 
-/// The width of the text column: the window less its border and padding.
-pub const COLUMN: f32 = WIDTH - 2. * (BORDER + PAD_X);
+/// The picture's box: the same on every screen.
+pub const PICTURE_TOP: f32 = 42.;
+/// Its side.
+pub const PICTURE: f32 = 96.;
+/// A tile in it.
+pub const TILE: f32 = 76.;
+/// A tile's corners.
+pub const TILE_RADIUS: f32 = 22.;
+/// The ring's radius, to the middle of its stroke.
+pub const RING_RADIUS: f32 = 45.;
+/// The ring's stroke.
+pub const RING_STROKE: f32 = 4.;
+/// A tile of several in a row.
+pub const SMALL_TILE: f32 = 62.;
+/// The gap between them.
+pub const TILE_GAP: f32 = 10.;
+/// A badge on the picture.
+pub const BADGE: f32 = 26.;
 
-/// A row of security keys moves down this much while the queue pill shows.
-pub const QUEUED_OFFSET: f32 = 22.;
+/// The headline's top edge.
+pub const HEADLINE_TOP: f32 = 156.;
+/// Its width.
+pub const HEADLINE_WIDTH: f32 = 312.;
+/// Its size and line height, and those for a long one.
+pub const HEADLINE: (f32, f32) = (21., 27.);
+/// A long headline.
+pub const HEADLINE_SMALL: (f32, f32) = (18., 24.);
+/// Most lines of a headline.
+const HEADLINE_LINES: usize = 3;
 
-/// The tile's size as designed.
-pub const TILE: f32 = 88.;
-/// The tile when the screen needs room.
-pub const TILE_SMALLER: f32 = 72.;
-/// The tile when it needs more, at a large scale.
-pub const TILE_SMALLEST: f32 = 56.;
-
-/// Room around the large picture in its slot.
-pub const SLOT_MARGIN: f32 = 24.;
-
-/// Room above a row of security keys.
-pub const ROW_TOP: f32 = 12.;
-/// A slot of a row: the tile, its name or serial, and the SSH keys it
-/// holds.
-pub const ROW_SLOT: f32 = 84.;
-/// The gap between a row's slots.
-pub const ROW_GAP: f32 = 10.;
-
-/// A row of security keys with their names.
-pub const ROW_HEIGHT: f32 = 132.;
-
-/// Gaps between the parts, from the top.
-pub const GAP_NAME: f32 = 6.;
-/// Between the name and the title.
-pub const GAP_TITLE: f32 = 8.;
-/// Between the title and the facts.
-pub const GAP_FACTS: f32 = 12.;
-/// Between facts.
-pub const GAP_FACT: f32 = 4.;
-/// Between the facts and the status.
-pub const GAP_STATUS: f32 = 10.;
-/// Between the status and what goes with it.
-pub const GAP_EXTRA: f32 = 6.;
-/// Above the element at the bottom.
-pub const GAP_BODY: f32 = 10.;
-
-/// Line heights.
-pub const LINE_NAME: f32 = 16.;
-/// The serial under a name.
-pub const LINE_SERIAL: f32 = 14.;
-/// The title.
-pub const LINE_TITLE: f32 = 24.;
-/// The status.
-pub const LINE_STATUS: f32 = 18.;
-
-/// A chip's inner width: the column less its padding, icon and gap.
-pub const CHIP_TEXT: f32 = COLUMN - 2. * 10. - 14. - 8.;
-
-/// Heights of the element at the bottom.
-const FIELD: f32 = 52.;
-/// The command to copy.
-pub const COMMAND: f32 = 44.;
-/// The Try again button.
-const BUTTON: f32 = 44.;
+/// Above the command.
+pub const COMMAND_GAP: f32 = 7.;
+/// The command's width.
+pub const COMMAND_WIDTH: f32 = 304.;
+/// A command's or a plain line's height.
+pub const LINE: f32 = 20.;
+/// A program pill's padding, left and right.
+pub const PILL_PAD: f32 = 5.;
+/// Above a plain line.
+pub const PLAIN_GAP: f32 = 6.;
+/// A plain line's width.
+pub const PLAIN_WIDTH: f32 = 300.;
+/// Most rows of the command, lines of a plain line or the hop.
+const LINE_ROWS: usize = 2;
+/// Above the loaded keys.
+pub const LOADED_GAP: f32 = 14.;
 /// The loaded keys' tiles.
-const KEY_TILES: f32 = 32.;
-/// The tries dots with their caption.
-const TRIES: f32 = 7. + 4. + 16.;
-/// The closing line.
-const CLOSING: f32 = 8. + 3.;
+pub const LOADED: f32 = 36.;
 
-/// Fewest characters a value keeps when it is cut, by kind.
-const MIN_KEEP: usize = 8;
+/// The message's line height.
+pub const MESSAGE_LINE: f32 = 19.;
+/// Between the message and the slot.
+pub const MESSAGE_GAP: f32 = 10.;
+/// The slot's top edge.
+pub const SLOT_TOP: f32 = 296.;
+/// Its height.
+pub const SLOT_HEIGHT: f32 = 52.;
+/// The footer's top edge.
+pub const FOOTER_TOP: f32 = 360.;
+/// Its height.
+pub const FOOTER: f32 = 22.;
+/// The least room between what the screen says and what comes under it.
+const ROOM: f32 = 10.;
+
+/// Between the popup and the card under it.
+pub const CARD_GAP: f32 = 8.;
+/// The card's padding: above, at the sides, below.
+pub const CARD_PAD: (f32, f32, f32) = (12., 16., 14.);
+/// Between the card's lines.
+pub const CARD_ROW_GAP: f32 = 4.;
+/// A label's height on the card.
+pub const CARD_LABEL: f32 = 18.;
+/// A fingerprint's line height.
+pub const CARD_VALUE: f32 = 18.;
+/// The hint's line height.
+pub const CARD_HINT: f32 = 17.;
+/// The width of the card's text.
+pub const CARD_TEXT: f32 = WIDTH - 2. * CARD_PAD.1;
+
+/// A word joiner: no line breaks before or after it. Drawn as nothing.
+pub const WORD_JOINER: char = '\u{2060}';
+/// A line may break after it. Drawn as nothing.
+pub const ZERO_WIDTH_SPACE: char = '\u{200b}';
+/// Where something was left out.
+pub const ELLIPSIS: &str = "…";
 
 /// How a run of text is drawn, for measuring.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Style {
-    /// 19/600.
-    Title,
-    /// 12/500, the security key's name.
-    Name,
-    /// 11/500, a name under a tile in a row.
-    RowName,
-    /// 13/500, the status.
-    Status,
-    /// A part of a chip: what is allowed (15) or the rest (13), and how it
-    /// looks.
-    Chip {
-        /// Of the tinted chip.
-        target: bool,
-        /// Its look.
-        look: Look,
+    /// The headline, 21 or 18 px; its target is semibold.
+    Headline {
+        /// At 18 px.
+        small: bool,
+        /// Semibold: the target.
+        strong: bool,
+    },
+    /// The command, 13 px monospaced; its program semibold.
+    Command {
+        /// The program.
+        program: bool,
+    },
+    /// A plain line, 14 px.
+    Plain,
+    /// A fingerprint, 12.5 px monospaced.
+    Fingerprint,
+    /// The slot's words, semibold: 15 px, or 13 when they don't fit.
+    Slot {
+        /// At 13 px.
+        small: bool,
     },
 }
 
@@ -132,53 +154,170 @@ pub struct Run<'text> {
 pub trait Measure {
     /// How many lines `runs` take when wrapped at `width` design pixels.
     fn lines(&self, runs: &[Run<'_>], width: f32) -> usize;
+    /// How wide `run` is on one line, in design pixels.
+    fn width(&self, run: Run<'_>) -> f32;
 }
 
-/// What fits of a screen.
+/// What fits of a screen, and where.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fitted {
-    /// The screen, its facts cut and those that gave way gone.
+    /// The screen, its text as it is drawn: with the characters that say
+    /// where lines break, and a long host shortened.
     pub screen: Screen,
-    /// How many lines each fact may take, in order.
-    pub fact_lines: Vec<usize>,
-    /// How many lines the title may take.
-    pub title_lines: usize,
-    /// The tile's size.
-    pub tile: f32,
-    /// Whether who asks gave way.
-    pub dropped_requester: bool,
-    /// Whether the neutral facts gave way.
-    pub dropped_neutral: bool,
+    /// Whether the headline is set at 18 px.
+    pub small: bool,
+    /// How many lines the headline takes.
+    pub headline_lines: usize,
+    /// The line under the headline as it is drawn.
+    pub line: Option<Laid>,
+    /// How many lines the hop takes; 0 when it gave way.
+    pub via_lines: usize,
+    /// Whether the slot's words are set smaller, on two lines if they
+    /// must, to fit whole.
+    pub slot_small: bool,
+    /// The card's height; 0 without one.
+    pub card: f32,
 }
 
-/// What can give way when a screen is too tall, in order.
+impl Fitted {
+    /// The window's height: the popup, and the card under it with as much
+    /// room above the popup, so the popup stays where it is.
+    #[must_use]
+    pub fn window_height(&self) -> f32 {
+        window_height(self.card)
+    }
+}
+
+/// The window's height with a card `card` tall under the popup.
+#[must_use]
+pub fn window_height(card: f32) -> f32 {
+    if card > 0. {
+        HEIGHT + 2. * (CARD_GAP + card)
+    } else {
+        HEIGHT
+    }
+}
+
+/// The line under the headline, laid out.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Laid {
+    /// The command's rows, and the room between their pieces.
+    Command {
+        /// The rows.
+        rows: Vec<Row>,
+        /// A space, between the pieces of a row.
+        space: f32,
+    },
+    /// A sentence of so many lines.
+    Plain(usize),
+}
+
+/// A row of the command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    /// Its pieces, left to right, a space between each.
+    pub pieces: Vec<Piece>,
+}
+
+impl Row {
+    /// Its text, as one line.
+    #[must_use]
+    pub fn text(&self) -> String {
+        self.pieces
+            .iter()
+            .map(|piece| piece.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+/// Words of a row that look alike.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Piece {
+    /// The words.
+    pub text: String,
+    /// How they look.
+    pub kind: Kind,
+}
+
+/// How a piece of the command looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Dimmed: the directory, its `$`, wrappers.
+    Faint,
+    /// The program, highlighted.
+    Program,
+    /// An argument.
+    Argument,
+}
+
+/// What can give way when the screen is too tall, in order: what a process
+/// says about itself (the command) before the hop the session binding
+/// verified.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
-    Requester,
-    TitleOneLine,
-    Tile72,
-    ChipsOneLine,
-    Tile56,
-    Neutral,
+    ViaOneLine,
+    LineOneRow,
+    NoLine,
+    NoVia,
 }
 
-const STEPS: [Step; 6] = [
-    Step::Requester,
-    Step::TitleOneLine,
-    Step::Tile72,
-    Step::ChipsOneLine,
-    Step::Tile56,
-    Step::Neutral,
+const STEPS: [Step; 4] = [
+    Step::ViaOneLine,
+    Step::LineOneRow,
+    Step::NoLine,
+    Step::NoVia,
 ];
 
-/// What of `screen` fits, measured by `measure`. `queued`: whether the
-/// queue pill shows.
+/// What of `screen` fits, measured by `measure`.
 #[must_use]
-pub fn fit(screen: &Screen, measure: &impl Measure, queued: bool) -> Fitted {
+pub fn fit(screen: &Screen, measure: &impl Measure) -> Fitted {
+    let (headline, small, headline_lines) = fit_headline(&screen.headline, measure);
     let mut taken: Vec<Step> = Vec::new();
     loop {
-        let fitted = layout(screen, measure, &taken);
-        if height(&fitted, measure, queued) <= HEIGHT {
+        let rows = if taken.contains(&Step::LineOneRow) {
+            1
+        } else {
+            LINE_ROWS
+        };
+        let (line, laid) = match &screen.line {
+            Some(line) if !taken.contains(&Step::NoLine) => {
+                let (line, laid) = lay_out(line, measure, rows);
+                (Some(line), Some(laid))
+            }
+            _ => (None, None),
+        };
+        let (via, via_lines) = match &screen.via {
+            Some(via) if !taken.contains(&Step::NoVia) => {
+                let most = if taken.contains(&Step::ViaOneLine) {
+                    1
+                } else {
+                    LINE_ROWS
+                };
+                let (words, lines) = plain_lines(&via.words, measure);
+                let via = crate::screen::Plain {
+                    words,
+                    ..via.clone()
+                };
+                (Some(via), lines.min(most))
+            }
+            _ => (None, 0),
+        };
+        let fitted = Fitted {
+            screen: Screen {
+                headline: headline.clone(),
+                line,
+                via,
+                ..screen.clone()
+            },
+            small,
+            headline_lines,
+            line: laid,
+            via_lines,
+            slot_small: slot_small(&screen.slot, measure),
+            card: card_height(screen, measure),
+        };
+        if bottom(&fitted) <= limit(screen) {
             return fitted;
         }
         match STEPS.iter().find(|step| !taken.contains(step)) {
@@ -188,370 +327,518 @@ pub fn fit(screen: &Screen, measure: &impl Measure, queued: bool) -> Fitted {
     }
 }
 
-/// `screen` with `taken` given way.
-fn layout(screen: &Screen, measure: &impl Measure, taken: &[Step]) -> Fitted {
-    let one_line = taken.contains(&Step::ChipsOneLine);
-    let dropped_requester =
-        taken.contains(&Step::Requester) && screen.facts.iter().any(is_requester);
-    let dropped_neutral = taken.contains(&Step::Neutral)
-        && screen
-            .facts
-            .iter()
-            .any(|fact| fact.kind == FactKind::Neutral);
-    let mut facts = Vec::new();
-    let mut fact_lines = Vec::new();
-    for fact in &screen.facts {
-        if (dropped_requester && is_requester(fact))
-            || (dropped_neutral && fact.kind == FactKind::Neutral)
-        {
-            continue;
-        }
-        let max = if one_line { 1 } else { fact.kind.max_lines() };
-        let (cut, lines) = fit_fact(fact, measure, max);
-        facts.push(cut);
-        fact_lines.push(lines);
-    }
-    let tile = if taken.contains(&Step::Tile56) {
-        TILE_SMALLEST
-    } else if taken.contains(&Step::Tile72) {
-        TILE_SMALLER
-    } else {
-        TILE
-    };
-    Fitted {
-        screen: Screen {
-            facts,
-            ..screen.clone()
-        },
-        fact_lines,
-        title_lines: if taken.contains(&Step::TitleOneLine) {
-            1
-        } else {
-            2
-        },
-        tile,
-        dropped_requester,
-        dropped_neutral,
-    }
-}
-
-fn is_requester(fact: &Fact) -> bool {
-    fact.kind == FactKind::Claim && fact.icon == Icon::Window
-}
-
-/// How tall `fitted` is, in design pixels, with its bottom element and the
-/// padding.
+/// Where what the screen says ends.
 #[must_use]
-pub fn height(fitted: &Fitted, measure: &impl Measure, queued: bool) -> f32 {
-    let screen = &fitted.screen;
-    let mut total = BORDER + PAD_TOP;
-    match &screen.picture {
-        Picture::One(tile) => {
-            total += fitted.tile + SLOT_MARGIN;
-            if let Some(name) = &tile.name {
-                let lines = measure
-                    .lines(
-                        &[Run {
-                            text: name,
-                            style: Style::Name,
-                        }],
-                        COLUMN,
-                    )
-                    .clamp(1, 2);
-                total += GAP_NAME + LINE_NAME * lines_f32(lines);
-            }
-            if tile.serial.is_some() {
-                total += LINE_SERIAL;
-            }
-        }
-        Picture::Row { .. } | Picture::Swap { .. } => {
-            total += ROW_HEIGHT;
-            if queued {
-                total += QUEUED_OFFSET;
-            }
-        }
-    }
-    let title = measure
-        .lines(
-            &[Run {
-                text: &screen.title,
-                style: Style::Title,
-            }],
-            COLUMN,
-        )
-        .clamp(1, fitted.title_lines);
-    total += GAP_TITLE + LINE_TITLE * lines_f32(title);
-    if !screen.facts.is_empty() {
-        total += GAP_FACTS;
-        for (index, (fact, lines)) in screen.facts.iter().zip(&fitted.fact_lines).enumerate() {
-            if index > 0 {
-                total += GAP_FACT;
-            }
-            total += chip_height(fact.kind, *lines);
-        }
-    }
-    if let Some(status) = &screen.status {
-        let lines = measure
-            .lines(
-                &[Run {
-                    text: &status.text,
-                    style: Style::Status,
-                }],
-                COLUMN,
-            )
-            .clamp(1, 2);
-        total += GAP_STATUS + LINE_STATUS * lines_f32(lines);
-        total += match status.extra {
-            Extra::None => 0.,
-            Extra::Tries(_) => GAP_EXTRA + TRIES,
-            Extra::Closing(_) => CLOSING,
-        };
-    }
-    total += match screen.body {
-        Body::Empty => 0.,
-        Body::Pin { .. } => GAP_BODY + FIELD,
-        Body::Command(_) => GAP_BODY + COMMAND,
-        Body::TryAgain => GAP_BODY + BUTTON,
-        Body::Tiles { .. } => GAP_FACTS + KEY_TILES,
+pub fn bottom(fitted: &Fitted) -> f32 {
+    let line_height = if fitted.small {
+        HEADLINE_SMALL.1
+    } else {
+        HEADLINE.1
     };
-    total + PAD_BOTTOM + BORDER
+    let mut bottom = HEADLINE_TOP + line_height * count(fitted.headline_lines);
+    match &fitted.line {
+        Some(Laid::Command { rows, .. }) => bottom += COMMAND_GAP + LINE * count(rows.len()),
+        Some(Laid::Plain(lines)) => bottom += PLAIN_GAP + LINE * count(*lines),
+        None => {}
+    }
+    if fitted.via_lines > 0 {
+        bottom += PLAIN_GAP + LINE * count(fitted.via_lines);
+    }
+    if fitted.screen.loaded.is_some() {
+        bottom += LOADED_GAP + LOADED;
+    }
+    bottom
 }
 
-fn lines_f32(lines: usize) -> f32 {
+/// How far what the screen says may reach: to the message, the slot, or
+/// with neither to the footer.
+fn limit(screen: &Screen) -> f32 {
+    let above = if screen.message.is_some() {
+        SLOT_TOP - MESSAGE_GAP - MESSAGE_LINE
+    } else if screen.slot == Slot::None {
+        FOOTER_TOP
+    } else {
+        SLOT_TOP
+    };
+    above - ROOM
+}
+
+fn count(lines: usize) -> f32 {
     u16::try_from(lines).map_or(f32::MAX, f32::from)
 }
 
-/// A chip's height with `lines` lines.
-#[must_use]
-pub fn chip_height(kind: FactKind, lines: usize) -> f32 {
-    let (one, two) = match kind {
-        FactKind::Target | FactKind::Warning => (30., 50.),
-        FactKind::Neutral | FactKind::Claim | FactKind::File => (26., 44.),
-    };
-    if lines > 1 { two } else { one }
-}
-
-/// `fact` cut to `max` lines: first its droppable parts go, lowest first,
-/// then its values give way by their kind, a program's name last. A host
-/// breaks at its dots, or where Unicode says if only that way it fits
-/// whole. Returns the fact as it is drawn (see [`shown`]) and how many
-/// lines it takes.
-#[must_use]
-pub fn fit_fact(fact: &Fact, measure: &impl Measure, max: usize) -> (Fact, usize) {
-    let target = matches!(fact.kind, FactKind::Target | FactKind::Warning);
-    let lines_as = |parts: &[Part], breaks: Breaks| {
-        let texts: Vec<Cow<'_, str>> = parts.iter().map(|part| shown(part, breaks)).collect();
-        let runs: Vec<Run<'_>> = parts
+/// The headline as it is drawn, whether at 18 px, and its lines: at 21 px
+/// if two lines hold it, else at 18 px, a host shortened in the middle if
+/// three don't.
+fn fit_headline(words: &[Words], measure: &impl Measure) -> (Vec<Words>, bool, usize) {
+    let lines = |words: &[Words], small: bool| {
+        let texts: Vec<String> = words.iter().map(breakable).collect();
+        let runs: Vec<Run<'_>> = words
             .iter()
             .zip(&texts)
-            .map(|(part, text)| Run {
+            .map(|(words, text)| Run {
                 text,
-                style: Style::Chip {
-                    target,
-                    look: part.look,
+                style: Style::Headline {
+                    small,
+                    strong: words.look != crate::screen::Look::Plain,
                 },
             })
             .collect();
-        measure.lines(&runs, CHIP_TEXT).max(1)
+        measure.lines(&runs, HEADLINE_WIDTH).max(1)
     };
-    let lines = |parts: &[Part]| lines_as(parts, Breaks::Dots);
-    let drawn = |parts: &[Part], breaks: Breaks| Fact {
-        parts: parts
+    // A host that fits on a line moves there whole; one that doesn't
+    // breaks at its dots.
+    let host_width = |words: &Words, small: bool| {
+        measure.width(Run {
+            text: &words.text,
+            style: Style::Headline {
+                small,
+                strong: true,
+            },
+        })
+    };
+    // A whole host at 18 px reads better than one broken at 21.
+    for whole in [true, false] {
+        for small in [false, true] {
+            let most = if small { HEADLINE_LINES } else { 2 };
+            let candidate = if whole {
+                kept_whole(words, |host| host_width(host, small) <= HEADLINE_WIDTH)
+            } else {
+                Some(words.to_vec())
+            };
+            let Some(candidate) = candidate else {
+                continue;
+            };
+            let taken = lines(&candidate, small);
+            if taken <= most {
+                return (drawn(&candidate), small, taken);
+            }
+        }
+    }
+    // A host shortened in the middle, keeping as much as fits.
+    let Some(host) = words.iter().position(|words| words.breaks == Breaks::Host) else {
+        return (drawn(words), true, HEADLINE_LINES);
+    };
+    let whole = words.get(host).map_or_default(|words| words.text.clone());
+    let shortened = |keep: usize| {
+        let mut words = words.to_vec();
+        if let Some(host) = words.get_mut(host) {
+            host.text = middle_of_host(&whole, keep);
+        }
+        words
+    };
+    let longest = whole.chars().count();
+    let (mut low, mut high, mut best) = (1, longest, 1);
+    while low <= high {
+        let middle = low.saturating_add(high) / 2;
+        if lines(&shortened(middle), true) <= HEADLINE_LINES {
+            best = middle;
+            low = middle.saturating_add(1);
+        } else if middle == 0 {
+            break;
+        } else {
+            high = middle.saturating_sub(1);
+        }
+    }
+    let words = shortened(best);
+    let taken = lines(&words, true).min(HEADLINE_LINES);
+    (drawn(&words), true, taken)
+}
+
+/// `host` in about `keep` characters: its start and its last two labels
+/// (whose it is), `…` between. Whole if it is that short already.
+#[must_use]
+pub fn middle_of_host(host: &str, keep: usize) -> String {
+    let length = host.chars().count();
+    if length <= keep {
+        return host.to_owned();
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    let tail = match labels.len().checked_sub(2) {
+        Some(split) if split > 0 => labels.get(split..).map(|last| last.join(".")),
+        _ => None,
+    };
+    let Some(tail) = tail else {
+        let kept: String = host.chars().take(keep.max(1)).collect();
+        return format!("{kept}{ELLIPSIS}");
+    };
+    let head_length = keep
+        .saturating_sub(tail.chars().count().saturating_add(1))
+        .max(1);
+    let head: String = host.chars().take(head_length).collect();
+    format!("{head}{ELLIPSIS}{tail}")
+}
+
+/// `words` with every host whole, if `fits` says each fits on a line.
+fn kept_whole(words: &[Words], fits: impl Fn(&Words) -> bool) -> Option<Vec<Words>> {
+    let hosts: Vec<&Words> = words
+        .iter()
+        .filter(|words| words.breaks == Breaks::Host)
+        .collect();
+    if hosts.is_empty() || !hosts.into_iter().all(fits) {
+        return None;
+    }
+    Some(
+        words
             .iter()
-            .map(|part| Part {
-                text: shown(part, breaks).into_owned(),
-                ..part.clone()
+            .map(|words| Words {
+                breaks: if words.breaks == Breaks::Host {
+                    Breaks::Never
+                } else {
+                    words.breaks
+                },
+                ..words.clone()
             })
             .collect(),
-        ..fact.clone()
-    };
-    // Whole, if it fits either way of breaking.
-    let whole = |parts: &[Part]| {
-        [Breaks::Dots, Breaks::Unicode]
-            .into_iter()
-            .find_map(|breaks| {
-                let taken = lines_as(parts, breaks);
-                (taken <= max).then(|| (drawn(parts, breaks), taken))
-            })
-    };
-    let mut parts = fact.parts.clone();
-    if let Some(fitted) = whole(&parts) {
-        return fitted;
-    }
-    let mut drops: Vec<u8> = parts
+    )
+}
+
+/// `words` as they are drawn: their text with the characters that say where
+/// lines break.
+fn drawn(words: &[Words]) -> Vec<Words> {
+    words
         .iter()
-        .filter_map(|part| match part.cut {
-            Cut::Drop(order) => Some(order),
-            _ => None,
+        .map(|words| Words {
+            text: breakable(words),
+            ..words.clone()
         })
-        .collect();
-    drops.sort_unstable();
-    drops.dedup();
-    for order in drops {
-        parts.retain(|part| part.cut != Cut::Drop(order));
-        if let Some(fitted) = whole(&parts) {
-            return fitted;
-        }
-    }
-    // Values by their kind, a program's name last.
-    let mut order: Vec<usize> = (0..parts.len())
-        .filter(|index| {
-            parts.get(*index).is_some_and(|part| {
-                matches!(part.cut, Cut::Host | Cut::Path | Cut::Command | Cut::Own)
-            })
-        })
-        .collect();
-    order.extend((0..parts.len()).filter(|index| {
-        parts
-            .get(*index)
-            .is_some_and(|part| part.cut == Cut::Program)
-    }));
-    for index in order {
-        let Some(whole) = parts.get(index).map(|part| part.text.clone()) else {
-            continue;
-        };
-        let Some(cut) = parts.get(index).map(|part| part.cut) else {
-            continue;
-        };
-        let longest = whole.chars().count();
-        // The longest kept length that fits, by bisection.
-        let (mut low, mut high) = (MIN_KEEP.min(longest), longest);
-        let mut best = low;
-        while low <= high {
-            let middle = low.saturating_add(high) / 2;
-            if let Some(part) = parts.get_mut(index) {
-                part.text = cut_value(&whole, cut, middle);
-            }
-            if lines(&parts) <= max {
-                best = middle;
-                low = middle.saturating_add(1);
-            } else if middle == 0 {
-                break;
-            } else {
-                high = middle.saturating_sub(1);
-            }
-        }
-        if let Some(part) = parts.get_mut(index) {
-            part.text = cut_value(&whole, cut, best);
-        }
-        if lines(&parts) <= max {
-            break;
-        }
-    }
-    let taken = lines(&parts).min(max);
-    (drawn(&parts, Breaks::Dots), taken)
+        .collect()
 }
 
-/// A word joiner: no line breaks before or after it. Drawn as nothing.
-const WORD_JOINER: char = '\u{2060}';
-/// A line may break after it. Drawn as nothing.
-const ZERO_WIDTH_SPACE: char = '\u{200b}';
-
-/// Where a host's lines may break.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Breaks {
-    /// At its dots but the last, never at its hyphens: `bastion.` /
-    /// `eu-central-1.…` rather than `bastion.eu-` / `central-1.…`, which is
-    /// how Unicode's line breaking has it, and never between the last two
-    /// labels.
-    Dots,
-    /// As Unicode has it: for a host that fits whole only that way.
-    Unicode,
-}
-
-/// `part`'s text as it is drawn and measured, its lines breaking as
-/// `breaks` says. Only a host's change.
+/// `words`' text with zero-width spaces where it may break and word joiners
+/// where it must not: after a host's dots but its last, after a path's
+/// slashes, never after a hyphen, nowhere in a name.
 #[must_use]
-pub fn shown(part: &Part, breaks: Breaks) -> Cow<'_, str> {
-    if part.cut != Cut::Host || breaks == Breaks::Unicode || !part.text.contains(['.', '-']) {
-        return Cow::Borrowed(&part.text);
-    }
-    // The last two labels stay together, as when a host is cut: whose it
-    // is reads on one line.
-    let last_dot = part.text.rfind('.');
-    let mut text = String::with_capacity(part.text.len().saturating_mul(2));
-    for (at, character) in part.text.char_indices() {
-        text.push(character);
-        match character {
-            '-' => text.push(WORD_JOINER),
-            '.' if Some(at) != last_dot => text.push(ZERO_WIDTH_SPACE),
+pub fn breakable(words: &Words) -> String {
+    let text = &words.text;
+    let last_dot = text.rfind('.');
+    let mut shown = String::with_capacity(text.len().saturating_mul(2));
+    for (at, character) in text.char_indices() {
+        match (words.breaks, character) {
+            (Breaks::Never, ' ') => shown.push('\u{a0}'),
+            _ => shown.push(character),
+        }
+        match (words.breaks, character) {
+            (Breaks::Host, '.') if Some(at) != last_dot => shown.push(ZERO_WIDTH_SPACE),
+            (Breaks::Path, '/') => shown.push(ZERO_WIDTH_SPACE),
+            (Breaks::Never | Breaks::Path, '.' | '/' | '_') | (_, '-') => {
+                shown.push(WORD_JOINER);
+            }
             _ => {}
         }
     }
-    Cow::Owned(text)
+    shown
 }
 
-/// `value` cut by `cut` to about `keep` characters (and an ellipsis).
-/// Whole if it is that short already.
-#[must_use]
-pub fn cut_value(value: &str, cut: Cut, keep: usize) -> String {
-    if value.chars().count() <= keep {
-        return value.to_owned();
-    }
-    match cut {
-        Cut::Host => cut_host(value, keep),
-        Cut::Path => cut_path(value, keep),
-        Cut::Keep | Cut::Drop(_) => value.to_owned(),
-        Cut::Command | Cut::Own | Cut::Program => cut_end(value, keep),
-    }
-}
-
-/// The first `keep` characters and `…`.
-fn cut_end(value: &str, keep: usize) -> String {
-    let kept: String = value.chars().take(keep.max(1)).collect();
-    format!("{}…", kept.trim_end())
-}
-
-/// The last `keep` characters after `…`.
-fn cut_start(value: &str, keep: usize) -> String {
-    let count = value.chars().count();
-    let kept: String = value
-        .chars()
-        .skip(count.saturating_sub(keep.max(1)))
-        .collect();
-    format!("…{kept}")
-}
-
-/// A host name by whole labels: the first that fit, `…`, the last two
-/// (whose it is). A cut can't leave something that reads like another
-/// domain.
-fn cut_host(host: &str, keep: usize) -> String {
-    let labels: Vec<&str> = host.split('.').collect();
-    let Some(split) = labels.len().checked_sub(2).filter(|split| *split > 0) else {
-        return cut_end(host, keep);
+/// A plain line as it is drawn, and how many lines it takes: a host whole
+/// on a line of its own if it fits there and that takes no more lines.
+fn plain_lines(words: &[Words], measure: &impl Measure) -> (Vec<Words>, usize) {
+    let lines = |words: &[Words]| {
+        let text: String = words.iter().map(breakable).collect();
+        measure
+            .lines(
+                &[Run {
+                    text: &text,
+                    style: Style::Plain,
+                }],
+                PLAIN_WIDTH,
+            )
+            .max(1)
     };
-    let (front, back) = labels.split_at(split);
-    let tail = back.join(".");
-    let room = keep.saturating_sub(tail.chars().count().saturating_add(1));
-    let mut head = String::new();
-    for label in front {
-        let longer = if head.is_empty() {
-            (*label).to_owned()
+    let at_dots = lines(words);
+    let fits = |host: &Words| {
+        measure.width(Run {
+            text: &host.text,
+            style: Style::Plain,
+        }) <= PLAIN_WIDTH
+    };
+    match kept_whole(words, fits) {
+        Some(whole) if lines(&whole) <= at_dots => (drawn(&whole), at_dots),
+        _ => (drawn(words), at_dots),
+    }
+}
+
+/// `line` as it is drawn, laid out in up to `rows` rows.
+fn lay_out(line: &Line, measure: &impl Measure, rows: usize) -> (Line, Laid) {
+    match line {
+        Line::Command(command) => (
+            line.clone(),
+            Laid::Command {
+                rows: command_rows(command, measure, COMMAND_WIDTH, rows),
+                space: space(measure),
+            },
+        ),
+        Line::Plain(plain) => {
+            let (words, lines) = plain_lines(&plain.words, measure);
+            let drawn = Line::Plain(crate::screen::Plain {
+                words,
+                ..plain.clone()
+            });
+            (drawn, Laid::Plain(lines.min(rows)))
+        }
+    }
+}
+
+/// A space between the pieces of a command, as wide as it is drawn.
+#[must_use]
+pub fn space(measure: &impl Measure) -> f32 {
+    measure.width(Run {
+        text: " ",
+        style: Style::Command { program: false },
+    })
+}
+
+/// `command` in rows of `width`, at most `most` of them (none for as many as
+/// it takes): word by word, the program whole, a long directory shortened
+/// in the middle so the program fits next to it, and `…` where the rest
+/// was left out.
+#[must_use]
+pub fn command_rows(
+    command: &Command,
+    measure: &impl Measure,
+    width: f32,
+    most: usize,
+) -> Vec<Row> {
+    let piece_width = |text: &str, kind: Kind| {
+        let program = kind == Kind::Program;
+        let pad = if program { 2. * PILL_PAD } else { 0. };
+        measure.width(Run {
+            text,
+            style: Style::Command { program },
+        }) + pad
+    };
+    let space = piece_width(" ", Kind::Argument);
+    let mut tokens: Vec<Piece> = Vec::new();
+    if let Some(directory) = &command.directory {
+        // The prompt and the program on the first row.
+        let beside = piece_width("$", Kind::Faint)
+            + piece_width(&command.program, Kind::Program)
+            + 2. * space;
+        let room = width - beside;
+        let shown = shortened_path(directory, |text| piece_width(text, Kind::Faint) <= room);
+        tokens.push(Piece {
+            text: shown,
+            kind: Kind::Faint,
+        });
+        tokens.push(Piece {
+            text: "$".to_owned(),
+            kind: Kind::Faint,
+        });
+    }
+    tokens.extend(command.wrappers.iter().map(|word| Piece {
+        text: word.clone(),
+        kind: Kind::Faint,
+    }));
+    tokens.push(Piece {
+        text: command.program.clone(),
+        kind: Kind::Program,
+    });
+    tokens.extend(command.arguments.iter().map(|word| Piece {
+        text: word.clone(),
+        kind: Kind::Argument,
+    }));
+    // Word by word, a word too long for a row of its own broken in it.
+    let mut rows: Vec<Vec<Piece>> = Vec::new();
+    let mut row: Vec<Piece> = Vec::new();
+    let mut used = 0.;
+    for token in tokens {
+        let wide = piece_width(&token.text, token.kind);
+        let need = if row.is_empty() {
+            wide
         } else {
-            format!("{head}.{label}")
+            used + space + wide
         };
-        if longer.chars().count() > room {
+        if need <= width {
+            used = need;
+            row.push(token);
+            continue;
+        }
+        if !row.is_empty() {
+            rows.push(std::mem::take(&mut row));
+        }
+        // Alone on a row, broken where it must.
+        let mut rest = token.text.clone();
+        loop {
+            let whole = piece_width(&rest, token.kind);
+            if whole <= width {
+                used = whole;
+                row.push(Piece {
+                    text: rest,
+                    kind: token.kind,
+                });
+                break;
+            }
+            let fits = longest_prefix(&rest, |text| piece_width(text, token.kind) <= width);
+            let (head, tail) = split_at_char(&rest, fits.max(1));
+            rows.push(vec![Piece {
+                text: head,
+                kind: token.kind,
+            }]);
+            rest = tail;
+        }
+    }
+    if !row.is_empty() {
+        rows.push(row);
+    }
+    if most > 0 && rows.len() > most {
+        rows.truncate(most);
+        if let Some(last) = rows.last_mut() {
+            end_with_ellipsis(last, width, space, &piece_width);
+        }
+    }
+    rows.into_iter().map(merged).collect()
+}
+
+/// `row`, made to end in `…` within `width`: its last arguments give way,
+/// never the program.
+fn end_with_ellipsis(
+    row: &mut Vec<Piece>,
+    width: f32,
+    space: f32,
+    piece_width: &impl Fn(&str, Kind) -> f32,
+) {
+    let wide = |row: &[Piece]| {
+        let pieces: f32 = row
+            .iter()
+            .map(|piece| piece_width(&piece.text, piece.kind))
+            .sum();
+        pieces + space * count(row.len().saturating_sub(1))
+    };
+    let ellipsis = piece_width(ELLIPSIS, Kind::Argument);
+    loop {
+        if wide(row) + space + ellipsis <= width {
             break;
         }
-        head = longer;
+        match row.last_mut() {
+            Some(last) if last.kind != Kind::Program && last.text.chars().count() > 1 => {
+                let keep = last.text.chars().count().saturating_sub(1);
+                last.text = last.text.chars().take(keep).collect();
+            }
+            Some(last) if last.kind != Kind::Program => {
+                row.pop();
+            }
+            // Only the program is left: the ellipsis goes without room.
+            _ => break,
+        }
     }
-    if head.is_empty() {
-        let first = front.first().copied().unwrap_or_default();
-        head = first.chars().take(room.max(1)).collect();
-    }
-    format!("{head}…{tail}")
+    row.push(Piece {
+        text: ELLIPSIS.to_owned(),
+        kind: Kind::Argument,
+    });
 }
 
-/// A path that keeps its last part (the repository, the file) and as much
-/// of its start as fits.
-fn cut_path(path: &str, keep: usize) -> String {
-    let last = path
-        .rfind('/')
-        .map_or(path, |at| path.get(at..).unwrap_or(path));
-    let last_count = last.chars().count();
-    if keep <= last_count {
-        return cut_start(path, keep);
+/// Neighbouring pieces that look alike, as one.
+fn merged(pieces: Vec<Piece>) -> Row {
+    let mut merged: Vec<Piece> = Vec::new();
+    for piece in pieces {
+        match merged.last_mut() {
+            Some(last) if last.kind == piece.kind && piece.kind != Kind::Program => {
+                last.text.push(' ');
+                last.text.push_str(&piece.text);
+            }
+            _ => merged.push(piece),
+        }
     }
-    let front: String = path.chars().take(keep.saturating_sub(last_count)).collect();
-    format!("{front}…{last}")
+    Row { pieces: merged }
+}
+
+/// `path` as long as `fits` allows: whole, else its start and its last
+/// part (`~/proje…/skagent-integration`), else the end of its last part.
+#[must_use]
+pub fn shortened_path(path: &str, fits: impl Fn(&str) -> bool) -> String {
+    if fits(path) {
+        return path.to_owned();
+    }
+    let last = path
+        .trim_end_matches('/')
+        .rfind('/')
+        .and_then(|at| path.get(at..))
+        .unwrap_or(path);
+    let front = path.chars().count().saturating_sub(last.chars().count());
+    let head = |keep: usize| {
+        let start: String = path.chars().take(keep).collect();
+        format!("{start}{ELLIPSIS}{last}")
+    };
+    let keep = longest_prefix_by(front, |keep| fits(&head(keep)));
+    if keep > 0 {
+        return head(keep);
+    }
+    // Only the end of its last part.
+    let length = last.chars().count();
+    let tail = |keep: usize| {
+        let end: String = last.chars().skip(length.saturating_sub(keep)).collect();
+        format!("{ELLIPSIS}{end}")
+    };
+    tail(longest_prefix_by(length, |keep| fits(&tail(keep))).max(1))
+}
+
+/// How many characters of `text`'s start `fits` takes, at most.
+fn longest_prefix(text: &str, fits: impl Fn(&str) -> bool) -> usize {
+    longest_prefix_by(text.chars().count(), |keep| {
+        fits(&text.chars().take(keep).collect::<String>())
+    })
+}
+
+/// The largest `keep` up to `most` that `fits`, by bisection; 0 for none.
+fn longest_prefix_by(most: usize, fits: impl Fn(usize) -> bool) -> usize {
+    let (mut low, mut high, mut best) = (1, most, 0);
+    while low <= high {
+        let middle = low.saturating_add(high) / 2;
+        if fits(middle) {
+            best = middle;
+            low = middle.saturating_add(1);
+        } else {
+            high = middle.saturating_sub(1);
+        }
+    }
+    best
+}
+
+fn split_at_char(text: &str, at: usize) -> (String, String) {
+    (
+        text.chars().take(at).collect(),
+        text.chars().skip(at).collect(),
+    )
+}
+
+/// The room for the slot's words: the slot less its padding, its border,
+/// its glyph and the gap after it.
+pub const SLOT_TEXT: f32 = CONTENT - 2. * 12. - 2. * 2. - 18. - 10.;
+
+/// Whether `slot`'s words don't fit on one line at 15 px: two keys' names.
+/// Then they are set at 13 px, on two lines if they must.
+fn slot_small(slot: &Slot, measure: &impl Measure) -> bool {
+    let text = match slot {
+        Slot::Touch { text, .. } | Slot::Plug { text } | Slot::Looking { text } => text,
+        Slot::None | Slot::Pin { .. } | Slot::TryAgain | Slot::Close | Slot::Copy(_) => {
+            return false;
+        }
+    };
+    measure.width(Run {
+        text,
+        style: Style::Slot { small: false },
+    }) > SLOT_TEXT
+}
+
+/// How tall the card under the popup is: 0 without fingerprints.
+#[must_use]
+pub fn card_height(screen: &Screen, measure: &impl Measure) -> f32 {
+    if screen.card.is_empty() {
+        return 0.;
+    }
+    let (top, _, below) = CARD_PAD;
+    let mut height = top + CARD_HINT + below;
+    for fingerprint in &screen.card {
+        let lines = measure
+            .lines(
+                &[Run {
+                    text: &fingerprint.hash,
+                    style: Style::Fingerprint,
+                }],
+                CARD_TEXT,
+            )
+            .max(1);
+        height += CARD_LABEL + CARD_ROW_GAP + CARD_VALUE * count(lines) + CARD_ROW_GAP;
+    }
+    height
 }

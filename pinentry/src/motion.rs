@@ -1,41 +1,44 @@
 //! How the popup moves: what changes between two screens and how far
 //! along a motion is at a moment, free of any GUI code so it can be tested.
 //! Every motion is a function of the time since the screen appeared.
+//!
+//! The headline, the command and the slot never move between screens: what
+//! changed fades in where it is. Only the picture moves: the tile becomes
+//! the touch's circle and back, and a security key picked out of a row
+//! grows into the one picture.
 
 use std::time::Duration;
 
-use crate::fit::{BORDER, PAD_TOP, QUEUED_OFFSET, ROW_GAP, ROW_SLOT, ROW_TOP, SLOT_MARGIN, WIDTH};
-use crate::screen::{Frame, Picture, RowMode, Screen, Tile};
+use crate::fit::{SMALL_TILE, TILE, TILE_GAP};
+use crate::screen::{Face, Frame, Picture, Screen};
 
-/// How long a new screen fades in, and the square takes to round.
+/// How long a new screen fades in, and the tile takes to round.
 pub const CROSSFADE: Duration = Duration::from_millis(180);
+
+/// How long a row's tile takes to become the one picture.
+const FROM_ROW: Duration = Duration::from_millis(240);
 
 /// How the picture gets from the screen before to this one.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Tween {
     /// It fades in where it changed.
     Fade,
-    /// The large tile turns into the touch's circle, or back (design 19).
+    /// The tile turns into the touch's circle, or back.
     Round {
         /// Towards the circle.
         to_circle: bool,
     },
-    /// A tile of a row grows into the large picture while the others fade
-    /// out (design 21): the security key plugged in, or the one touched.
+    /// A tile of a row grows into the one picture while the others fade
+    /// out: the security key plugged in, or the one touched.
     FromRow {
-        /// Its slot in the row.
+        /// Its place in the row.
         index: usize,
-        /// The row's slots, a `+N` tile included.
-        slots: usize,
-        /// The row's tiles' size.
-        size: f32,
+        /// The row's tiles, a `+N` tile included.
+        tiles: usize,
         /// Whether the row was dashed (plug one in) rather than filled.
         dashed: bool,
     },
 }
-
-/// How long a row's tile takes to become the large picture.
-const FROM_ROW: Duration = Duration::from_millis(240);
 
 impl Tween {
     /// The tween from `before` to `screen`.
@@ -46,25 +49,29 @@ impl Tween {
         };
         let round = |frame: Frame| matches!(frame, Frame::Ring { .. });
         match &before.picture {
-            Picture::One(was)
-                if was.face == now.face && was.name == now.name && was.serial == now.serial =>
+            Picture::One(was) if was.face == now.face => match (round(was.frame), round(now.frame))
             {
-                match (was.frame, now.frame) {
-                    (Frame::Solid, to) if round(to) => Self::Round { to_circle: true },
-                    (from, Frame::Solid) if round(from) => Self::Round { to_circle: false },
-                    _ => Self::Fade,
-                }
+                (false, true) => Self::Round { to_circle: true },
+                (true, false) => Self::Round { to_circle: false },
+                _ => Self::Fade,
+            },
+            Picture::Several {
+                faces,
+                more,
+                dashed,
+            } => {
+                // An emoji tells a security key apart; two drawings don't.
+                let picked = |face: &Face| matches!(face, Face::Emoji(_)) && *face == now.face;
+                faces
+                    .iter()
+                    .position(picked)
+                    .map_or(Self::Fade, |index| Self::FromRow {
+                        index,
+                        tiles: faces.len().saturating_add(usize::from(*more > 0)),
+                        dashed: *dashed,
+                    })
             }
-            Picture::Row { tiles, more, mode } => tiles
-                .iter()
-                .position(|tile| same_security_key(tile, now))
-                .map_or(Self::Fade, |index| Self::FromRow {
-                    index,
-                    slots: tiles.len().saturating_add(usize::from(more.is_some())),
-                    size: row_size(tiles.len(), more.is_some()),
-                    dashed: *mode == RowMode::Plug,
-                }),
-            Picture::One(_) | Picture::Swap { .. } => Self::Fade,
+            Picture::One(_) => Self::Fade,
         }
     }
 
@@ -79,49 +86,39 @@ impl Tween {
     }
 }
 
-/// Whether a row's tile and the large picture show the same security key:
-/// a YubiKey by its serial, another by its name.
-fn same_security_key(row: &Tile, anchor: &Tile) -> bool {
-    row.face == anchor.face
-        && match (&row.serial, &anchor.serial) {
-            (Some(row), Some(anchor)) => row == anchor,
-            (None, None) => row.name.is_some() && row.name == anchor.name,
-            _ => false,
-        }
-}
-
-/// The size of a row's tiles: 72 for two, 64 for three or a `+N`.
+/// Where the middle of tile `index` of a row of `tiles` is, across, from
+/// the middle of the picture's box.
 #[must_use]
-pub fn row_size(tiles: usize, more: bool) -> f32 {
-    if tiles > 2 || more { 64. } else { 72. }
+pub fn row_offset(index: usize, tiles: usize) -> f32 {
+    let at = |count: usize| f32::from(u16::try_from(count).unwrap_or(u16::MAX));
+    let width = at(tiles) * SMALL_TILE + (at(tiles) - 1.).max(0.) * TILE_GAP;
+    -width / 2. + at(index) * (SMALL_TILE + TILE_GAP) + SMALL_TILE / 2.
 }
 
-/// Where and how the large picture is drawn at a moment of its tween.
+/// How the one picture is drawn at a moment of its tween.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pose {
-    /// 0 for the rounded square, 1 for the circle.
+    /// 0 for the rounded tile, 1 for the circle.
     pub round: f32,
-    /// The square's side.
-    pub side: f32,
-    /// How far it is from where it ends up, across and down.
-    pub offset: (f32, f32),
-    /// How much has come in of what is new: the ring, the pulses, the badge,
-    /// the name.
+    /// The tile's width.
+    pub width: f32,
+    /// How far it is from where it ends up, across.
+    pub offset: f32,
+    /// How much has come in of what is new: the ring, the badge.
     pub shown: f32,
     /// How much is left of a dashed outline: a security key plugged in.
     pub dashes: f32,
 }
 
 impl Pose {
-    /// The large picture of `tile`, `size` wide when still, `progress`
-    /// through `tween`.
+    /// The picture `progress` through `tween`, ending as `frame` frames it.
     #[must_use]
-    pub fn of(tile: &Tile, size: f32, tween: Tween, progress: f32, queued: bool) -> Self {
-        let circle = matches!(tile.frame, Frame::Ring { .. });
+    pub fn of(frame: Frame, tween: Tween, progress: f32) -> Self {
+        let circle = matches!(frame, Frame::Ring { .. });
         let still = Self {
             round: if circle { 1. } else { 0. },
-            side: size,
-            offset: (0., 0.),
+            width: TILE,
+            offset: 0.,
             shown: 1.,
             dashes: 0.,
         };
@@ -134,26 +131,14 @@ impl Pose {
             },
             Tween::FromRow {
                 index,
-                slots,
-                size: from,
+                tiles,
                 dashed,
             } => {
-                // Centres, from the top left of the card's inside.
-                let middle = WIDTH / 2. - BORDER;
-                let row = f32::from(u16::try_from(slots).unwrap_or(u16::MAX));
-                let place = f32::from(u16::try_from(index).unwrap_or(u16::MAX));
-                let width = row * ROW_SLOT + (row - 1.) * ROW_GAP;
-                let was = (
-                    middle - width / 2. + place * (ROW_SLOT + ROW_GAP) + ROW_SLOT / 2.,
-                    PAD_TOP + if queued { QUEUED_OFFSET } else { 0. } + ROW_TOP + from / 2.,
-                );
-                let slot = size + SLOT_MARGIN;
-                let now = (middle, PAD_TOP + slot / 2.);
                 let left = 1. - progress;
                 Self {
                     round: if circle { progress } else { 0. },
-                    side: from + (size - from) * progress,
-                    offset: ((was.0 - now.0) * left, (was.1 - now.1) * left),
+                    width: SMALL_TILE + (TILE - SMALL_TILE) * progress,
+                    offset: row_offset(index, tiles) * left,
                     shown: progress,
                     dashes: if dashed { left } else { 0. },
                 }

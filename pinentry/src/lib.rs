@@ -1,6 +1,7 @@
 //! skagent's popup: one window that takes the user through a request of the
 //! agent (selection, PIN, touch, result), speaking the protocol in
-//! `skagent-popup`. Design v6.
+//! `skagent-popup`. Design v7: what is asked, who asked and the user's
+//! move, always in the same places.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![forbid(unsafe_code)]
 

@@ -196,7 +196,7 @@ pkgs.testers.runNixOSTest {
         assert first["type"] == "style", first
         style = first["style"]
         assert style["scale-percent"] == 125 and style["dark"]["accent"] == "#88c0d0", style
-        assert style["light"]["accent"] == "#1c71d8", style
+        assert style["light"]["accent"] == "#2f6fe4", style
         # What to draw with can't follow later: it is an argument.
         assert alice_ok("cat ${dir}/args").strip() == "--renderer gpu"
         # A setting it can't use is skipped with a warning, not fatal.

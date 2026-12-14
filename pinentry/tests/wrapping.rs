@@ -1,8 +1,11 @@
-//! Where GPUI breaks a fact's lines, measured as the popup measures
-//! (`ui::Measured`, the bundled fonts): a host at its dots, never at its
-//! hyphens, unless only Unicode's breaks fit it whole.
+//! Where GPUI breaks the popup's lines, measured as the popup measures
+//! (`ui::Measured`, the bundled fonts): a host whole on its line if it fits
+//! there, else after its dots, never at its hyphens; the command word by
+//! word in the monospaced font.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![forbid(unsafe_code)]
+
+mod support;
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -10,10 +13,14 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result, ensure};
 use gpui::{TextSystem, WindowTextSystem};
 use gpui_renderer_wgpu::CosmicTextSystem;
-use skagent_pinentry::fit::{Breaks, CHIP_TEXT, Measure as _, Run, Style, fit_fact, shown};
-use skagent_pinentry::screen::{Cut, Fact, FactKind, Icon, Look, Part};
+use skagent_pinentry::fit::{
+    HEADLINE_WIDTH, Laid, Measure as _, Run, Style, ZERO_WIDTH_SPACE, breakable, fit,
+};
+use skagent_pinentry::screen::{Breaks, Look, Screen, Words, text_of};
 use skagent_pinentry::theme::{Mode, Theme};
 use skagent_pinentry::ui::Measured;
+use skagent_popup::{Request, State};
+use support::{github, named, pin};
 
 /// GPUI's text system with the fonts the Nix package bundles, which the
 /// devshell names too.
@@ -37,116 +44,85 @@ fn text_system() -> Result<WindowTextSystem> {
     Ok(WindowTextSystem::new(text_system))
 }
 
-/// A tinted fact: `user@`, muted, and the host.
-fn login(user: &str, host: &str) -> Fact {
-    Fact {
-        kind: FactKind::Target,
-        icon: Icon::Globe,
-        parts: vec![
-            Part {
-                text: format!("{user}@"),
-                look: Look::Soft,
-                cut: Cut::Keep,
-            },
-            Part {
-                text: host.to_owned(),
-                look: Look::Strong,
-                cut: Cut::Host,
-            },
-        ],
-    }
+fn login(user: &str, host: &str) -> State {
+    pin(Request::Login {
+        user: user.to_owned(),
+        host: named(host),
+        via: None,
+        by: None,
+    })
 }
 
-/// How many lines `fact`'s parts take, broken as `breaks` says.
-fn lines(measured: &Measured<'_>, fact: &Fact, breaks: Breaks) -> usize {
-    let texts: Vec<Cow<'_, str>> = fact.parts.iter().map(|part| shown(part, breaks)).collect();
-    let runs: Vec<Run<'_>> = fact
-        .parts
+fn host(screen: &Screen) -> Result<String> {
+    screen
+        .headline
         .iter()
-        .zip(&texts)
-        .map(|(part, text)| Run {
-            text,
-            style: Style::Chip {
-                target: true,
-                look: part.look,
-            },
-        })
-        .collect();
-    measured.lines(&runs, CHIP_TEXT)
-}
-
-fn host_text(fact: &Fact) -> Result<&str> {
-    Ok(fact.parts.get(1).context("no host")?.text.as_str())
+        .find(|words| words.look == Look::Target)
+        .map(|words| words.text.clone())
+        .context("no host")
 }
 
 #[test]
-fn a_host_breaks_at_its_dots() -> Result<()> {
+fn the_designs_pin_screen_takes_one_line_each() -> Result<()> {
     let text_system = text_system()?;
     let theme = Theme::new(Mode::Light);
     let measured = Measured {
         text_system: &text_system,
         theme: &theme,
     };
-    // Two lines either way: Unicode would break it as `bastion.eu-` /
-    // `central-1.…`, so the popup breaks it at a dot.
-    let via = login("root", "bastion.eu-central-1.corp.example.com.internal");
-    ensure!(lines(&measured, &via, Breaks::Dots) == 2);
-    let (fitted, taken) = fit_fact(&via, &measured, 2);
-    ensure!(taken == 2);
+    let fitted = fit(&Screen::of(&pin(github())), &measured);
+    ensure!(!fitted.small && fitted.headline_lines == 1, "{fitted:?}");
+    let Some(Laid::Command { rows, space }) = &fitted.line else {
+        anyhow::bail!("no command");
+    };
     ensure!(
-        host_text(&fitted)?
-            == "bastion.\u{200b}eu-\u{2060}central-\u{2060}1.\u{200b}corp.\u{200b}example.\u{200b}com.internal",
-        "{fitted:?}"
+        rows.len() == 1 && *space > 6. && *space < 9.,
+        "{rows:?} {space}"
     );
     Ok(())
 }
 
 #[test]
-fn a_hosts_last_two_labels_stay_on_one_line() -> Result<()> {
+fn a_host_that_fits_on_a_line_moves_there_whole() -> Result<()> {
     let text_system = text_system()?;
     let theme = Theme::new(Mode::Light);
     let measured = Measured {
         text_system: &text_system,
         theme: &theme,
     };
-    // As the hop shows it: with every dot a break, `com` would go to the
-    // second line alone.
-    let host = "bastion.eu-central-1.corp.example.com";
-    let mut via = login("root", host);
-    via.kind = FactKind::Neutral;
-    let (fitted, taken) = fit_fact(&via, &measured, 2);
-    ensure!(taken == 2);
-    ensure!(
-        host_text(&fitted)?.ends_with("corp.\u{200b}example.com"),
-        "{fitted:?}"
+    let fitted = fit(
+        &Screen::of(&login("root", "build01.prod.example.com")),
+        &measured,
     );
+    ensure!(!fitted.small && fitted.headline_lines == 2, "{fitted:?}");
+    ensure!(!host(&fitted.screen)?.contains(ZERO_WIDTH_SPACE));
     Ok(())
 }
 
 #[test]
-fn a_host_that_only_fits_whole_with_unicodes_breaks_gets_them() -> Result<()> {
+fn a_long_host_breaks_after_its_dots() -> Result<()> {
     let text_system = text_system()?;
     let theme = Theme::new(Mode::Light);
     let measured = Measured {
         text_system: &text_system,
         theme: &theme,
     };
-    let cloud = login(
-        "ec2-user",
-        "ec2-203-0-113-25.eu-central-1.compute.amazonaws.com",
+    // As the design draws it: "Log in as ec2-user to" /
+    // "ec2-203-0-113-25.eu-central-1." / "compute.amazonaws.com".
+    let fitted = fit(
+        &Screen::of(&login(
+            "ec2-user",
+            "ec2-203-0-113-25.eu-central-1.compute.amazonaws.com",
+        )),
+        &measured,
     );
-    // Its labels are long: broken at its dots it takes three lines.
-    ensure!(lines(&measured, &cloud, Breaks::Dots) == 3);
-    ensure!(lines(&measured, &cloud, Breaks::Unicode) == 2);
-    let (fitted, taken) = fit_fact(&cloud, &measured, 2);
-    ensure!(taken == 2);
-    // Whole, rather than cut.
-    ensure!(host_text(&fitted)? == "ec2-203-0-113-25.eu-central-1.compute.amazonaws.com");
-    // On one line, it is cut, and breaks nowhere.
-    let (cut, taken) = fit_fact(&cloud, &measured, 1);
-    ensure!(taken == 1);
-    let cut = host_text(&cut)?.replace(['\u{200b}', '\u{2060}'], "");
-    ensure!(cut.contains('…') && cut.ends_with("amazonaws.com"), "{cut}");
+    ensure!(fitted.small && fitted.headline_lines == 3, "{fitted:?}");
+    let host = host(&fitted.screen)?;
+    ensure!(
+        host.contains("1.\u{200b}compute.\u{200b}amazonaws.com"),
+        "{host:?}"
+    );
+    ensure!(!host.contains('…'), "{host:?}");
     Ok(())
 }
 
@@ -158,14 +134,58 @@ fn what_keeps_a_host_together_takes_no_room() -> Result<()> {
         text_system: &text_system,
         theme: &theme,
     };
-    // A label as wide as the chip: neither the dots nor the hyphens nor the
-    // characters between them make it wider.
+    // A label as wide as the headline: neither the dots nor the hyphens nor
+    // the characters between them make it wider.
     for host in ["a-b.c-d.e-f.g-h.i-j.k-l", "build01.prod.example.com"] {
-        let fact = login("x", host);
+        let words = Words {
+            text: host.to_owned(),
+            look: Look::Target,
+            breaks: Breaks::Host,
+        };
+        let style = Style::Headline {
+            small: false,
+            strong: true,
+        };
+        let marked = breakable(&words);
+        let with = measured.width(Run {
+            text: &marked,
+            style,
+        });
+        let without = measured.width(Run { text: host, style });
+        ensure!((with - without).abs() < 0.5, "{host}: {with} != {without}");
         ensure!(
-            lines(&measured, &fact, Breaks::Dots) == lines(&measured, &fact, Breaks::Unicode),
+            measured.lines(
+                &[Run {
+                    text: &marked,
+                    style
+                }],
+                HEADLINE_WIDTH
+            ) == 1,
             "{host}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn the_command_is_monospaced() -> Result<()> {
+    let text_system = text_system()?;
+    let theme = Theme::new(Mode::Light);
+    let measured = Measured {
+        text_system: &text_system,
+        theme: &theme,
+    };
+    let style = Style::Command { program: false };
+    let one = measured.width(Run { text: "x", style });
+    let eight = measured.width(Run {
+        text: "git push",
+        style,
+    });
+    ensure!((eight - 8. * one).abs() < 0.5, "{eight} != 8 × {one}");
+    // The headline is drawn with what keeps its host together, and reads
+    // as it was.
+    let fitted = fit(&Screen::of(&pin(github())), &measured);
+    let headline = text_of(&fitted.screen.headline).replace(['\u{200b}', '\u{2060}'], "");
+    ensure!(headline == "Log in as git to github.com", "{headline:?}");
     Ok(())
 }

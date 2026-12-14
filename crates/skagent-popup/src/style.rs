@@ -174,115 +174,140 @@ impl<'de> Deserialize<'de> for Color {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct Palette {
-    /// The card.
+    /// The popup.
     pub surface: Color,
-    /// Titles and typed PIN dots.
+    /// What a request is about: the host, the file, the commit.
     pub text: Color,
-    /// The PIN field's ring, buttons, the countdown and pulse.
+    /// The PIN field's ring, the submit button, Try again, the touch ring.
     pub accent: Color,
     /// The badge of a finished request.
     pub success: Color,
-    /// Warning badges and text, the YubiKey's contact.
+    /// What deserves a second look: its ring, field and badges.
     pub warning: Color,
-    /// Error badges, text and the wrong PIN's ring.
+    /// What failed: the wrong PIN's field, the failure badge.
     pub error: Color,
-    /// Subtitles and small print.
+    /// The rest of the headline, and a command's arguments.
+    pub secondary_text: Color,
+    /// A plain second line, the footer, the labels of Details.
     pub muted_text: Color,
-    /// "PIN" in the empty field.
+    /// A command's directory and what it was run with: dimmed.
+    pub faint_text: Color,
+    /// The security key's name in the empty PIN field.
     pub placeholder: Color,
-    /// The card's edge.
+    /// The popup's edge, and a key cap's.
     pub border: Color,
-    /// The PIN field, the command box and the queue pill.
+    /// The PIN field, the queue chip, a quiet button.
     pub field: Color,
     /// The PIN field after a wrong PIN.
     pub field_error: Color,
-    /// Icons on accent and error.
+    /// The PIN field when the request deserves a second look.
+    pub field_warning: Color,
+    /// Text and icons on accent and error.
     pub on_accent: Color,
     /// The icon on success.
     pub on_success: Color,
     /// Icons on warning.
     pub on_warning: Color,
-    /// Behind the key's emoji.
+    /// Behind the security key's emoji.
     pub avatar: Color,
-    /// Behind the key's emoji when something needs attention.
-    pub avatar_warning: Color,
-    /// Behind the key's emoji when something failed.
-    pub avatar_error: Color,
-    /// The dashed edge of a key that isn't there.
+    /// The dashed edge of a security key that isn't there, and of the
+    /// slot that asks to plug it in.
     pub avatar_missing: Color,
-    /// Behind the YubiKey drawing and loaded keys.
+    /// Behind the drawing of a security key, and the loaded keys.
     pub device: Color,
-    /// The countdown ring's track and the closing bar's.
+    /// The touch ring's track.
     pub ring_track: Color,
-    /// PIN tries left.
-    pub dot: Color,
-    /// PIN tries used, and the closing bar.
-    pub dot_hollow: Color,
-    /// Behind what a request allows.
+    /// The ring that counts down until a result closes.
+    pub ring_close: Color,
+    /// That ring's track.
+    pub ring_close_track: Color,
+    /// Behind a command's program and the touch.
     pub chip: Color,
-    /// Behind what a request allows when its host isn't known.
+    /// Behind the touch when the request deserves a second look.
     pub chip_warning: Color,
+    /// The card under the popup with a host key's fingerprint.
+    pub card: Color,
+    /// That card's edge.
+    pub card_border: Color,
+    /// The accent as text: a command's program, the touch.
+    pub accent_text: Color,
     /// Warning text on the surface: the warning colour, dark enough to read.
     pub warning_text: Color,
+    /// Error text on the surface: why it failed, a wrong PIN.
+    pub error_text: Color,
+    /// Success text on the surface: a known host in Details.
+    pub success_text: Color,
 }
 
 impl Palette {
     /// The design's light colours.
     pub const LIGHT: Self = Self {
         surface: Color::rgb(0x00ff_ffff),
-        text: Color::rgb(0x001f_1f23),
-        accent: Color::rgb(0x001c_71d8),
-        success: Color::rgb(0x001a_7f5a),
-        warning: Color::rgb(0x00e5_a50a),
-        error: Color::rgb(0x00c0_1c28),
-        muted_text: Color::rgb(0x006b_6970),
-        placeholder: Color::rgb(0x006b_6970),
-        border: Color::rgb(0x00e4_e4e8),
-        field: Color::rgb(0x00f4_f4f6),
-        field_error: Color::rgb(0x00fd_f0f1),
+        text: Color::rgb(0x0011_1214),
+        accent: Color::rgb(0x002f_6fe4),
+        success: Color::rgb(0x001e_8e4e),
+        warning: Color::rgb(0x00c9_8204),
+        error: Color::rgb(0x00d0_342c),
+        secondary_text: Color::rgb(0x004a_4e55),
+        muted_text: Color::rgb(0x0062_666e),
+        faint_text: Color::rgb(0x006e_737b),
+        placeholder: Color::rgb(0x0076_7b83),
+        border: Color::rgb(0x00e4_e6ea),
+        field: Color::rgb(0x00f5_f7fa),
+        field_error: Color::rgb(0x00fd_f3f2),
+        field_warning: Color::rgb(0x00ff_fbf2),
         on_accent: Color::rgb(0x00ff_ffff),
         on_success: Color::rgb(0x00ff_ffff),
-        on_warning: Color::rgb(0x001f_1f23),
-        avatar: Color::rgb(0x00ff_f1e5),
-        avatar_warning: Color::rgb(0x00fd_f3e1),
-        avatar_error: Color::rgb(0x00fd_f0f1),
-        avatar_missing: Color::rgb(0x00b9_b8bf),
-        device: Color::rgb(0x00ee_f0f4),
-        ring_track: Color::rgb(0x00ec_ecf0),
-        dot: Color::rgb(0x001f_1f23),
-        dot_hollow: Color::rgb(0x009a_99a0),
-        chip: Color::rgb(0x00e9_f1fb),
-        chip_warning: Color::rgb(0x00fb_f0d9),
-        warning_text: Color::rgb(0x008a_5a00),
+        on_warning: Color::rgb(0x00ff_ffff),
+        avatar: Color::rgb(0x00fc_ebdd),
+        avatar_missing: Color::rgb(0x00a9_aeb6),
+        device: Color::rgb(0x00ee_f0f3),
+        ring_track: Color::rgb(0x00e3_ebfa),
+        ring_close: Color::rgb(0x00a3_a8b0),
+        ring_close_track: Color::rgb(0x00ec_eef1),
+        chip: Color::rgb(0x00ea_f1fd),
+        chip_warning: Color::rgb(0x00ff_f3da),
+        card: Color::rgb(0x00ff_f8ea),
+        card_border: Color::rgb(0x00f1_d9a6),
+        accent_text: Color::rgb(0x001a_4fb5),
+        warning_text: Color::rgb(0x009a_5800),
+        error_text: Color::rgb(0x00c4_2a22),
+        success_text: Color::rgb(0x001e_7a45),
     };
 
     /// The design's dark colours.
     pub const DARK: Self = Self {
-        surface: Color::rgb(0x001c_1c1f),
-        text: Color::rgb(0x00f2_f2f4),
-        accent: Color::rgb(0x0035_84e4),
-        success: Color::rgb(0x0057_e389),
-        warning: Color::rgb(0x00f5_c26b),
-        error: Color::rgb(0x00ff_7b72),
-        muted_text: Color::rgb(0x00a3_a2a8),
-        placeholder: Color::rgb(0x009a_99a0),
-        border: Color::rgb(0x0030_3036),
-        field: Color::rgb(0x002a_2a2f),
-        field_error: Color::rgb(0x0035_2224),
+        surface: Color::rgb(0x001d_1f24),
+        text: Color::rgb(0x00f4_f5f6),
+        accent: Color::rgb(0x005b_93f5),
+        success: Color::rgb(0x002f_a866),
+        warning: Color::rgb(0x00d9_9a2b),
+        error: Color::rgb(0x00e5_534b),
+        secondary_text: Color::rgb(0x00b9_bdc4),
+        muted_text: Color::rgb(0x00a3_a7af),
+        faint_text: Color::rgb(0x008d_929a),
+        placeholder: Color::rgb(0x008d_929a),
+        border: Color::rgb(0x002c_2f36),
+        field: Color::rgb(0x0025_272d),
+        field_error: Color::rgb(0x002f_2427),
+        field_warning: Color::rgb(0x0025_272d),
         on_accent: Color::rgb(0x00ff_ffff),
-        on_success: Color::rgb(0x001c_1c1f),
-        on_warning: Color::rgb(0x001c_1c1f),
-        avatar: Color::rgb(0x003d_2b1f),
-        avatar_warning: Color::rgb(0x003a_2f1a),
-        avatar_error: Color::rgb(0x0035_2224),
-        avatar_missing: Color::rgb(0x005a_5960),
-        device: Color::rgb(0x002c_2e33),
-        ring_track: Color::rgb(0x002f_2f35),
-        dot: Color::rgb(0x00f2_f2f4),
-        dot_hollow: Color::rgb(0x006b_6a70),
-        chip: Color::rgb(0x001f_2c3d),
-        chip_warning: Color::rgb(0x003a_301b),
-        warning_text: Color::rgb(0x00f5_c26b),
+        on_success: Color::rgb(0x001d_1f24),
+        on_warning: Color::rgb(0x001d_1f24),
+        avatar: Color::rgb(0x003b_2a21),
+        avatar_missing: Color::rgb(0x0063_666c),
+        device: Color::rgb(0x002a_2c32),
+        ring_track: Color::rgb(0x0024_3047),
+        ring_close: Color::rgb(0x006e_737b),
+        ring_close_track: Color::rgb(0x002a_2c32),
+        chip: Color::rgb(0x001e_2a40),
+        chip_warning: Color::rgb(0x003a_3020),
+        card: Color::rgb(0x002c_2820),
+        card_border: Color::rgb(0x0054_4223),
+        accent_text: Color::rgb(0x00a8_c6ff),
+        warning_text: Color::rgb(0x00f2_b24c),
+        error_text: Color::rgb(0x00ff_6b5e),
+        success_text: Color::rgb(0x004f_cb85),
     };
 
     /// The colour `token` names.
@@ -295,25 +320,31 @@ impl Palette {
             Token::Success => self.success,
             Token::Warning => self.warning,
             Token::Error => self.error,
+            Token::SecondaryText => self.secondary_text,
             Token::MutedText => self.muted_text,
+            Token::FaintText => self.faint_text,
             Token::Placeholder => self.placeholder,
             Token::Border => self.border,
             Token::Field => self.field,
             Token::FieldError => self.field_error,
+            Token::FieldWarning => self.field_warning,
             Token::OnAccent => self.on_accent,
             Token::OnSuccess => self.on_success,
             Token::OnWarning => self.on_warning,
             Token::Avatar => self.avatar,
-            Token::AvatarWarning => self.avatar_warning,
-            Token::AvatarError => self.avatar_error,
             Token::AvatarMissing => self.avatar_missing,
             Token::Device => self.device,
             Token::RingTrack => self.ring_track,
-            Token::Dot => self.dot,
-            Token::DotHollow => self.dot_hollow,
+            Token::RingClose => self.ring_close,
+            Token::RingCloseTrack => self.ring_close_track,
             Token::Chip => self.chip,
             Token::ChipWarning => self.chip_warning,
+            Token::Card => self.card,
+            Token::CardBorder => self.card_border,
+            Token::AccentText => self.accent_text,
             Token::WarningText => self.warning_text,
+            Token::ErrorText => self.error_text,
+            Token::SuccessText => self.success_text,
         }
     }
 
@@ -325,25 +356,31 @@ impl Palette {
             Token::Success => &mut self.success,
             Token::Warning => &mut self.warning,
             Token::Error => &mut self.error,
+            Token::SecondaryText => &mut self.secondary_text,
             Token::MutedText => &mut self.muted_text,
+            Token::FaintText => &mut self.faint_text,
             Token::Placeholder => &mut self.placeholder,
             Token::Border => &mut self.border,
             Token::Field => &mut self.field,
             Token::FieldError => &mut self.field_error,
+            Token::FieldWarning => &mut self.field_warning,
             Token::OnAccent => &mut self.on_accent,
             Token::OnSuccess => &mut self.on_success,
             Token::OnWarning => &mut self.on_warning,
             Token::Avatar => &mut self.avatar,
-            Token::AvatarWarning => &mut self.avatar_warning,
-            Token::AvatarError => &mut self.avatar_error,
             Token::AvatarMissing => &mut self.avatar_missing,
             Token::Device => &mut self.device,
             Token::RingTrack => &mut self.ring_track,
-            Token::Dot => &mut self.dot,
-            Token::DotHollow => &mut self.dot_hollow,
+            Token::RingClose => &mut self.ring_close,
+            Token::RingCloseTrack => &mut self.ring_close_track,
             Token::Chip => &mut self.chip,
             Token::ChipWarning => &mut self.chip_warning,
+            Token::Card => &mut self.card,
+            Token::CardBorder => &mut self.card_border,
+            Token::AccentText => &mut self.accent_text,
             Token::WarningText => &mut self.warning_text,
+            Token::ErrorText => &mut self.error_text,
+            Token::SuccessText => &mut self.success_text,
         }
     }
 
@@ -389,8 +426,12 @@ pub enum Token {
     Warning,
     /// `error`
     Error,
+    /// `secondary-text`
+    SecondaryText,
     /// `muted-text`
     MutedText,
+    /// `faint-text`
+    FaintText,
     /// `placeholder`
     Placeholder,
     /// `border`
@@ -399,6 +440,8 @@ pub enum Token {
     Field,
     /// `field-error`
     FieldError,
+    /// `field-warning`
+    FieldWarning,
     /// `on-accent`
     OnAccent,
     /// `on-success`
@@ -407,26 +450,32 @@ pub enum Token {
     OnWarning,
     /// `avatar`
     Avatar,
-    /// `avatar-warning`
-    AvatarWarning,
-    /// `avatar-error`
-    AvatarError,
     /// `avatar-missing`
     AvatarMissing,
     /// `device`
     Device,
     /// `ring-track`
     RingTrack,
-    /// `dot`
-    Dot,
-    /// `dot-hollow`
-    DotHollow,
+    /// `ring-close`
+    RingClose,
+    /// `ring-close-track`
+    RingCloseTrack,
     /// `chip`
     Chip,
     /// `chip-warning`
     ChipWarning,
+    /// `card`
+    Card,
+    /// `card-border`
+    CardBorder,
+    /// `accent-text`
+    AccentText,
     /// `warning-text`
     WarningText,
+    /// `error-text`
+    ErrorText,
+    /// `success-text`
+    SuccessText,
 }
 
 /// How a colour the configuration doesn't set is made.
@@ -441,8 +490,6 @@ pub enum Rule {
         /// How much of it.
         percent: u8,
     },
-    /// The same as another colour.
-    Same(Token),
     /// Ink on another colour: the lighter of text and surface where it
     /// reaches 3:1 (WCAG's minimum for icons), else the darker.
     On(Token),
@@ -459,7 +506,6 @@ impl Rule {
         match self {
             Self::Base => Vec::new(),
             Self::Tint { towards, .. } => vec![Token::Surface, towards],
-            Self::Same(token) => vec![token],
             Self::On(token) | Self::Readable(token) => vec![token, Token::Surface, Token::Text],
         }
     }
@@ -471,7 +517,6 @@ impl Rule {
             // Never asked for: base colours are always the preset's or set.
             Self::Base => palette.surface,
             Self::Tint { towards, percent } => palette.surface.mix(palette.get(towards), percent),
-            Self::Same(token) => palette.get(token),
             Self::On(token) => {
                 let fill = palette.get(token);
                 let (light, dark) = if palette.text.luminance() > palette.surface.luminance() {
@@ -503,32 +548,38 @@ impl Rule {
 
 impl Token {
     /// Every colour, each after the ones it's made from.
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 31] = [
         Self::Surface,
         Self::Text,
         Self::Accent,
         Self::Success,
         Self::Warning,
         Self::Error,
+        Self::SecondaryText,
         Self::MutedText,
+        Self::FaintText,
         Self::Placeholder,
         Self::Border,
         Self::Field,
         Self::FieldError,
+        Self::FieldWarning,
         Self::OnAccent,
         Self::OnSuccess,
         Self::OnWarning,
         Self::Avatar,
-        Self::AvatarWarning,
-        Self::AvatarError,
         Self::AvatarMissing,
         Self::Device,
         Self::RingTrack,
-        Self::Dot,
-        Self::DotHollow,
+        Self::RingClose,
+        Self::RingCloseTrack,
         Self::Chip,
         Self::ChipWarning,
+        Self::Card,
+        Self::CardBorder,
+        Self::AccentText,
         Self::WarningText,
+        Self::ErrorText,
+        Self::SuccessText,
     ];
 
     /// The name in the configuration.
@@ -541,25 +592,31 @@ impl Token {
             Self::Success => "success",
             Self::Warning => "warning",
             Self::Error => "error",
+            Self::SecondaryText => "secondary-text",
             Self::MutedText => "muted-text",
+            Self::FaintText => "faint-text",
             Self::Placeholder => "placeholder",
             Self::Border => "border",
             Self::Field => "field",
             Self::FieldError => "field-error",
+            Self::FieldWarning => "field-warning",
             Self::OnAccent => "on-accent",
             Self::OnSuccess => "on-success",
             Self::OnWarning => "on-warning",
             Self::Avatar => "avatar",
-            Self::AvatarWarning => "avatar-warning",
-            Self::AvatarError => "avatar-error",
             Self::AvatarMissing => "avatar-missing",
             Self::Device => "device",
             Self::RingTrack => "ring-track",
-            Self::Dot => "dot",
-            Self::DotHollow => "dot-hollow",
+            Self::RingClose => "ring-close",
+            Self::RingCloseTrack => "ring-close-track",
             Self::Chip => "chip",
             Self::ChipWarning => "chip-warning",
+            Self::Card => "card",
+            Self::CardBorder => "card-border",
+            Self::AccentText => "accent-text",
             Self::WarningText => "warning-text",
+            Self::ErrorText => "error-text",
+            Self::SuccessText => "success-text",
         }
     }
 
@@ -582,26 +639,80 @@ impl Token {
             | Self::Success
             | Self::Warning
             | Self::Error => Rule::Base,
-            Self::MutedText => tint(Self::Text, 65),
-            Self::Placeholder => tint(Self::Text, 63),
+            Self::SecondaryText => tint(Self::Text, 75),
+            Self::MutedText => tint(Self::Text, 64),
+            Self::FaintText => tint(Self::Text, 57),
+            Self::Placeholder => tint(Self::Text, 55),
             Self::Border => tint(Self::Text, 11),
-            Self::Field => tint(Self::Text, 6),
-            Self::FieldError => tint(Self::Error, 9),
+            Self::Field => tint(Self::Text, 4),
+            Self::FieldError => tint(Self::Error, 6),
+            Self::FieldWarning => tint(Self::Warning, 5),
             Self::OnAccent => Rule::On(Self::Accent),
             Self::OnSuccess => Rule::On(Self::Success),
             Self::OnWarning => Rule::On(Self::Warning),
             Self::Avatar => tint(Self::Warning, 11),
-            Self::AvatarWarning => tint(Self::Warning, 9),
-            Self::AvatarError => Rule::Same(Self::FieldError),
-            Self::AvatarMissing => tint(Self::Text, 30),
-            Self::Device => tint(Self::Text, 7),
-            Self::RingTrack => tint(Self::Text, 8),
-            Self::Dot => Rule::Same(Self::Text),
-            Self::DotHollow => tint(Self::Text, 41),
-            Self::Chip => tint(Self::Accent, 12),
-            Self::ChipWarning => tint(Self::Warning, 12),
+            Self::AvatarMissing => tint(Self::Text, 35),
+            Self::Device | Self::RingCloseTrack => tint(Self::Text, 7),
+            Self::RingTrack => tint(Self::Accent, 14),
+            Self::RingClose => tint(Self::Text, 38),
+            Self::Chip => tint(Self::Accent, 10),
+            Self::ChipWarning => tint(Self::Warning, 15),
+            Self::Card => tint(Self::Warning, 8),
+            Self::CardBorder => tint(Self::Warning, 33),
+            Self::AccentText => Rule::Readable(Self::Accent),
             Self::WarningText => Rule::Readable(Self::Warning),
+            Self::ErrorText => Rule::Readable(Self::Error),
+            Self::SuccessText => Rule::Readable(Self::Success),
         }
+    }
+}
+
+/// The key that opens and closes Details, pressed alone: pressed and let go
+/// with no other key in between.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DetailsKey {
+    /// Alt.
+    #[default]
+    Alt,
+    /// Control.
+    Control,
+    /// The Super (Windows, Command) key.
+    Super,
+    /// None: Details opens with a click only.
+    None,
+}
+
+impl DetailsKey {
+    /// Every key, by its names in the configuration.
+    pub const ALL: [Self; 4] = [Self::Alt, Self::Control, Self::Super, Self::None];
+
+    /// The name in the configuration.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Alt => "alt",
+            Self::Control => "control",
+            Self::Super => "super",
+            Self::None => "none",
+        }
+    }
+
+    /// What its key cap says.
+    #[must_use]
+    pub const fn cap(self) -> Option<&'static str> {
+        match self {
+            Self::Alt => Some("Alt"),
+            Self::Control => Some("Ctrl"),
+            Self::Super => Some("Super"),
+            Self::None => None,
+        }
+    }
+
+    /// The key called `name`.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|key| key.name() == name)
     }
 }
 
@@ -674,6 +785,9 @@ pub struct Style {
     pub monospace_font_features: BTreeMap<String, u32>,
     /// The size of the whole popup, in percent of the design's.
     pub scale_percent: u16,
+    /// The key that opens Details, pressed alone.
+    #[serde(default)]
+    pub details_key: DetailsKey,
     /// The light colours.
     pub light: Palette,
     /// The dark colours.
@@ -690,6 +804,7 @@ impl Default for Style {
             font_features: BTreeMap::new(),
             monospace_font_features: BTreeMap::new(),
             scale_percent: 100,
+            details_key: DetailsKey::Alt,
             light: Palette::LIGHT,
             dark: Palette::DARK,
         }
@@ -717,13 +832,15 @@ impl Style {
                 "monospace-font-features" => parse_features(value, &setting, &mut warnings)
                     .map(|features| style.monospace_font_features = features),
                 "scale" => parse_scale(value).map(|scale| style.scale_percent = scale),
+                "details-key" => parse_details_key(value).map(|key| style.details_key = key),
                 "light" => parse_colors(value, &setting, &mut warnings)
                     .map(|overrides| style.light = Palette::resolve(&Palette::LIGHT, &overrides)),
                 "dark" => parse_colors(value, &setting, &mut warnings)
                     .map(|overrides| style.dark = Palette::resolve(&Palette::DARK, &overrides)),
                 _ => Err(
                     "no such setting (known: renderer, appearance, font, monospace-font, \
-                          font-features, monospace-font-features, scale, light, dark)"
+                          font-features, monospace-font-features, scale, details-key, light, \
+                          dark)"
                         .to_owned(),
                 ),
             };
@@ -740,6 +857,15 @@ fn parse_renderer(value: &toml::Value) -> Result<Renderer, String> {
         .as_str()
         .and_then(Renderer::named)
         .ok_or_else(|| format!("{} isn't \"auto\", \"gpu\" or \"cpu\"", shown(value)))
+}
+
+fn parse_details_key(value: &toml::Value) -> Result<DetailsKey, String> {
+    value.as_str().and_then(DetailsKey::named).ok_or_else(|| {
+        format!(
+            "{} isn't \"alt\", \"control\", \"super\" or \"none\"",
+            shown(value)
+        )
+    })
 }
 
 fn parse_appearance(value: &toml::Value) -> Result<Appearance, String> {

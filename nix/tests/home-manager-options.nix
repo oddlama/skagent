@@ -64,6 +64,7 @@ let
       };
       monospaceFontFeatures.zero = true;
       scale = 1.25;
+      detailsKey = "control";
       light.accent = "#2f6feb";
       dark = lib.genAttrs [
         "surface"
@@ -72,25 +73,31 @@ let
         "success"
         "warning"
         "error"
+        "secondary-text"
         "muted-text"
+        "faint-text"
         "placeholder"
         "border"
         "field"
         "field-error"
+        "field-warning"
         "on-accent"
         "on-success"
         "on-warning"
         "avatar"
-        "avatar-warning"
-        "avatar-error"
         "avatar-missing"
         "device"
         "ring-track"
-        "dot"
-        "dot-hollow"
+        "ring-close"
+        "ring-close-track"
         "chip"
         "chip-warning"
+        "card"
+        "card-border"
+        "accent-text"
         "warning-text"
+        "error-text"
+        "success-text"
       ] (_: "#88c0d0");
     };
   };
@@ -220,6 +227,8 @@ pkgs.runCommand "home-manager-options" { } (
       grep -qx 'scale = 1.25' ${styledConfig}
       grep -qx 'appearance = "dark"' ${styledConfig}
       grep -qx 'renderer = "gpu"' ${styledConfig}
+      grep -qx 'details-key = "control"' ${styledConfig}
+      grep -qx 'ring-close-track = "#88c0d0"' ${styledConfig}
       grep -qx 'muted-text = "#88c0d0"' ${styledConfig}
       grep -qx 'emoji = "🐢"' ${styledConfig}
       grep -qx 'name = "Desk 5C NFC"' ${styledConfig}
