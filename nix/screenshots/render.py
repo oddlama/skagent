@@ -150,8 +150,10 @@ REBUILD = caller(
 UPTIME = caller("ssh", remote_command="uptime", destination="web1", command=ran("ssh web1 uptime"))
 
 
-def login(host: dict, via: dict | None = None, by: dict | None = PUSH, user: str = "git") -> dict:
+def login(host: dict, via: dict | None = None, by: dict | None = PUSH, user: str = "git", further: list[dict] | None = None) -> dict:
     request = {"kind": "login", "user": user, "host": host, "via": via}
+    if further:
+        request["further"] = further
     if by is not None:
         request["by"] = by
     return request
@@ -275,6 +277,20 @@ VARIANTS: list[tuple[str, dict, list[dict], str]] = [
     ("pin", pin(), [], ""),
     ("pin-typed", pin(), [], "12345"),
     ("pin-via-jump", pin(request=login(named("github.com"), named("jump.example.com"))), [], ""),
+    # Forwarded on and on: the first host and how many more, the keys of
+    # those nobody named on the card, all of them in Details.
+    (
+        "pin-via-hops",
+        pin(SATELLITE, login(named(BUILD), named("jump.example.com"), UPTIME, "root", [named(BASTION), TARGET_KEY])),
+        [],
+        "",
+    ),
+    (
+        "pin-via-hops-details",
+        pin(SATELLITE, login(named(BUILD), named("jump.example.com"), UPTIME, "root", [named(BASTION), TARGET_KEY])),
+        [],
+        "-M alt -m alt",
+    ),
     ("pin-host-key", pin(request=login(JUMP_KEY)), [], ""),
     ("pin-unverified-host", pin(request=login(UNVERIFIED)), [], ""),
     ("pin-shared-host", pin(request=login(named("web1.example.com", others=2), by=UPTIME)), [], ""),
@@ -509,9 +525,10 @@ def has_card(state: dict) -> bool:
     if state["name"] not in ASKING:
         return False
     if request.get("kind") == "login":
-        hosts = [request.get("host"), request.get("via")]
+        hosts = [request.get("host"), request.get("via"), *request.get("further", [])]
     elif request.get("kind") == "decrypt" and request["by"]["kind"] == "forwarded":
-        hosts = [request["by"].get("host"), request["by"].get("via")]
+        by = request["by"]
+        hosts = [by.get("host"), by.get("via"), *by.get("further", [])]
     else:
         return False
     return any(host and host.get("kind") == "host-key" for host in hosts)

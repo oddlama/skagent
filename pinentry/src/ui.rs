@@ -34,7 +34,7 @@ use crate::motion::{CROSSFADE, Pose, Tween, ease_in_out, ease_out, fraction, pha
 use crate::pin::PinInput;
 use crate::screen::{
     Badge, Close, Detail, Face, Field, Fingerprint, Frame, Glyph, Identity, Line, Look, Picture,
-    Plain, Ring, Screen, Slot, Tone, Value, glyph,
+    Plain, Ring, Screen, Slot, Tone, Value, card_hint, glyph,
 };
 use crate::theme::{Fonts, Mode, Theme};
 
@@ -1293,7 +1293,7 @@ impl Drawn<'_> {
                     .text_size(theme.px(12.))
                     .line_height(theme.px(fit::CARD_HINT))
                     .text_color(theme.warning_text)
-                    .child("Compare it with the one the host’s owner publishes."),
+                    .child(card_hint(screen.card.len(), screen.card_more)),
             )
             .into_any_element()
     }
@@ -1307,7 +1307,7 @@ fn fingerprint_block(
     theme: &Theme,
     cx: &mut Context<Popup>,
 ) -> gpui::Div {
-    let label = match fingerprint.whose {
+    let label = match &fingerprint.whose {
         Some(whose) => format!("{whose} key fingerprint ({})", fingerprint.algorithm),
         None => format!("Host key fingerprint ({})", fingerprint.algorithm),
     };
@@ -2099,6 +2099,7 @@ fn text_style(style: fit::Style, theme: &Theme) -> (f32, Font) {
         ),
         fit::Style::Plain => (14., font(theme, false, FontWeight::NORMAL)),
         fit::Style::Fingerprint => (12.5, font(theme, true, FontWeight::MEDIUM)),
+        fit::Style::Hint => (12., font(theme, false, FontWeight::NORMAL)),
         fit::Style::Slot { small } => (
             if small { 13. } else { 15. },
             font(theme, false, FontWeight::SEMIBOLD),

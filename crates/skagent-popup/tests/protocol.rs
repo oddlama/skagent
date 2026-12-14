@@ -38,6 +38,7 @@ fn messages_are_single_json_lines_and_round_trip() -> Result<()> {
                 via: Some(Host::HostKey {
                     fingerprint: "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU".to_owned(),
                 }),
+                further: Vec::new(),
                 by: Some(Caller {
                     program: "git".to_owned(),
                     started_by: Some("code".to_owned()),
@@ -468,6 +469,7 @@ fn a_decryption_says_who_asks() -> Result<()> {
             Requester::Forwarded {
                 host: Host::Unverified,
                 via: None,
+                further: Vec::new(),
             },
             r#""by":{"kind":"forwarded","host":{"kind":"unverified"},"via":null}"#,
         ),
@@ -479,6 +481,7 @@ fn a_decryption_says_who_asks() -> Result<()> {
                 via: Some(Host::HostKey {
                     fingerprint: "SHA256:jump".to_owned(),
                 }),
+                further: Vec::new(),
             },
             r#""via":{"kind":"host-key","fingerprint":"SHA256:jump"}"#,
         ),
@@ -751,5 +754,35 @@ fn the_command_line_travels_word_by_word() -> Result<()> {
     ensure!(bare.command.is_none());
     let plain: CommandLine = serde_json::from_str(r#"{"words":["git","push"]}"#)?;
     ensure!(plain.wrappers.is_empty() && plain.words == ["git", "push"]);
+    Ok(())
+}
+
+/// Every host a request was forwarded through travels after the first, and
+/// an agent that doesn't say leaves them out.
+#[test]
+fn the_hosts_after_the_first_travel_in_order() -> Result<()> {
+    let named = |name: &str| Host::Named {
+        name: name.to_owned(),
+        others: 0,
+    };
+    let login = Request::Login {
+        user: "root".to_owned(),
+        host: named("target"),
+        via: Some(named("jump")),
+        further: vec![named("bastion"), Host::Unverified],
+        by: None,
+    };
+    let text = serde_json::to_string(&login)?;
+    ensure!(
+        text.contains(r#""further":[{"kind":"named","name":"bastion"},{"kind":"unverified"}]"#),
+        "{text}"
+    );
+    ensure!(serde_json::from_str::<Request>(&text)? == login);
+    let older: Request = serde_json::from_str(
+        r#"{"kind":"decrypt","by":{"kind":"forwarded","host":{"kind":"unverified"},"via":null}}"#,
+    )?;
+    ensure!(
+        matches!(older, Request::Decrypt { by: Requester::Forwarded { further, .. } } if further.is_empty())
+    );
     Ok(())
 }

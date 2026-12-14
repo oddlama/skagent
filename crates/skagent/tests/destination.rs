@@ -358,6 +358,7 @@ fn constrained_keys_follow_the_bound_path() -> Result<()> {
         allowed
             == skagent::destination::Permitted {
                 forwarded_to: Some("jump"),
+                further: Vec::new(),
                 destination: Some("target"),
             }
     );
@@ -447,6 +448,7 @@ fn constrained_signatures_must_be_logins_into_the_bound_session() -> Result<()> 
                 user: "alice".to_owned(),
                 destination: Destination::Named("jump".to_owned()),
                 forwarded_to: None,
+                further: Vec::new(),
             }
     );
 
@@ -475,6 +477,54 @@ fn constrained_signatures_must_be_logins_into_the_bound_session() -> Result<()> 
         purpose.to_string()
             == "log in as \"alice\" to target (through your agent forwarded to jump)"
     );
+    Ok(())
+}
+
+/// Forwarded on and on (`ssh -A` from each host to the next): every host on
+/// the way is named, in order, by the constraints where they name it.
+#[test]
+fn every_host_a_login_was_forwarded_through_is_named_in_order() -> Result<()> {
+    let (jump, bastion, target) = (
+        Host::new("jump", 1),
+        Host::new("bastion", 2),
+        Host::new("target", 3),
+    );
+    let key = user_key();
+    let mut forwarded = SessionBindings::default();
+    forwarded.bind(&jump.bind(b"s1", true)?)?;
+    forwarded.bind(&bastion.bind(b"s2", true)?)?;
+    forwarded.bind(&target.bind(b"s3", false)?)?;
+    let chain = constraints(&[
+        (None, &jump, ""),
+        (Some(&jump), &bastion, ""),
+        (Some(&bastion), &target, ""),
+    ])?;
+    let allowed = permitted(&chain, &forwarded, Some("alice"))?;
+    ensure!(allowed.forwarded_to == Some("jump") && allowed.further == [Some("bastion")]);
+    let request = userauth(b"s3", "alice", &key, Some(&target.key()))?;
+    let purpose = authorize_signature(&key, "ssh:example", &chain, &forwarded, &request)?;
+    ensure!(
+        purpose
+            == Purpose::Login {
+                user: "alice".to_owned(),
+                destination: Destination::Named("target".to_owned()),
+                forwarded_to: Some(Destination::Named("jump".to_owned())),
+                further: vec![Destination::Named("bastion".to_owned())],
+            },
+        "{purpose:?}"
+    );
+    ensure!(
+        purpose.to_string()
+            == "log in as \"alice\" to target (through your agent forwarded to jump, then to \
+                bastion)"
+    );
+    // Without constraints, by their host keys, which known_hosts may name.
+    let purpose = authorize_signature(&key, "ssh:example", &[], &forwarded, &request)?;
+    let Purpose::Login { further, .. } = &purpose else {
+        anyhow::bail!("not a login: {purpose:?}");
+    };
+    ensure!(*further == [Destination::HostKey(bastion.fingerprint())]);
+    ensure!(purpose.lacks_name());
     Ok(())
 }
 
@@ -789,6 +839,15 @@ fn a_request_comes_from_the_last_host_the_agent_was_forwarded_to() -> Result<()>
     // machine's ssh connected to.
     bindings.bind(&target.bind(b"session-2", true)?)?;
     ensure!(bindings.forwarded_to() == (host(&target), Some(host(&jump))));
+    ensure!(bindings.forwarded_between().is_empty());
+    // And the hosts between them, in order.
+    let bastion = Host::new("bastion", 3);
+    let mut chain = SessionBindings::default();
+    chain.bind(&jump.bind(b"session-1", true)?)?;
+    chain.bind(&bastion.bind(b"session-2", true)?)?;
+    chain.bind(&target.bind(b"session-3", true)?)?;
+    ensure!(chain.forwarded_to() == (host(&target), Some(host(&jump))));
+    ensure!(chain.forwarded_between() == [host(&bastion)]);
 
     // Bound to authenticate: ssh's own connection, no remote program's.
     let mut bindings = SessionBindings::default();

@@ -55,6 +55,7 @@ fn login(user: &str, host: &str, via: Option<&str>, caller: Option<Caller>) -> S
         user: user.to_owned(),
         host: named(host),
         via: via.map(named),
+        further: Vec::new(),
         by: caller,
     })
 }
@@ -284,6 +285,7 @@ fn the_command_gives_way_before_the_hop_that_was_verified() -> Result<()> {
             user: "ec2-user".to_owned(),
             host: named("ec2-203-0-113-25.eu-central-1.compute.amazonaws.com"),
             via: Some(named("bastion.eu-central-1.corp.example.com")),
+            further: Vec::new(),
             by: Some(caller),
         },
         security_key: Some(own(
@@ -324,6 +326,7 @@ fn the_card_grows_the_window_as_much_above_as_below() -> Result<()> {
         user: "git".to_owned(),
         host: host_key(),
         via: None,
+        further: Vec::new(),
         by: Some(push()),
     }));
     // A label, the fingerprint on one line, the hint.
@@ -335,10 +338,34 @@ fn the_card_grows_the_window_as_much_above_as_below() -> Result<()> {
             fingerprint: "SHA256:Zx6RsvKWz3HmC1Kcn+eGqvPG2Zf3M2JfXw5Yk8kq2aA".to_owned(),
         },
         via: Some(host_key()),
+        further: Vec::new(),
         by: None,
     }));
     ensure!(two.card > one.card);
     ensure!(card_height(&Screen::of(&pin(github())), &Fixed).abs() < f32::EPSILON);
+    // Many hosts nobody named: three on the card, the hint says where the
+    // rest are, and the window grows no further.
+    let unknown = |hash: &str| Host::HostKey {
+        fingerprint: format!("SHA256:{hash}"),
+    };
+    let chain = fitted(&pin(Request::Login {
+        user: "root".to_owned(),
+        host: unknown("Zx6RsvKWz3HmC1Kcn+eGqvPG2Zf3M2JfXw5Yk8kq2aA"),
+        via: Some(host_key()),
+        further: vec![
+            unknown("aaaaKWz3HmC1Kcn+eGqvPG2Zf3M2JfXw5Yk8kq2aA"),
+            unknown("bbbbKWz3HmC1Kcn+eGqvPG2Zf3M2JfXw5Yk8kq2aA"),
+            unknown("ccccKWz3HmC1Kcn+eGqvPG2Zf3M2JfXw5Yk8kq2aA"),
+        ],
+        by: None,
+    }));
+    ensure!(chain.screen.card.len() == 3 && chain.screen.card_more == 2);
+    // Three labels and values, and a hint of two lines.
+    ensure!(
+        (chain.card - (12. + 3. * (18. + 4. + 18. + 4.) + 2. * 17. + 14.)).abs() < 0.01,
+        "{}",
+        chain.card
+    );
     ensure!((window_height(0.) - HEIGHT).abs() < f32::EPSILON);
     Ok(())
 }
@@ -349,6 +376,7 @@ fn plain_lines_keep_a_host_whole_when_it_fits() -> Result<()> {
         by: Requester::Forwarded {
             host: named("build01.prod.example.com"),
             via: Some(named("bastion.example.com")),
+            further: Vec::new(),
         },
     });
     let hop = fitted(&state);

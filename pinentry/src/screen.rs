@@ -27,6 +27,9 @@ const MAX_LOADED: usize = 5;
 /// Security keys a picture shows; with more, two and a `+N` tile.
 const MAX_TILES: usize = 3;
 
+/// Fingerprints the card under the popup shows; Details has the rest.
+const MAX_FINGERPRINTS: usize = 3;
+
 /// Programs whose first argument, unless it is an option, is part of what
 /// they do: `git push`, `nix run`, `cargo run`. Their program pill takes it.
 const SUBCOMMANDS: [&str; 18] = [
@@ -77,6 +80,8 @@ pub struct Screen {
     pub details: Vec<Detail>,
     /// Values on the card under the popup: host key fingerprints.
     pub card: Vec<Fingerprint>,
+    /// Fingerprints that didn't go on the card: Details has them.
+    pub card_more: usize,
     /// The ✕ button.
     pub close: Close,
     /// For screen readers when the screen appears: every value uncut.
@@ -399,8 +404,9 @@ pub enum Value {
 /// A host key's fingerprint, on the card under the popup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fingerprint {
-    /// Whose: `Host` or `Jump host` when there are two, else none.
-    pub whose: Option<&'static str>,
+    /// Whose: `Host`, `Jump host`, or `Jump host 2` of several, by the
+    /// order the agent was forwarded in. None for the host alone.
+    pub whose: Option<String>,
     /// `SHA256`.
     pub algorithm: String,
     /// The hash, whole.
@@ -689,26 +695,32 @@ impl<'state> Doing<'state> {
     }
 }
 
+/// Whether a host isn't known or verified.
+fn doubtful(host: &Host) -> bool {
+    !matches!(host, Host::Named { .. })
+}
+
 /// Whether `request` deserves a second look: a host it goes to or through
 /// isn't known or verified, or what it signs isn't.
 fn deserves_second_look(request: Option<&Request>) -> bool {
-    let doubtful = |host: &Host| !matches!(host, Host::Named { .. });
     match request {
         Some(Request::Unknown) => true,
-        request => {
-            hops(request).is_some_and(|(host, via)| doubtful(host) || via.is_some_and(doubtful))
-        }
+        request => hops(request)
+            .is_some_and(|(host, through)| doubtful(host) || through.into_iter().any(doubtful)),
     }
 }
 
-/// The host a request goes to, and the one it came through: for a login,
-/// or a decryption for another machine.
-fn hops(request: Option<&Request>) -> Option<(&Host, Option<&Host>)> {
+/// The host a request goes to, and those it came through in the order the
+/// agent was forwarded, this machine's first: for a login, or a decryption
+/// for another machine.
+fn hops(request: Option<&Request>) -> Option<(&Host, Vec<&Host>)> {
     match request? {
-        Request::Login { host, via, .. }
+        Request::Login {
+            host, via, further, ..
+        }
         | Request::Decrypt {
-            by: Requester::Forwarded { host, via },
-        } => Some((host, via.as_ref())),
+            by: Requester::Forwarded { host, via, further },
+        } => Some((host, via.iter().chain(further).collect())),
         _ => None,
     }
 }
@@ -894,6 +906,22 @@ fn several(faces: Vec<Face>, dashed: bool) -> Picture {
     }
 }
 
+/// What the card under the popup says under `shown` fingerprints, and of
+/// `more` that are only in Details.
+#[must_use]
+pub fn card_hint(shown: usize, more: usize) -> String {
+    let compare = if shown == 1 {
+        "Compare it with the one the host’s owner publishes."
+    } else {
+        "Compare them with the ones the hosts’ owners publish."
+    };
+    match more {
+        0 => compare.to_owned(),
+        1 => format!("{compare} 1 more is in Details."),
+        more => format!("{compare} {more} more are in Details."),
+    }
+}
+
 /// The key's emoji, or the initial of its label.
 #[must_use]
 pub fn glyph(key: &Key) -> Glyph {
@@ -1033,13 +1061,14 @@ impl<'state> Context<'state> {
         }
     }
 
-    /// The hop a request came through.
+    /// The hosts a request came through: the first, and how many more,
+    /// amber if one of those isn't known. Details names them all.
     fn via(&self) -> Option<Plain> {
-        let (host, via) = hops(self.request)?;
-        let via = via?;
+        let (host, through) = hops(self.request)?;
+        let (first, further) = through.split_first()?;
         let again = matches!(host, Host::HostKey { .. });
         let mut words = vec![Words::plain("via ")];
-        words.extend(host_words(via, again).into_iter().map(|words| Words {
+        words.extend(host_words(first, again).into_iter().map(|words| Words {
             // A plain line has no bold.
             look: if words.look == Look::Warning {
                 Look::Warning
@@ -1048,6 +1077,19 @@ impl<'state> Context<'state> {
             },
             ..words
         }));
+        if !further.is_empty() {
+            let look = if further.iter().any(|hop| doubtful(hop)) {
+                Look::Warning
+            } else {
+                Look::Plain
+            };
+            words.push(Words::plain(" and "));
+            words.push(Words::new(
+                format!("{}\u{a0}more", further.len()),
+                look,
+                Breaks::Never,
+            ));
+        }
         Some(Plain::muted(words))
     }
 
@@ -1059,28 +1101,38 @@ impl<'state> Context<'state> {
         self.key.map(identity)
     }
 
-    /// The host key fingerprints of hosts nobody named.
-    fn card(&self) -> Vec<Fingerprint> {
-        let Some((host, via)) = hops(self.request) else {
+    /// The host key fingerprints of hosts nobody named: the host's, then
+    /// the jump hosts' in the order the agent was forwarded.
+    fn fingerprints(&self) -> Vec<Fingerprint> {
+        let Some((host, through)) = hops(self.request) else {
             return Vec::new();
         };
-        let fingerprint = |host: &Host| match host {
-            Host::HostKey { fingerprint } => Some(fingerprint.clone()),
-            Host::Named { .. } | Host::Unverified => None,
-        };
-        let found: Vec<(&'static str, String)> = [("Host", Some(host)), ("Jump host", via)]
-            .into_iter()
-            .filter_map(|(whose, host)| Some((whose, fingerprint(host?)?)))
+        let jumps = through.len();
+        let whose = std::iter::once("Host".to_owned()).chain((1..=jumps).map(|place| {
+            if jumps == 1 {
+                "Jump host".to_owned()
+            } else {
+                format!("Jump host {place}")
+            }
+        }));
+        let found: Vec<(String, &str)> = std::iter::once(host)
+            .chain(through)
+            .zip(whose)
+            .filter_map(|(host, whose)| match host {
+                Host::HostKey { fingerprint } => Some((whose, fingerprint.as_str())),
+                Host::Named { .. } | Host::Unverified => None,
+            })
             .collect();
-        let named = found.len() > 1;
+        // The host's alone needs no label; any other does.
+        let alone = matches!((found.as_slice(), host), ([_], Host::HostKey { .. }));
         found
             .into_iter()
             .map(|(whose, fingerprint)| {
                 let (algorithm, hash) = fingerprint
                     .split_once(':')
-                    .unwrap_or(("SHA256", fingerprint.as_str()));
+                    .unwrap_or(("SHA256", fingerprint));
                 Fingerprint {
-                    whose: named.then_some(whose),
+                    whose: (!alone).then_some(whose),
                     algorithm: algorithm.to_owned(),
                     hash: hash.to_owned(),
                 }
@@ -1134,7 +1186,12 @@ impl<'state> Context<'state> {
             slot,
             identity: self.identity(),
             details: self.details(),
-            card: self.card(),
+            card: self
+                .fingerprints()
+                .into_iter()
+                .take(MAX_FINGERPRINTS)
+                .collect(),
+            card_more: self.fingerprints().len().saturating_sub(MAX_FINGERPRINTS),
             close: Close::Cancel,
             announcement: String::new(),
             lingers: None,
@@ -1168,6 +1225,7 @@ impl<'state> Context<'state> {
             identity: self.identity(),
             details: Vec::new(),
             card: Vec::new(),
+            card_more: 0,
             close: Close::Close,
             announcement: String::new(),
             lingers: Some(lasts),
@@ -1204,6 +1262,14 @@ fn host_value(host: &Host) -> Value {
     }
 }
 
+/// The hosts a request came through, under Via, one row each in the order
+/// the agent was forwarded.
+fn hops_details(via: Option<&Host>, further: &[Host], row: &mut impl FnMut(&'static str, Value)) {
+    for (place, hop) in via.into_iter().chain(further).enumerate() {
+        row(if place == 0 { "Via" } else { "" }, host_value(hop));
+    }
+}
+
 /// The rows of Details about `request`.
 fn request_details(request: &Request, row: &mut impl FnMut(&'static str, Value)) {
     match request {
@@ -1211,13 +1277,12 @@ fn request_details(request: &Request, row: &mut impl FnMut(&'static str, Value))
             user,
             host,
             via,
+            further,
             by,
         } => {
             row("Host", host_value(host));
             row("User", Value::Text(user.clone()));
-            if let Some(via) = via {
-                row("Via", host_value(via));
-            }
+            hops_details(via.as_ref(), further, row);
             if let Some(caller) = by {
                 caller_details(caller, row);
             }
@@ -1257,12 +1322,10 @@ fn request_details(request: &Request, row: &mut impl FnMut(&'static str, Value))
             }
         }
         Request::Decrypt {
-            by: Requester::Forwarded { host, via },
+            by: Requester::Forwarded { host, via, further },
         } => {
             row("Host", host_value(host));
-            if let Some(via) = via {
-                row("Via", host_value(via));
-            }
+            hops_details(via.as_ref(), further, row);
         }
         Request::Batch {
             command,
@@ -1787,6 +1850,7 @@ fn dead_end(
         via: None,
         details: Vec::new(),
         card: Vec::new(),
+        card_more: 0,
         identity: None,
         close: Close::Close,
         ..context.asking(one(context.security_key, Frame::Tile, Some(badge)), slot)

@@ -134,6 +134,8 @@ pub enum Style {
     Plain,
     /// A fingerprint, 12.5 px monospaced.
     Fingerprint,
+    /// The card's hint, 12 px.
+    Hint,
     /// The slot's words, semibold: 15 px, or 13 when they don't fit.
     Slot {
         /// At 13 px.
@@ -827,7 +829,17 @@ pub fn card_height(screen: &Screen, measure: &impl Measure) -> f32 {
         return 0.;
     }
     let (top, _, below) = CARD_PAD;
-    let mut height = top + CARD_HINT + below;
+    let hint = crate::screen::card_hint(screen.card.len(), screen.card_more);
+    let hint_lines = measure
+        .lines(
+            &[Run {
+                text: &hint,
+                style: Style::Hint,
+            }],
+            CARD_TEXT,
+        )
+        .max(1);
+    let mut height = top + CARD_HINT * count(hint_lines) + below;
     for fingerprint in &screen.card {
         let lines = measure
             .lines(

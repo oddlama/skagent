@@ -384,6 +384,12 @@ pub enum Request {
         host: Host,
         /// The first host the agent was forwarded to, for forwarded requests.
         via: Option<Host>,
+        /// The hosts the agent was forwarded to after `via`, in that order,
+        /// before `host`: forwarded on and on (`ssh -A`, again from there).
+        /// This machine's ssh connected to `via`; each further host is the
+        /// word of the one before it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        further: Vec<Host>,
         /// Who asks, as far as the process list tells.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         by: Option<Caller>,
@@ -526,6 +532,10 @@ pub enum Requester {
         /// further one. Only that first host is one this machine's ssh
         /// connected to; `host` is its word.
         via: Option<Host>,
+        /// The hosts the agent was forwarded to after `via`, in that order,
+        /// before `host`, each the word of the one before it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        further: Vec<Host>,
     },
 }
 

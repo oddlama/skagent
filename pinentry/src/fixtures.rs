@@ -7,12 +7,14 @@ use skagent_popup::{
 };
 
 /// The screens, by name.
-pub const NAMES: [&str; 28] = [
+pub const NAMES: [&str; 30] = [
     "finding",
     "finding-unknown",
     "pin",
     "pin-details",
     "pin-host-key",
+    "pin-via-hops",
+    "pin-via-hops-details",
     "wrong-pin",
     "touch",
     "touch-again",
@@ -120,12 +122,38 @@ fn github_from(host: Host) -> Request {
         user: "git".to_owned(),
         host,
         via: None,
+        further: Vec::new(),
         by: Some(Caller {
             program: "git".to_owned(),
             action: Some("push".to_owned()),
             repository: Some("oddlama/skagent.git".to_owned()),
             destination: Some("git@github.com".to_owned()),
             command: Some(ran("git push origin main")),
+            ..Caller::default()
+        }),
+    }
+}
+
+/// Forwarded on and on: to a jump host, from there to a bastion, from
+/// there to one nobody here knows the key of, and on to the target.
+fn hops() -> Request {
+    let named = |name: &str| Host::Named {
+        name: name.to_owned(),
+        others: 0,
+    };
+    Request::Login {
+        user: "root".to_owned(),
+        host: named("build01.prod.example.com"),
+        via: Some(named("jump.example.com")),
+        further: vec![
+            named("bastion.example.com"),
+            Host::HostKey {
+                fingerprint: "SHA256:Zx6RsvKWz3HmC1Kcn+eGqvPG2Zf3M2JfXw5Yk8kq2aA".to_owned(),
+            },
+        ],
+        by: Some(Caller {
+            program: "ssh".to_owned(),
+            command: Some(ran("ssh build01 uptime")),
             ..Caller::default()
         }),
     }
@@ -213,6 +241,12 @@ fn signing(name: &str) -> Option<State> {
             request: github_from(Host::HostKey {
                 fingerprint: "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU".to_owned(),
             }),
+            security_key: Some(desk()),
+            mistake: None,
+        },
+        "pin-via-hops" | "pin-via-hops-details" => State::Pin {
+            key: key("🛰️", "deploy-prod"),
+            request: hops(),
             security_key: Some(desk()),
             mistake: None,
         },

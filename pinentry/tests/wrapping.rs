@@ -49,6 +49,7 @@ fn login(user: &str, host: &str) -> State {
         user: user.to_owned(),
         host: named(host),
         via: None,
+        further: Vec::new(),
         by: None,
     })
 }

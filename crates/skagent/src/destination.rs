@@ -163,6 +163,22 @@ impl SessionBindings {
         }
     }
 
+    /// The hosts a forwarded request came through between the first one the
+    /// agent was forwarded to and the last (see
+    /// [`SessionBindings::forwarded_to`]), in that order. Each is the word
+    /// of the one before it. Empty unless the agent was forwarded on from
+    /// the first host.
+    #[must_use]
+    pub fn forwarded_between(&self) -> Vec<Destination> {
+        match self.bindings.last() {
+            Some(last) if last.forwarding => between(&self.bindings)
+                .iter()
+                .map(|binding| Destination::HostKey(fingerprint(&binding.host_key)))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Number of recorded hops.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -382,12 +398,24 @@ impl DestinationConstraint {
     }
 }
 
-/// Hostnames, as the constraints name them, of the first forwarding hop and
-/// of the final destination of a permitted connection.
+/// The bindings between the first and the last: the hops a connection was
+/// forwarded through after the first.
+fn between(bindings: &[Binding]) -> &[Binding] {
+    match bindings.len().checked_sub(1) {
+        Some(last) if last > 1 => bindings.get(1..last).unwrap_or_default(),
+        _ => &[],
+    }
+}
+
+/// Hostnames, as the constraints name them, of the hops of a permitted
+/// connection: the first forwarding hop, the ones after it, and the final
+/// destination.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Permitted<'a> {
     /// Destination of the first hop, if the connection was forwarded.
     pub forwarded_to: Option<&'a str>,
+    /// Destinations of the forwarding hops after the first, in order.
+    pub further: Vec<Option<&'a str>>,
     /// Destination of the last hop.
     pub destination: Option<&'a str>,
 }
@@ -444,6 +472,8 @@ pub fn permitted<'a>(
             permitted.destination = hostname;
         } else if index == 0 {
             permitted.forwarded_to = hostname;
+        } else {
+            permitted.further.push(hostname);
         }
         from = Some(&binding.host_key);
     }
@@ -589,6 +619,9 @@ pub enum Purpose {
         destination: Destination,
         /// The first host the agent was forwarded to, for forwarded requests.
         forwarded_to: Option<Destination>,
+        /// The hosts the agent was forwarded to after that one, in order,
+        /// each the word of the one before it.
+        further: Vec<Destination>,
     },
     /// An SSHSIG signature (`ssh-keygen -Y sign`, git commit signing).
     SignData {
@@ -667,7 +700,8 @@ impl Destination {
 
 impl Purpose {
     /// The same purpose, its hosts by the names `hosts` hold their keys
-    /// for, see [`Destination::hops_named_by`].
+    /// for, see [`Destination::hops_named_by`]. A host further on is named
+    /// by its key alone: what ssh was told says nothing about it.
     #[must_use]
     pub fn named_by(self, hosts: &KnownHosts, asked: Option<&str>) -> Self {
         match self {
@@ -675,6 +709,7 @@ impl Purpose {
                 user,
                 destination,
                 forwarded_to,
+                further,
             } => {
                 let (destination, forwarded_to) =
                     Destination::hops_named_by(destination, forwarded_to, hosts, asked);
@@ -682,6 +717,10 @@ impl Purpose {
                     user,
                     destination,
                     forwarded_to,
+                    further: further
+                        .into_iter()
+                        .map(|hop| hop.named_by(hosts, None))
+                        .collect(),
                 }
             }
             other => other,
@@ -695,10 +734,12 @@ impl Purpose {
             Self::Login {
                 destination,
                 forwarded_to,
+                further,
                 ..
             } => {
                 destination.lacks_name()
                     || forwarded_to.as_ref().is_some_and(Destination::lacks_name)
+                    || further.iter().any(Destination::lacks_name)
             }
             Self::SignData { .. } | Self::Unknown => false,
         }
@@ -729,13 +770,18 @@ impl fmt::Display for Purpose {
                 user,
                 destination,
                 forwarded_to,
+                further,
             } => {
                 write!(formatter, "log in as \"{user}\" to {destination}")?;
                 if let Some(forwarded_to) = forwarded_to {
                     write!(
                         formatter,
-                        " (through your agent forwarded to {forwarded_to})"
+                        " (through your agent forwarded to {forwarded_to}"
                     )?;
+                    for hop in further {
+                        write!(formatter, ", then to {hop}")?;
+                    }
+                    formatter.write_str(")")?;
                 }
                 Ok(())
             }
@@ -821,19 +867,26 @@ fn describe(
         (None, Some(last)) => Destination::HostKey(fingerprint(&last.host_key)),
         (_, None) => Destination::Unverified,
     };
+    let hop = |binding: &Binding, hostname: Option<&str>| {
+        hostname.map_or_else(
+            || Destination::HostKey(fingerprint(&binding.host_key)),
+            |hostname| Destination::Named(shown(hostname)),
+        )
+    };
     let forwarded_to = (bindings.bindings.len() > 1)
         .then(|| bindings.bindings.first())
         .flatten()
-        .map(|first| {
-            named.forwarded_to.map_or_else(
-                || Destination::HostKey(fingerprint(&first.host_key)),
-                |hostname| Destination::Named(shown(hostname)),
-            )
-        });
+        .map(|first| hop(first, named.forwarded_to));
+    let further = between(&bindings.bindings)
+        .iter()
+        .enumerate()
+        .map(|(index, binding)| hop(binding, named.further.get(index).copied().flatten()))
+        .collect();
     Purpose::Login {
         user: shown(&request.user),
         destination,
         forwarded_to,
+        further,
     }
 }
 

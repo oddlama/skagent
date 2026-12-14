@@ -62,7 +62,8 @@ protocol is the `skagent-popup` crate, shared with the popup.
   replaces what is shown; `{"type":"queue","waiting":W}` says how many other
   requests wait. States: `finding`, `select`, `pin`, `load-pin`, `touch`, `any-key`, `signed`,
   `loaded`, `replug`, `locked`, `new-pin`, `timeout`, `failed`, with the key
-  (emoji, label, fingerprint), the request (login with host and `via`, SSHSIG
+  (emoji, label, fingerprint), the request (login with host, `via` and the
+  hosts the agent was forwarded to after it, `further`; SSHSIG
   namespace, unknown), the YubiKey's name and, after a wrong PIN, the tries
   left. Text is sanitized by the agent. Never a secret.
 - **Popup → agent:** `SHOWN <seq>`, `PIN <seq> <data>` (percent-escaped like
@@ -250,7 +251,11 @@ positions are fixed, in design pixels of the 360 × 400 window.
   that is never cut, wrappers and the directory dimmed in front. The
   directory is shown where it tells the request apart (signatures, files),
   not for logins. Where there's no command, a plain sentence ("into
-  skagent", "via bastion.example.com"); for a failure, the reason in red.
+  skagent"); for a failure, the reason in red. The hosts a forwarded
+  request came through go under it: the first, and how many more ("via
+  jump.example.com and 2 more", the count amber if one of them isn't
+  known). Details lists them all under Via, in the order the agent was
+  forwarded.
 - **The slot** (312 × 52, bottom at 348): the PIN field, the touch, plug in,
   looking for the key, Try again, Close, or nothing while a result closes.
   It names the security key ("Desk 5C NFC PIN", "Touch Desk 5C NFC"). One
@@ -263,7 +268,9 @@ There are no middle dots: separate elements, commas and full stops instead.
 A host key's fingerprint, too long for the popup, goes whole on a card
 under it (with a copy button); the window grows by the card and as much
 again above the popup, so the compositor keeps the popup where it was. The
-popup says `SHOWN` only once the window has that size.
+popup says `SHOWN` only once the window has that size, or after 600 ms
+without it. With several hosts nobody named, each key is labelled by its
+place ("Jump host 2"); three fit on the card, Details has the rest.
 
 ### what fits
 
@@ -347,13 +354,13 @@ be done ("Couldn't log in to **github.com**").
 
 | Request | Headline (bold: the target) | Line |
 | --- | --- | --- |
-| SSH login, host known | Log in as git to **github.com** (**web1.example.com** or 2 other hosts) | the command; "via jump" under it |
+| SSH login, host known | Log in as git to **github.com** (**web1.example.com** or 2 other hosts) | the command; "via jump" under it, "via jump and 2 more" forwarded on |
 | SSH login, host not resolvable | Log in as git to *an unknown host*, the fingerprint on the card | the command |
 | SSH login, session not bound to a host key | Log in as git to *an unverified host* | the command |
 | SSHSIG, namespace `git` | Sign a **git commit** (**git tag**, **git push** where git says so) | the command, its directory in front |
 | SSHSIG, other namespace | Sign a **file** | the command, its directory in front |
 | decryption here | Decrypt **wifi.age** (**a file**) | the command, its directory in front; without one, the file's directory |
-| decryption through a forwarded agent | Decrypt a file for **build01.prod.example.com** | "via bastion" if there's a hop |
+| decryption through a forwarded agent | Decrypt a file for **build01.prod.example.com** | "via bastion" if there's a hop, "via bastion and 2 more" with more |
 | batch | Decrypt **up to 30 files** for 10 min, Decrypt files for **10 min** | the command `skagent batch` runs |
 | new identity | Create **a new age identity** | `[skagent] age new` |
 | loading keys | Load keys from **Desk 5C NFC** | "into skagent" |

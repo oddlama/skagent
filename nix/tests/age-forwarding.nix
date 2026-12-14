@@ -210,6 +210,19 @@ pkgs.testers.runNixOSTest {
         purpose = f"decrypt a file for the host with key {target_key} (through your agent forwarded to jump)"
         assert decrypted("skagent-forwarding", purpose) == 1, journal("skagent-forwarding")
 
+    with subtest("forwarded on from there, every host on the way is named in order"):
+        status, out = run_as_alice(target, "install -d -m 700 ~/.ssh && ssh-keyscan -t ed25519 jump > ~/.ssh/known_hosts 2>/dev/null")
+        assert status == 0, out
+        before = (len(prompts()), touches())
+        # From jump to target, from there back to jump, and decrypt there.
+        out = alice_ok(ssh("jump", f"{hop} target {shlex.quote(hop + ' jump ' + shlex.quote(decrypt))}"))
+        assert out.strip().splitlines()[-1] == "the-secret", out
+        # Three logins and the file.
+        expect(before, 0, 4, "a decryption three hops away")
+        # The jump host by its name, the target between by its key.
+        purpose = f"decrypt a file for jump (through your agent forwarded to jump, then to the host with key {target_key})"
+        assert decrypted("skagent-forwarding", purpose) == 1, journal("skagent-forwarding")
+
     with subtest("whatever asks without an SSH session behind it is an unverified host"):
         before = (len(prompts()), touches())
         out = alice_ok(f"SKAGENT_AGE_SOCKET=${socket} {decrypt}")

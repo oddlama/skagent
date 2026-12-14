@@ -2440,8 +2440,10 @@ fn failure(error: &anyhow::Error, kind: Option<ErrorKind>) -> Failure {
     }
 }
 
-/// What a signature is for, as the popup shows it.
-fn popup_request(purpose: &Purpose, caller: Option<&Caller>) -> Request {
+/// What a signature is for, as the popup shows it: `purpose`, and who
+/// asks for it.
+#[must_use]
+pub fn popup_request(purpose: &Purpose, caller: Option<&Caller>) -> Request {
     let host = |destination: &Destination| match destination {
         Destination::Named(name) => Host::Named {
             name: name.clone(),
@@ -2461,10 +2463,12 @@ fn popup_request(purpose: &Purpose, caller: Option<&Caller>) -> Request {
             user,
             destination,
             forwarded_to,
+            further,
         } => Request::Login {
             user: user.clone(),
             host: host(destination),
             via: forwarded_to.as_ref().map(host),
+            further: further.iter().map(host).collect(),
             by: caller.cloned(),
         },
         Purpose::SignData { namespace } => Request::Sign {

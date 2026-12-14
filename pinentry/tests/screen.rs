@@ -11,7 +11,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use skagent_pinentry::fixtures::{NAMES, fixture};
 use skagent_pinentry::screen::{
     Badge, Close, Command, Field, Frame, Line, Look, Picture, Ring, Screen, Slot, Tone, Value,
-    about, article, grouped_digits, no_widow, shell_word, text_of, wrong_pin,
+    about, article, card_hint, grouped_digits, no_widow, shell_word, text_of, wrong_pin,
 };
 use skagent_popup::{Caller, Failure, Host, Mistake, Request, Requester, State};
 use support::{
@@ -104,6 +104,7 @@ fn details_have_everything_whole_in_the_designs_order() -> Result<()> {
         user: "git".to_owned(),
         host: named("github.com"),
         via: Some(named("jump.example.com")),
+        further: Vec::new(),
         by: Some(Caller {
             directory: Some("~/projects/skagent".to_owned()),
             started_by: Some("code".to_owned()),
@@ -194,19 +195,25 @@ fn two_unknown_hosts_put_two_fingerprints_on_the_card() -> Result<()> {
             fingerprint: "SHA256:Zx6RsvKWz3HmC1Kcn+eGqvPG2Zf3M2JfXw5Yk8kq2aA".to_owned(),
         },
         via: Some(host_key()),
+        further: Vec::new(),
         by: None,
     };
     let screen = Screen::of(&pin(request));
     ensure!(headline(&screen) == "Log in as root to an unknown host");
     let via = screen.via.as_ref().context("no hop")?;
     ensure!(text_of(&via.words) == "via another unknown host");
-    let whose: Vec<Option<&str>> = screen.card.iter().map(|card| card.whose).collect();
+    let whose: Vec<Option<&str>> = screen
+        .card
+        .iter()
+        .map(|card| card.whose.as_deref())
+        .collect();
     ensure!(whose == [Some("Host"), Some("Jump host")], "{whose:?}");
     // A known host through an unknown one: the hop is what to look at.
     let request = Request::Login {
         user: "root".to_owned(),
         host: named("build01.prod.example.com"),
         via: Some(host_key()),
+        further: Vec::new(),
         by: None,
     };
     let screen = Screen::of(&pin(request));
@@ -217,9 +224,99 @@ fn two_unknown_hosts_put_two_fingerprints_on_the_card() -> Result<()> {
             ..
         }
     ));
-    ensure!(screen.card.len() == 1);
+    // Labelled: it isn't the host's.
+    let whose: Vec<Option<&str>> = screen
+        .card
+        .iter()
+        .map(|card| card.whose.as_deref())
+        .collect();
+    ensure!(whose == [Some("Jump host")], "{whose:?}");
     let via = screen.via.as_ref().context("no hop")?;
     ensure!(text_of(&via.words) == "via an unknown host");
+    Ok(())
+}
+
+/// Forwarded on and on: the line names the first host and counts the
+/// rest, Details names every one in order, and the card has the key of each
+/// one nobody named, by its place on the way.
+#[test]
+fn every_host_on_the_way_is_named_first_on_the_line_and_all_in_details() -> Result<()> {
+    let request = |further| Request::Login {
+        user: "root".to_owned(),
+        host: named("build01.prod.example.com"),
+        via: Some(named("jump.example.com")),
+        further,
+        by: None,
+    };
+    let known = Screen::of(&pin(request(vec![
+        named("bastion.example.com"),
+        named("db.example.com"),
+    ])));
+    let via = known.via.as_ref().context("no hop")?;
+    ensure!(read(&text_of(&via.words)) == "via jump.example.com and 2 more");
+    ensure!(via.words.iter().all(|words| words.look == Look::Plain));
+    ensure!(known.card.is_empty());
+    ensure!(matches!(
+        known.slot,
+        Slot::Pin {
+            tone: Field::Normal,
+            ..
+        }
+    ));
+    let hops: Vec<(&str, String)> = known
+        .details
+        .iter()
+        .filter(|detail| matches!(detail.label, "Via" | ""))
+        .filter_map(|detail| match &detail.value {
+            Value::Noted { text, .. } => Some((detail.label, text.clone())),
+            _ => None,
+        })
+        .collect();
+    ensure!(
+        hops == [
+            ("Via", "jump.example.com".to_owned()),
+            ("", "bastion.example.com".to_owned()),
+            ("", "db.example.com".to_owned()),
+        ],
+        "{hops:?}"
+    );
+    // One of the further hosts nobody named: the count is amber, the
+    // request deserves a second look, its key is on the card by its place.
+    let doubtful = Screen::of(&pin(request(vec![
+        named("bastion.example.com"),
+        host_key(),
+    ])));
+    let via = doubtful.via.as_ref().context("no hop")?;
+    let more = via.words.last().context("no count")?;
+    ensure!(read(&more.text) == "2 more" && more.look == Look::Warning);
+    ensure!(matches!(
+        doubtful.slot,
+        Slot::Pin {
+            tone: Field::Warning,
+            ..
+        }
+    ));
+    let whose: Vec<Option<&str>> = doubtful
+        .card
+        .iter()
+        .map(|card| card.whose.as_deref())
+        .collect();
+    ensure!(whose == [Some("Jump host 3")], "{whose:?}");
+    ensure!(card_hint(1, 0) == "Compare it with the one the host’s owner publishes.");
+    ensure!(card_hint(3, 2).ends_with("2 more are in Details."));
+    // The same for a decryption another machine asks for.
+    let forwarded = Screen::of(&touch(
+        Request::Decrypt {
+            by: Requester::Forwarded {
+                host: named("build01.prod.example.com"),
+                via: Some(named("jump.example.com")),
+                further: vec![named("bastion.example.com")],
+            },
+        },
+        Some(desk()),
+    ));
+    let via = forwarded.via.as_ref().context("no hop")?;
+    ensure!(read(&text_of(&via.words)) == "via jump.example.com and 1 more");
     Ok(())
 }
 
@@ -292,6 +389,7 @@ fn without_its_command_line_the_program_is_shown() -> Result<()> {
         user: "git".to_owned(),
         host: named("github.com"),
         via: None,
+        further: Vec::new(),
         by: Some(caller),
     }));
     ensure!(command(&screen)?.text() == "git push");
@@ -305,6 +403,7 @@ fn without_its_command_line_the_program_is_shown() -> Result<()> {
         user: "git".to_owned(),
         host: named("github.com"),
         via: None,
+        further: Vec::new(),
         by: Some(shared),
     }));
     ensure!(plain(&screen)?.0 == "over a shared SSH\u{a0}connection");
@@ -424,6 +523,7 @@ fn a_forwarded_decryption_names_the_host_and_its_hop() -> Result<()> {
             by: Requester::Forwarded {
                 host: named("build01.prod.example.com"),
                 via: Some(named("bastion.example.com")),
+                further: Vec::new(),
             },
         },
         Some(desk()),

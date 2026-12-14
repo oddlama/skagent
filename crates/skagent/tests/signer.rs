@@ -7,8 +7,9 @@ mod support;
 
 use anyhow::{Context as _, Result, ensure};
 use signature::Signer as _;
+use skagent::destination::{Destination, Purpose};
 use skagent::identities::SkIdentity;
-use skagent::signer::{ssh_signature, verified_signature};
+use skagent::signer::{popup_request, ssh_signature, verified_signature};
 use skagent_fido::Statement;
 use ssh_agent_lib::ssh_key::sha2::{Digest as _, Sha256};
 use ssh_agent_lib::ssh_key::{Algorithm, Signature};
@@ -91,5 +92,49 @@ fn a_signature_for_another_public_key_is_refused() -> Result<()> {
 fn a_signature_over_other_data_is_refused() -> Result<()> {
     let real = identity(rfc8032_sk_public())?;
     ensure!(verified_signature(&real, b"other", &statement_for(b"data")?).is_err());
+    Ok(())
+}
+
+/// The popup is told every host a login was forwarded through, in order,
+/// each as the agent knows it.
+#[test]
+fn the_popup_gets_every_host_on_the_way() -> Result<()> {
+    let purpose = Purpose::Login {
+        user: "alice".to_owned(),
+        destination: Destination::Named("target".to_owned()),
+        forwarded_to: Some(Destination::Known {
+            name: "jump".to_owned(),
+            others: 0,
+        }),
+        further: vec![
+            Destination::Known {
+                name: "bastion".to_owned(),
+                others: 1,
+            },
+            Destination::HostKey("SHA256:abc".to_owned()),
+        ],
+    };
+    let request = popup_request(&purpose, None);
+    let skagent_popup::Request::Login { via, further, .. } = &request else {
+        anyhow::bail!("not a login: {request:?}");
+    };
+    ensure!(
+        *via == Some(skagent_popup::Host::Named {
+            name: "jump".to_owned(),
+            others: 0,
+        })
+    );
+    ensure!(
+        *further
+            == [
+                skagent_popup::Host::Named {
+                    name: "bastion".to_owned(),
+                    others: 1,
+                },
+                skagent_popup::Host::HostKey {
+                    fingerprint: "SHA256:abc".to_owned(),
+                },
+            ]
+    );
     Ok(())
 }

@@ -531,15 +531,17 @@ Extension messages of the ssh-agent protocol, so forwarding carries them:
 - **Who asks** is the host the agent was forwarded to last, by the host key
   that signed its session bind; if that isn't the first hop, the first one is
   named with it, because only that one is a host this machine's ssh connected
-  to. Without a bind, with a failed one, or on a connection bound to
+  to, and the hosts between them follow in order, each the word of the one
+  before it. Without a bind, with a failed one, or on a connection bound to
   authenticate: an unverified host. The PIN prompt, the touch notification
   and the log say it: "decrypt a file for the host with key SHA256:…
-  (through your forwarded agent)". The popup has one line for it, also on
-  its touch screen: "Decrypt a file · for SHA256:+DiY3wvv…", and with
-  several hops the first one alone, "· via SHA256:…". A host whose key
-  this machine's `known_hosts` holds is called what they call it instead
-  ("decrypt a file for jump", "· for jump"), like a login's
-  ([`design.md`](design.md)).
+  (through your forwarded agent)", "… (through your agent forwarded to
+  jump, then to bastion)". The popup says it in its headline, also on its
+  touch screen: "Decrypt a file for *an unknown host*" (the fingerprint on
+  the card under it), with "via jump and 1 more" under it; Details names
+  every host on the way. A host whose key this machine's `known_hosts`
+  holds is called what they call it instead ("decrypt a file for jump"),
+  like a login's ([`design.md`](design.md)).
 - **What the user can't see:** which file. A stanza says nothing about its
   content, so a host can ask for any file it has a copy of. One touch, one
   file. On this machine the process list tells, as a hint: the file age's

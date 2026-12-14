@@ -147,6 +147,7 @@ fn a_decryption_says_who_asks_and_through_what() {
             Requester::Forwarded {
                 host: key("jump"),
                 via: None,
+                further: Vec::new(),
             },
             "decrypt a file for the host with key SHA256:jump (through your forwarded agent)",
         ),
@@ -154,14 +155,27 @@ fn a_decryption_says_who_asks_and_through_what() {
             Requester::Forwarded {
                 host: key("target"),
                 via: Some(key("jump")),
+                further: Vec::new(),
             },
             "decrypt a file for the host with key SHA256:target (through your agent forwarded to \
              the host with key SHA256:jump)",
+        ),
+        // Every host on the way, in the order the agent was forwarded.
+        (
+            Requester::Forwarded {
+                host: key("target"),
+                via: Some(key("jump")),
+                further: vec![key("bastion"), Host::Unverified],
+            },
+            "decrypt a file for the host with key SHA256:target (through your agent forwarded to \
+             the host with key SHA256:jump, then to the host with key SHA256:bastion, then to an \
+             unverified host)",
         ),
         (
             Requester::Forwarded {
                 host: Host::Unverified,
                 via: None,
+                further: Vec::new(),
             },
             "decrypt a file for an unverified host (through your forwarded agent)",
         ),

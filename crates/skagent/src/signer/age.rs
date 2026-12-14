@@ -32,7 +32,8 @@ const IDENTITY_NAME: &str = "age identity";
 
 /// Who asks for a decryption, in a sentence: "decrypt a file for agenix",
 /// "decrypt ~/secrets/db.age for agenix", "decrypt a file for the host with
-/// key … (through your forwarded agent)".
+/// key … (through your forwarded agent)", "decrypt a file for target
+/// (through your agent forwarded to jump, then to bastion)".
 #[must_use]
 pub fn purpose(by: &Requester) -> String {
     let host = |host: &Host| match host {
@@ -50,12 +51,19 @@ pub fn purpose(by: &Requester) -> String {
                 None => format!("decrypt {what}"),
             }
         }
-        Requester::Forwarded { host: from, via } => match via {
-            Some(via) => format!(
-                "decrypt a file for {} (through your agent forwarded to {})",
-                host(from),
-                host(via)
-            ),
+        Requester::Forwarded {
+            host: from,
+            via,
+            further,
+        } => match via {
+            Some(via) => {
+                let hops: Vec<String> = std::iter::once(via).chain(further).map(host).collect();
+                format!(
+                    "decrypt a file for {} (through your agent forwarded to {})",
+                    host(from),
+                    hops.join(", then to ")
+                )
+            }
             None => format!(
                 "decrypt a file for {} (through your forwarded agent)",
                 host(from)

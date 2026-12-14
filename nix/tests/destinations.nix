@@ -193,6 +193,15 @@ pkgs.testers.runNixOSTest {
         # Both hosts by their names in the client's known_hosts.
         assert signed('log in as "alice" to target (through your agent forwarded to jump)') == 1
 
+    with subtest("forwarded on and on, every host on the way is named in order"):
+        run_as_alice(target, "install -d -m 700 ~/.ssh && ssh-keyscan -t ed25519 jump > ~/.ssh/known_hosts 2>/dev/null")
+        before = touches()
+        # From jump to target, and from there back to jump: three bindings.
+        out = alice(ssh("jump", f"{hop} -A target {shlex.quote(hop + ' jump hostname')}", "-A"))
+        assert "jump" in out, out
+        assert touches() == before + 3, "every login on the way needs a touch"
+        assert signed('log in as "alice" to jump (through your agent forwarded to jump, then to target)') == 1
+
     with subtest("ssh-add -h jump: usable on jump only, hidden everywhere else"):
         alice("SSH_AUTH_SOCK=${socket} ssh-add -h jump ~/.ssh/id_sk")
         assert "ED25519-SK" in alice("SSH_AUTH_SOCK=${socket} ssh-add -l"), "hidden on this machine"
@@ -216,9 +225,10 @@ pkgs.testers.runNixOSTest {
         alice("SSH_AUTH_SOCK=${socket} ssh-add -h jump -h 'jump>target' ~/.ssh/id_sk")
         assert "ED25519-SK" in alice(ssh("jump", "ssh-add -l", "-A"))
         before = touches()
+        through_jump = signed('log in as "alice" to target (through your agent forwarded to jump)')
         assert "target" in alice(ssh("jump", f"{hop} target hostname", "-A"))
         assert touches() == before + 2
-        assert signed('log in as "alice" to target (through your agent forwarded to jump)') == 2
+        assert signed('log in as "alice" to target (through your agent forwarded to jump)') == through_jump + 1
         # Forwarded once more from target, nothing allows the key there.
         listed = alice(ssh("jump", f"{hop} -A target 'ssh-add -l || true'", "-A"))
         assert "no identities" in listed, listed

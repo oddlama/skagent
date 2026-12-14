@@ -108,6 +108,7 @@ pub fn login_to(host: Host) -> Request {
         user: "git".to_owned(),
         host,
         via: None,
+        further: Vec::new(),
         by: Some(push()),
     }
 }
@@ -166,6 +167,7 @@ impl Fixed {
             Style::Command { .. } => 7.8,
             Style::Plain => 7.,
             Style::Fingerprint => 7.5,
+            Style::Hint => 6.,
             Style::Slot { small: false } => 8.5,
             Style::Slot { small: true } => 7.4,
         }

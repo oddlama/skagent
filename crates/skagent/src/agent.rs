@@ -809,9 +809,14 @@ impl AgentSession {
             Destination::Unverified => Host::Unverified,
         };
         let (from, via) = self.bindings.forwarded_to();
+        let further = self.bindings.forwarded_between();
         // By the names the user knows the hosts' keys under, if any. This
-        // machine's ssh, which forwards the agent, connected to the first.
-        let (from, via) = if from.lacks_name() {
+        // machine's ssh, which forwards the agent, connected to the first;
+        // what it was told to connect to says nothing about the others.
+        let unnamed = from.lacks_name()
+            || via.as_ref().is_some_and(Destination::lacks_name)
+            || further.iter().any(Destination::lacks_name);
+        let (from, via, further) = if unnamed {
             let hosts = self.known_hosts().await;
             let asked = asked_for(
                 self.client
@@ -819,13 +824,19 @@ impl AgentSession {
                     .and_then(|client| client.caller(false))
                     .as_ref(),
             );
-            Destination::hops_named_by(from, via, &hosts, asked.as_deref())
+            let (from, via) = Destination::hops_named_by(from, via, &hosts, asked.as_deref());
+            let further = further
+                .into_iter()
+                .map(|hop| hop.named_by(&hosts, None))
+                .collect();
+            (from, via, further)
         } else {
-            (from, via)
+            (from, via, further)
         };
         let by = Requester::Forwarded {
             host: host(from),
             via: via.map(host),
+            further: further.into_iter().map(host).collect(),
         };
         let reply = Box::pin(self.unwrap(&request, by, None)).await;
         Ok(Extension {
