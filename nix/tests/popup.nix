@@ -589,13 +589,13 @@ pkgs.testers.runNixOSTest {
         closed()
         listed = alice_ok("skagent list --age-socket ${dir}/agent-age.sock")
         # Named in the configuration, without an emoji of its own.
-        assert listed.startswith("Desk 5C NFC · plugged in\n   12 345 678 · pairing-"), listed
-        assert "github-work · SHA256:" in listed and "PIN kept for" in listed, listed
-        assert "🐸 Travel key · not plugged in" in listed, listed
-        assert f"   {pairing}\n" in listed, listed
-        assert "Not known which security key holds them" in listed, listed
+        assert listed.startswith("Desk 5C NFC\n  plugged in:  yes\n  serial:      12 345 678\n  pairing:     pairing-"), listed
+        assert "  🦊 github-work\n    fingerprint:  SHA256:" in listed, listed
+        assert "    PIN:          cached for " in listed, listed
+        assert f"🐸 Travel key\n  plugged in:  no\n  pairing:     {pairing}\n" in listed, listed
+        assert "Not on a known security key yet" in listed and "  🔑 other\n" in listed, listed
         assert "\x1b" not in listed, "colored, though not on a terminal"
-        assert "…" not in listed, listed
+        assert "…" not in listed and " · " not in listed, listed
         as_json = json.loads(alice_ok("skagent list --age-socket ${dir}/agent-age.sock --json 2>/dev/null"))
         by_name = {security_key["name"]: security_key for security_key in as_json["security_keys"]}
         desk_key, travel_key = by_name["Desk 5C NFC"], by_name["Travel key"]

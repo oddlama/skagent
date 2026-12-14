@@ -119,19 +119,36 @@ hold them:
 
 ```console
 $ skagent list
-🦊 Desk 5C NFC · plugged in
-   YubiKey 5C NFC · 41 183 222 · pairing-52f213b3d3495e3d
-   🐙 github-work · SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ · PIN kept for 12 min
-   🖋️ github-sign · SHA256:Kx81fqQ2bWnL0rTj3vHq8YdPmXs5cEaUoZiG7NfR1wk
-   age identity · hash 9f86d081884c7d65b2f0a1c3e4d5f607
+🦊 Desk 5C NFC
+  plugged in:  yes
+  model:       YubiKey 5C NFC
+  serial:      41 183 222
+  pairing:     pairing-52f213b3d3495e3d
 
-🐸 Travel key · not plugged in
-   pairing-9f86d081884c7d65
-   🛰️ deploy-prod · SHA256:Zx6RsvKWz3HmC1Kcn+eGqvPG2Zf3M2JfXw5Yk8kq2aA · removed in 2 h 10 min · only for jump
+  🐙 github-work
+    fingerprint:  SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ
+    PIN:          cached for 12 min
 
-Not known which security key holds them
-   🔑 backup · SHA256:fIJKnM9IHXDog3tJaMK5ISqcH8d55Z88XlNijDHelsI
-   found on their first use
+  age identity
+    recipient hash:  9f86d081884c7d65b2f0a1c3e4d5f607
+    PIN:             cached for 12 min
+
+🐸 Travel key
+  plugged in:  no
+  pairing:     pairing-9f86d081884c7d65
+
+  🛰️ deploy-prod
+    fingerprint:  SHA256:Zx6RsvKWz3HmC1Kcn+eGqvPG2Zf3M2JfXw5Yk8kq2aA
+    PIN:          not cached
+    lifetime:     removed in 2 h 10 min
+    only for:     jump
+
+Not on a known security key yet
+  skagent learns which one when a key is first used
+
+  🔑 backup
+    fingerprint:  SHA256:fIJKnM9IHXDog3tJaMK5ISqcH8d55Z88XlNijDHelsI
+    PIN:          not cached
 ```
 
 - **Security keys:** plugged in or holding a key, each with its serial and
@@ -139,8 +156,9 @@ Not known which security key holds them
   [`[security-keys.…]`](#naming-keys) takes.
 - **Keys:** whether their PIN is cached and for how long, when a key added
   with a lifetime is removed, and where a key added with destinations may be
-  used (as `ssh-add -h` took it). Nothing is cut short, but an age identity's
-  recipient, about 2000 characters, is shown by its hash, the one
+  used (as `ssh-add -h` took it).
+- **One fact a line,** nothing cut short. Only an age identity's recipient,
+  about 2000 characters, is shown by its hash, the one
   `skagent age identity --short` names it by. **`--all`** shows the
   recipients in full.
 - **`--json`** prints the same as JSON, times as Unix seconds:
