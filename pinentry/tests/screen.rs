@@ -320,6 +320,46 @@ fn every_host_on_the_way_is_named_first_on_the_line_and_all_in_details() -> Resu
     Ok(())
 }
 
+/// The card under the popup has the keys of hosts nobody named; Details has
+/// those in short, and whole only a key the card has no room for.
+#[test]
+fn details_shorten_the_keys_on_the_card() -> Result<()> {
+    let unknown = |hash: &str| Host::HostKey {
+        fingerprint: format!("SHA256:{hash}"),
+    };
+    let many = Screen::of(&pin(Request::Login {
+        user: "root".to_owned(),
+        host: unknown("Zx6RsvKWz3HmC1Kcn+eGqvPG2Zf3M2JfXw5Yk8kq2aA"),
+        via: Some(unknown("aaaaaaaaz3HmC1Kcn+eGqvPG2Zf3M2JfXw5Yk8kq2aA")),
+        further: vec![
+            unknown("bbbbbbbbz3HmC1Kcn+eGqvPG2Zf3M2JfXw5Yk8kq2aA"),
+            unknown("ccccccccz3HmC1Kcn+eGqvPG2Zf3M2JfXw5Yk8kq2aA"),
+        ],
+        by: None,
+    }));
+    ensure!(many.card.len() == 3 && many.card_more == 1);
+    let keys: Vec<String> = many
+        .details
+        .iter()
+        .filter_map(|detail| match &detail.value {
+            Value::Noted {
+                text, good: false, ..
+            } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    ensure!(
+        keys == [
+            "SHA256:Zx6RsvKW…",
+            "SHA256:aaaaaaaa…",
+            "SHA256:bbbbbbbb…",
+            "SHA256:ccccccccz3HmC1Kcn+eGqvPG2Zf3M2JfXw5Yk8kq2aA",
+        ],
+        "{keys:?}"
+    );
+    Ok(())
+}
+
 #[test]
 fn hosts_that_share_a_key_say_how_many_others() -> Result<()> {
     let screen = Screen::of(&pin(login_to(Host::Named {

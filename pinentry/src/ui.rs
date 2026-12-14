@@ -18,7 +18,8 @@ use gpui::{
     AnyElement, ClipboardItem, Context, FocusHandle, Font, FontStyle, FontWeight, Hsla,
     IntoElement, KeyDownEvent, LineCap, LineJoin, ModifiersChangedEvent, PathBuilder, PathStyle,
     Pixels, Render, SharedString, StrokeOptions, StyledText, TextRun, Transformation, Window,
-    WindowAppearance, WindowTextSystem, canvas, div, point, prelude::*, px, radians, size, svg,
+    WindowAppearance, WindowTextSystem, canvas, div, linear_color_stop, linear_gradient, point,
+    prelude::*, px, radians, size, svg,
 };
 use skagent_popup::style::{DetailsKey, Style};
 use skagent_popup::{Queued, State};
@@ -33,8 +34,8 @@ use crate::fit::{
 use crate::motion::{CROSSFADE, Pose, Tween, ease_in_out, ease_out, fraction, phase};
 use crate::pin::PinInput;
 use crate::screen::{
-    Badge, Close, Detail, Face, Field, Fingerprint, Frame, Glyph, Identity, Line, Look, Picture,
-    Plain, Ring, Screen, Slot, Tone, Value, card_hint, glyph,
+    Badge, Breaks, Close, Detail, Face, Field, Fingerprint, Frame, Glyph, Identity, Line, Look,
+    Picture, Plain, Ring, Screen, Slot, Tone, Value, Words, card_hint, glyph,
 };
 use crate::theme::{Fonts, Mode, Theme};
 
@@ -56,6 +57,8 @@ const DETAILS_LABEL: f32 = 88.;
 const DETAILS_GAP: f32 = 12.;
 /// Where the list of Details starts.
 const DETAILS_TOP: f32 = DETAILS_PAD + DETAILS_PICTURE + 18.;
+/// How far the list of Details fades out at its bottom.
+const DETAILS_FADE: f32 = 18.;
 
 /// Where the keyboard is, once Tab moved it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -715,6 +718,22 @@ impl Drawn<'_> {
                     .overflow_y_scroll()
                     .child(details_list(rows, theme)),
             )
+            // A list longer than its room fades out where it is cut: there
+            // is more to scroll to. Over a short one it is the surface on
+            // the surface.
+            .child(
+                div()
+                    .absolute()
+                    .top(theme.px(DETAILS_TOP + list_height - DETAILS_FADE))
+                    .left(theme.px(DETAILS_PAD))
+                    .right(theme.px(DETAILS_PAD))
+                    .h(theme.px(DETAILS_FADE))
+                    .bg(linear_gradient(
+                        180.,
+                        linear_color_stop(theme.surface.opacity(0.), 0.),
+                        linear_color_stop(theme.surface, 1.),
+                    )),
+            )
             .child(self.slot(cx))
             .child(self.footer(cx))
             .child(self.close_button(cx))
@@ -849,7 +868,8 @@ impl Drawn<'_> {
             .text_ellipsis()
             .child(StyledText::new(SharedString::from(text)).with_runs(runs));
         if beside {
-            element.line_clamp(3)
+            // Details has the host whole in its first row.
+            element.line_clamp(2)
         } else {
             element
                 .text_center()
@@ -1905,6 +1925,12 @@ fn detail_value(value: &Value, theme: &Theme) -> AnyElement {
             .child(text.clone())
             .into_any_element(),
         Value::Noted { text, note, good } => {
+            // A host: its lines break after its dots, as in the headline.
+            let text = fit::breakable(&Words {
+                text: text.clone(),
+                look: Look::Plain,
+                breaks: Breaks::Host,
+            });
             let whole = format!("{text} {note}");
             let note_color = if *good {
                 theme.success_text

@@ -1233,8 +1233,15 @@ impl<'state> Context<'state> {
     }
 }
 
+/// Base64 characters of a host key's fingerprint Details shows when the
+/// card under the popup has it whole.
+const SHORT_FINGERPRINT: usize = 8;
+
 /// A host in Details: its name and whether it is known, or what is wrong.
-fn host_value(host: &Host) -> Value {
+/// The key of a host nobody named is on the card, the first
+/// [`MAX_FINGERPRINTS`] of them in this order: `on_card` counts them, and
+/// Details has a key that is on the card in short, any other whole.
+fn host_value(host: &Host, on_card: &mut usize) -> Value {
     match host {
         Host::Named { name, others: 0 } => Value::Noted {
             text: name.clone(),
@@ -1249,11 +1256,19 @@ fn host_value(host: &Host) -> Value {
             ),
             good: true,
         },
-        Host::HostKey { fingerprint } => Value::Noted {
-            text: fingerprint.clone(),
-            note: "(unknown host)".to_owned(),
-            good: false,
-        },
+        Host::HostKey { fingerprint } => {
+            let text = if *on_card < MAX_FINGERPRINTS {
+                *on_card = on_card.saturating_add(1);
+                short_fingerprint(fingerprint)
+            } else {
+                fingerprint.clone()
+            };
+            Value::Noted {
+                text,
+                note: "(unknown host)".to_owned(),
+                good: false,
+            }
+        }
         Host::Unverified => Value::Noted {
             text: "not verified".to_owned(),
             note: "(the session isn’t bound to a host key)".to_owned(),
@@ -1262,11 +1277,43 @@ fn host_value(host: &Host) -> Value {
     }
 }
 
-/// The hosts a request came through, under Via, one row each in the order
-/// the agent was forwarded.
-fn hops_details(via: Option<&Host>, further: &[Host], row: &mut impl FnMut(&'static str, Value)) {
+/// `SHA256:+DiY3wvv…`: the algorithm and the first few characters.
+#[must_use]
+pub fn short_fingerprint(fingerprint: &str) -> String {
+    let (algorithm, hash) = fingerprint.split_once(':').unwrap_or(("", fingerprint));
+    let head: String = hash.chars().take(SHORT_FINGERPRINT).collect();
+    let cut = if hash.chars().count() > SHORT_FINGERPRINT {
+        "…"
+    } else {
+        ""
+    };
+    if algorithm.is_empty() {
+        format!("{head}{cut}")
+    } else {
+        format!("{algorithm}:{head}{cut}")
+    }
+}
+
+/// The rows of Details about a request's host, its user if it logs in, and
+/// the hosts it came through, one row each under Via in the order the agent
+/// was forwarded.
+fn host_details(
+    host: &Host,
+    user: Option<&str>,
+    via: Option<&Host>,
+    further: &[Host],
+    row: &mut impl FnMut(&'static str, Value),
+) {
+    let mut on_card = 0;
+    row("Host", host_value(host, &mut on_card));
+    if let Some(user) = user {
+        row("User", Value::Text(user.to_owned()));
+    }
     for (place, hop) in via.into_iter().chain(further).enumerate() {
-        row(if place == 0 { "Via" } else { "" }, host_value(hop));
+        row(
+            if place == 0 { "Via" } else { "" },
+            host_value(hop, &mut on_card),
+        );
     }
 }
 
@@ -1280,9 +1327,7 @@ fn request_details(request: &Request, row: &mut impl FnMut(&'static str, Value))
             further,
             by,
         } => {
-            row("Host", host_value(host));
-            row("User", Value::Text(user.clone()));
-            hops_details(via.as_ref(), further, row);
+            host_details(host, Some(user), via.as_ref(), further, row);
             if let Some(caller) = by {
                 caller_details(caller, row);
             }
@@ -1324,8 +1369,7 @@ fn request_details(request: &Request, row: &mut impl FnMut(&'static str, Value))
         Request::Decrypt {
             by: Requester::Forwarded { host, via, further },
         } => {
-            row("Host", host_value(host));
-            hops_details(via.as_ref(), further, row);
+            host_details(host, None, via.as_ref(), further, row);
         }
         Request::Batch {
             command,
