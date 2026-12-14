@@ -290,10 +290,10 @@ pkgs.testers.runNixOSTest {
 
     with subtest("skagent list names an identity by its recipient's hash, or in full"):
         listed = alice_ok("skagent list")
-        hashed = re.search(r"  age identity\n    recipient hash:  ([0-9a-f]{32})\n", listed)
+        hashed = re.search(r"  age identity:\n +Recipient hash: ([0-9a-f]{32})\n", listed)
         assert hashed and recipient not in listed and "…" not in listed, listed
         everything = alice_ok("skagent list --all")
-        assert f"    recipient:  {recipient}\n" in everything and "recipient hash" not in everything, everything
+        assert f" Recipient: {recipient}\n" in everything and "Recipient hash" not in everything, everything
         as_json = json.loads(alice_ok("skagent list --json 2>/dev/null"))
         identities = [
             identity

@@ -119,36 +119,36 @@ hold them:
 
 ```console
 $ skagent list
-🦊 Desk 5C NFC
-  plugged in:  yes
-  model:       YubiKey 5C NFC
-  serial:      41 183 222
-  pairing:     pairing-52f213b3d3495e3d
+🦊 Desk 5C NFC:
+            Status: ● plugged in
+             Model: YubiKey 5C NFC
+            Serial: 41 183 222
+           Pairing: pairing-52f213b3d3495e3d
 
-  🐙 github-work
-    fingerprint:  SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ
-    PIN:          cached for 12 min
+  🐙 github-work:
+       Fingerprint: SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ
+               PIN: ✓ cached for 12 min
 
-  age identity
-    recipient hash:  9f86d081884c7d65b2f0a1c3e4d5f607
-    PIN:             cached for 12 min
+  age identity:
+    Recipient hash: 9f86d081884c7d65b2f0a1c3e4d5f607
+               PIN: ✓ cached for 12 min
 
-🐸 Travel key
-  plugged in:  no
-  pairing:     pairing-9f86d081884c7d65
+🐸 Travel key:
+            Status: ○ not plugged in
+           Pairing: pairing-9f86d081884c7d65
 
-  🛰️ deploy-prod
-    fingerprint:  SHA256:Zx6RsvKWz3HmC1Kcn+eGqvPG2Zf3M2JfXw5Yk8kq2aA
-    PIN:          not cached
-    lifetime:     removed in 2 h 10 min
-    only for:     jump
+  🛰️ deploy-prod:
+       Fingerprint: SHA256:Zx6RsvKWz3HmC1Kcn+eGqvPG2Zf3M2JfXw5Yk8kq2aA
+               PIN: not cached
+          Lifetime: removed in 2 h 10 min
+          Only for: jump
 
-Not on a known security key yet
-  skagent learns which one when a key is first used
+Not on a known security key yet:
+                    skagent learns which one when a key is first used
 
-  🔑 backup
-    fingerprint:  SHA256:fIJKnM9IHXDog3tJaMK5ISqcH8d55Z88XlNijDHelsI
-    PIN:          not cached
+  🔑 backup:
+       Fingerprint: SHA256:fIJKnM9IHXDog3tJaMK5ISqcH8d55Z88XlNijDHelsI
+               PIN: not cached
 ```
 
 - **Security keys:** plugged in or holding a key, each with its serial and
@@ -157,6 +157,10 @@ Not on a known security key yet
 - **Keys:** whether their PIN is cached and for how long, when a key added
   with a lifetime is removed, and where a key added with destinations may be
   used (as `ssh-add -h` took it).
+- **Laid out like systemd's status commands:** a section per security key,
+  the labels lined up, a green dot for one plugged in and a green tick for
+  a cached PIN, dimmed what's idle, no colour off a terminal or with
+  `NO_COLOR`.
 - **One fact a line,** nothing cut short. Only an age identity's recipient,
   about 2000 characters, is shown by its hash, the one
   `skagent age identity --short` names it by. **`--all`** shows the

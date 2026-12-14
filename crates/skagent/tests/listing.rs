@@ -174,66 +174,68 @@ fn the_text_names_each_security_key_and_what_tells_it_apart() -> Result<()> {
     let pairing = pairing_name(&TRAVEL);
     let expected = format!(
         "\
-🦊 Desk 5C NFC
-  plugged in:  yes
-  model:       YubiKey 5C NFC
-  serial:      41 183 222
+🦊 Desk 5C NFC:
+            Status: ● plugged in
+             Model: YubiKey 5C NFC
+            Serial: 41 183 222
 
-  🐙 github-work
-    fingerprint:  SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ
-    PIN:          cached for 12 min
-    lifetime:     removed in 2 h 10 min
-    only for:     jump
-                  jump>alice@target
+  🐙 github-work:
+       Fingerprint: SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ
+               PIN: ✓ cached for 12 min
+          Lifetime: removed in 2 h 10 min
+          Only for: ├─ jump
+                    └─ jump>alice@target
 
-  🔑 github-sign
-    fingerprint:  SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ
-    PIN:          not cached
+  🔑 github-sign:
+       Fingerprint: SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ
+               PIN: not cached
 
-  age identity
-    recipient hash:  9f86d081884c7d65b2f0a1c3e4d5f607
-    PIN:             not cached
+  age identity:
+    Recipient hash: 9f86d081884c7d65b2f0a1c3e4d5f607
+               PIN: not cached
 
-YubiKey 5 Nano
-  plugged in:  yes
-  serial:      12 345 678
-  keys:        none known
+YubiKey 5 Nano:
+            Status: ● plugged in
+            Serial: 12 345 678
+              Keys: none known
 
-🐸 Travel key
-  plugged in:  yes
-  make:        Nitrokey 3
-  pairing:     {pairing}
+🐸 Travel key:
+            Status: ● plugged in
+              Make: Nitrokey 3
+           Pairing: {pairing}
 
-  🔑 deploy-prod
-    fingerprint:  SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ
-    PIN:          not cached
+  🔑 deploy-prod:
+       Fingerprint: SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ
+               PIN: not cached
 
-YubiKey 5 NFC
-  plugged in:  no
-  serial:      30 805 412
+YubiKey 5 NFC:
+            Status: ○ not plugged in
+            Serial: 30 805 412
 
-  🔑 old-laptop
-    fingerprint:  SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ
-    PIN:          not cached
+  🔑 old-laptop:
+       Fingerprint: SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ
+               PIN: not cached
 
-Not on a known security key yet
-  skagent learns which one when a key is first used
+Not on a known security key yet:
+                    skagent learns which one when a key is first used
 
-  🔑 backup
-    fingerprint:  SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ
-    PIN:          not cached
+  🔑 backup:
+       Fingerprint: SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ
+               PIN: not cached
 "
     );
     ensure!(text == expected, "{text}");
     // One fact a line: nothing cut short, nothing joined.
     ensure!(!text.contains('…') && !text.contains(" · "), "{text}");
-    // Asked for all: the recipient in full.
+    // Asked for all: the recipient in full; the labels line up to the
+    // longest there is, "Recipient" now.
     let all = render(&listing, NOW, true);
     ensure!(
-        all.contains(&format!("    recipient:  {RECIPIENT}\n")),
+        all.contains(&format!("\n      Recipient: {RECIPIENT}\n")),
         "{all}"
     );
-    ensure!(!all.contains("recipient hash"), "{all}");
+    ensure!(all.contains("\n         Status: ● plugged in\n"), "{all}");
+    ensure!(!all.contains("Recipient hash"), "{all}");
     Ok(())
 }
 
@@ -249,7 +251,7 @@ fn long_labels_are_shown_whole() -> Result<()> {
     );
     let text = render(&listing, NOW, false);
     ensure!(
-        text.contains(&format!("  🔑 {long}\n    fingerprint:  SHA256:")),
+        text.contains(&format!("  🔑 {long}:\n    Fingerprint: SHA256:")),
         "{text}"
     );
     Ok(())

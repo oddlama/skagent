@@ -590,12 +590,14 @@ pkgs.testers.runNixOSTest {
         sign_ok()
         closed()
         listed = alice_ok("skagent list --age-socket ${dir}/agent-age.sock")
+        # One space for each run of them: lining up is the unit tests' part.
+        flat = re.sub(r" +", " ", listed)
         # Named in the configuration, without an emoji of its own.
-        assert listed.startswith("Desk 5C NFC\n  plugged in:  yes\n  serial:      12 345 678\n  pairing:     pairing-"), listed
-        assert "  🦊 github-work\n    fingerprint:  SHA256:" in listed, listed
-        assert "    PIN:          cached for " in listed, listed
-        assert f"🐸 Travel key\n  plugged in:  no\n  pairing:     {pairing}\n" in listed, listed
-        assert "Not on a known security key yet" in listed and "  🔑 other\n" in listed, listed
+        assert flat.startswith("Desk 5C NFC:\n Status: ● plugged in\n Serial: 12 345 678\n Pairing: pairing-"), listed
+        assert " 🦊 github-work:\n Fingerprint: SHA256:" in flat, listed
+        assert " PIN: ✓ cached for " in flat, listed
+        assert f"🐸 Travel key:\n Status: ○ not plugged in\n Pairing: {pairing}\n" in flat, listed
+        assert "Not on a known security key yet:" in listed and " 🔑 other:\n" in flat, listed
         assert "\x1b" not in listed, "colored, though not on a terminal"
         assert "…" not in listed and " · " not in listed, listed
         as_json = json.loads(alice_ok("skagent list --age-socket ${dir}/agent-age.sock --json 2>/dev/null"))

@@ -301,32 +301,115 @@ fn named(config: &Config, group: Group, model_of: impl Fn(u32) -> Option<String>
     }
 }
 
-/// `listing` as text, at Unix time `now`: each security key under its name
-/// in bold, one fact a line, then its keys, each with its facts a line
-/// each, nothing cut short. An age identity by its recipient's hash, or
-/// with `all` by its recipient. Everything that came from elsewhere
-/// (comments, product strings, host names) is made safe to show.
+/// `listing` as text, at Unix time `now`, laid out like systemd's status
+/// commands: each security key a section under its name, underlined, its
+/// keys under it in bold, and every fact `Label: value` with the labels
+/// right-aligned to one column, a fact of several values as a tree. Nothing
+/// is cut short. An age identity by its recipient's hash, or with `all` by
+/// its recipient. Colour only where it says something, and only where
+/// `colored` is told to: a green dot for a security key plugged in, a green
+/// tick for a cached PIN, dimmed what is idle or merely there. Everything
+/// that came from elsewhere (comments, product strings, host names) is made
+/// safe to show.
 #[must_use]
 pub fn render(listing: &Listing, now: u64, all: bool) -> String {
-    let mut text = String::new();
+    let mut entries = Vec::new();
     for security_key in &listing.security_keys {
-        if !text.is_empty() {
-            text.push('\n');
+        if !entries.is_empty() {
+            entries.push(Entry::Gap);
         }
-        render_security_key(&mut text, security_key, now, all);
+        security_key_entries(&mut entries, security_key, now, all);
     }
     if !listing.unbound.is_empty() {
-        if !text.is_empty() {
-            text.push('\n');
+        if !entries.is_empty() {
+            entries.push(Entry::Gap);
         }
-        let _ = writeln!(text, "{}", "Not on a known security key yet".bold());
-        let _ = writeln!(text, "  skagent learns which one when a key is first used");
-        render_keys(&mut text, &listing.unbound, now, all);
+        entries.push(Entry::Section(
+            "Not on a known security key yet:".underline().to_string(),
+        ));
+        entries.push(Entry::Note(
+            "skagent learns which one when a key is first used".to_owned(),
+        ));
+        key_entries(&mut entries, &listing.unbound, now, all);
+    }
+    lay_out(&entries)
+}
+
+/// A line of the listing, before its labels are lined up.
+enum Entry {
+    /// A security key, or the keys skagent can't place yet.
+    Section(String),
+    /// A key under it.
+    Key(String),
+    /// A fact: its label, and its values, one a line.
+    Fact(&'static str, Vec<String>),
+    /// Words in the column of the values, dimmed.
+    Note(String),
+    /// An empty line.
+    Gap,
+}
+
+/// Spaces in front of the longest label: facts sit further in than the
+/// keys they are of.
+const MARGIN: usize = 4;
+
+/// The entries as lines: the labels right-aligned to the longest of them
+/// all, so every value starts in one column.
+fn lay_out(entries: &[Entry]) -> String {
+    let width = entries
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Fact(label, _) => Some(label.chars().count()),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0)
+        .saturating_add(MARGIN);
+    let mut text = String::new();
+    for entry in entries {
+        match entry {
+            Entry::Section(heading) => {
+                let _ = writeln!(text, "{heading}");
+            }
+            Entry::Key(heading) => {
+                let _ = writeln!(text, "  {heading}");
+            }
+            Entry::Fact(label, values) => {
+                let several = values.len() > 1;
+                for (index, value) in values.iter().enumerate() {
+                    let label = if index == 0 {
+                        format!("{label}:")
+                    } else {
+                        String::new()
+                    };
+                    let branch = match (several, index.saturating_add(1) == values.len()) {
+                        (false, _) => String::new(),
+                        (true, false) => format!("{} ", "├─".dimmed()),
+                        (true, true) => format!("{} ", "└─".dimmed()),
+                    };
+                    let _ = writeln!(
+                        text,
+                        "{label:>column$} {branch}{value}",
+                        column = width.saturating_add(1)
+                    );
+                }
+            }
+            Entry::Note(words) => {
+                let _ = writeln!(
+                    text,
+                    "{:column$} {}",
+                    "",
+                    words.dimmed(),
+                    column = width.saturating_add(1)
+                );
+            }
+            Entry::Gap => text.push('\n'),
+        }
     }
     text
 }
 
-fn render_security_key(text: &mut String, security_key: &SecurityKey, now: u64, all: bool) {
+fn security_key_entries(entries: &mut Vec<Entry>, security_key: &SecurityKey, now: u64, all: bool) {
     // A name of its own, else what it is; its serial is a fact below.
     let heading = match (security_key.named, &security_key.model, &security_key.make) {
         (false, Some(model), _) | (false, None, Some(model)) => safe(model),
@@ -338,109 +421,101 @@ fn render_security_key(text: &mut String, security_key: &SecurityKey, now: u64, 
         .as_deref()
         .map(|emoji| format!("{} ", safe(emoji)))
         .unwrap_or_default();
-    let _ = writeln!(text, "{emoji}{}", heading.bold());
-    let mut facts = vec![(
-        "plugged in",
-        vec![if security_key.plugged_in { "yes" } else { "no" }.to_owned()],
-    )];
+    entries.push(Entry::Section(format!(
+        "{emoji}{}",
+        format!("{heading}:").underline()
+    )));
+    let status = if security_key.plugged_in {
+        format!("{} plugged in", "●".green())
+    } else {
+        "○ not plugged in".dimmed().to_string()
+    };
+    entries.push(Entry::Fact("Status", vec![status]));
     if security_key.named {
-        facts.extend(
-            security_key
-                .model
-                .as_deref()
-                .map(|model| ("model", vec![safe(model)])),
-        );
-        facts.extend(
-            security_key
-                .make
-                .as_deref()
-                .map(|make| ("make", vec![safe(make)])),
-        );
+        if let Some(model) = &security_key.model {
+            entries.push(Entry::Fact("Model", vec![safe(model)]));
+        }
+        if let Some(make) = &security_key.make {
+            entries.push(Entry::Fact("Make", vec![safe(make)]));
+        }
     }
-    facts.extend(
-        security_key
-            .serial
-            .map(|serial| ("serial", vec![grouped_digits(serial)])),
-    );
-    facts.extend(
-        security_key
-            .pairing
-            .as_deref()
-            .map(|pairing| ("pairing", vec![safe(pairing)])),
-    );
+    if let Some(serial) = security_key.serial {
+        entries.push(Entry::Fact("Serial", vec![grouped_digits(serial)]));
+    }
+    if let Some(pairing) = &security_key.pairing {
+        entries.push(Entry::Fact("Pairing", vec![safe(pairing)]));
+    }
     if security_key.keys.is_empty() {
-        facts.push(("keys", vec!["none known".to_owned()]));
+        entries.push(Entry::Fact("Keys", vec!["none known".dimmed().to_string()]));
     }
-    render_facts(text, "  ", &facts);
-    render_keys(text, &security_key.keys, now, all);
+    key_entries(entries, &security_key.keys, now, all);
 }
 
-fn render_keys(text: &mut String, keys: &Keys, now: u64, all: bool) {
+fn key_entries(entries: &mut Vec<Entry>, keys: &Keys, now: u64, all: bool) {
     for key in &keys.ssh_keys {
         let emoji = key.emoji.as_deref().map_or_else(|| "🔑".to_owned(), safe);
-        let _ = writeln!(text, "\n  {emoji} {}", safe(&key.label));
-        let mut facts = vec![
-            ("fingerprint", vec![safe(&key.fingerprint)]),
-            ("PIN", vec![pin_kept(key.pin_kept_until, now)]),
-        ];
-        facts.extend(key.expires_at.map(|expires_at| {
-            (
-                "lifetime",
+        entries.push(Entry::Gap);
+        entries.push(Entry::Key(format!(
+            "{emoji} {}",
+            format!("{}:", safe(&key.label)).bold()
+        )));
+        entries.push(Entry::Fact(
+            "Fingerprint",
+            vec![fingerprint(&key.fingerprint)],
+        ));
+        entries.push(Entry::Fact("PIN", vec![pin_kept(key.pin_kept_until, now)]));
+        if let Some(expires_at) = key.expires_at {
+            entries.push(Entry::Fact(
+                "Lifetime",
                 vec![format!("removed in {}", lasting(expires_at, now))],
-            )
-        }));
+            ));
+        }
         if !key.destinations.is_empty() {
-            facts.push((
-                "only for",
+            entries.push(Entry::Fact(
+                "Only for",
                 key.destinations
                     .iter()
                     .map(|destination| safe(destination))
                     .collect(),
             ));
         }
-        render_facts(text, "    ", &facts);
     }
     for identity in &keys.age_identities {
-        let _ = writeln!(text, "\n  age identity");
-        let named = match (&identity.recipient, &identity.recipient_hash, all) {
+        entries.push(Entry::Gap);
+        entries.push(Entry::Key("age identity:".bold().to_string()));
+        let (label, value) = match (&identity.recipient, &identity.recipient_hash, all) {
             (Some(recipient), _, true) | (Some(recipient), None, false) => {
-                ("recipient", safe(recipient))
+                ("Recipient", safe(recipient))
             }
-            (_, Some(hash), _) => ("recipient hash", safe(hash)),
-            (None, None, _) => ("recipient", "not derived on this machine yet".to_owned()),
+            (_, Some(hash), _) => ("Recipient hash", safe(hash)),
+            (None, None, _) => (
+                "Recipient",
+                "not derived on this machine yet".dimmed().to_string(),
+            ),
         };
-        let facts = [
-            (named.0, vec![named.1]),
-            ("PIN", vec![pin_kept(identity.pin_kept_until, now)]),
-        ];
-        render_facts(text, "    ", &facts);
+        entries.push(Entry::Fact(label, vec![value]));
+        entries.push(Entry::Fact(
+            "PIN",
+            vec![pin_kept(identity.pin_kept_until, now)],
+        ));
     }
 }
 
-/// `facts` a line each after `indent`: `label: value`, the values lined up,
-/// a fact of several values on a line each.
-fn render_facts(text: &mut String, indent: &str, facts: &[(&str, Vec<String>)]) {
-    let width = facts
-        .iter()
-        .map(|(label, _)| label.len().saturating_add(1))
-        .max()
-        .unwrap_or(0);
-    for (label, values) in facts {
-        for (index, value) in values.iter().enumerate() {
-            let label = if index == 0 {
-                format!("{label}:")
-            } else {
-                String::new()
-            };
-            let _ = writeln!(text, "{indent}{label:<width$}  {value}");
+/// A key's fingerprint, its algorithm dimmed.
+fn fingerprint(fingerprint: &str) -> String {
+    match fingerprint.split_once(':') {
+        Some((algorithm, hash)) => {
+            format!("{}{}", format!("{}:", safe(algorithm)).dimmed(), safe(hash))
         }
+        None => safe(fingerprint),
     }
 }
 
+/// Whether a PIN is cached, and for how long.
 fn pin_kept(until: Option<u64>, now: u64) -> String {
     until.map_or_else(
-        || "not cached".to_owned(),
-        |until| format!("cached for {}", lasting(until, now)),
+        || "not cached".dimmed().to_string(),
+        |until| format!("{} cached for {}", "✓".green(), lasting(until, now)),
     )
 }
 
