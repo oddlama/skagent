@@ -283,6 +283,15 @@ wrong if something does. The home-manager module uses it unless you set
 `pinentry.package`, `askpass` or `popup.enable = false`. `skagent serve` on its
 own takes it with `--popup PATH`.
 
+- **It answers three questions, always in the same places:** what is asked
+  ("Log in as git to **github.com**"), who asked (the command you ran,
+  `git push origin main`, wrappers like `timeout 40` and the directory
+  dimmed in front), and what you do (the PIN field, the touch, plug in).
+  Press Alt on its own, or click Details, for the rest: whether the host is
+  known, the whole command, the repository, the security key's serial.
+- **A host your `known_hosts` doesn't name** is "an unknown host" in amber,
+  and its host key's whole fingerprint is on a card under the popup, to
+  compare and to copy.
 - **On Wayland** compositors with layer shell (sway, Hyprland, niri, KDE) it
   appears on top of everything and takes the keyboard. Elsewhere it's an
   ordinary window.
@@ -344,11 +353,15 @@ changing `surface` alone still looks right.
 <details>
 <summary>Every colour, and styling without home-manager</summary>
 
-Each mixed colour can be set too: `muted-text`, `placeholder`, `border`,
-`field`, `field-error`, `on-accent`, `on-success`, `on-warning`, `avatar`,
-`avatar-warning`, `avatar-error`, `avatar-missing`, `device`, `ring-track`,
-`dot`, `dot-hollow`, `chip`, `chip-warning` and `warning-text`. A font that isn't installed falls back to the bundled
-Inter or JetBrains Mono.
+Each mixed colour can be set too: `secondary-text`, `muted-text`,
+`faint-text`, `placeholder`, `border`, `field`, `field-error`,
+`field-warning`, `on-accent`, `on-success`, `on-warning`, `avatar`,
+`avatar-missing`, `device`, `ring-track`, `ring-close`, `ring-close-track`,
+`chip`, `chip-warning`, `card`, `card-border`, `accent-text`,
+`warning-text`, `error-text` and `success-text`. A font that isn't installed
+falls back to the bundled Inter or JetBrains Mono. `details-key` (`alt`,
+`control`, `super` or `none`) is the key that opens Details when pressed
+alone; home-manager calls it `popup.detailsKey`.
 
 Without home-manager, the same goes in `~/.config/skagent/config.toml`:
 
