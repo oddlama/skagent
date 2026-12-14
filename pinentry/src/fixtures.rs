@@ -98,6 +98,7 @@ fn agenix() -> Request {
             name: Some("agenix".to_owned()),
             file: Some("~/nixos-config/secrets/wifi.age".to_owned()),
             directory: Some("~/nixos-config".to_owned()),
+            command: None,
         },
     }
 }

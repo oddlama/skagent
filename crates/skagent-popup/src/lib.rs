@@ -472,6 +472,25 @@ pub struct Caller {
     /// (`sudo nixos-rebuild switch`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_command: Option<String>,
+    /// The command the user ran, as far as the process list tells: `git
+    /// push origin main` for the ssh that git started, `timeout 40` in
+    /// front of `ssh build01 uptime`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<CommandLine>,
+}
+
+/// A command line as the process list has it: the program the user ran,
+/// with its arguments, and what it was run with. Every word sanitized by
+/// the agent, and a hint like everything a process says about itself.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CommandLine {
+    /// What stands in front of the program, as typed: `timeout 40`,
+    /// `sudo`, `nix develop -c`, word by word. Empty for nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wrappers: Vec<String>,
+    /// The program, by its file name, and its arguments: `git`, `push`,
+    /// `origin`, `main`. Never empty from the agent.
+    pub words: Vec<String>,
 }
 
 /// Who asks for a decryption.
@@ -491,6 +510,10 @@ pub enum Requester {
         /// Where age runs, the home directory as `~`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         directory: Option<String>,
+        /// The command line of the program named `name`: `agenix -e
+        /// secrets/wifi.age`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<CommandLine>,
     },
     /// Another machine, through a forwarded agent. A popup has to say so
     /// with the PIN and with the touch: which file that machine wants

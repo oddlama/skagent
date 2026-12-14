@@ -155,9 +155,15 @@ pkgs.testers.runNixOSTest {
         assert signed_with() == fingerprint("work")
         assert (touches("work"), touches("personal")) == (before[0] + 1, before[1]), "touched the wrong key"
         closed()
-        # Who asks: git's subcommand, in the repository, from the process list.
+        # Who asks: git's subcommand, in the repository, and the command
+        # line, from the process list.
         touch_state = next(state for state in shown(mark) if state["name"] == "touch")
-        assert touch_state["request"]["by"] == {"program": "git", "action": "commit", "directory": "~/repo"}, touch_state
+        assert touch_state["request"]["by"] == {
+            "program": "git",
+            "action": "commit",
+            "directory": "~/repo",
+            "command": {"words": ["git", "commit", "-q", "-S", "-m", "change"]},
+        }, touch_state
         work = {"name": "Work YubiKey", "model": "YubiKey 5C NFC", "serial": 11111111, "own_name": True, "emoji": "🦊"}
         assert touch_state["security_key"] == work, touch_state
         # Known before it is found: the key is bound to it.

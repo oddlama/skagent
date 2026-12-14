@@ -24,7 +24,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-use skagent_popup::Caller;
+use skagent_popup::{Caller, CommandLine};
 use tokio::net::UnixStream;
 
 use crate::display;
@@ -34,8 +34,8 @@ use crate::display;
 pub const PLUGIN_BINARY: &str = "age-plugin-skagent";
 
 /// Programs that start others without being what the user thinks of as the
-/// requester: shells, and what runs a command as or for someone.
-const LAUNCHERS: [&str; 15] = [
+/// requester: shells, and what starts a session.
+const LAUNCHERS: [&str; 12] = [
     "sh",
     "bash",
     "zsh",
@@ -47,16 +47,29 @@ const LAUNCHERS: [&str; 15] = [
     "csh",
     "nix-shell",
     "su",
-    "sudo",
-    "doas",
-    "env",
     "systemd",
 ];
+
+/// Shells that run what follows `-c` when told to: then they are a wrapper
+/// around the script, which is shown instead.
+const SCRIPT_SHELLS: [&str; 8] = ["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh"];
 
 /// Scripts that run the age client for the program that asks, and that
 /// nobody knows by name: agenix-rekey's `ageWrapper`, which stands between
 /// `agenix edit` or `agenix rekey` and rage. What started them is shown.
 const WRAPPERS: [&str; 1] = ["ageWrapper"];
+
+/// Programs that run a command the user typed after them: shown in front of
+/// it, dimmed, and passed over for who asks. Most of them replace
+/// themselves with the command and never show in the process list; those
+/// that wait for it (`timeout`, `sudo`, `xargs`) do.
+const COMMAND_WRAPPERS: [&str; 12] = [
+    "timeout", "nice", "ionice", "env", "sudo", "doas", "nohup", "stdbuf", "setsid", "xargs",
+    "time", "direnv",
+];
+
+/// nix's subcommands that run a command after `-c` or `--command`.
+const NIX_RUNNERS: [&str; 2] = ["develop", "shell"];
 
 /// A file, by where it is stored: two paths to the same file are equal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -243,20 +256,23 @@ impl Peer {
     /// gone.
     #[must_use]
     pub fn started_by(&self) -> Option<String> {
-        let (_, client_pid) = process(self.pid)?;
-        let (client, mut next) = process(client_pid)?;
-        // What started the client, and what started that: one of them may
-        // be a wrapper.
-        let mut above = Vec::new();
-        for _ in 0..=WRAPPERS.len() {
-            let Some((name, parent)) = process(next) else {
-                break;
-            };
-            above.push(name);
-            next = parent;
-        }
-        let above: Vec<&str> = above.iter().map(String::as_str).collect();
-        Some(requester(&client, &above))
+        self.asking().map(|(name, _)| name)
+    }
+
+    /// [`Peer::started_by`], and the command line it was run with (see
+    /// [`asked`]), sanitized.
+    #[must_use]
+    pub fn asking(&self) -> Option<(String, Option<CommandLine>)> {
+        let (_, client) = process(self.pid)?;
+        let chain = chain_from(client);
+        let links: Vec<Link<'_>> = chain.iter().map(Listed::link).collect();
+        let asked = asked(&links);
+        let name = chain.get(asked.asking)?.name.clone();
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let command = asked
+            .command
+            .map(|command| sanitized(&command, home.as_deref()));
+        Some((name, command))
     }
 }
 
@@ -355,12 +371,57 @@ fn proc_path(pid: u32, file: &str) -> PathBuf {
 
 /// The name and the parent of process `pid`.
 fn process(pid: u32) -> Option<(String, u32)> {
+    listed(pid).map(|process| (process.name, process.parent))
+}
+
+/// A process as the process list has it.
+#[derive(Debug)]
+struct Listed {
+    pid: u32,
+    name: String,
+    parent: u32,
+    /// Its arguments, each ending in NUL; empty if they can't be read.
+    command_line: Vec<u8>,
+}
+
+impl Listed {
+    fn link(&self) -> Link<'_> {
+        Link {
+            name: &self.name,
+            command_line: &self.command_line,
+        }
+    }
+}
+
+/// Process `pid` as the process list has it, its name completed.
+fn listed(pid: u32) -> Option<Listed> {
     let (name, parent) = parse_stat(&fs::read_to_string(proc_path(pid, "stat")).ok()?)?;
-    let name = match fs::read(proc_path(pid, "cmdline")) {
-        Ok(command_line) => completed_name(&name, &command_line),
-        Err(_) => name,
-    };
-    Some((name, parent))
+    let command_line = fs::read(proc_path(pid, "cmdline")).unwrap_or_default();
+    Some(Listed {
+        pid,
+        name: completed_name(&name, &command_line),
+        parent,
+        command_line,
+    })
+}
+
+/// Process `pid` and those above it, its parent first, as far as
+/// [`CHAIN`] reaches.
+fn chain_from(pid: u32) -> Vec<Listed> {
+    let mut chain: Vec<Listed> = Vec::new();
+    let mut next = pid;
+    for _ in 0..=CHAIN {
+        let Some(process) = listed(next) else {
+            break;
+        };
+        next = process.parent;
+        chain.push(process);
+        // The service manager starts everything; above it is nothing.
+        if next <= 1 {
+            break;
+        }
+    }
+    chain
 }
 
 /// Bytes of a name the process list keeps (`TASK_COMM_LEN` without its NUL).
@@ -408,14 +469,22 @@ pub fn parse_stat(stat: &str) -> Option<(String, u32)> {
 /// around the client is passed over.
 #[must_use]
 pub fn requester(client: &str, above: &[&str]) -> String {
-    match above.iter().find(|name| !WRAPPERS.contains(name)) {
-        Some(starter) if !LAUNCHERS.contains(starter) => (*starter).to_owned(),
-        _ => client.to_owned(),
-    }
+    let chain: Vec<&str> = std::iter::once(client)
+        .chain(above.iter().copied())
+        .collect();
+    let (asking, _) = asked_by(&chain);
+    chain.get(asking).copied().unwrap_or(client).to_owned()
 }
 
-/// How many processes above the client are looked at for who asks.
-const CHAIN: usize = 4;
+/// How many processes above the client are looked at for who asks: enough
+/// for git and ssh with a wrapper or two in front, and what started them.
+const CHAIN: usize = 8;
+
+/// Most words of a command line passed on; a last `…` says there were more.
+const MAX_COMMAND_WORDS: usize = 48;
+
+/// Longest word of a command line passed on.
+const MAX_WORD_CHARS: usize = 200;
 
 /// Longest program name shown.
 const MAX_PROGRAM_CHARS: usize = 64;
@@ -480,51 +549,42 @@ impl Client {
     /// connects). `None` if the client is gone, or its pid can't be read.
     #[must_use]
     pub fn caller(&self, data: bool) -> Option<Caller> {
-        let (client, parent) = process(self.pid)?;
-        let command_line = fs::read(proc_path(self.pid, "cmdline")).unwrap_or_default();
-        let shared = (client == "ssh")
-            .then(|| shared_connection(&command_line))
+        let chain = chain_from(self.pid);
+        let client = chain.first()?;
+        let shared = (client.name == "ssh")
+            .then(|| shared_connection(&client.command_line))
             .flatten();
         let caller = if let Some(shared) = shared {
             Caller {
-                program: client,
+                program: client.name.clone(),
                 shared: Some(display::plain(&shared, MAX_PLACE_CHARS)),
                 ..Caller::default()
             }
         } else {
-            let mut chain = vec![(client, self.pid)];
-            let mut next = parent;
-            for _ in 0..CHAIN {
-                let Some((name, above)) = process(next) else {
-                    break;
-                };
-                chain.push((name, next));
-                next = above;
-            }
-            let names: Vec<&str> = chain.iter().map(|(name, _)| name.as_str()).collect();
-            let (asking, started) = asked_by(&names);
-            let (program, program_pid) = chain.get(asking)?;
-            let ssh = names.first().is_some_and(|name| *name == "ssh");
+            let links: Vec<Link<'_>> = chain.iter().map(Listed::link).collect();
+            let asked = asked(&links);
+            let program = chain.get(asked.asking)?;
+            let ssh = client.name == "ssh";
             let home = std::env::var_os("HOME").map(PathBuf::from);
             // Where ssh connects and what it runs there, for a login.
-            let invoked = (!data && ssh).then(|| ssh_invocation(&command_line));
+            let invoked = (!data && ssh).then(|| ssh_invocation(&client.command_line));
             let (destination, remote) = invoked.unwrap_or_default();
             let transport = remote.as_deref().and_then(git_over_ssh);
             // git's subcommand, else what git over ssh does.
-            let action = (program == "git")
-                .then(|| fs::read(proc_path(*program_pid, "cmdline")).ok())
+            let action = (program.name == "git")
+                .then(|| git_subcommand(&program.command_line))
                 .flatten()
-                .and_then(|git| git_subcommand(&git))
                 .or_else(|| transport.as_ref().map(|(action, _)| (*action).to_owned()));
             Caller {
-                program: display::plain(program, MAX_PROGRAM_CHARS),
-                started_by: started
+                program: display::plain(&program.name, MAX_PROGRAM_CHARS),
+                started_by: asked
+                    .started
                     .and_then(|index| chain.get(index))
-                    .map(|(name, _)| display::plain(name, MAX_PROGRAM_CHARS)),
+                    .map(|process| display::plain(&process.name, MAX_PROGRAM_CHARS)),
                 destination: destination
                     .map(|destination| display::plain(&destination, MAX_PLACE_CHARS)),
                 directory: data
-                    .then(|| fs::read_link(proc_path(*program_pid, "cwd")).ok())
+                    .then(|| fs::read_link(proc_path(program.pid, "cwd")).ok())
                     .flatten()
                     .map(|directory| {
                         display::plain(&home_relative(&directory, home.as_deref()), MAX_PLACE_CHARS)
@@ -537,6 +597,9 @@ impl Client {
                 remote_command: remote
                     .filter(|_| transport.is_none())
                     .map(|command| display::plain(&command, MAX_PLACE_CHARS)),
+                command: asked
+                    .command
+                    .map(|command| sanitized(&command, home.as_deref())),
             }
         };
         // What was read about the pid was about the client only if it still
@@ -550,25 +613,226 @@ impl Client {
     }
 }
 
-/// Which process of `chain` (the client, its parent, that one's parent…)
-/// asks, and which one started it: the client's starter unless that is a
-/// shell or the like (then the client itself), and that one's starter
-/// unless it is a shell. Wrappers are passed over, and so is a starter of
-/// the same name as the one asking (`git fetch` run by `git pull`).
+/// [`asked`] for a chain known by its names alone: which process asks, and
+/// which one started it.
 #[must_use]
 pub fn asked_by(chain: &[&str]) -> (usize, Option<usize>) {
-    let starter = |from: usize, skipped: Option<&str>| {
-        chain
+    let links: Vec<Link<'_>> = chain
+        .iter()
+        .map(|name| Link {
+            name,
+            command_line: &[],
+        })
+        .collect();
+    let asked = asked(&links);
+    (asked.asking, asked.started)
+}
+
+/// A process of a chain from the client up, as the process list has it.
+#[derive(Debug, Clone, Copy)]
+pub struct Link<'chain> {
+    /// Its name, completed (see [`completed_name`]).
+    pub name: &'chain str,
+    /// Its arguments, each ending in NUL; empty if they can't be read.
+    pub command_line: &'chain [u8],
+}
+
+/// Who asks in a chain of processes, and what the user ran.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asked {
+    /// The process that asks: the one the user ran.
+    pub asking: usize,
+    /// What started it, unless that was a shell or the like: an editor.
+    pub started: Option<usize>,
+    /// What the user ran: the command line of `asking`, and the wrappers
+    /// that ran it. Unsanitized.
+    pub command: Option<CommandLine>,
+}
+
+/// What a process of a chain is to the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// A shell, or what starts a session: the user is above it.
+    Launcher,
+    /// Runs what the user typed after it: passed over. `shown`: whether it
+    /// stands in front of the command, as the user typed it.
+    Wrapper { shown: bool },
+    /// Anything else.
+    Program,
+}
+
+fn kind(link: Link<'_>) -> Kind {
+    let arguments: Vec<String> = arguments(link.command_line).collect();
+    let has = |options: &[&str]| {
+        arguments
             .iter()
-            .enumerate()
-            .skip(from)
-            .find(|(_, name)| !WRAPPERS.contains(name) && Some(**name) != skipped)
-            .filter(|(_, name)| !LAUNCHERS.contains(name))
-            .map(|(index, _)| index)
+            .skip(1)
+            .any(|argument| options.contains(&argument.as_str()))
     };
-    let asking = starter(1, None).unwrap_or(0);
-    let name = chain.get(asking).copied();
-    (asking, starter(asking.saturating_add(1), name))
+    if WRAPPERS.contains(&link.name) {
+        Kind::Wrapper { shown: false }
+    } else if COMMAND_WRAPPERS.contains(&link.name)
+        || (link.name == "nix"
+            && arguments
+                .get(1)
+                .is_some_and(|subcommand| NIX_RUNNERS.contains(&subcommand.as_str()))
+            && has(&["-c", "--command"]))
+    {
+        Kind::Wrapper { shown: true }
+    } else if SCRIPT_SHELLS.contains(&link.name) && shell_runs_script(&arguments) {
+        // `sh -c 'ssh host uptime'`: its script is the command below it.
+        Kind::Wrapper { shown: false }
+    } else if LAUNCHERS.contains(&link.name) {
+        Kind::Launcher
+    } else {
+        Kind::Program
+    }
+}
+
+/// Whether a shell's arguments tell it to run a script given with `-c`
+/// (`-c`, `-lc`, `-ec`): before the first that is no option.
+fn shell_runs_script(arguments: &[String]) -> bool {
+    arguments
+        .iter()
+        .skip(1)
+        .take_while(|argument| argument.starts_with('-') && argument.as_str() != "--")
+        .any(|argument| {
+            !argument.starts_with("--") && argument.chars().skip(1).any(|letter| letter == 'c')
+        })
+}
+
+/// Which process of `chain` (the client, its parent, that one's parent…)
+/// asks, which one started it, and what the user ran.
+///
+/// The one asking is the client's starter unless that is a shell or the
+/// like (then the client itself); wrappers on the way are passed over
+/// (`timeout 40 ssh …` asks as ssh), and of a run of one program, the
+/// first started is the one the user ran (`git pull`, which runs `git
+/// fetch`). What started that is told unless it is a shell: an editor
+/// that runs git. The command is the one asking's command line, with
+/// the wrappers the user typed in front of it.
+#[must_use]
+pub fn asked(chain: &[Link<'_>]) -> Asked {
+    let kinds: Vec<Kind> = chain.iter().map(|link| kind(*link)).collect();
+    // The first process from `from` up that isn't a wrapper, and the
+    // wrappers on the way.
+    let next_above = |from: usize| {
+        let mut passed = Vec::new();
+        for (index, kind) in kinds.iter().enumerate().skip(from) {
+            match kind {
+                Kind::Wrapper { .. } => passed.push(index),
+                Kind::Launcher | Kind::Program => return (Some(index), passed),
+            }
+        }
+        (None, passed)
+    };
+    let name = |index: usize| chain.get(index).map(|link| link.name);
+    let (above, mut wrappers) = next_above(1);
+    let mut asking = 0;
+    let mut starter = above;
+    if let Some(index) = above.filter(|index| kinds.get(*index) == Some(&Kind::Program)) {
+        asking = index;
+        (starter, wrappers) = next_above(index.saturating_add(1));
+    }
+    // A program run by itself: the first of them is what the user ran.
+    while let Some(index) = starter.filter(|index| name(*index) == name(asking)) {
+        asking = index;
+        (starter, wrappers) = next_above(index.saturating_add(1));
+    }
+    let by = starter.filter(|index| kinds.get(*index) == Some(&Kind::Program));
+    let command = chain.get(asking).map(|link| {
+        // Outermost first, as typed; each in front of what it runs.
+        let mut typed: Vec<String> = Vec::new();
+        let mut runs = command_words(*link);
+        let mut seen: Vec<Vec<String>> = Vec::new();
+        for index in wrappers.iter().copied() {
+            let (Some(wrapper), Some(Kind::Wrapper { shown })) =
+                (chain.get(index), kinds.get(index))
+            else {
+                continue;
+            };
+            let words = command_words(*wrapper);
+            // `sudo` waits for the command in a second `sudo`.
+            if *shown && !seen.contains(&words) {
+                typed.splice(0..0, in_front(&words, &runs));
+                seen.push(words.clone());
+            }
+            runs = words;
+        }
+        CommandLine {
+            wrappers: typed,
+            words: command_words(*link),
+        }
+    });
+    Asked {
+        asking,
+        started: by,
+        command,
+    }
+}
+
+/// The words of `link`'s command line: its name, then its arguments after
+/// the program's (or the script's) own path. Its name alone if its command
+/// line can't be read.
+fn command_words(link: Link<'_>) -> Vec<String> {
+    let arguments: Vec<String> = arguments(link.command_line).collect();
+    // The program, or the script an interpreter runs: the argument named
+    // like the process.
+    let own = arguments
+        .iter()
+        .take(NAME_ARGUMENTS)
+        .position(|argument| {
+            let file_name = argument.rsplit('/').next().unwrap_or(argument);
+            file_name == link.name
+        })
+        .unwrap_or(0);
+    std::iter::once(link.name.to_owned())
+        .chain(arguments.into_iter().skip(own.saturating_add(1)))
+        .collect()
+}
+
+/// What of a wrapper's words stands in front of the command it runs, whose
+/// words are `runs`: `timeout 40` of `timeout 40 ssh build01`. Its name
+/// alone if the command isn't found among them.
+fn in_front(wrapper: &[String], runs: &[String]) -> Vec<String> {
+    let program = runs.first();
+    let at = wrapper.iter().skip(1).position(|word| {
+        let file_name = word.rsplit('/').next().unwrap_or(word);
+        Some(&file_name.to_owned()) == program
+    });
+    match at {
+        Some(at) => wrapper.iter().take(at.saturating_add(1)).cloned().collect(),
+        None => wrapper.iter().take(1).cloned().collect(),
+    }
+}
+
+/// `command`, every word made safe to show and the whole bounded: at most
+/// [`MAX_COMMAND_WORDS`] words, the last `…` if there were more. A word in
+/// `home` starts with `~`, as a shell's prompt has it.
+#[must_use]
+pub fn sanitized(command: &CommandLine, home: Option<&Path>) -> CommandLine {
+    let in_home = |word: &String| {
+        if word.starts_with('/') && home.is_some() {
+            home_relative(Path::new(word), home)
+        } else {
+            word.clone()
+        }
+    };
+    let bounded = |words: &[String]| {
+        let mut shown: Vec<String> = words
+            .iter()
+            .take(MAX_COMMAND_WORDS)
+            .map(|word| display::plain(&in_home(word), MAX_WORD_CHARS))
+            .collect();
+        if words.len() > MAX_COMMAND_WORDS {
+            shown.push("…".to_owned());
+        }
+        shown
+    };
+    CommandLine {
+        wrappers: bounded(&command.wrappers),
+        words: bounded(&command.words),
+    }
 }
 
 /// The arguments of a command line as `/proc/<pid>/cmdline` has it (each

@@ -7,11 +7,11 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, ensure};
 use skagent::peer::{
-    Client, FileId, OwnPrograms, PLUGIN_BINARY, Peer, Program, age_input, asked_by, completed_name,
-    described, git_over_ssh, git_subcommand, home_relative, parse_stat, requester,
-    shared_connection, ssh_destination, ssh_invocation,
+    Client, FileId, Link, OwnPrograms, PLUGIN_BINARY, Peer, Program, age_input, asked, asked_by,
+    completed_name, described, git_over_ssh, git_subcommand, home_relative, parse_stat, requester,
+    sanitized, shared_connection, ssh_destination, ssh_invocation,
 };
-use skagent_popup::Caller;
+use skagent_popup::{Caller, CommandLine};
 use tokio::net::UnixStream;
 
 #[test]
@@ -127,11 +127,22 @@ fn a_request_comes_from_what_started_age_unless_that_only_launches() {
         requester("rage", &[".agenix-rekey-wrapped"]),
         ".agenix-rekey-wrapped"
     );
-    for launcher in [
-        "bash", "sh", "zsh", "fish", "nu", "su", "sudo", "env", "systemd",
-    ] {
+    for launcher in ["bash", "sh", "zsh", "fish", "nu", "su", "systemd"] {
         // Not what is above the shell either: that is a terminal.
         assert_eq!(requester("age", &[launcher, "foot"]), "age", "{launcher}");
+    }
+    // What runs a command for someone is passed over, to the shell.
+    for wrapper in ["sudo", "env", "doas", "timeout", "nice"] {
+        assert_eq!(
+            requester("age", &[wrapper, "zsh", "foot"]),
+            "age",
+            "{wrapper}"
+        );
+        assert_eq!(
+            requester("age", &[wrapper, "agenix", "zsh"]),
+            "agenix",
+            "{wrapper}"
+        );
     }
     assert_eq!(requester("rage", &[]), "rage");
 }
@@ -440,9 +451,216 @@ fn who_asks_is_what_started_ssh_unless_that_was_a_shell() {
     // Nothing above it, or the service manager.
     assert_eq!(asked_by(&["ssh"]), (0, None));
     assert_eq!(asked_by(&["ssh", "systemd"]), (0, None));
-    // `git pull` runs `git fetch`: started by what started the pull.
-    assert_eq!(asked_by(&["ssh", "git", "git", "zsh"]), (1, None));
-    assert_eq!(asked_by(&["ssh", "git", "git", "lazygit"]), (1, Some(3)));
+    // `git pull` runs `git fetch`: the pull is what the user ran, started
+    // by what started it.
+    assert_eq!(asked_by(&["ssh", "git", "git", "zsh"]), (2, None));
+    assert_eq!(asked_by(&["ssh", "git", "git", "lazygit"]), (2, Some(3)));
+    // Wrappers are passed over, to what runs them.
+    assert_eq!(asked_by(&["ssh", "timeout", "zsh"]), (0, None));
+    assert_eq!(asked_by(&["ssh", "sudo", "sudo", "zsh"]), (0, None));
+    assert_eq!(asked_by(&["ssh", "git", "timeout", "code"]), (1, Some(3)));
+}
+
+/// A chain of processes, each with its command line.
+fn chain<'chain>(processes: &'chain [(&'chain str, Vec<u8>)]) -> Vec<Link<'chain>> {
+    processes
+        .iter()
+        .map(|(name, command_line)| Link { name, command_line })
+        .collect()
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.split_whitespace().map(str::to_owned).collect()
+}
+
+#[test]
+fn the_command_is_what_the_user_ran_with_its_wrappers_in_front() {
+    // `git push origin main` from a shell: git's command line.
+    let push = [
+        (
+            "ssh",
+            command_line(&[
+                "ssh",
+                "-o",
+                "SendEnv=GIT_PROTOCOL",
+                "git@github.com",
+                "git-receive-pack 'a.git'",
+            ]),
+        ),
+        (
+            "git",
+            command_line(&["/run/current-system/sw/bin/git", "push", "origin", "main"]),
+        ),
+        ("zsh", command_line(&["-zsh"])),
+    ];
+    let who = asked(&chain(&push));
+    assert_eq!((who.asking, who.started), (1, None));
+    assert_eq!(
+        who.command,
+        Some(CommandLine {
+            wrappers: Vec::new(),
+            words: words("git push origin main"),
+        })
+    );
+    // `timeout 40 ssh build01 sudo nixos-rebuild switch`: ssh asks, with
+    // `timeout 40` in front.
+    let rebuild = [
+        (
+            "ssh",
+            command_line(&["ssh", "build01", "sudo", "nixos-rebuild", "switch"]),
+        ),
+        (
+            "timeout",
+            command_line(&[
+                "timeout",
+                "40",
+                "ssh",
+                "build01",
+                "sudo",
+                "nixos-rebuild",
+                "switch",
+            ]),
+        ),
+        ("zsh", command_line(&["zsh"])),
+    ];
+    let who = asked(&chain(&rebuild));
+    assert_eq!((who.asking, who.started), (0, None));
+    assert_eq!(
+        who.command,
+        Some(CommandLine {
+            wrappers: words("timeout 40"),
+            words: words("ssh build01 sudo nixos-rebuild switch"),
+        })
+    );
+    // sudo waits in a second sudo, said once; an outer wrapper in front of
+    // the inner one.
+    let sudo = [
+        ("ssh", command_line(&["ssh", "host"])),
+        ("sudo", command_line(&["sudo", "-E", "ssh", "host"])),
+        ("sudo", command_line(&["sudo", "-E", "ssh", "host"])),
+        (
+            "timeout",
+            command_line(&["timeout", "5m", "sudo", "-E", "ssh", "host"]),
+        ),
+        ("bash", command_line(&["bash"])),
+    ];
+    let who = asked(&chain(&sudo));
+    assert_eq!(
+        who.command.map(|command| command.wrappers),
+        Some(words("timeout 5m sudo -E"))
+    );
+}
+
+#[test]
+fn a_script_shells_and_editors_are_seen_through() {
+    // git runs ssh through `sh -c` for core.sshCommand: git still asks,
+    // and nothing of the shell is shown.
+    let through_shell = [
+        ("ssh", command_line(&["ssh", "-i", "key", "git@github.com"])),
+        (
+            "sh",
+            command_line(&[
+                "/bin/sh",
+                "-c",
+                "ssh -i key \"$@\"",
+                "ssh",
+                "git@github.com",
+            ]),
+        ),
+        ("git", command_line(&["git", "fetch", "origin"])),
+        ("code", command_line(&["/usr/share/code/code"])),
+    ];
+    let who = asked(&chain(&through_shell));
+    assert_eq!((who.asking, who.started), (2, Some(3)));
+    assert_eq!(
+        who.command,
+        Some(CommandLine {
+            wrappers: Vec::new(),
+            words: words("git fetch origin"),
+        })
+    );
+    // A script is named by its file, not by its interpreter.
+    let script = [
+        (
+            "rage",
+            command_line(&["rage", "-d", "-i", "id", "secrets/wifi.age"]),
+        ),
+        (
+            "agenix",
+            command_line(&[
+                "/nix/store/x-bash/bin/bash",
+                "/nix/store/y-agenix/bin/agenix",
+                "-e",
+                "secrets/wifi.age",
+            ]),
+        ),
+        ("zsh", command_line(&["zsh"])),
+    ];
+    let who = asked(&chain(&script));
+    assert_eq!(who.asking, 1);
+    assert_eq!(
+        who.command.map(|command| command.words),
+        Some(words("agenix -e secrets/wifi.age"))
+    );
+    // An interactive shell is no wrapper: what is above it is the terminal.
+    let interactive = [
+        ("ssh", command_line(&["ssh", "host"])),
+        ("bash", command_line(&["bash", "--login", "-i"])),
+        ("foot", command_line(&["foot"])),
+    ];
+    assert_eq!(asked(&chain(&interactive)).asking, 0);
+    // `nix develop -c` runs a command; `nix develop` alone is a program.
+    let develop = [
+        ("ssh", command_line(&["ssh", "host"])),
+        (
+            "nix",
+            command_line(&["nix", "develop", "-c", "ssh", "host"]),
+        ),
+        ("zsh", command_line(&["zsh"])),
+    ];
+    assert_eq!(
+        asked(&chain(&develop))
+            .command
+            .map(|command| command.wrappers),
+        Some(words("nix develop -c"))
+    );
+}
+
+#[test]
+fn a_command_line_is_made_safe_and_bounded() {
+    let long = CommandLine {
+        wrappers: vec!["env\u{1b}[31m".to_owned()],
+        words: (0..100).map(|number| number.to_string()).collect(),
+    };
+    let shown = sanitized(&long, None);
+    assert!(!shown.wrappers.concat().contains('\u{1b}'), "{shown:?}");
+    assert_eq!(shown.words.len(), 49);
+    assert_eq!(shown.words.last().map(String::as_str), Some("…"));
+    // The home directory as `~`, as the prompt has it; nothing else.
+    let paths = CommandLine {
+        wrappers: Vec::new(),
+        words: [
+            "rage",
+            "-i",
+            "/home/alice/.config/id",
+            "/home/alice",
+            "/home/alicesmith/x",
+            "x/home/alice",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+    };
+    assert_eq!(
+        sanitized(&paths, Some(Path::new("/home/alice"))).words,
+        [
+            "rage",
+            "-i",
+            "~/.config/id",
+            "~",
+            "/home/alicesmith/x",
+            "x/home/alice"
+        ]
+    );
 }
 
 #[test]

@@ -370,6 +370,7 @@ fn a_decryption_shows_the_file_apart() -> Result<()> {
             name: None,
             file: None,
             directory: None,
+            command: None,
         },
     };
     ensure!(
@@ -629,6 +630,7 @@ fn failures_say_why_in_the_words_of_what_was_asked() -> Result<()> {
             name: Some("age".to_owned()),
             file: None,
             directory: None,
+            command: None,
         },
     };
     let cases = [

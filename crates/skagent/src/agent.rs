@@ -755,10 +755,12 @@ impl AgentSession {
                     UnwrapRequest::decode(details).context("decoding the request to unwrap")?;
                 let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
                 let (file, directory) = peer.decrypting(home.as_deref());
+                let (name, command) = peer.asking().unzip();
                 let by = Requester::Program {
-                    name: peer.started_by().map(|name| Signer::shown_program(&name)),
+                    name: name.map(|name| Signer::shown_program(&name)),
                     file,
                     directory,
+                    command: command.flatten(),
                 };
                 // Without a pidfd nobody is proven anybody's descendant.
                 let membership = match peer.pidfd() {
@@ -774,10 +776,11 @@ impl AgentSession {
                         );
                         UnwrapReply::Refused(Refusal::UsedUp)
                     }
+                    // Boxed: a request's states make the future large.
                     Some(Membership::Running(member)) => {
-                        self.unwrap(&request, by, Some(member)).await
+                        Box::pin(self.unwrap(&request, by, Some(member))).await
                     }
-                    None => self.unwrap(&request, by, None).await,
+                    None => Box::pin(self.unwrap(&request, by, None)).await,
                 }
             }
             Err(reason) => {
@@ -824,7 +827,7 @@ impl AgentSession {
             host: host(from),
             via: via.map(host),
         };
-        let reply = self.unwrap(&request, by, None).await;
+        let reply = Box::pin(self.unwrap(&request, by, None)).await;
         Ok(Extension {
             name: UNWRAP_EXTENSION.to_owned(),
             details: Unparsed::from(reply.encode()),

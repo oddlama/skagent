@@ -451,6 +451,7 @@ fn a_decryption_says_who_asks() -> Result<()> {
                 name: Some("agenix".to_owned()),
                 file: None,
                 directory: None,
+                command: None,
             },
             r#""by":{"kind":"program","name":"agenix"}"#,
         ),
@@ -459,6 +460,7 @@ fn a_decryption_says_who_asks() -> Result<()> {
                 name: None,
                 file: None,
                 directory: None,
+                command: None,
             },
             r#""by":{"kind":"program","name":null}"#,
         ),
@@ -610,6 +612,7 @@ fn a_failure_says_what_was_asked_unless_it_was_loading() -> Result<()> {
             name: None,
             file: None,
             directory: None,
+            command: None,
         },
     }));
     let text = String::from_utf8(encode_message(&decryption)?)?;
@@ -718,5 +721,35 @@ fn what_v6_draws_is_optional_on_the_wire() -> Result<()> {
     };
     ensure!(serde_json::to_string(&shared)? == r#"{"kind":"named","name":"web1","others":2}"#);
     ensure!(serde_json::to_string(&host)? == r#"{"kind":"named","name":"web1"}"#);
+    Ok(())
+}
+
+/// The command a request comes from travels as words, its wrappers apart,
+/// and an agent that doesn't say leaves it out.
+#[test]
+fn the_command_line_travels_word_by_word() -> Result<()> {
+    use skagent_popup::CommandLine;
+    let caller = Caller {
+        program: "ssh".to_owned(),
+        command: Some(CommandLine {
+            wrappers: vec!["timeout".to_owned(), "40".to_owned()],
+            words: ["ssh", "build01", "sudo", "nixos-rebuild", "switch"]
+                .map(str::to_owned)
+                .to_vec(),
+        }),
+        ..Caller::default()
+    };
+    let text = serde_json::to_string(&caller)?;
+    ensure!(
+        text.contains(
+            r#""command":{"wrappers":["timeout","40"],"words":["ssh","build01","sudo","nixos-rebuild","switch"]}"#
+        ),
+        "{text}"
+    );
+    ensure!(serde_json::from_str::<Caller>(&text)? == caller);
+    let bare: Caller = serde_json::from_str(r#"{"program":"ssh"}"#)?;
+    ensure!(bare.command.is_none());
+    let plain: CommandLine = serde_json::from_str(r#"{"words":["git","push"]}"#)?;
+    ensure!(plain.wrappers.is_empty() && plain.words == ["git", "push"]);
     Ok(())
 }
