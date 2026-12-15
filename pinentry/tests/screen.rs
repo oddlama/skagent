@@ -10,10 +10,10 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail, ensure};
 use skagent_pinentry::fixtures::{NAMES, fixture};
 use skagent_pinentry::screen::{
-    Badge, Close, Command, Field, Frame, Line, Look, Picture, Ring, Screen, Slot, Tone, Value,
-    about, article, card_hint, grouped_digits, no_widow, shell_word, text_of, wrong_pin,
+    Badge, Close, Command, Field, Frame, Fuse, Line, Look, Picture, Ring, Screen, Slot, Tone,
+    Value, about, article, card_hint, grouped_digits, no_widow, shell_word, text_of, wrong_pin,
 };
-use skagent_popup::{Caller, Failure, Host, Mistake, Request, Requester, State};
+use skagent_popup::{Caller, Failure, Host, Mistake, Request, Requester, State, Wait};
 use support::{
     agenix, commit, desk, git_commit, github, host_key, identity, key, login_to, named, nano,
     nitrokey, octopus, own, pin, push, ran, touch, unnamed,
@@ -49,7 +49,9 @@ fn plain(screen: &Screen) -> Result<(String, Tone)> {
 
 fn slot_text(screen: &Screen) -> Result<String> {
     match &screen.slot {
-        Slot::Touch { text, .. } | Slot::Plug { text } | Slot::Looking { text } => Ok(text.clone()),
+        Slot::Touch { text, .. } | Slot::Plug { text, .. } | Slot::Looking { text } => {
+            Ok(text.clone())
+        }
         Slot::Pin { placeholder, .. } => Ok(placeholder.clone()),
         slot => bail!("no words in the slot: {slot:?}"),
     }
@@ -713,11 +715,13 @@ fn every_state_keeps_the_request_on_screen() -> Result<()> {
             security_key: Some(desk()),
             other: Some(nano()),
             request: request.clone(),
+            wait: None,
         },
         State::NoKey {
             key: Some(octopus()),
             security_key: Some(desk()),
             request: request.clone(),
+            wait: None,
         },
         State::Replug {
             key: Some(octopus()),
@@ -775,11 +779,23 @@ fn the_security_key_needing_something_changes_the_slot_and_one_line() -> Result<
         security_key: Some(desk()),
         other: Some(nano()),
         request: Some(github()),
+        wait: Some(Wait {
+            total_ms: 120_000,
+            left_ms: 74_000,
+        }),
     });
     ensure!(slot_text(&wrong_key)? == "Plug in Desk 5C NFC");
+    ensure!(matches!(
+        wrong_key.slot,
+        Slot::Plug {
+            fuse: Some(Fuse { total, left }),
+            ..
+        } if total == Duration::from_secs(120) && left == Duration::from_secs(74)
+    ));
     let message = wrong_key.message.as_ref().context("no message")?;
     ensure!(message.text == "🐢 Keychain 5 Nano doesn’t have github-work");
-    ensure!(message.tone == Tone::Warning);
+    // Nothing about the request is in doubt: no amber.
+    ensure!(message.tone == Tone::Neutral);
     let Picture::One(tile) = &wrong_key.picture else {
         bail!("not one picture");
     };
@@ -789,6 +805,7 @@ fn the_security_key_needing_something_changes_the_slot_and_one_line() -> Result<
         security_key: Some(desk()),
         other: None,
         request: Some(github()),
+        wait: None,
     });
     ensure!(
         unknown_other.message.map(|message| message.text)
@@ -800,6 +817,7 @@ fn the_security_key_needing_something_changes_the_slot_and_one_line() -> Result<
         security_key: Some(desk()),
         other: Some(unnamed("YubiKey 5 Nano", 12_345_678)),
         request: Some(github()),
+        wait: None,
     });
     let said = nameless_other.message.map(|message| read(&message.text));
     ensure!(
@@ -813,6 +831,8 @@ fn the_security_key_needing_something_changes_the_slot_and_one_line() -> Result<
         request: Some(github()),
     });
     ensure!(slot_text(&replug)? == "Reinsert Desk 5C NFC");
+    // A re-plug has no time limit: still dashes.
+    ensure!(matches!(replug.slot, Slot::Plug { fuse: None, .. }));
     ensure!(
         replug.message.map(|message| message.text)
             == Some("3 wrong PINs in a row, 5 tries left".to_owned())
@@ -831,19 +851,21 @@ fn the_security_key_needing_something_changes_the_slot_and_one_line() -> Result<
         key: Some(octopus()),
         security_key: None,
         request: Some(github()),
+        wait: None,
     });
-    ensure!(slot_text(&no_key)? == "Plug in the key with github-work");
+    ensure!(slot_text(&no_key)? == "Plug in your github-work key");
     let loading = Screen::of(&State::NoKey {
         key: None,
         security_key: None,
         request: None,
+        wait: None,
     });
     ensure!(headline(&loading) == "Load keys" && slot_text(&loading)? == "Plug in a security key");
     Ok(())
 }
 
 #[test]
-fn any_of_several_keys_names_them_or_counts_them() -> Result<()> {
+fn any_of_several_keys_names_them_above_the_slot() -> Result<()> {
     let any = |security_keys: Vec<_>| {
         let keys = vec![octopus(); security_keys.len().max(1)];
         let holders = security_keys.iter().cloned().map(Some).collect();
@@ -852,10 +874,19 @@ fn any_of_several_keys_names_them_or_counts_them() -> Result<()> {
             security_keys,
             holders,
             request: Some(git_commit()),
+            wait: None,
         })
     };
+    let said = |screen: &Screen| {
+        screen
+            .message
+            .as_ref()
+            .map(|message| (read(&message.text), message.tone))
+    };
+    // The slot stays short enough to sit beside the time.
     let screen = any(vec![desk(), nano()]);
-    ensure!(slot_text(&screen)? == "Plug in Desk 5C NFC or Keychain 5 Nano");
+    ensure!(slot_text(&screen)? == "Plug in one of these keys");
+    ensure!(said(&screen) == Some(("Desk 5C NFC or Keychain 5 Nano".to_owned(), Tone::Neutral)));
     ensure!(
         matches!(&screen.picture, Picture::Several { faces, more: 0, dashed: true } if faces.len() == 2)
     );
@@ -864,17 +895,102 @@ fn any_of_several_keys_names_them_or_counts_them() -> Result<()> {
         unnamed("YubiKey 5 Nano", 12_345_678),
         unnamed("YubiKey 5C", 28_461_937),
     ]);
-    ensure!(read(&slot_text(&serials)?) == "Plug in YubiKey 12 345 678 or 28 461 937");
+    let named = said(&serials).map(|(text, _)| text);
+    ensure!(
+        named.as_deref() == Some("YubiKey 12 345 678 or 28 461 937"),
+        "{named:?}"
+    );
+    let three = any(vec![desk(), nano(), own("Travel key", "🐸", 1)]);
+    let named = said(&three).map(|(text, _)| text);
+    ensure!(
+        named.as_deref() == Some("Desk 5C NFC, Keychain 5 Nano or Travel key"),
+        "{named:?}"
+    );
     let four = any(vec![
         desk(),
         nano(),
         own("Office backup", "🦉", 1),
         unnamed("YubiKey 5", 2),
     ]);
-    ensure!(slot_text(&four)? == "Plug in one of 4 security keys");
+    ensure!(slot_text(&four)? == "Plug in one of these keys");
+    let named = said(&four).map(|(text, _)| text);
+    ensure!(
+        named.as_deref() == Some("Desk 5C NFC, Keychain 5 Nano or 2 others"),
+        "{named:?}"
+    );
     ensure!(matches!(&four.picture, Picture::Several { faces, more: 2, .. } if faces.len() == 2));
+    // One known: named in the slot. None: any will do.
+    let one = any(vec![desk()]);
+    ensure!(slot_text(&one)? == "Plug in Desk 5C NFC" && one.message.is_none());
     let none = any(Vec::new());
-    ensure!(slot_text(&none)? == "Plug in a security key");
+    ensure!(slot_text(&none)? == "Plug in a security key" && none.message.is_none());
+    Ok(())
+}
+
+#[test]
+fn one_wait_burns_on_through_another_key_coming_and_going() -> Result<()> {
+    let wait = |left_ms| {
+        Some(Wait {
+            total_ms: 120_000,
+            left_ms,
+        })
+    };
+    let nothing = Screen::of(&State::NoKey {
+        key: Some(octopus()),
+        security_key: Some(desk()),
+        request: Some(github()),
+        wait: wait(118_000),
+    });
+    let another = Screen::of(&State::WrongKey {
+        key: octopus(),
+        security_key: Some(desk()),
+        other: Some(nano()),
+        request: Some(github()),
+        wait: wait(74_000),
+    });
+    // The same slot but for the time: it doesn't fade in again.
+    ensure!(nothing.slot != another.slot);
+    ensure!(nothing.slot.looks_like(&another.slot));
+    ensure!(nothing.headline == another.headline && nothing.picture == another.picture);
+    // Another wait, or another key to plug in, is another slot.
+    let longer = Screen::of(&State::WrongKey {
+        key: octopus(),
+        security_key: Some(desk()),
+        other: Some(nano()),
+        request: Some(github()),
+        wait: Some(Wait {
+            total_ms: 300_000,
+            left_ms: 74_000,
+        }),
+    });
+    ensure!(!another.slot.looks_like(&longer.slot));
+    let elsewhere = Screen::of(&State::NoKey {
+        key: Some(octopus()),
+        security_key: Some(nano()),
+        request: Some(github()),
+        wait: wait(74_000),
+    });
+    ensure!(!another.slot.looks_like(&elsewhere.slot));
+    // A screen reader hears the time left.
+    ensure!(
+        read(&another.announcement).contains("Plug in Desk 5C NFC, 1 minute 14 seconds left"),
+        "{}",
+        another.announcement
+    );
+    // What is left never exceeds the whole.
+    let over = Screen::of(&State::NoKey {
+        key: None,
+        security_key: None,
+        request: None,
+        wait: Some(Wait {
+            total_ms: 1000,
+            left_ms: 5000,
+        }),
+    });
+    ensure!(matches!(
+        over.slot,
+        Slot::Plug { fuse: Some(Fuse { total, left }), .. } if left == total
+    ));
     Ok(())
 }
 

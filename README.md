@@ -358,11 +358,12 @@ changing `surface` alone still looks right.
 <summary>Every colour, and styling without home-manager</summary>
 
 Each mixed colour can be set too: `secondary-text`, `muted-text`,
-`faint-text`, `placeholder`, `border`, `field`, `field-error`,
-`field-warning`, `on-accent`, `on-success`, `on-warning`, `avatar`,
-`avatar-missing`, `device`, `ring-track`, `ring-close`, `ring-close-track`,
-`chip`, `chip-warning`, `card`, `card-border`, `accent-text`,
-`warning-text`, `error-text` and `success-text`. A font that isn't installed
+`faint-text`, `message-text`, `placeholder`, `border`, `field`,
+`field-error`, `field-warning`, `on-accent`, `on-success`, `on-warning`,
+`avatar`, `avatar-missing`, `device`, `ring-track`, `ring-close`,
+`ring-close-track`, `fuse`, `fuse-track`, `fuse-end`, `chip`,
+`chip-warning`, `card`, `card-border`, `accent-text`, `warning-text`,
+`error-text` and `success-text`. A font that isn't installed
 falls back to the bundled Inter or JetBrains Mono. `details-key` (`alt`,
 `control`, `super` or `none`) is the key that opens Details when pressed
 alone; home-manager calls it `popup.detailsKey`.

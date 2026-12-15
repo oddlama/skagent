@@ -28,7 +28,7 @@ use skagent_fido::{
     error_kind,
 };
 use skagent_popup::{
-    Caller, Failure, Host, Key, Mistake, Queued, Request, SecurityKey, State as Shown,
+    Caller, Failure, Host, Key, Mistake, Queued, Request, SecurityKey, State as Shown, Wait,
 };
 use skagent_secret::SecretBuffer;
 use ssh_agent_lib::ssh_key::{Algorithm, Signature};
@@ -673,8 +673,8 @@ impl Signer {
                 key.as_ref()
                     .map(|(key, _, request)| (key.clone(), request.clone())),
                 wanted,
-                Arc::clone(&self.config),
-                self.router.models(),
+                (Arc::clone(&self.config), self.router.models()),
+                self.router.plug_in_timeout,
             )?));
         }
         Ok(self.notifier.as_ref().map(|notifier| {
@@ -1712,6 +1712,12 @@ impl Signer {
                             security_keys: names,
                             holders,
                             request: Some(request.clone()),
+                            wait: Some(Wait::of(
+                                self.router.plug_in_timeout,
+                                self.router
+                                    .plug_in_timeout
+                                    .saturating_sub(started.elapsed()),
+                            )),
                         },
                     );
                 } else if let Some(notifier) = &self.notifier {
@@ -2289,11 +2295,12 @@ fn wait_in_popup(
     session: &PopupSession,
     key: Option<(Key, Request)>,
     wanted: Option<SecurityKey>,
-    config: Arc<Config>,
-    models: HashMap<u32, String>,
+    (config, models): (Arc<Config>, HashMap<u32, String>),
+    timeout: Duration,
 ) -> Result<OnWait> {
     let shower = session.shower()?;
-    Ok(Box::new(move |missing| {
+    Ok(Box::new(move |missing, left| {
+        let wait = Some(Wait::of(timeout, left));
         let name = |serial: u32| config.yubikey(serial, models.get(&serial).cloned());
         // What is waited for is the key's binding: `wanted`.
         let waited_for = wanted.clone().or_else(|| missing.serial().map(name));
@@ -2304,11 +2311,13 @@ fn wait_in_popup(
                 security_key: waited_for,
                 other: other.map(name),
                 request,
+                wait,
             },
             (_, key) => Shown::NoKey {
                 key,
                 security_key: waited_for,
                 request,
+                wait,
             },
         };
         if let Err(error) = shower.show(state) {
@@ -2327,7 +2336,7 @@ fn wait_notified(
     config: Arc<Config>,
 ) -> OnWait {
     let mut shown: Option<Notification> = None;
-    Box::new(move |missing| {
+    Box::new(move |missing, _left| {
         let summary = wanted
             .clone()
             .or_else(|| missing.serial().map(|serial| config.yubikey_name(serial)))

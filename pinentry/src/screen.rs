@@ -13,7 +13,7 @@
 use std::time::Duration;
 
 use skagent_popup::{
-    Caller, CommandLine, Failure, Host, Key, Mistake, Request, Requester, SecurityKey, State,
+    Caller, CommandLine, Failure, Host, Key, Mistake, Request, Requester, SecurityKey, State, Wait,
 };
 
 /// Final screens stay this long before the next request or the end.
@@ -82,7 +82,8 @@ pub struct Screen {
     pub card: Vec<Fingerprint>,
     /// Fingerprints that didn't go on the card: Details has them.
     pub card_more: usize,
-    /// The ✕ button.
+    /// What Esc does: cancel the request (`[Esc] Cancel` in the footer), or
+    /// close a final screen.
     pub close: Close,
     /// For screen readers when the screen appears: every value uncut.
     pub announcement: String,
@@ -282,6 +283,9 @@ pub fn no_widow(text: &str) -> String {
 pub enum Tone {
     /// Muted text.
     Muted,
+    /// A message that only informs: which security key is plugged in,
+    /// which would do. Nothing about the request is in doubt.
+    Neutral,
     /// Amber: look twice.
     Warning,
     /// Red: it failed.
@@ -313,6 +317,13 @@ impl Message {
             tone: Tone::Warning,
         }
     }
+
+    fn neutral(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            tone: Tone::Neutral,
+        }
+    }
 }
 
 /// What the user does, at the bottom.
@@ -338,6 +349,9 @@ pub enum Slot {
     Plug {
         /// `Plug in Desk 5C NFC`.
         text: String,
+        /// The wait's countdown on the slot's outline. None for a re-plug,
+        /// and from an agent that doesn't say: a still dashed outline.
+        fuse: Option<Fuse>,
     },
     /// The security key is looked for.
     Looking {
@@ -350,6 +364,45 @@ pub enum Slot {
     Close,
     /// A command to copy.
     Copy(&'static str),
+}
+
+/// A wait for a security key, burning down on the Plug slot's outline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fuse {
+    /// The whole wait.
+    pub total: Duration,
+    /// What was left of it when the state came.
+    pub left: Duration,
+}
+
+impl Fuse {
+    fn of(wait: Option<&Wait>) -> Option<Self> {
+        wait.map(|wait| Self {
+            total: Duration::from_millis(wait.total_ms),
+            left: Duration::from_millis(wait.left_ms.min(wait.total_ms)),
+        })
+    }
+}
+
+impl Slot {
+    /// Whether `self` looks like `other` but for the time: a wait that goes
+    /// on burns on where it was, it doesn't fade in again.
+    #[must_use]
+    pub fn looks_like(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Plug { text, fuse },
+                Self::Plug {
+                    text: other_text,
+                    fuse: other_fuse,
+                },
+            ) => {
+                text == other_text
+                    && fuse.map(|fuse| fuse.total) == other_fuse.map(|fuse| fuse.total)
+            }
+            _ => self == other,
+        }
+    }
 }
 
 /// How the PIN field looks.
@@ -424,7 +477,7 @@ pub enum Picture {
         faces: Vec<Face>,
         /// Those not shown, as a `+N` tile.
         more: usize,
-        /// Plug one in: dashed and breathing. Else touch one: solid.
+        /// Plug one in: dashed. Else touch one: solid.
         dashed: bool,
     },
 }
@@ -458,7 +511,7 @@ pub enum Face {
 pub enum Frame {
     /// A filled rounded square.
     Tile,
-    /// A dashed outline without fill that breathes: plug it in.
+    /// A dashed outline without fill, still: plug it in.
     Dashed,
     /// Being looked for: a short segment runs round the ring's track.
     /// Dashed and unfilled while no security key is known yet.
@@ -1502,7 +1555,11 @@ impl Screen {
         said.extend(self.message.as_ref().map(|message| message.text.clone()));
         match &self.slot {
             Slot::Pin { placeholder, .. } => said.push(format!("Enter the {placeholder}")),
-            Slot::Touch { text, .. } | Slot::Plug { text } | Slot::Looking { text } => {
+            Slot::Plug {
+                text,
+                fuse: Some(fuse),
+            } => said.push(format!("{text}, {} left", crate::fuse::spoken(fuse.left))),
+            Slot::Touch { text, .. } | Slot::Plug { text, .. } | Slot::Looking { text } => {
                 said.push(text.clone());
             }
             Slot::TryAgain => said.push("Try again with Enter".to_owned()),
@@ -1708,11 +1765,12 @@ fn compose(state: &State) -> Screen {
             security_key,
             other,
             request,
+            wait,
         } => {
             let context = Context::new(request.as_ref(), Some(key), security_key.as_ref());
             let text = match security_key {
                 Some(security_key) => format!("Plug in {}", in_text(security_key)),
-                None => format!("Plug in the key with {}", key.label),
+                None => your_key(key),
             };
             let message = match other {
                 Some(other) => {
@@ -1725,10 +1783,14 @@ fn compose(state: &State) -> Screen {
                 None => format!("This security key doesn’t have {}", key.label),
             };
             Screen {
-                message: Some(Message::warning(message)),
+                // Nothing about the request is in doubt: no amber.
+                message: Some(Message::neutral(message)),
                 ..context.asking(
                     one(security_key.as_ref(), Frame::Dashed, None),
-                    Slot::Plug { text },
+                    Slot::Plug {
+                        text,
+                        fuse: Fuse::of(wait.as_ref()),
+                    },
                 )
             }
         }
@@ -1737,21 +1799,30 @@ fn compose(state: &State) -> Screen {
             security_keys,
             holders,
             request,
-        } => any_key(keys, security_keys, holders, request.as_ref()),
+            wait,
+        } => any_key(
+            (keys, security_keys, holders),
+            request.as_ref(),
+            Fuse::of(wait.as_ref()),
+        ),
         State::NoKey {
             key,
             security_key,
             request,
+            wait,
         } => {
             let context = Context::new(request.as_ref(), key.as_ref(), security_key.as_ref());
             let text = match (security_key, key) {
                 (Some(security_key), _) => format!("Plug in {}", in_text(security_key)),
-                (None, Some(key)) => format!("Plug in the key with {}", key.label),
+                (None, Some(key)) => your_key(key),
                 (None, None) => "Plug in a security key".to_owned(),
             };
             let screen = context.asking(
                 one(security_key.as_ref(), Frame::Dashed, None),
-                Slot::Plug { text },
+                Slot::Plug {
+                    text,
+                    fuse: Fuse::of(wait.as_ref()),
+                },
             );
             if request.is_none() && key.is_none() {
                 // Loading keys, from whichever comes.
@@ -1784,6 +1855,7 @@ fn compose(state: &State) -> Screen {
                     one(security_key.as_ref(), Frame::Tile, Some(Badge::Replug)),
                     Slot::Plug {
                         text: format!("Reinsert {}", context.named()),
+                        fuse: None,
                     },
                 )
             }
@@ -1901,12 +1973,66 @@ fn dead_end(
     }
 }
 
+/// The slot's words for a key whose security key nobody knows.
+fn your_key(key: &Key) -> String {
+    format!("Plug in your {} key", key.label)
+}
+
+/// Security keys any of which will do, for the line above the slot: `Desk
+/// 5C NFC or Keychain 5 Nano`, `A, B or Travel key`, `A, B or 2 others`.
+/// YubiKeys nobody named share one "YubiKey": `YubiKey 12 345 678 or
+/// 28 461 937`.
+#[must_use]
+pub fn either(security_keys: &[&SecurityKey]) -> String {
+    let unnamed = security_keys
+        .iter()
+        .map(|security_key| match security_key {
+            SecurityKey {
+                own_name: false,
+                serial: Some(serial),
+                ..
+            } => Some(grouped_digits(*serial)),
+            _ => None,
+        })
+        .collect::<Option<Vec<String>>>();
+    let (prefix, names) = match unnamed {
+        Some(serials) if security_keys.len() > 1 => ("YubiKey\u{a0}", serials),
+        _ => (
+            "",
+            security_keys
+                .iter()
+                .map(|security_key| short_text(security_key))
+                .collect(),
+        ),
+    };
+    let shown: Vec<String> = if names.len() > MAX_TILES {
+        let others = names.len().saturating_sub(2);
+        names
+            .iter()
+            .take(2)
+            .cloned()
+            .chain(std::iter::once(counted(
+                u64::try_from(others).unwrap_or(u64::MAX),
+                "other",
+                "others",
+            )))
+            .collect()
+    } else {
+        names
+    };
+    let text = match shown.as_slice() {
+        [] => String::new(),
+        [only] => only.clone(),
+        [first @ .., last] => format!("{} or {last}", first.join(", ")),
+    };
+    format!("{prefix}{text}")
+}
+
 /// Security keys any of which will do.
 fn any_key(
-    keys: &[Key],
-    security_keys: &[SecurityKey],
-    holders: &[Option<SecurityKey>],
+    (keys, security_keys, holders): (&[Key], &[SecurityKey], &[Option<SecurityKey>]),
     request: Option<&Request>,
+    fuse: Option<Fuse>,
 ) -> Screen {
     // Each security key once, in the order asked for.
     let mut known: Vec<&SecurityKey> = Vec::new();
@@ -1933,28 +2059,15 @@ fn any_key(
     // The identity in the footer only when there is one.
     let key = (labels.len() == 1).then(|| keys.first()).flatten();
     let context = Context::new(request, key, None);
-    let text = match known.as_slice() {
-        [] => "Plug in a security key".to_owned(),
-        [only] => format!("Plug in {}", in_text(only)),
-        // Two YubiKeys nobody named: their serials after one "YubiKey".
-        [
-            SecurityKey {
-                own_name: false,
-                serial: Some(first),
-                ..
-            },
-            SecurityKey {
-                own_name: false,
-                serial: Some(second),
-                ..
-            },
-        ] => format!(
-            "Plug in YubiKey\u{a0}{} or {}",
-            grouped_digits(*first),
-            grouped_digits(*second)
+    // Which would do goes above the slot, so the slot's words stay short
+    // enough to sit beside the time.
+    let (text, message) = match known.as_slice() {
+        [] => ("Plug in a security key".to_owned(), None),
+        [only] => (format!("Plug in {}", in_text(only)), None),
+        all => (
+            "Plug in one of these keys".to_owned(),
+            Some(Message::neutral(either(all))),
         ),
-        [first, second] => format!("Plug in {} or {}", in_text(first), in_text(second)),
-        all => format!("Plug in one of {} security keys", all.len()),
     };
     let picture = if known.is_empty() {
         one(None, Frame::Dashed, None)
@@ -1967,7 +2080,8 @@ fn any_key(
             true,
         )
     };
-    let mut screen = context.asking(picture, Slot::Plug { text });
+    let mut screen = context.asking(picture, Slot::Plug { text, fuse });
+    screen.message = message;
     // Which key holds which identity.
     if complete && known.len() > 1 {
         for (key, holder) in keys.iter().zip(holders.iter().flatten()) {

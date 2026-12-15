@@ -309,11 +309,11 @@ fn the_command_gives_way_before_the_hop_that_was_verified() -> Result<()> {
 
 #[test]
 fn the_slots_words_get_smaller_before_they_are_cut() -> Result<()> {
-    let state = State::AnyKey {
-        keys: vec![octopus(), octopus()],
-        security_keys: vec![desk(), own("Keychain 5 Nano", "🐢", 1)],
-        holders: Vec::new(),
+    let state = State::NoKey {
+        key: Some(octopus()),
+        security_key: Some(own("Keychain 5 Nano in the desk drawer", "🐢", 1)),
         request: Some(git_commit()),
+        wait: None,
     };
     ensure!(fitted(&state).slot_small);
     ensure!(!fitted(&touch(github(), Some(desk()))).slot_small);

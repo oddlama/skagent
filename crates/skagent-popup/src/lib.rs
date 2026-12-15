@@ -194,6 +194,11 @@ pub enum State {
         /// doesn't say, and when loading.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request: Option<Request>,
+        /// How long the wait lasts, the same one as `no-key`'s: switching
+        /// between the two doesn't start it again. Absent from an agent
+        /// that doesn't say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wait: Option<Wait>,
     },
     /// None of several security keys is plugged in, and any of them will
     /// do: the one to sign a git commit with (`skagent git-signing-key`),
@@ -216,6 +221,9 @@ pub enum State {
         /// What they are asked for. Absent from an agent that doesn't say.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request: Option<Request>,
+        /// How long the wait lasts. Absent from an agent that doesn't say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wait: Option<Wait>,
     },
     /// No security key is plugged in. Moves on by itself once one appears.
     NoKey {
@@ -227,6 +235,10 @@ pub enum State {
         /// doesn't say, and when loading.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request: Option<Request>,
+        /// How long the wait lasts, the same one as `wrong-key`'s. Absent
+        /// from an agent that doesn't say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wait: Option<Wait>,
     },
     /// Too many wrong PINs in a row: the key accepts no PIN until it was
     /// unplugged and plugged back in. Final.
@@ -313,6 +325,30 @@ impl State {
             Self::NewPin { .. } => "new-pin",
             Self::Timeout { .. } => "timeout",
             Self::Failed { .. } => "failed",
+        }
+    }
+}
+
+/// A wait for a security key to be plugged in: how long it lasts in all,
+/// and how much of it was left when the agent sent the state. The popup
+/// counts down from there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wait {
+    /// The whole wait, in milliseconds.
+    pub total_ms: u64,
+    /// What is left of it, in milliseconds: at most `total_ms`.
+    pub left_ms: u64,
+}
+
+impl Wait {
+    /// A wait of `total` with `left` to go, in milliseconds (saturated).
+    #[must_use]
+    pub fn of(total: std::time::Duration, left: std::time::Duration) -> Self {
+        let millis =
+            |duration: std::time::Duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+        Self {
+            total_ms: millis(total),
+            left_ms: millis(left.min(total)),
         }
     }
 }

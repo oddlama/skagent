@@ -202,6 +202,9 @@ pkgs.testers.runNixOSTest {
         # A model for the YubiKey that told it, while plugged in earlier.
         assert [key.get("model") for key in asked["security_keys"]] == ["YubiKey 5C NFC", None], asked
         assert asked["request"] == {"kind": "sign", "namespace": "git"}, asked
+        # The wait's whole length and what is left of it, for its countdown.
+        assert asked["wait"]["total_ms"] == 20000, asked
+        assert 15000 < asked["wait"]["left_ms"] <= 20000, asked
         touch("personal")
         plug_in("personal")
         machine.wait_for_file("/home/alice/status")

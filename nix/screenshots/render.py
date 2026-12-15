@@ -246,10 +246,17 @@ def stuck(name: str, a_key: dict | None = OCTOPUS, security_key: dict | None = D
     return {"name": name, "key": a_key, "security_key": security_key, "request": request, **more}
 
 
-def any_key(keys: list[dict], security_keys: list[dict], request: dict, holders: list[dict] | None = None) -> dict:
+def waited(left: int, total: int = 120) -> dict:
+    """A wait for a security key of `total` seconds with `left` to go when the shot is taken: the popup counts down for the two seconds before it."""
+    return {"total_ms": total * 1000, "left_ms": (left + 2) * 1000}
+
+
+def any_key(keys: list[dict], security_keys: list[dict], request: dict, holders: list[dict] | None = None, wait: dict | None = None) -> dict:
     state = {"name": "any-key", "keys": keys, "security_keys": security_keys, "request": request}
     if holders is not None:
         state["holders"] = holders
+    if wait is not None:
+        state["wait"] = wait
     return state
 
 
@@ -366,25 +373,40 @@ VARIANTS: list[tuple[str, dict, list[dict], str]] = [
     ("loaded-7", loaded(SEVEN), [], ""),
     ("loaded-unnamed", loaded([OCTOPUS, PEN], security_key=U1), [], ""),
     # Waiting for a security key.
-    ("no-key-known", stuck("no-key"), [], ""),
-    ("no-key-unknown", stuck("no-key", security_key=None), [], ""),
-    ("no-key-loading", stuck("no-key", None, None, None), [], ""),
-    ("wrong-key", stuck("wrong-key", other=NANO), [], ""),
-    ("wrong-key-other-unnamed", stuck("wrong-key", other=U2), [], ""),
-    ("wrong-key-other-unknown", stuck("wrong-key", other=None), [], ""),
-    ("any-key", any_key([OCTOPUS, OCTOPUS], [DESK, NANO], GIT, holders=[DESK, NANO]), [], ""),
-    ("any-key-two-ssh-keys", any_key([OCTOPUS, PEN], [DESK, NANO], GIT, holders=[DESK, NANO]), [], ""),
-    ("any-key-unnamed", any_key([OCTOPUS, OCTOPUS], [U2, U3], GIT, holders=[U2, U3]), [], ""),
-    ("any-key-age", any_key([IDENTITY, OTHER_IDENTITY], [DESK, NANO], AGENIX, holders=[DESK, NANO]), [], ""),
-    ("any-key-serials", any_key([IDENTITY, OTHER_IDENTITY], [U3, U4], REKEY, holders=[U3, U4]), [], ""),
-    ("any-key-three", any_key([OCTOPUS] * 3, [U2, U3, U4], GIT, holders=[U2, U3, U4]), [], ""),
-    ("any-key-none-known", any_key([OCTOPUS], [], GIT), [], ""),
+    # Waiting for a security key: each at another point of its two
+    # minutes, like the design's.
+    ("no-key-known", stuck("no-key", wait=waited(97)), [], ""),
+    ("no-key-unknown", stuck("no-key", security_key=None, wait=waited(83)), [], ""),
+    ("no-key-loading", stuck("no-key", None, None, None, wait=waited(64)), [], ""),
+    ("wrong-key", stuck("wrong-key", other=NANO, wait=waited(74)), [], ""),
+    ("wrong-key-other-unnamed", stuck("wrong-key", other=U2, wait=waited(52)), [], ""),
+    ("wrong-key-other-unknown", stuck("wrong-key", other=None, wait=waited(31)), [], ""),
+    ("any-key", any_key([OCTOPUS, OCTOPUS], [DESK, NANO], GIT, holders=[DESK, NANO], wait=waited(103)), [], ""),
+    ("any-key-two-ssh-keys", any_key([OCTOPUS, PEN], [DESK, NANO], GIT, holders=[DESK, NANO], wait=waited(88)), [], ""),
+    ("any-key-unnamed", any_key([OCTOPUS, OCTOPUS], [U2, U3], GIT, holders=[U2, U3], wait=waited(71)), [], ""),
+    ("any-key-age", any_key([IDENTITY, OTHER_IDENTITY], [DESK, NANO], AGENIX, holders=[DESK, NANO], wait=waited(60)), [], ""),
+    ("any-key-serials", any_key([IDENTITY, OTHER_IDENTITY], [U3, U4], REKEY, holders=[U3, U4], wait=waited(44)), [], ""),
+    ("any-key-three", any_key([OCTOPUS] * 3, [U2, U3, U4], GIT, holders=[U2, U3, U4], wait=waited(26)), [], ""),
+    ("any-key-none-known", any_key([OCTOPUS], [], GIT, wait=waited(9)), [], ""),
     (
         "any-key-four",
-        any_key([IDENTITY] * 4, [DESK, NANO, OFFICE, U2], decrypt("agenix", file="secrets/db.age"), holders=[DESK, NANO, OFFICE, U2]),
+        any_key(
+            [IDENTITY] * 4,
+            [DESK, NANO, OFFICE, U2],
+            decrypt("agenix", file="secrets/db.age"),
+            holders=[DESK, NANO, OFFICE, U2],
+            wait=waited(6),
+        ),
         [],
         "",
     ),
+    # The three moments of a wait: just started, halfway, its last seconds.
+    ("no-key-just-started", stuck("no-key", wait=waited(118)), [], ""),
+    ("no-key-halfway", stuck("no-key", wait=waited(60)), [], ""),
+    ("no-key-last-seconds", stuck("no-key", wait=waited(7)), [], ""),
+    ("any-key-just-started", any_key([OCTOPUS, OCTOPUS], [DESK, NANO], GIT, holders=[DESK, NANO], wait=waited(118)), [], ""),
+    ("any-key-halfway", any_key([OCTOPUS, OCTOPUS], [DESK, NANO], GIT, holders=[DESK, NANO], wait=waited(60)), [], ""),
+    ("any-key-last-seconds", any_key([OCTOPUS, OCTOPUS], [DESK, NANO], GIT, holders=[DESK, NANO], wait=waited(7)), [], ""),
     ("replug", stuck("replug", tries_left=5), [], ""),
     ("replug-tries-unknown", stuck("replug", tries_left=None), [], ""),
     # Dead ends.
@@ -445,7 +467,7 @@ VARIANTS: list[tuple[str, dict, list[dict], str]] = [
     ("failed-unplugged-unnamed-yubikey", failed("unplugged", security_key=U2), [], ""),
     ("failed-duplicate-unnamed-yubikey", failed("duplicate", security_key=U2), [], ""),
     ("decrypt-failed-unplugged-unnamed-yubikey", failed("unplugged", IDENTITY, security_key=U2, request=AGENIX), [], ""),
-    ("wrong-key-unnamed-yubikeys", stuck("wrong-key", SATELLITE, U3, other=U2), [], ""),
+    ("wrong-key-unnamed-yubikeys", stuck("wrong-key", SATELLITE, U3, other=U2, wait=waited(52)), [], ""),
     (
         "touch-everything-long",
         touch(LONG_LABEL, login(named(CLOUD), named(LONG_BASTION), by=LONG_COMMIT, user="ec2-user"), LONG_NAME),

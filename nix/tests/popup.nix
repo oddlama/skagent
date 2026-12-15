@@ -383,6 +383,12 @@ pkgs.testers.runNixOSTest {
         # Still waiting a while later.
         time.sleep(3)
         assert names(mark) == ["finding", "no-key", "wrong-key"], names(mark)
+        # One wait, one countdown: the other key changed what the popup
+        # says, not the time, which went on instead of starting again.
+        nothing, another = shown(mark)[1]["wait"], shown(mark)[2]["wait"]
+        assert nothing["total_ms"] == another["total_ms"] == 20000, (nothing, another)
+        assert 15000 < nothing["left_ms"] <= 20000, nothing
+        assert another["left_ms"] < nothing["left_ms"] - 500, (nothing, another)
         touch()
         plug_in("popup key", "${unpluggedFile}")
         finished("elsewhere")

@@ -3,7 +3,7 @@
 Milestone 11. A popup of skagent's own that takes the user through one
 signature: PIN, then touch, then done. It also handles the errors around it:
 a wrong PIN, the wrong YubiKey plugged in, a key that wants to be re-plugged.
-Its visual design (v7) is maintained outside this repository; this document
+Its visual design (v7.1) is maintained outside this repository; this document
 covers behaviour and what skagent has to provide. Nothing here is implemented
 yet unless a section says so.
 
@@ -104,10 +104,21 @@ protocol is the `skagent-popup` crate, shared with the popup.
   command line: arguments can hold anything.
 - **Any of several keys** (`any-key`, for a git signature or an age line
   naming several identities): a row of the security keys any of which will
-  do (`holders`), dashed, and the slot names them ("Plug in Desk 5C NFC or
-  Keychain 5 Nano", "one of 3 security keys"); Details says which holds
-  which identity. Up to three in a row, more as two and a `+N` tile. If
-  none comes in time, `failed` names no key: any would have done.
+  do (`holders`), dashed; the line above the slot names them ("Desk 5C NFC
+  or Keychain 5 Nano", "Desk 5C NFC, Keychain 5 Nano or 2 others") and the
+  slot says "Plug in one of these keys", short enough to sit beside the
+  time. Details says which holds which identity. Up to three in a row, more
+  as two and a `+N` tile. If none comes in time, `failed` names no key: any
+  would have done.
+- **Waiting for a security key** (`no-key`, `wrong-key`, `any-key`) lasts
+  `--plug-in-timeout` (2 minutes unless set), and the popup shows it
+  running out: the state carries the whole wait and what was left of it
+  when the agent sent it (`wait`), and the popup counts down from when it
+  got it. Switching between `no-key` and `wrong-key` as another key comes
+  and goes is one wait: the agent sends what is left of it, and the slot
+  doesn't fade in again. It ends with the key (on to the PIN or the
+  touch), Esc, the client hanging up, or the time (`failed`,
+  `not-plugged-in`).
 - **The first state comes at once.** A request shows `finding` (the
   security key's picture with a segment of the accent running round the
   ring's track, dashed while no key is known yet) as soon as it has the popup,
@@ -128,7 +139,8 @@ protocol is the `skagent-popup` crate, shared with the popup.
   first (credential management metadata, where the key supports it), so the
   popup never shows the touch step for a wrong PIN. `PIN_AUTH_BLOCKED` ends in
   `replug`, no tries left in `locked`, `forcePINChange` in `new-pin`.
-- **Cancel** (✕, Esc) during the PIN sends no PIN; during the touch it cancels
+- **Cancel** (Esc, or `[Esc] Cancel` in the footer) during the PIN sends no
+  PIN; during the touch it cancels
   the assertion on the key, like a client hangup: the cached PIN stays. A
   revoked request (lock, `skagent forget`, hangup) shows no final state.
 - **The popup** gets a `--preview <state> --theme light|dark` mode that renders
@@ -150,8 +162,8 @@ protocol is the `skagent-popup` crate, shared with the popup.
   `super` or `none` where the window manager takes Alt). The picture
   shrinks beside the headline and the facts take the place of the command;
   the slot and the footer stay. Tab moves through the PIN field, its submit
-  button, Details and ✕; Enter does what has the keyboard, the PIN's submit
-  unless Tab moved it.
+  button, Details and Cancel; Enter does what has the keyboard, the PIN's
+  submit unless Tab moved it.
 
 ## the typed PIN's way
 
@@ -229,15 +241,16 @@ changes.
 
 ## the screen
 
-Design v7: every screen answers three questions in the same places. All
-positions are fixed, in design pixels of the 360 × 400 window.
+Design v7, with v7.1's wait for a security key and `[Esc] Cancel`: every
+screen answers three questions in the same places. All positions are fixed,
+in design pixels of the 360 × 400 window.
 
 - **The picture** (96 × 96, top at 42): the security key's emoji on a
   tinted tile, or the drawing of a security key (gold-contacted for a
   YubiKey). A tile while a PIN is asked and on dead ends; a circle in a
   ring that drains from 12 o'clock while a touch is awaited (amber for a
   request to look at twice) and grey while a result closes; dashed and
-  breathing while it isn't plugged in; up to three tiles, or two and `+N`,
+  still while it isn't plugged in; up to three tiles, or two and `+N`,
   for several keys. A badge at its corner says the result: ✓, !, a lock,
   a clock, ↻, a pencil, or "2×" for the second touch.
 - **What is asked** (top at 156): one sentence, verb first, ending in the
@@ -259,10 +272,27 @@ positions are fixed, in design pixels of the 360 × 400 window.
 - **The slot** (312 × 52, bottom at 348): the PIN field, the touch, plug in,
   looking for the key, Try again, Close, or nothing while a result closes.
   It names the security key ("Desk 5C NFC PIN", "Touch Desk 5C NFC"). One
-  line above it says what went wrong or needs saying, amber or red.
+  line above it says what went wrong or needs saying, amber or red, or
+  only informs, neutral: which security key is plugged in instead, which
+  would do.
+- **One countdown per screen, on what the user acts on.** The touch's is
+  the ring round the key that is there. A wait for a security key burns
+  down the Plug slot's dashed outline like a fuse (`pinentry/src/fuse.rs`):
+  from the top centre, clockwise, the burnt dashes faint, a dot at the
+  burning end, the time written on the outline at the top right (`1:58`,
+  below a minute `45 s`). In the last ten seconds fuse, dot and time turn
+  to the end colour, dark in light mode and light in dark mode, the time
+  bold. Neutral grey: blue means touch, amber means look twice at the
+  request. It is the only motion on the screen, drawn anew eight times a
+  second rather than every frame. A re-plug (`replug`) has no time limit,
+  and its outline stays still.
 - **The footer** (top at 360): the SSH key's emoji and label (an age
-  identity has no label of its own, so none), and Details while something
-  is asked.
+  identity has no label of its own, so none), and while something is asked
+  its keys like a legend, the cap first: `[Alt] Details` and `[Esc]
+  Cancel`, each a button. With Details open it shows the keys alone (Details
+  list the identity), on a result the identity alone. There is no ✕: Esc
+  did the same without saying so. A dead end's Close says its key, `Close
+  [Esc]`.
 
 There are no middle dots: separate elements, commas and full stops instead.
 A host key's fingerprint, too long for the popup, goes whole on a card
@@ -314,9 +344,9 @@ copy from the data.
 | `select-load` | `select` without key | the security keys | |
 | `load-pin` | `load-pin` | security key, `mistake` | "Load keys from **Desk 5C NFC**" |
 | `loaded` | `loaded` | security key, the loaded keys | final |
-| `wrong-key` | `wrong-key` | key, security key, the other one, request | the one wanted, dashed; the line above the slot names the one plugged in |
-| `any-key` | `any-key` | keys, security keys, `holders`, request | a row of the security keys any of which will do |
-| `no-key-known`, `no-key-unknown` | `no-key` | key, security key if known, request | |
+| `wrong-key` | `wrong-key` | key, security key, the other one, request, `wait` | the one wanted, dashed; the line above the slot names the one plugged in, neutral; the fuse goes on from `no-key` |
+| `any-key` | `any-key` | keys, security keys, `holders`, request, `wait` | a row of the security keys any of which will do, named above the slot |
+| `no-key-known`, `no-key-unknown` | `no-key` | key, security key if known, request, `wait` | the fuse on the slot |
 | `replug` | `replug` | key or none, security key, `tries_left`, request | the tries left on the line above the slot |
 | `locked` | `locked` | key or none, security key, request | final |
 | `new-pin` | `new-pin` | key or none, security key, request | final; `ykman fido access change-pin` for a YubiKey |

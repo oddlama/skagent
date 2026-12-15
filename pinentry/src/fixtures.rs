@@ -1,13 +1,13 @@
 //! The design's screens with example data, for `--preview`: one of each
-//! kind, with the values of design v7's reference screens.
+//! kind, with the values of design v7.1's reference screens.
 
 use skagent_popup::{
     Caller, CommandLine, Failure, Host, Key, Mistake, Queued, Request, Requester, SecurityKey,
-    State,
+    State, Wait,
 };
 
 /// The screens, by name.
-pub const NAMES: [&str; 30] = [
+pub const NAMES: [&str; 31] = [
     "finding",
     "finding-unknown",
     "pin",
@@ -32,6 +32,7 @@ pub const NAMES: [&str; 30] = [
     "any-key",
     "no-key-known",
     "no-key-unknown",
+    "no-key-ending",
     "replug",
     "locked",
     "new-pin",
@@ -305,6 +306,15 @@ fn others(name: &str) -> Option<State> {
     })
 }
 
+/// Two minutes, the agent's wait for a security key, with `left` seconds
+/// of it to go.
+fn wait(left: u64) -> Wait {
+    Wait {
+        total_ms: 120_000,
+        left_ms: left.saturating_mul(1000),
+    }
+}
+
 /// The screens that wait for the user, and the dead ends.
 fn waiting(name: &str) -> Option<State> {
     Some(match name {
@@ -313,17 +323,24 @@ fn waiting(name: &str) -> Option<State> {
             security_key: Some(desk()),
             other: Some(nano()),
             request: Some(github()),
+            wait: Some(wait(74)),
         },
         "any-key" => State::AnyKey {
             keys: vec![octopus(), octopus()],
             security_keys: vec![desk(), nano()],
             holders: vec![Some(desk()), Some(nano())],
             request: Some(commit()),
+            wait: Some(wait(103)),
         },
-        "no-key-known" | "no-key-unknown" => State::NoKey {
+        "no-key-known" | "no-key-unknown" | "no-key-ending" => State::NoKey {
             key: Some(octopus()),
-            security_key: (name == "no-key-known").then(desk),
+            security_key: (name != "no-key-unknown").then(desk),
             request: Some(github()),
+            wait: Some(wait(match name {
+                "no-key-known" => 118,
+                "no-key-unknown" => 83,
+                _ => 7,
+            })),
         },
         "replug" => State::Replug {
             key: Some(octopus()),

@@ -51,8 +51,9 @@ pub(crate) struct Plugged {
 }
 
 /// Called when a request starts waiting for its security key, and whenever
-/// what it waits for changes (e.g. the wrong one was plugged in).
-pub(crate) type OnWait = Box<dyn FnMut(Missing) + Send>;
+/// what it waits for changes (e.g. the wrong one was plugged in), with the
+/// time left of the one wait: a change doesn't start it again.
+pub(crate) type OnWait = Box<dyn FnMut(Missing, Duration) + Send>;
 
 /// How often a request waiting for its security key looks for it.
 pub(crate) const PLUG_IN_POLL: Duration = Duration::from_millis(250);
@@ -659,7 +660,10 @@ impl Router {
                             "waiting for the security key to be plugged in"
                         );
                         if let Some(on_wait) = on_wait.as_mut() {
-                            on_wait(missing);
+                            on_wait(
+                                missing,
+                                self.plug_in_timeout.saturating_sub(started.elapsed()),
+                            );
                         }
                         waiting_for = Some(missing);
                     }

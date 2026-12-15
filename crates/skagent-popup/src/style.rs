@@ -192,6 +192,9 @@ pub struct Palette {
     pub muted_text: Color,
     /// A command's directory and what it was run with: dimmed.
     pub faint_text: Color,
+    /// The line above the slot when it only informs: which security key is
+    /// plugged in, which would do.
+    pub message_text: Color,
     /// The security key's name in the empty PIN field.
     pub placeholder: Color,
     /// The popup's edge, and a key cap's.
@@ -221,6 +224,13 @@ pub struct Palette {
     pub ring_close: Color,
     /// That ring's track.
     pub ring_close_track: Color,
+    /// What is left of the wait for a security key: the dashes still to
+    /// burn and the burning end.
+    pub fuse: Color,
+    /// The dashes that burnt.
+    pub fuse_track: Color,
+    /// What is left of the wait in its last ten seconds.
+    pub fuse_end: Color,
     /// Behind a command's program and the touch.
     pub chip: Color,
     /// Behind the touch when the request deserves a second look.
@@ -251,6 +261,7 @@ impl Palette {
         secondary_text: Color::rgb(0x004a_4e55),
         muted_text: Color::rgb(0x0062_666e),
         faint_text: Color::rgb(0x006e_737b),
+        message_text: Color::rgb(0x003b_3e44),
         placeholder: Color::rgb(0x0076_7b83),
         border: Color::rgb(0x00e4_e6ea),
         field: Color::rgb(0x00f5_f7fa),
@@ -265,6 +276,9 @@ impl Palette {
         ring_track: Color::rgb(0x00e3_ebfa),
         ring_close: Color::rgb(0x00a3_a8b0),
         ring_close_track: Color::rgb(0x00ec_eef1),
+        fuse: Color::rgb(0x0080_858d),
+        fuse_track: Color::rgb(0x00d0_d3d8),
+        fuse_end: Color::rgb(0x002b_2e33),
         chip: Color::rgb(0x00ea_f1fd),
         chip_warning: Color::rgb(0x00ff_f3da),
         card: Color::rgb(0x00ff_f8ea),
@@ -286,6 +300,7 @@ impl Palette {
         secondary_text: Color::rgb(0x00b9_bdc4),
         muted_text: Color::rgb(0x00a3_a7af),
         faint_text: Color::rgb(0x008d_929a),
+        message_text: Color::rgb(0x00c9_ccd2),
         placeholder: Color::rgb(0x008d_929a),
         border: Color::rgb(0x002c_2f36),
         field: Color::rgb(0x0025_272d),
@@ -300,6 +315,9 @@ impl Palette {
         ring_track: Color::rgb(0x0024_3047),
         ring_close: Color::rgb(0x006e_737b),
         ring_close_track: Color::rgb(0x002a_2c32),
+        fuse: Color::rgb(0x008d_929a),
+        fuse_track: Color::rgb(0x0034_373e),
+        fuse_end: Color::rgb(0x00e6_e8eb),
         chip: Color::rgb(0x001e_2a40),
         chip_warning: Color::rgb(0x003a_3020),
         card: Color::rgb(0x002c_2820),
@@ -323,6 +341,7 @@ impl Palette {
             Token::SecondaryText => self.secondary_text,
             Token::MutedText => self.muted_text,
             Token::FaintText => self.faint_text,
+            Token::MessageText => self.message_text,
             Token::Placeholder => self.placeholder,
             Token::Border => self.border,
             Token::Field => self.field,
@@ -337,6 +356,9 @@ impl Palette {
             Token::RingTrack => self.ring_track,
             Token::RingClose => self.ring_close,
             Token::RingCloseTrack => self.ring_close_track,
+            Token::Fuse => self.fuse,
+            Token::FuseTrack => self.fuse_track,
+            Token::FuseEnd => self.fuse_end,
             Token::Chip => self.chip,
             Token::ChipWarning => self.chip_warning,
             Token::Card => self.card,
@@ -359,6 +381,7 @@ impl Palette {
             Token::SecondaryText => &mut self.secondary_text,
             Token::MutedText => &mut self.muted_text,
             Token::FaintText => &mut self.faint_text,
+            Token::MessageText => &mut self.message_text,
             Token::Placeholder => &mut self.placeholder,
             Token::Border => &mut self.border,
             Token::Field => &mut self.field,
@@ -373,6 +396,9 @@ impl Palette {
             Token::RingTrack => &mut self.ring_track,
             Token::RingClose => &mut self.ring_close,
             Token::RingCloseTrack => &mut self.ring_close_track,
+            Token::Fuse => &mut self.fuse,
+            Token::FuseTrack => &mut self.fuse_track,
+            Token::FuseEnd => &mut self.fuse_end,
             Token::Chip => &mut self.chip,
             Token::ChipWarning => &mut self.chip_warning,
             Token::Card => &mut self.card,
@@ -432,6 +458,8 @@ pub enum Token {
     MutedText,
     /// `faint-text`
     FaintText,
+    /// `message-text`
+    MessageText,
     /// `placeholder`
     Placeholder,
     /// `border`
@@ -460,6 +488,12 @@ pub enum Token {
     RingClose,
     /// `ring-close-track`
     RingCloseTrack,
+    /// `fuse`
+    Fuse,
+    /// `fuse-track`
+    FuseTrack,
+    /// `fuse-end`
+    FuseEnd,
     /// `chip`
     Chip,
     /// `chip-warning`
@@ -548,7 +582,7 @@ impl Rule {
 
 impl Token {
     /// Every colour, each after the ones it's made from.
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 35] = [
         Self::Surface,
         Self::Text,
         Self::Accent,
@@ -558,6 +592,7 @@ impl Token {
         Self::SecondaryText,
         Self::MutedText,
         Self::FaintText,
+        Self::MessageText,
         Self::Placeholder,
         Self::Border,
         Self::Field,
@@ -572,6 +607,9 @@ impl Token {
         Self::RingTrack,
         Self::RingClose,
         Self::RingCloseTrack,
+        Self::Fuse,
+        Self::FuseTrack,
+        Self::FuseEnd,
         Self::Chip,
         Self::ChipWarning,
         Self::Card,
@@ -595,6 +633,7 @@ impl Token {
             Self::SecondaryText => "secondary-text",
             Self::MutedText => "muted-text",
             Self::FaintText => "faint-text",
+            Self::MessageText => "message-text",
             Self::Placeholder => "placeholder",
             Self::Border => "border",
             Self::Field => "field",
@@ -609,6 +648,9 @@ impl Token {
             Self::RingTrack => "ring-track",
             Self::RingClose => "ring-close",
             Self::RingCloseTrack => "ring-close-track",
+            Self::Fuse => "fuse",
+            Self::FuseTrack => "fuse-track",
+            Self::FuseEnd => "fuse-end",
             Self::Chip => "chip",
             Self::ChipWarning => "chip-warning",
             Self::Card => "card",
@@ -642,6 +684,7 @@ impl Token {
             Self::SecondaryText => tint(Self::Text, 75),
             Self::MutedText => tint(Self::Text, 64),
             Self::FaintText => tint(Self::Text, 57),
+            Self::MessageText => tint(Self::Text, 81),
             Self::Placeholder => tint(Self::Text, 55),
             Self::Border => tint(Self::Text, 11),
             Self::Field => tint(Self::Text, 4),
@@ -655,6 +698,9 @@ impl Token {
             Self::Device | Self::RingCloseTrack => tint(Self::Text, 7),
             Self::RingTrack => tint(Self::Accent, 14),
             Self::RingClose => tint(Self::Text, 38),
+            Self::Fuse => tint(Self::Text, 53),
+            Self::FuseTrack => tint(Self::Text, 15),
+            Self::FuseEnd => tint(Self::Text, 90),
             Self::Chip => tint(Self::Accent, 10),
             Self::ChipWarning => tint(Self::Warning, 15),
             Self::Card => tint(Self::Warning, 8),

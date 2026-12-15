@@ -6,13 +6,9 @@ use std::borrow::Cow;
 use anyhow::Result;
 use gpui::{AssetSource, SharedString};
 
-/// The icons of design v7, by asset path: the buttons' and slots' first,
+/// The icons of design v7.1, by asset path: the buttons' and slots' first,
 /// then the badges' (drawn at 12 px), then the security key's drawing.
-const ICONS: [(&str, &str); 14] = [
-    (
-        "icons/close.svg",
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14" fill="none" stroke="#000" stroke-width="1.6" stroke-linecap="round"><path d="M2 2l10 10M12 2L2 12"/></svg>"##,
-    ),
+const ICONS: [(&str, &str); 13] = [
     (
         "icons/submit.svg",
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 9h11M10 4.5L14.5 9 10 13.5"/></svg>"##,

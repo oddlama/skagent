@@ -811,7 +811,7 @@ pub const SLOT_TEXT: f32 = CONTENT - 2. * 12. - 2. * 2. - 18. - 10.;
 /// Then they are set at 13 px, on two lines if they must.
 fn slot_small(slot: &Slot, measure: &impl Measure) -> bool {
     let text = match slot {
-        Slot::Touch { text, .. } | Slot::Plug { text } | Slot::Looking { text } => text,
+        Slot::Touch { text, .. } | Slot::Plug { text, .. } | Slot::Looking { text } => text,
         Slot::None | Slot::Pin { .. } | Slot::TryAgain | Slot::Close | Slot::Copy(_) => {
             return false;
         }

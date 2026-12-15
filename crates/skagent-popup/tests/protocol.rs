@@ -2,10 +2,12 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![forbid(unsafe_code)]
 
+use std::time::Duration;
+
 use anyhow::{Result, bail, ensure};
 use skagent_popup::{
     Caller, Failure, Host, Intent, Key, Message, Mistake, Queued, Request, Requester, SecurityKey,
-    State, VERSION, cancel_line, decode_message, encode_message, parse_intent, pin_line,
+    State, VERSION, Wait, cancel_line, decode_message, encode_message, parse_intent, pin_line,
     ready_line, retry_line, shown_line,
 };
 
@@ -188,6 +190,10 @@ fn every_state() -> Vec<State> {
             security_keys: vec![desk()],
             holders: Vec::new(),
             request: Some(request()),
+            wait: Some(Wait {
+                total_ms: 120_000,
+                left_ms: 120_000,
+            }),
         },
         State::Select {
             key: Some(key()),
@@ -231,11 +237,16 @@ fn every_state() -> Vec<State> {
             security_key: Some(desk()),
             other: None,
             request: None,
+            wait: Some(Wait {
+                total_ms: 120_000,
+                left_ms: 74_000,
+            }),
         },
         State::NoKey {
             key: Some(key()),
             security_key: None,
             request: None,
+            wait: None,
         },
         State::Replug {
             key: Some(key()),
@@ -301,6 +312,7 @@ fn any_key_says_what_for_unless_the_agent_doesnt() -> Result<()> {
             security_keys: Vec::new(),
             holders: Vec::new(),
             request,
+            wait: None,
         }),
     };
     let signature = Request::Sign {
@@ -710,7 +722,7 @@ fn what_v6_draws_is_optional_on_the_wire() -> Result<()> {
         }
     ));
     let any = serde_json::from_str::<State>(r#"{"name":"any-key","keys":[],"security_keys":[]}"#)?;
-    ensure!(matches!(any, State::AnyKey { ref holders, .. } if holders.is_empty()));
+    ensure!(matches!(any, State::AnyKey { ref holders, wait: None, .. } if holders.is_empty()));
     let host = serde_json::from_str::<Host>(r#"{"kind":"named","name":"web1"}"#)?;
     ensure!(
         host == Host::Named {
@@ -783,6 +795,38 @@ fn the_hosts_after_the_first_travel_in_order() -> Result<()> {
     )?;
     ensure!(
         matches!(older, Request::Decrypt { by: Requester::Forwarded { further, .. } } if further.is_empty())
+    );
+    Ok(())
+}
+
+#[test]
+fn a_wait_says_how_long_it_lasts_and_what_is_left() -> Result<()> {
+    let line = r#"{"name":"no-key","key":null,"security_key":null,"wait":{"total_ms":120000,"left_ms":74000}}"#;
+    let state = State::NoKey {
+        key: None,
+        security_key: None,
+        request: None,
+        wait: Some(Wait {
+            total_ms: 120_000,
+            left_ms: 74_000,
+        }),
+    };
+    ensure!(serde_json::from_str::<State>(line)? == state);
+    ensure!(serde_json::to_string(&state)? == line);
+    // Absent from an agent that doesn't say.
+    let without =
+        serde_json::from_str::<State>(r#"{"name":"no-key","key":null,"security_key":null}"#)?;
+    ensure!(matches!(without, State::NoKey { wait: None, .. }));
+    // What is left never exceeds the whole, and neither overflows.
+    let wait = Wait::of(Duration::from_secs(120), Duration::from_secs(200));
+    ensure!(
+        wait.left_ms == 120_000 && wait.total_ms == 120_000,
+        "{wait:?}"
+    );
+    let longest = Wait::of(Duration::MAX, Duration::from_millis(1));
+    ensure!(
+        longest.total_ms == u64::MAX && longest.left_ms == 1,
+        "{longest:?}"
     );
     Ok(())
 }

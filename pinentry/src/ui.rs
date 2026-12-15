@@ -1,11 +1,13 @@
-//! The popup window: renders a [`Screen`] in design v7 and turns keys and
+//! The popup window: renders a [`Screen`] in design v7.1 and turns keys and
 //! clicks into answers for the agent.
 //!
 //! Everything sits where the design puts it, on every screen: the picture,
 //! the headline's top, the message, the slot and the footer. What fits is
 //! decided once per screen ([`crate::fit`]), measured with the fonts it is
 //! drawn with. Every motion is computed from the time since the screen
-//! appeared, and the window asks for another frame while anything moves.
+//! appeared, and the window asks for another frame while anything moves. A
+//! wait's fuse moves a few pixels a second: it is drawn anew a few times a
+//! second ([`fuse::TICK`]), not every frame.
 //!
 //! A screen with a card (a host key's fingerprint) makes the window taller
 //! by the card and as much again above the popup: the window stays centred
@@ -31,11 +33,12 @@ use crate::fit::{
     MESSAGE_LINE, Measure, PAD_X, PICTURE, PICTURE_TOP, PILL_PAD, PLAIN_GAP, RADIUS, RING_RADIUS,
     RING_STROKE, Row, Run, SLOT_HEIGHT, SLOT_TOP, SMALL_TILE, TILE, TILE_GAP, TILE_RADIUS, WIDTH,
 };
-use crate::motion::{CROSSFADE, Pose, Tween, ease_in_out, ease_out, fraction, phase};
+use crate::fuse::{self, Outline};
+use crate::motion::{CROSSFADE, Pose, Tween, ease_out, fraction, phase};
 use crate::pin::PinInput;
 use crate::screen::{
-    Badge, Breaks, Close, Detail, Face, Field, Fingerprint, Frame, Glyph, Identity, Line, Look,
-    Picture, Plain, Ring, Screen, Slot, Tone, Value, Words, card_hint, glyph,
+    Badge, Breaks, Close, Detail, Face, Field, Fingerprint, Frame, Fuse, Glyph, Identity, Line,
+    Look, Picture, Plain, Ring, Screen, Slot, Tone, Value, Words, card_hint, glyph,
 };
 use crate::theme::{Fonts, Mode, Theme};
 
@@ -69,7 +72,7 @@ enum Focus {
     Submit,
     /// Details.
     Details,
-    /// The ✕.
+    /// Cancel, in the footer.
     Close,
 }
 
@@ -86,6 +89,9 @@ struct Shown {
     seq: u64,
     screen: Screen,
     since: Instant,
+    /// When its state came from the agent: a wait counts down from there,
+    /// also when a final screen before it kept it a moment.
+    received: Instant,
     /// The screen it replaced, if any: what looks the same stays as it is
     /// while the rest fades in, so states swap in place. A window's first
     /// screen fades in whole.
@@ -109,8 +115,9 @@ pub struct Popup {
     /// The fonts of `style` that are installed.
     fonts: Fonts,
     answers: Answers,
-    /// A state that waits for a final screen to have had its moment.
-    pending: Option<(u64, State)>,
+    /// A state that waits for a final screen to have had its moment, and
+    /// when it came.
+    pending: Option<(u64, State, Instant)>,
     /// The agent closed the input: nothing follows.
     ended: bool,
     /// The state whose `SHOWN` is on its way: sent with the next frame.
@@ -126,6 +133,8 @@ pub struct Popup {
     height: (f32, Instant),
     /// When something was copied: the copy button says so for a moment.
     copied: Option<Instant>,
+    /// A wait's fuse is to be drawn anew soon.
+    ticking: bool,
 }
 
 impl Popup {
@@ -163,6 +172,7 @@ impl Popup {
             focused: None,
             height: (HEIGHT, Instant::now()),
             copied: None,
+            ticking: false,
         }
     }
 
@@ -182,20 +192,21 @@ impl Popup {
     /// follows right after.
     pub fn show(&mut self, seq: u64, state: State, waiting: Vec<Queued>, cx: &mut Context<Self>) {
         self.waiting = waiting;
+        let received = Instant::now();
         match self.remaining_linger() {
             Some(remaining) => {
                 let first = self.pending.is_none();
-                self.pending = Some((seq, state));
+                self.pending = Some((seq, state, received));
                 if first {
                     Self::after(remaining, cx, |this, cx| {
-                        if let Some((seq, state)) = this.pending.take() {
-                            this.apply(seq, &state);
+                        if let Some((seq, state, received)) = this.pending.take() {
+                            this.apply(seq, &state, received);
                             cx.notify();
                         }
                     });
                 }
             }
-            None => self.apply(seq, &state),
+            None => self.apply(seq, &state, received),
         }
         cx.notify();
     }
@@ -232,7 +243,7 @@ impl Popup {
         }
     }
 
-    fn apply(&mut self, seq: u64, state: &State) {
+    fn apply(&mut self, seq: u64, state: &State, received: Instant) {
         let screen = Screen::of(state);
         self.field_error = matches!(
             screen.slot,
@@ -255,6 +266,7 @@ impl Popup {
             seq,
             screen,
             since: Instant::now(),
+            received,
             before,
             fitted: None,
         });
@@ -333,8 +345,8 @@ impl Popup {
             }
             Close::Close => {
                 // A final screen: on to what's next, or gone.
-                if let Some((seq, state)) = self.pending.take() {
-                    self.apply(seq, &state);
+                if let Some((seq, state, received)) = self.pending.take() {
+                    self.apply(seq, &state, received);
                 } else if self.ended {
                     cx.quit();
                 } else {
@@ -385,7 +397,10 @@ impl Popup {
         if shown.screen.has_details() {
             order.push(Focus::Details);
         }
-        order.push(Focus::Close);
+        // A final screen has no Cancel: Esc closes it, or its Close does.
+        if shown.screen.close == Close::Cancel {
+            order.push(Focus::Close);
+        }
         order
     }
 
@@ -525,6 +540,8 @@ impl Render for Popup {
         if moves(&fitted.screen) || elapsed < INTRO || !(grown || gave_up) {
             window.request_animation_frame();
         }
+        let received = shown.received.elapsed();
+        let burns = burning(&fitted.screen, received);
         let fade = Fade {
             before: shown.before.as_ref(),
             elapsed,
@@ -544,6 +561,7 @@ impl Render for Popup {
                 .copied
                 .is_some_and(|copied| copied.elapsed() < Duration::from_millis(1500)),
             waiting: &self.waiting,
+            received,
         };
         let details_rows = if self.details.open {
             let measure = Measured {
@@ -570,7 +588,21 @@ impl Render for Popup {
             .child(popup)
             .children(card);
         self.tell_shown(window, grown || gave_up, cx);
+        self.keep_burning(burns, cx);
         root
+    }
+}
+
+impl Popup {
+    /// Draws a burning fuse anew in a moment.
+    fn keep_burning(&mut self, burns: bool, cx: &mut Context<Self>) {
+        if burns && !self.ticking {
+            self.ticking = true;
+            Self::after(fuse::TICK, cx, |this, cx| {
+                this.ticking = false;
+                cx.notify();
+            });
+        }
     }
 }
 
@@ -605,6 +637,8 @@ struct Drawn<'frame> {
     details_open: bool,
     copied: bool,
     waiting: &'frame [Queued],
+    /// Since the state came: what a wait has left counts from there.
+    received: Duration,
 }
 
 impl Drawn<'_> {
@@ -670,7 +704,6 @@ impl Drawn<'_> {
             .children(self.message())
             .child(self.slot(cx))
             .child(self.footer(cx))
-            .child(self.close_button(cx))
             .children(self.queue_chip())
     }
 
@@ -693,7 +726,7 @@ impl Drawn<'_> {
                     .absolute()
                     .top(theme.px(DETAILS_PAD))
                     .left(theme.px(DETAILS_PAD))
-                    .right(theme.px(DETAILS_PAD + 30.))
+                    .right(theme.px(DETAILS_PAD))
                     .flex()
                     .items_center()
                     .gap(theme.px(14.))
@@ -736,7 +769,6 @@ impl Drawn<'_> {
             )
             .child(self.slot(cx))
             .child(self.footer(cx))
-            .child(self.close_button(cx))
     }
 
     /// The picture in its box: one security key in its pose, or several.
@@ -777,7 +809,7 @@ impl Drawn<'_> {
                     Frame::Tile | Frame::Dashed => {}
                 }
                 let radius = TILE_RADIUS + (TILE / 2. - TILE_RADIUS) * pose.round;
-                let shape = tile_element(&tile.face, tile.frame, pose, radius, theme, elapsed);
+                let shape = tile_element(&tile.face, tile.frame, pose, radius, theme);
                 picture
                     .child(div().relative().left(theme.px(pose.offset)).child(shape))
                     .children(tile.badge.map(|badge| {
@@ -793,7 +825,7 @@ impl Drawn<'_> {
                 faces,
                 more,
                 dashed,
-            } => several(faces, *more, *dashed, None, theme, elapsed).into_any_element(),
+            } => several(faces, *more, *dashed, None, theme).into_any_element(),
         }
     }
 
@@ -826,14 +858,7 @@ impl Drawn<'_> {
                 .flex()
                 .justify_center()
                 .opacity(left)
-                .child(several(
-                    faces,
-                    *more,
-                    *dashed,
-                    Some(index),
-                    theme,
-                    self.fade.elapsed,
-                ))
+                .child(several(faces, *more, *dashed, Some(index), theme))
                 .into_any_element(),
         )
     }
@@ -965,6 +990,7 @@ impl Drawn<'_> {
         let color = match message.tone {
             Tone::Error => theme.error_text,
             Tone::Warning => theme.warning_text,
+            Tone::Neutral => theme.message_text,
             Tone::Muted => theme.text_muted,
         };
         Some(
@@ -995,7 +1021,8 @@ impl Drawn<'_> {
             .left(theme.px(PAD_X))
             .w(theme.px(CONTENT))
             .h(theme.px(SLOT_HEIGHT))
-            .opacity(self.fade.of(|before| before.slot == screen.slot));
+            // A wait that goes on burns on where it was.
+            .opacity(self.fade.of(|before| before.slot.looks_like(&screen.slot)));
         let focused = self.focused == Some(Focus::Slot);
         let element: AnyElement = match &screen.slot {
             Slot::None => return place,
@@ -1011,7 +1038,13 @@ impl Drawn<'_> {
                     .bg(fill)
                     .into_any_element()
             }
-            Slot::Plug { text } => {
+            Slot::Plug {
+                text,
+                fuse: Some(fuse),
+            } => self.fuse_slot(text, *fuse),
+            // A re-plug, or an agent that doesn't say how long it waits:
+            // still dashes.
+            Slot::Plug { text, fuse: None } => {
                 let glyph = svg().path("icons/plug.svg");
                 dashed_slot(
                     move_slot(theme, self.fitted.slot_small, glyph, theme.text, text),
@@ -1046,7 +1079,8 @@ impl Drawn<'_> {
             Slot::Close => focus_ring(
                 button("quiet-close", theme.field, theme.text, theme)
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
-                    .child("Close"),
+                    .child("Close")
+                    .child(key_cap("Esc", false, theme)),
                 focused,
                 theme,
             ),
@@ -1077,6 +1111,66 @@ impl Drawn<'_> {
             }
         };
         place.child(element)
+    }
+
+    /// The Plug slot of a wait: its dashed outline burns down like a fuse
+    /// from the top centre, clockwise, the time written on it at the top
+    /// right. In the last seconds fuse, end and time turn to the end colour.
+    fn fuse_slot(&self, text: &str, fuse: Fuse) -> AnyElement {
+        let theme = self.theme;
+        let left = fuse::left(fuse.left, self.received);
+        let burnt = fuse::burnt(fuse.total, left);
+        let ending = fuse::ending(left);
+        let (ink, track, scale) = (
+            if ending { theme.fuse_end } else { theme.fuse },
+            theme.fuse_track,
+            theme.scale,
+        );
+        let outline = canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                paint_fuse(window, bounds.origin, scale, (burnt, ending), (track, ink));
+            },
+        )
+        .absolute()
+        .left(px(0.))
+        .top(px(0.))
+        .size_full();
+        let (time_ink, time_weight) = if ending {
+            (theme.text, FontWeight::SEMIBOLD)
+        } else {
+            (theme.text_muted, FontWeight::MEDIUM)
+        };
+        // On the outline, hiding the dashes beneath it.
+        let time = div()
+            .absolute()
+            .top(theme.px(-10.))
+            .right(theme.px(18.))
+            .h(theme.px(18.))
+            .px(theme.px(6.))
+            .bg(theme.surface)
+            .font_family(theme.mono.clone())
+            .font_features(theme.mono_features.clone())
+            .text_size(theme.px(11.5))
+            .line_height(theme.px(18.))
+            .font_weight(time_weight)
+            .text_color(time_ink)
+            .whitespace_nowrap()
+            .child(fuse::label(left));
+        let glyph = svg().path("icons/plug.svg");
+        div()
+            .relative()
+            .size_full()
+            .child(outline)
+            .child(move_slot(
+                theme,
+                self.fitted.slot_small,
+                glyph,
+                theme.text,
+                text,
+            ))
+            .child(time)
+            .into_any_element()
     }
 
     fn pin_field(&self, tone: Field, placeholder: &str, cx: &mut Context<Popup>) -> AnyElement {
@@ -1156,33 +1250,36 @@ impl Drawn<'_> {
             .into_any_element()
     }
 
-    /// The identity, and Details.
+    /// The identity, and while the request asks, its keys like a legend:
+    /// `[Alt] Details` and `[Esc] Cancel`, each a button. A final screen has
+    /// the identity alone, open Details the keys alone.
     fn footer(&self, cx: &mut Context<Popup>) -> gpui::Div {
         let theme = self.theme;
         let screen = self.screen();
         let details = screen.has_details().then(|| {
-            let focused = matches!(self.focused, Some(Focus::Details));
             let words = if self.details_open {
                 "Hide details"
             } else {
                 "Details"
             };
-            div()
-                .id("details-toggle")
-                .ml_auto()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(theme.px(6.))
-                .px(theme.px(2.))
-                .rounded(theme.px(5.))
-                .when(focused, |toggle| {
-                    toggle.border_1().border_color(theme.accent)
-                })
-                .text_color(theme.text_secondary)
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_details(cx)))
-                .child(words)
-                .children(self.details_key.cap().map(|cap| key_cap(cap, false, theme)))
+            legend(
+                "details-toggle",
+                self.details_key.cap(),
+                words,
+                matches!(self.focused, Some(Focus::Details)),
+                theme,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_details(cx)))
+        });
+        let cancel = (screen.close == Close::Cancel).then(|| {
+            legend(
+                "cancel",
+                Some("Esc"),
+                "Cancel",
+                self.focused == Some(Focus::Close),
+                theme,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
         });
         div()
             .absolute()
@@ -1197,43 +1294,28 @@ impl Drawn<'_> {
             .text_color(theme.text_muted)
             .whitespace_nowrap()
             .opacity(self.fade.of(|before| {
-                before.identity == screen.identity && before.has_details() == screen.has_details()
+                before.identity == screen.identity
+                    && before.has_details() == screen.has_details()
+                    && before.close == screen.close
             }))
+            // Open Details list the identity: the footer leaves it to them.
             .children(
                 screen
                     .identity
                     .as_ref()
+                    .filter(|_| !self.details_open)
                     .map(|identity| identity_element(identity, theme)),
             )
-            .children(details)
-    }
-
-    fn close_button(&self, cx: &mut Context<Popup>) -> AnyElement {
-        let theme = self.theme;
-        let screen = self.screen();
-        let focused = self.focused == Some(Focus::Close);
-        div()
-            .id("close")
-            .absolute()
-            .top(theme.px(10.))
-            .right(theme.px(10.))
-            .size(theme.px(40.))
-            .rounded(theme.px(12.))
-            .when(focused, |button| {
-                button.border_2().border_color(theme.accent)
-            })
-            .flex()
-            .items_center()
-            .justify_center()
-            .opacity(self.fade.of(|before| before.close == screen.close))
-            .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
             .child(
-                svg()
-                    .path("icons/close.svg")
-                    .size(theme.px(14.))
-                    .text_color(theme.text_muted),
+                div()
+                    .ml_auto()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(theme.px(18.))
+                    .children(details)
+                    .children(cancel),
             )
-            .into_any_element()
     }
 
     /// The chip with the waiting requests' emoji and their number.
@@ -1453,6 +1535,30 @@ fn focus_ring(element: gpui::Stateful<gpui::Div>, focused: bool, theme: &Theme) 
         .into_any_element()
 }
 
+/// A key and what it does, in the footer: the cap first, like a legend.
+fn legend(
+    id: &'static str,
+    cap: Option<&'static str>,
+    words: &'static str,
+    focused: bool,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(theme.px(6.))
+        .px(theme.px(2.))
+        .rounded(theme.px(5.))
+        .when(focused, |legend| {
+            legend.border_1().border_color(theme.accent)
+        })
+        .text_color(theme.text_secondary)
+        .children(cap.map(|cap| key_cap(cap, false, theme)))
+        .child(words)
+}
+
 /// A key cap: `Alt`, `Enter`.
 fn key_cap(text: &'static str, on_accent: bool, theme: &Theme) -> gpui::Div {
     let (border, ink, fill) = if on_accent {
@@ -1558,6 +1664,57 @@ fn paint_arc(
     }
 }
 
+/// Paints a wait's fuse in the slot at `origin`, `burnt` of it (0 to 1):
+/// the dashes that burnt in `track`, those still to burn in `ink`, and the
+/// burning end, a dot in a halo, larger in the last seconds (`ending`).
+fn paint_fuse(
+    window: &mut Window,
+    origin: gpui::Point<Pixels>,
+    scale: f32,
+    (burnt, ending): (f32, bool),
+    (track, ink): (Hsla, Hsla),
+) {
+    let outline = Outline::default();
+    let (left, top) = (f32::from(origin.x), f32::from(origin.y));
+    let on_screen = |(x, y): fuse::Point| (left + x * scale, top + y * scale);
+    let at = |place: fuse::Point| {
+        let (x, y) = on_screen(place);
+        point(px(x), px(y))
+    };
+    let split = fuse::split(&outline, burnt);
+    let width = fuse::STROKE * scale;
+    for (dashes, color) in [(split.burnt, track), (split.left, ink)] {
+        if dashes.is_empty() {
+            continue;
+        }
+        let mut builder =
+            PathBuilder::stroke(px(width)).with_style(PathStyle::Stroke(StrokeOptions {
+                line_width: width,
+                line_cap: LineCap::Butt,
+                line_join: LineJoin::Round,
+                ..StrokeOptions::default()
+            }));
+        for (from, to) in dashes {
+            let points: Vec<_> = outline.polyline(from, to).into_iter().map(at).collect();
+            builder.add_polygon(&points, false);
+        }
+        match builder.build() {
+            Ok(path) => window.paint_path(path, color),
+            Err(error) => tracing::debug!(%error, "drawing the fuse failed"),
+        }
+    }
+    let (x, y) = on_screen(outline.point(outline.length() * burnt));
+    let (dot, halo) = if ending { (3.5, 9.) } else { (3., 7.) };
+    for (radius, color) in [(halo, ink.opacity(0.18)), (dot, ink)] {
+        let radius = radius * scale;
+        let bounds = gpui::Bounds::new(
+            point(px(x - radius), px(y - radius)),
+            size(px(2. * radius), px(2. * radius)),
+        );
+        window.paint_quad(gpui::fill(bounds, color).corner_radii(px(radius)));
+    }
+}
+
 /// A tile's fill.
 fn tint(face: &Face, theme: &Theme) -> Hsla {
     match face {
@@ -1595,14 +1752,7 @@ fn tile_shape(face: &Face, width: f32, height: f32, radius: f32, theme: &Theme) 
 
 /// The one picture's tile, in its pose: filled, dashed while the key isn't
 /// there, round in the ring.
-fn tile_element(
-    face: &Face,
-    frame: Frame,
-    pose: Pose,
-    radius: f32,
-    theme: &Theme,
-    elapsed: Duration,
-) -> gpui::Div {
+fn tile_element(face: &Face, frame: Frame, pose: Pose, radius: f32, theme: &Theme) -> gpui::Div {
     let base = div()
         .relative()
         .w(theme.px(pose.width))
@@ -1621,8 +1771,8 @@ fn tile_element(
     let filled = tint(face, theme).opacity(1. - pose.dashes);
     let shape = match frame {
         Frame::Tile | Frame::Ring { .. } | Frame::Looking { known: true } => base.bg(filled),
-        Frame::Dashed => dashed(base).opacity(breathe(elapsed, Duration::from_secs(2), 0.55)),
-        Frame::Looking { known: false } => dashed(base),
+        // Still: on a Plug screen the fuse is what moves.
+        Frame::Dashed | Frame::Looking { known: false } => dashed(base),
     };
     // What is left of the row's dashes while a plugged-in key grows.
     if pose.dashes > 0. {
@@ -1647,13 +1797,7 @@ fn several(
     dashed: bool,
     hidden: Option<usize>,
     theme: &Theme,
-    elapsed: Duration,
 ) -> gpui::Div {
-    let breath = if dashed {
-        breathe(elapsed, Duration::from_secs(2), 0.55)
-    } else {
-        1.
-    };
     let tile = |face: Option<&Face>, index: usize| {
         let base = div()
             .w(theme.px(SMALL_TILE))
@@ -1669,7 +1813,7 @@ fn several(
             Some(face) => base.child(face_element(face, SMALL_TILE, theme)),
             None => base.child(
                 div()
-                    .text_size(theme.px(16.))
+                    .text_size(theme.px(20.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.text_muted)
                     .child(format!("+{more}")),
@@ -1679,8 +1823,7 @@ fn several(
             (_, true) => base
                 .border_2()
                 .border_dashed()
-                .border_color(theme.avatar_missing)
-                .opacity(breath),
+                .border_color(theme.avatar_missing),
             (Some(face), false) => base.bg(tint(face, theme)),
             (None, false) => base.bg(theme.field),
         }
@@ -1836,6 +1979,7 @@ fn plain_element(plain: &Plain, lines: usize, theme: &Theme) -> gpui::Div {
         Tone::Muted => (theme.text_muted, FontWeight::NORMAL),
         Tone::Warning => (theme.warning_text, FontWeight::MEDIUM),
         Tone::Error => (theme.error_text, FontWeight::MEDIUM),
+        Tone::Neutral => (theme.message_text, FontWeight::MEDIUM),
     };
     let text: String = plain
         .words
@@ -2136,19 +2280,19 @@ fn text_style(style: fit::Style, theme: &Theme) -> (f32, Font) {
 /// Whether the screen keeps moving (not just an intro).
 fn moves(screen: &Screen) -> bool {
     let picture = match &screen.picture {
-        Picture::One(tile) => matches!(
-            tile.frame,
-            Frame::Ring { .. } | Frame::Looking { .. } | Frame::Dashed
-        ),
-        Picture::Several { dashed, .. } => *dashed,
+        Picture::One(tile) => matches!(tile.frame, Frame::Ring { .. } | Frame::Looking { .. }),
+        Picture::Several { .. } => false,
     };
     picture || matches!(screen.slot, Slot::Looking { .. })
 }
 
-/// From 1 to `low` and back over `period`, smoothly.
-fn breathe(elapsed: Duration, period: Duration, low: f32) -> f32 {
-    let wave = (2. * ease_in_out(phase(elapsed, period, Duration::ZERO)) - 1.).abs();
-    low + (1. - low) * wave
+/// Whether a wait's fuse still burns on `screen`, `received` after its
+/// state came.
+fn burning(screen: &Screen, received: Duration) -> bool {
+    matches!(
+        screen.slot,
+        Slot::Plug { fuse: Some(Fuse { left, .. }), .. } if left > received
+    )
 }
 
 /// Scale of a pop: 0 to 1.15 to 1 over 350 ms, starting after `delay`.

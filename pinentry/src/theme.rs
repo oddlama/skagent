@@ -1,4 +1,4 @@
-//! The colours, fonts and size the popup is drawn with: design v7's presets,
+//! The colours, fonts and size the popup is drawn with: design v7.1's presets,
 //! or what the agent's configuration made of them (`skagent_popup::style`).
 
 use std::sync::Arc;
@@ -75,6 +75,8 @@ pub struct Theme {
     pub text_muted: Hsla,
     /// `faint-text`.
     pub text_faint: Hsla,
+    /// `message-text`.
+    pub message_text: Hsla,
     /// `placeholder`.
     pub placeholder: Hsla,
     /// `border`.
@@ -103,6 +105,12 @@ pub struct Theme {
     pub ring_close: Hsla,
     /// `ring-close-track`.
     pub ring_close_track: Hsla,
+    /// `fuse`.
+    pub fuse: Hsla,
+    /// `fuse-track`.
+    pub fuse_track: Hsla,
+    /// `fuse-end`.
+    pub fuse_end: Hsla,
     /// `chip`.
     pub chip: Hsla,
     /// `chip-warning`.
@@ -177,6 +185,7 @@ impl Theme {
             text_secondary: hsla(palette.secondary_text),
             text_muted: hsla(palette.muted_text),
             text_faint: hsla(palette.faint_text),
+            message_text: hsla(palette.message_text),
             placeholder: hsla(palette.placeholder),
             border: hsla(palette.border),
             field: hsla(palette.field),
@@ -191,6 +200,9 @@ impl Theme {
             ring_track: hsla(palette.ring_track),
             ring_close: hsla(palette.ring_close),
             ring_close_track: hsla(palette.ring_close_track),
+            fuse: hsla(palette.fuse),
+            fuse_track: hsla(palette.fuse_track),
+            fuse_end: hsla(palette.fuse_end),
             chip: hsla(palette.chip),
             chip_warning: hsla(palette.chip_warning),
             card: hsla(palette.card),
