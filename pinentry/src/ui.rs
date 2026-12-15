@@ -1594,7 +1594,12 @@ fn identity_element(identity: &Identity, theme: &Theme) -> gpui::Div {
         .flex()
         .items_center()
         .gap(theme.px(5.))
-        .child(div().flex_none().child(glyph_text(&identity.glyph)))
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .children(identity.glyphs.iter().map(glyph_text)),
+        )
         .child(
             div()
                 .min_w(theme.px(0.))

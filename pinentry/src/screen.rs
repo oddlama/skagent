@@ -416,12 +416,12 @@ pub enum Field {
     Error,
 }
 
-/// The SSH key, in the footer.
+/// The SSH key, in the footer: or the keys, any of which will do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Identity {
-    /// Its emoji, or its initial.
-    pub glyph: Glyph,
-    /// Its label, cut at the end if it is long.
+    /// Its emoji, or its initial: one for each key.
+    pub glyphs: Vec<Glyph>,
+    /// Its label, the keys' joined by commas, cut at the end if long.
     pub label: String,
 }
 
@@ -994,7 +994,7 @@ pub fn glyph(key: &Key) -> Glyph {
 
 fn identity(key: &Key) -> Identity {
     Identity {
-        glyph: glyph(key),
+        glyphs: vec![glyph(key)],
         label: key.label.clone(),
     }
 }
@@ -2050,14 +2050,13 @@ fn any_key(
             known.push(security_key);
         }
     }
-    let mut labels: Vec<&str> = Vec::new();
+    let mut distinct: Vec<&Key> = Vec::new();
     for key in keys {
-        if !labels.contains(&key.label.as_str()) {
-            labels.push(&key.label);
+        if !distinct.iter().any(|other| other.label == key.label) {
+            distinct.push(key);
         }
     }
-    // The identity in the footer only when there is one.
-    let key = (labels.len() == 1).then(|| keys.first()).flatten();
+    let key = (distinct.len() == 1).then(|| keys.first()).flatten();
     let context = Context::new(request, key, None);
     // Which would do goes above the slot, so the slot's words stay short
     // enough to sit beside the time.
@@ -2082,6 +2081,18 @@ fn any_key(
     };
     let mut screen = context.asking(picture, Slot::Plug { text, fuse });
     screen.message = message;
+    // Several keys would do: all of them in the footer, `🐙🖊️ github-work,
+    // github-sign`. Age identities have no labels of their own.
+    if distinct.len() > 1 && !context.doing.age() {
+        screen.identity = Some(Identity {
+            glyphs: distinct.iter().map(|key| glyph(key)).collect(),
+            label: distinct
+                .iter()
+                .map(|key| key.label.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+        });
+    }
     // Which key holds which identity.
     if complete && known.len() > 1 {
         for (key, holder) in keys.iter().zip(holders.iter().flatten()) {

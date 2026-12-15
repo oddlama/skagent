@@ -10,8 +10,9 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail, ensure};
 use skagent_pinentry::fixtures::{NAMES, fixture};
 use skagent_pinentry::screen::{
-    Badge, Close, Command, Field, Frame, Fuse, Line, Look, Picture, Ring, Screen, Slot, Tone,
-    Value, about, article, card_hint, grouped_digits, no_widow, shell_word, text_of, wrong_pin,
+    Badge, Close, Command, Field, Frame, Fuse, Glyph, Line, Look, Picture, Ring, Screen, Slot,
+    Tone, Value, about, article, card_hint, grouped_digits, no_widow, shell_word, text_of,
+    wrong_pin,
 };
 use skagent_popup::{Caller, Failure, Host, Mistake, Request, Requester, State, Wait};
 use support::{
@@ -919,6 +920,33 @@ fn any_of_several_keys_names_them_above_the_slot() -> Result<()> {
         "{named:?}"
     );
     ensure!(matches!(&four.picture, Picture::Several { faces, more: 2, .. } if faces.len() == 2));
+    // Two SSH keys would do: both in the footer, Details says which is where.
+    let two_keys = Screen::of(&State::AnyKey {
+        keys: vec![octopus(), key(Some("🖊️"), "github-sign")],
+        security_keys: vec![desk(), nano()],
+        holders: vec![Some(desk()), Some(nano())],
+        request: Some(git_commit()),
+        wait: None,
+    });
+    let footer = two_keys
+        .identity
+        .as_ref()
+        .context("no identity in the footer")?;
+    ensure!(footer.label == "github-work, github-sign", "{footer:?}");
+    ensure!(
+        footer.glyphs == vec![Glyph::Emoji("🐙".to_owned()), Glyph::Emoji("🖊️".to_owned())],
+        "{footer:?}"
+    );
+    ensure!(labels(&two_keys).contains(&"Holds"));
+    // Age identities have no labels: none in the footer.
+    let identities = Screen::of(&State::AnyKey {
+        keys: vec![identity(), identity()],
+        security_keys: vec![desk(), nano()],
+        holders: vec![Some(desk()), Some(nano())],
+        request: Some(agenix()),
+        wait: None,
+    });
+    ensure!(identities.identity.is_none());
     // One known: named in the slot. None: any will do.
     let one = any(vec![desk()]);
     ensure!(slot_text(&one)? == "Plug in Desk 5C NFC" && one.message.is_none());

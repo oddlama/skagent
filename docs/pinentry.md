@@ -287,7 +287,9 @@ in design pixels of the 360 × 400 window.
   second rather than every frame. A re-plug (`replug`) has no time limit,
   and its outline stays still.
 - **The footer** (top at 360): the SSH key's emoji and label (an age
-  identity has no label of its own, so none), and while something is asked
+  identity has no label of its own, so none; for several SSH keys any of
+  which will do, all of them: `🐙🖊️ github-work, github-sign`), and while
+  something is asked
   its keys like a legend, the cap first: `[Alt] Details` and `[Esc]
   Cancel`, each a button. With Details open it shows the keys alone (Details
   list the identity), on a result the identity alone. There is no ✕: Esc
