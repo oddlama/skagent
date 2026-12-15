@@ -7,9 +7,11 @@ stock age. Decrypting takes the PIN, cached as for SSH, and one touch per file,
 or one touch for all the files one command decrypts.
 
 Findings this is based on: [`research/hmac-secret.md`](research/hmac-secret.md)
-and [`research/age.md`](research/age.md). Steps 1 to 3 below are done:
-identities can be created and files decrypted, one touch each. Batches,
-forwarding and the home-manager module are still plan.
+and [`research/age.md`](research/age.md). Steps 1 to 6 below are done:
+identities, decrypting, batches, forwarding and the home-manager module.
+Steps 7 and 8 came out of the review of [`ssh-derived.md`](ssh-derived.md)
+and are still plan: a batch's consent always shown, and a derivation checked
+against what is trusted.
 
 ## what it is for
 
@@ -175,7 +177,9 @@ Agreed before any code.
 - **One kind of identity.** Whether an identity's seed is kept is agreed to
   per batch, in the prompt that starts it (its command, its time, its
   files), so it needs no key of its own: the never-batched identity once
-  reserved (`skagent/age/v1/strict`) is given up. The salt keeps its name,
+  reserved (`skagent/age/v1/strict`) is given up. That holds only where the
+  prompt is always seen, which isn't so yet with a cached PIN and no popup
+  (step 7). The salt keeps its name,
   `skagent/age/v1/batch`, which no longer names a policy. Another label would
   be another identity: possible with an identity version that names it
   (strings of versions 1 and 2 mean this one) and initrds rebuilt, and not
@@ -312,12 +316,14 @@ one request still yield one key.
 | USB transport | salt and `out` are encrypted with a key agreed per request | traffic is recorded and P-256 falls to a quantum computer |
 | in the agent | locked, wiped, non-dumpable process; milliseconds per file | root or the kernel reads memory at that moment |
 | recipient | X-Wing holds while X25519 or ML-KEM-768 does | both fall |
-| what leaves the agent | only a file key, at most one per touch | a requester gets a touch it shouldn't: one file |
+| what leaves the agent | only a file key, at most one per touch outside a batch | a requester gets a touch it shouldn't: one file, or a batch's files |
 
 ### what it doesn't give
 
 - **A key that stays on the hardware.** The private key exists in the agent's
-  memory at every decryption. A signature never exposes the SSH key that way.
+  memory at every decryption. A signature with an sk key never exposes the
+  SSH key that way; one with a derived SSH key does
+  ([`ssh-derived.md`](ssh-derived.md)).
 - **Revocation.** A leaked seed opens every file, past and future. Old
   ciphertext in a repository's history stays readable with it.
 - **A backup.** The credential can't be copied. Every file needs a second
@@ -626,6 +632,14 @@ Extension messages of the ssh-agent protocol, so forwarding carries them:
    (what is left of the batch's time) and, with `--files`, for how many
    files. The seed stays, in `memfd_secret`
    memory where the kernel has it, else in locked memory.
+
+   It stays only if the user saw that: the popup said `SHOWN` for the state
+   that names the batch, or pinentry or askpass asked for the PIN with it,
+   or with a cached PIN for a confirmation before the touch. A notification
+   doesn't count; without any of these the request is an ordinary one
+   ([`ssh-derived.md`](ssh-derived.md), consent). Not so yet: with a cached
+   PIN and no popup, the touch notification alone says it, and with
+   `--no-touch-notification` nothing does (step 7).
 4. Further requests of members need no PIN and no touch: expand the seed,
    decapsulate, wipe the expanded keys. Members that ask while another one
    is at the security key wait for it, and find its seed. A notification
@@ -646,6 +660,8 @@ Extension messages of the ssh-agent protocol, so forwarding carries them:
    its last file a batch for N files refuses its members instead, until its
    tool is gone: N is what the user agreed to, so the command gets no file
    more, with a touch or without (`Refusal::UsedUp`, which age shows).
+6. Nothing is kept while PINs can't be cached (no logind to watch lock and
+   sleep): a batch's requests are ordinary ones then, and say so.
 7. **Counting.** Every file key handed to a member counts: the first, whose
    touch started the batch, and those from the kept seed. It is counted
    under the signer's state lock, before it leaves: from the seed in
@@ -657,8 +673,6 @@ Extension messages of the ssh-agent protocol, so forwarding carries them:
    agent that doesn't know it refuses the request for the bytes after its
    end instead of opening a batch without it; the agent says it back, and
    the tool insists.
-6. Nothing is kept while PINs can't be cached (no logind to watch lock and
-   sleep): a batch's requests are ordinary ones then, and say so.
 
 **Who is a member:** a request on the local socket whose peer runs skagent's
 plugin and descends from the batch's tool, the innermost one if batches are
@@ -810,6 +824,20 @@ break it, watch the test fail, restore.
    source, its calls are run in `vm-age`, and agenix-rekey itself was run
    with a plugin identity standing in (see the top); running it with the
    identity on a real security key is still to do.
+7. **A batch's consent, shown.** A seed is kept only after a confirmation
+   the user saw (batches, 3): the popup's `SHOWN`, or pinentry or askpass
+   with the PIN or, with a cached PIN, a confirmation (`CONFIRM`, askpass's
+   `confirm` prompt) before the touch. `vm-batch`: with a cached PIN, no
+   popup and `--no-touch-notification`, the first file is an ordinary one
+   until the confirmation is answered.
+8. **A derivation checked against what is trusted**
+   ([`ssh-derived.md`](ssh-derived.md), USB): the credential's public key in
+   `age.toml`, a random client data hash, the assertion's signature checked
+   and the derived recipient compared before anything is noted. A known
+   recipient is never replaced: `AgeIdentities::derived` replaces one today,
+   and `AgentSession` notes it before anything checked it. Identities known
+   without their credential's public key get it from a listing, trusted on
+   first use like a pairing.
 
 ## checking with a real key
 
@@ -870,8 +898,11 @@ What it showed on a YubiKey 5.8 is in
 
 ## open questions
 
-1. **`libcrux-ml-kem`.** Key generation straight from the 64-byte seed,
-   wiping of its key types, and its MSRV against the workspace's.
-2. **Popup.** The design of the decrypt and batch screens, and whether a
-   running batch should have a place of its own on screen instead of a
-   notification.
+Those of the plan were settled while building it:
+
+- **`libcrux-ml-kem`** generates keys from the 64-byte seed and builds with
+  the workspace's MSRV; its key pair has no way to be wiped, so only the
+  agent's own copies are (`xwing.rs`).
+- **The popup** has the decrypt and batch screens (design v7,
+  [`pinentry.md`](pinentry.md)); a running batch stays a notification
+  (prompts).
