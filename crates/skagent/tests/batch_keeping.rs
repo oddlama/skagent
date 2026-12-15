@@ -13,7 +13,7 @@ use skagent::ancestry::{Proc, Processes as _};
 use skagent::batch::{Ended, Membership, Opened, Served};
 use skagent::device::DeviceIdentity;
 use skagent::pin_cache::CredentialKey;
-use skagent::signer::Signer;
+use skagent::signer::{BatchOutcome, Signer};
 use skagent_age::{FileKey, Seed, Stanza};
 
 /// This process, as the tool of a batch.
@@ -52,9 +52,26 @@ fn unplugged() -> DeviceIdentity {
     DeviceIdentity::new("/dev/null", 0, 0, (0, 0))
 }
 
+/// What a batch's first request that decrypted a file, whose prompt the
+/// user saw, leaves for its batch.
+const GRANTED: BatchOutcome = BatchOutcome {
+    decrypted: true,
+    granted: true,
+};
+
 /// Keeps the seed for the batch `opened`, as a request authorized by a
 /// ticket taken right now would.
 async fn keep(signer: &Signer, opened: &Opened, device: DeviceIdentity) -> Result<bool> {
+    keep_after(signer, opened, device, GRANTED).await
+}
+
+/// [`keep`], after a request that ended in `outcome`.
+async fn keep_after(
+    signer: &Signer,
+    opened: &Opened,
+    device: DeviceIdentity,
+    outcome: BatchOutcome,
+) -> Result<bool> {
     let seed = seed()?;
     let recipient = seed.recipient()?;
     signer
@@ -64,7 +81,7 @@ async fn keep(signer: &Signer, opened: &Opened, device: DeviceIdentity) -> Resul
             (&seed, recipient),
             device,
             &signer.ticket(),
-            true,
+            outcome,
         )
         .await
 }
@@ -135,6 +152,30 @@ async fn a_seed_from_a_security_key_that_is_gone_is_not_kept() -> Result<()> {
 }
 
 #[tokio::test]
+async fn a_touch_nobody_saw_was_for_a_batch_keeps_nothing() -> Result<()> {
+    let signer = Signer::default().without_security_keys();
+    signer.set_caching_available(true).await;
+    let opened = open(&signer).await?;
+    let unseen = BatchOutcome {
+        decrypted: true,
+        granted: false,
+    };
+    ensure!(
+        !keep_after(&signer, &opened, plugged_in()?, unseen).await?,
+        "kept without the user seeing that the touch starts a batch"
+    );
+    ensure!(signer.kept_seeds().await == 0);
+    ensure!(!served(&signer, &opened).await?);
+    // The file counts all the same: the command gets no more than the
+    // batch was started for.
+    ensure!(opened.progress.borrow().files == 1);
+    // A later request whose prompt said it starts the batch.
+    ensure!(keep(&signer, &opened, plugged_in()?).await?);
+    ensure!(served(&signer, &opened).await?);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_request_from_before_an_eviction_leaves_no_seed() -> Result<()> {
     let signer = Signer::default().without_security_keys();
     signer.set_caching_available(true).await;
@@ -150,7 +191,7 @@ async fn a_request_from_before_an_eviction_leaves_no_seed() -> Result<()> {
             (&seed, seed.recipient()?),
             plugged_in()?,
             &before,
-            true,
+            GRANTED,
         )
         .await;
     ensure!(kept.is_err(), "kept for a revoked request: {kept:?}");

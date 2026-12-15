@@ -31,7 +31,13 @@
       while [[ -n ''${SKAGENT_TEST_ASKPASS_GATE:-} && -e $SKAGENT_TEST_ASKPASS_GATE ]]; do
         sleep 0.05
       done
-      if [[ -n ''${SKAGENT_TEST_ANSWER_ONCE:-} && -s $SKAGENT_TEST_ANSWER_ONCE ]]; then
+      if [[ ''${SSH_ASKPASS_PROMPT:-} == confirm ]]; then
+        # A confirmation: yes (an empty answer), unless the test wrote
+        # another answer into $SKAGENT_TEST_CONFIRM_FILE.
+        if [[ -n ''${SKAGENT_TEST_CONFIRM_FILE:-} && -e $SKAGENT_TEST_CONFIRM_FILE ]]; then
+          cat "$SKAGENT_TEST_CONFIRM_FILE"
+        fi
+      elif [[ -n ''${SKAGENT_TEST_ANSWER_ONCE:-} && -s $SKAGENT_TEST_ANSWER_ONCE ]]; then
         # An answer for one prompt: the file's first line, which is used up.
         head -n 1 "$SKAGENT_TEST_ANSWER_ONCE"
         sed -i 1d "$SKAGENT_TEST_ANSWER_ONCE"

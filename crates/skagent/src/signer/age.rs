@@ -257,6 +257,11 @@ impl Job for DeriveJob {
     fn again(&self) -> bool {
         self.again
     }
+
+    fn grants(&self) -> bool {
+        // The batch keeps what this touch derives.
+        self.batch.is_some()
+    }
 }
 
 /// What the two touches of creating an identity have in common.

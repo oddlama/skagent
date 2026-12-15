@@ -14,6 +14,7 @@ mod batch;
 
 pub use age::purpose as decryption_purpose;
 pub(crate) use age::{Derived, Offer};
+pub use batch::BatchOutcome;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -52,7 +53,7 @@ use crate::pin_cache::{
     CachePolicy, CredentialKey, KeyPinPolicy, Lookup, Miss, PinCache, policy_for,
 };
 use crate::popup::{CancelledInPopup, Popup, PopupSession, cancelled_in_popup};
-use crate::prompt::{PinPrompt, PinRequest};
+use crate::prompt::{ConfirmRequest, PinPrompt, PinRequest};
 use crate::routing::{
     DeviceSource, OnSelect, OnWait, Plugged, QUEUE_TIMEOUT, RoutedDevice, Router, SELECTION_TIMEOUT,
 };
@@ -245,6 +246,12 @@ pub(crate) trait Job: Sync {
     fn again(&self) -> bool {
         false
     }
+    /// Whether the touch grants more than this request, e.g. a batch that
+    /// keeps what it derives. Then it grants it only if the user saw that
+    /// before the touch ([`Signer::run_open`] says whether they did).
+    fn grants(&self) -> bool {
+        false
+    }
 }
 
 /// A request's popup once the security key did its part, for a caller that
@@ -259,6 +266,9 @@ pub(crate) struct LastWord {
     /// A security key was touched for the request: one that goes on from
     /// it asks to touch once more.
     touched: bool,
+    /// The user saw what the touch grants beyond the request (see
+    /// [`Job::grants`]) before they touched.
+    granted: bool,
 }
 
 impl LastWord {
@@ -312,12 +322,19 @@ impl LastWord {
             request,
             security_key: None,
             touched,
+            granted: false,
         }
     }
 
     /// Whether a security key was touched for the request.
     pub(crate) fn touched(&self) -> bool {
         self.touched
+    }
+
+    /// Whether the touch grants what the request's job offered beyond
+    /// itself (see [`Job::grants`]): the user saw it before they touched.
+    pub(crate) fn granted(&self) -> bool {
+        self.granted
     }
 }
 
@@ -1247,7 +1264,7 @@ impl Signer {
             job.doing()
         );
         match done {
-            Ok(done) => Ok((
+            Ok((done, granted)) => Ok((
                 done,
                 LastWord {
                     session,
@@ -1255,6 +1272,7 @@ impl Signer {
                     request: job.popup_request(),
                     security_key,
                     touched: true,
+                    granted,
                 },
             )),
             Err(error) => {
@@ -1296,13 +1314,16 @@ impl Signer {
         Ok(Some(session))
     }
 
+    /// The job on the security key that holds its credential, with the PIN
+    /// and a touch, and whether the touch grants what the job offers beyond
+    /// itself.
     async fn run_on_device<J: Job>(
         &self,
         job: &J,
         ticket: &SigningTicket,
         mut session: Option<&mut PopupSession>,
         security_key: &mut Option<SecurityKey>,
-    ) -> Result<J::Done> {
+    ) -> Result<(J::Done, bool)> {
         let key = job.credential().clone();
         let _credential = tokio::select! {
             biased;
@@ -1364,7 +1385,7 @@ impl Signer {
                 .attempt(&running, session.as_deref_mut(), routed, round)
                 .await?
             {
-                Attempt::Done(done) => return Ok(done),
+                Attempt::Done(done, granted) => return Ok((done, granted)),
                 Attempt::WrongPin(back) => {
                     routed = back;
                     Round {
@@ -1451,6 +1472,16 @@ impl Signer {
                 .await;
         }
 
+        // What the touch grants beyond the request, the user has to have
+        // seen before it.
+        let granted = if job.grants() {
+            self.confirm_grant(running, session.is_some(), &source)
+                .await
+                .with_context(|| format!("{} with {}", job.doing(), job.described()))?
+        } else {
+            false
+        };
+
         let work = job.work();
         ticket.check()?;
         let retry_guard = matches!(source, PinSource::Cache(_))
@@ -1504,7 +1535,7 @@ impl Signer {
                 };
                 self.remember(running, source, retries_after, job.policy(), pairing)
                     .await?;
-                Ok(Attempt::Done(done))
+                Ok(Attempt::Done(done, granted))
             }
             Err(error) => {
                 self.attempt_failed(running, session.is_some(), routed, source, error)
@@ -1541,6 +1572,52 @@ impl Signer {
             }
         }
         Err(error.context(format!("{} with {}", job.doing(), job.described())))
+    }
+
+    /// Whether the user sees what the touch of `running` grants beyond its
+    /// request before they touch. In the popup they do: its touch screen
+    /// names it, and the key isn't asked before the popup said `SHOWN`. A
+    /// PIN they typed was asked for with it. With a cached PIN, the
+    /// configured prompt asks them to confirm it. A notification doesn't
+    /// count: it may never show.
+    ///
+    /// Returns `false` only where nothing can show it: no prompt at all.
+    /// The request is an ordinary one then.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::prompt::Declined`] if the user doesn't confirm, and
+    /// another error if the prompt fails or the request is revoked: the
+    /// request ends, it isn't tried without the grant.
+    async fn confirm_grant<J: Job>(
+        &self,
+        running: &Running<'_, J>,
+        in_popup: bool,
+        source: &PinSource,
+    ) -> Result<bool> {
+        if in_popup || matches!(source, PinSource::User(_)) {
+            return Ok(true);
+        }
+        let job = running.job;
+        let Some(prompt) = &self.prompt else {
+            tracing::info!(
+                key = %job.described(),
+                "no prompt can show what this touch is for: it is an ordinary one"
+            );
+            return Ok(false);
+        };
+        let purpose = job.purpose();
+        let request = ConfirmRequest {
+            key: job.described(),
+            purpose: &purpose,
+        };
+        tokio::select! {
+            biased;
+            () = running.ticket.revoked() => bail!("the confirmation was cancelled by PIN eviction or key removal"),
+            confirmed = prompt.confirm(&request) => confirmed?,
+        }
+        tracing::info!(key = %job.described(), %purpose, "the user confirmed");
+        Ok(true)
     }
 
     /// Tells the user to touch the key: in the popup, which has it on the
@@ -2121,7 +2198,9 @@ struct Running<'a, J: Job> {
 
 /// How an attempt ended, short of an error.
 enum Attempt<T> {
-    Done(T),
+    /// The result, and whether the touch grants what the job offers beyond
+    /// it.
+    Done(T, bool),
     /// The user typed a wrong PIN in the popup: ask again on this device.
     WrongPin(RoutedDevice),
     /// Nobody touched the key in time: the popup offers to try again with

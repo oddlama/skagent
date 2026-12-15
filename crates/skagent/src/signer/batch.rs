@@ -20,6 +20,16 @@ use crate::pin_cache::CredentialKey;
 /// The key of the button that stops a batch.
 const STOP: &str = "stop";
 
+/// What became of the request whose seed a batch is to keep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BatchOutcome {
+    /// It decrypted a file, which counts whether the seed is kept or not.
+    pub decrypted: bool,
+    /// The user saw that its touch starts the batch before they touched.
+    /// Without that, nothing is kept.
+    pub granted: bool,
+}
+
 /// The least time between two updates of a batch's notification: a
 /// command can decrypt hundreds of files a second.
 const REFRESH: Duration = Duration::from_millis(500);
@@ -219,11 +229,12 @@ impl Signer {
     }
 
     /// Keeps `seed`, which the request authorized by `ticket` just derived
-    /// on `device`, for the batch `id`. Not after anything evicted PINs
-    /// since the request was authorized, not while PINs can't be cached, and
-    /// not if the security key was unplugged meanwhile. `decrypted`: whether
-    /// the request decrypted a file, which is counted first. Returns whether
-    /// the seed is kept.
+    /// on `device`, for the batch `id`. Not if the user didn't see that the
+    /// touch starts the batch, not after anything evicted PINs since the
+    /// request was authorized, not while PINs can't be cached, and not if
+    /// the security key was unplugged meanwhile. A file the request
+    /// decrypted is counted first, kept or not. Returns whether the seed is
+    /// kept.
     ///
     /// # Errors
     ///
@@ -238,17 +249,17 @@ impl Signer {
         (seed, recipient): (&Seed, Recipient),
         device: DeviceIdentity,
         ticket: &SigningTicket,
-        decrypted: bool,
+        outcome: BatchOutcome,
     ) -> Result<bool> {
         let mut state = self.state.lock().await;
         // No awaits from here on: nothing evicts between the checks and the
         // keeping.
         ticket.check()?;
         // Counted before it is handed out, and refused past the last one.
-        if decrypted {
+        if outcome.decrypted {
             state.batches.count(id).map_err(anyhow::Error::new)?;
         }
-        if state.caching != Caching::Available || !still_plugged_in(&device) {
+        if !outcome.granted || state.caching != Caching::Available || !still_plugged_in(&device) {
             return Ok(false);
         }
         state

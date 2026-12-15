@@ -1,7 +1,11 @@
 //! Asking the user for the PIN: through pinentry (default) or an askpass
 //! program, like OpenSSH's ssh-agent uses. Either way the answer goes
 //! straight into locked memory and is checked to be a valid FIDO PIN.
+//!
+//! The same programs confirm what a touch grants beyond its own request
+//! (a batch) when no PIN is asked for that could say it.
 
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -93,6 +97,68 @@ impl PinRequest<'_> {
     }
 }
 
+/// What the user is asked to agree to before a touch that grants more than
+/// its own request, e.g. a batch.
+#[derive(Debug, Clone, Copy)]
+pub struct ConfirmRequest<'a> {
+    /// The key as the user knows it, like [`PinRequest::key`].
+    pub key: &'a str,
+    /// What the touch grants, e.g. `decrypt the files … (a batch)`.
+    pub purpose: &'a str,
+}
+
+impl ConfirmRequest<'_> {
+    /// One-line question for askpass programs.
+    #[must_use]
+    pub fn askpass_text(&self) -> String {
+        format!("Use {} to {}? Then touch the key", self.key, self.purpose)
+    }
+
+    /// Description for the pinentry dialog.
+    #[must_use]
+    pub fn pinentry_description(&self) -> String {
+        format!(
+            "Use the security key holding\n{}\n\nRequest: {}.\n\nThen touch the key when it blinks.",
+            self.key, self.purpose
+        )
+    }
+}
+
+/// The user didn't agree: they said no, closed the dialog, or let it time
+/// out. The request ends; it isn't tried without what it asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Declined;
+
+impl fmt::Display for Declined {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("the user didn't confirm")
+    }
+}
+
+impl std::error::Error for Declined {}
+
+/// Whether `error` says that the user didn't confirm.
+#[must_use]
+pub fn declined(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .any(|cause| cause.downcast_ref::<Declined>().is_some())
+}
+
+/// Whether an askpass program's answer to a confirmation is yes, as OpenSSH
+/// takes it (`ask_permission` in `readpass.c`): up to the first line break,
+/// empty or `yes` in any case. A program that ignores the hint and asks for
+/// a passphrase instead gets yes from an empty answer only.
+#[must_use]
+pub fn confirmed(answer: &[u8]) -> bool {
+    let line = answer
+        .iter()
+        .position(|&byte| byte == b'\r' || byte == b'\n')
+        .and_then(|end| answer.get(..end))
+        .unwrap_or(answer);
+    line.is_empty() || line.eq_ignore_ascii_case(b"yes")
+}
+
 /// How PINs are asked for.
 #[derive(Debug, Clone)]
 pub enum PinPrompt {
@@ -133,6 +199,46 @@ impl PinPrompt {
                     timeout.as_secs()
                 )
             })?
+    }
+
+    /// Asks the user to confirm `request`, for at most [`PROMPT_TIMEOUT`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Declined`] if the user says no, closes the dialog or lets it
+    /// time out, and another error if the prompt can't be shown.
+    pub async fn confirm(&self, request: &ConfirmRequest<'_>) -> Result<()> {
+        self.confirm_within(request, PROMPT_TIMEOUT).await
+    }
+
+    /// [`PinPrompt::confirm`] with an explicit time limit. On timeout the
+    /// prompt program is killed, which closes its dialog.
+    ///
+    /// # Errors
+    ///
+    /// Like [`PinPrompt::confirm`].
+    pub async fn confirm_within(
+        &self,
+        request: &ConfirmRequest<'_>,
+        timeout: Duration,
+    ) -> Result<()> {
+        let answered = tokio::time::timeout(timeout, async {
+            match self {
+                Self::Askpass(askpass) => askpass.confirm(&request.askpass_text()).await,
+                Self::Pinentry(pinentry) => {
+                    pinentry
+                        .confirm("skagent", &request.pinentry_description())
+                        .await
+                }
+            }
+        })
+        .await;
+        answered.map_err(|_elapsed| {
+            anyhow::Error::new(Declined).context(format!(
+                "nothing was confirmed within {} s, the prompt was closed",
+                timeout.as_secs()
+            ))
+        })?
     }
 
     async fn ask_unbounded(&self, request: &PinRequest<'_>) -> Result<SecretBuffer> {
@@ -219,6 +325,53 @@ impl Askpass {
             );
         }
         pin_from_answer(&answer)
+    }
+
+    /// Asks to confirm `prompt`, with `SSH_ASKPASS_PROMPT=confirm` like
+    /// OpenSSH's agent. The hint says what to show; nothing proves that the
+    /// program showed it. Yes is an exit status of 0 with an answer
+    /// [`confirmed`] takes for yes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Declined`] for anything but yes, and another error if the
+    /// program can't run.
+    pub async fn confirm(&self, prompt: &str) -> Result<()> {
+        let mut child = prompt_command(&self.program)
+            .arg(prompt)
+            .env("SSH_ASKPASS_PROMPT", "confirm")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .with_context(|| format!("starting askpass program {}", self.program.display()))?;
+        let mut stdout = child.stdout.take().with_context(|| {
+            format!(
+                "reading the answer of askpass program {}",
+                self.program.display()
+            )
+        })?;
+        // A program that ignores the hint may answer with a PIN: whatever it
+        // says goes into locked memory.
+        let mut answer = SecretBuffer::with_capacity(ANSWER_CAPACITY)?;
+        let mut chunk = [0_u8; 64];
+        // More than a PIN's worth isn't yes, and isn't read on.
+        let complete = read_into(&mut stdout, &mut chunk, &mut answer)
+            .await
+            .is_ok();
+        chunk.zeroize();
+        drop(stdout);
+        let status = child
+            .wait()
+            .await
+            .with_context(|| format!("waiting for askpass program {}", self.program.display()))?;
+        if complete && status.success() && confirmed(answer.expose()) {
+            return Ok(());
+        }
+        Err(anyhow::Error::new(Declined).context(format!(
+            "askpass program {} didn't confirm ({status})",
+            self.program.display()
+        )))
     }
 }
 

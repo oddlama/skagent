@@ -237,8 +237,14 @@ pkgs.testers.runNixOSTest {
         out = alice_ok(f"SKAGENT_AGE_SOCKET=${ageSocket} skagent batch -- sh -c {shlex.quote(script)}")
         assert out.split().count("the-secret") == 3, out
         # The batch's first file, the login and the forwarded file take a
-        # touch each. The batch's own second file takes none.
-        expect(before, 0, 3, "a forwarded decryption inside a batch")
+        # touch each. The batch's own second file takes none. With the PIN
+        # cached and no popup, askpass confirms that the first touch starts
+        # the batch; the forwarded file is no member, and asks nothing.
+        expect(before, 1, 3, "a forwarded decryption inside a batch")
+        confirmation = prompts()[-1]
+        assert confirmation.startswith("Use age identity (age1pq1") and confirmation.endswith(
+            "(a batch)? Then touch the key"
+        ), confirmation
         assert journal("skagent-forwarding").count("decrypted in a batch, without a touch") == 1
 
     with subtest("identities and batches stay this machine's business"):

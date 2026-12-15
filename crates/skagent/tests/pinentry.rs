@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use skagent::pinentry::{Dialog, Pinentry, decode_data, escape};
-use skagent::prompt::{PinPrompt, PinRequest};
+use skagent::prompt::{ConfirmRequest, PinPrompt, PinRequest, declined};
 use skagent_secret::SecretBuffer;
 
 /// A pinentry that logs every command it gets and answers GETPIN with `getpin`.
@@ -21,6 +21,26 @@ while IFS= read -r line; do
   printf '%s\n' "$line" >> '{log}'
   case "$line" in
     GETPIN) {getpin};;
+    BYE) echo 'OK closing connection'; exit 0;;
+    *) echo OK;;
+  esac
+done"#,
+        log = log.display()
+    );
+    let path = support::executable_script(dir, "pinentry", &body)?;
+    Ok((path, log))
+}
+
+/// A pinentry that logs every command it gets and answers CONFIRM with
+/// `confirm`.
+fn confirming_pinentry(dir: &Path, confirm: &str) -> Result<(PathBuf, PathBuf)> {
+    let log = dir.join("commands");
+    let body = format!(
+        r#"echo 'OK Pleased to meet you'
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> '{log}'
+  case "$line" in
+    CONFIRM) echo '{confirm}';;
     BYE) echo 'OK closing connection'; exit 0;;
     *) echo OK;;
   esac
@@ -269,5 +289,55 @@ async fn an_abandoned_prompt_times_out_and_is_killed() -> Result<()> {
     // The prompt was killed, so it never got to answer.
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     ensure!(!marker.exists(), "the timed-out prompt kept running");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_confirmation_is_asked_with_confirm() -> Result<()> {
+    let dir = tempfile::tempdir().context("creating temp dir")?;
+    let (program, log) = confirming_pinentry(dir.path(), "OK")?;
+    let request = ConfirmRequest {
+        key: "work key",
+        purpose: "start a batch",
+    };
+    PinPrompt::Pinentry(Pinentry::new(program))
+        .confirm(&request)
+        .await?;
+    let commands = fs::read_to_string(&log).context("reading command log")?;
+    let expected = [
+        "SETTITLE skagent",
+        "SETDESC Use the security key holding%0Awork key%0A%0ARequest: start a batch.%0A%0A\
+         Then touch the key when it blinks.",
+        "SETOK Allow",
+        "CONFIRM",
+        "BYE",
+    ];
+    ensure!(
+        commands.lines().collect::<Vec<_>>() == expected,
+        "commands: {commands}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_confirmation_said_no_to_is_declined() -> Result<()> {
+    for answer in [
+        "ERR 83886194 Not confirmed <Pinentry>",
+        "ERR 83886179 Operation cancelled <Pinentry>",
+    ] {
+        let dir = tempfile::tempdir().context("creating temp dir")?;
+        let (program, _) = confirming_pinentry(dir.path(), answer)?;
+        let Err(error) = Pinentry::new(program).confirm("skagent", "text").await else {
+            bail!("{answer}: confirmed");
+        };
+        ensure!(declined(&error), "{answer}: {error:#}");
+    }
+    // Data where a yes or a no belongs is a broken pinentry, not a no.
+    let dir = tempfile::tempdir().context("creating temp dir")?;
+    let (program, _) = confirming_pinentry(dir.path(), "D 123456")?;
+    let Err(error) = Pinentry::new(program).confirm("skagent", "text").await else {
+        bail!("data confirmed");
+    };
+    ensure!(!declined(&error), "{error:#}");
     Ok(())
 }

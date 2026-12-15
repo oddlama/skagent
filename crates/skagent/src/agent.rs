@@ -65,8 +65,10 @@ use crate::listing::{self, Held, Holder};
 use crate::peer::{self, Client, OwnPrograms, Peer, Program};
 use crate::pin_cache::CredentialKey;
 use crate::popup::cancelled_in_popup;
+use crate::prompt::declined;
 use crate::signer::{
-    self, Candidate, Derived, LastWord, Offer, Signer, SigningTicket, decryption_purpose,
+    self, BatchOutcome, Candidate, Derived, LastWord, Offer, Signer, SigningTicket,
+    decryption_purpose,
 };
 use crate::socket::PeerCheckedListener;
 
@@ -861,7 +863,9 @@ impl AgentSession {
             "decryption request received"
         );
         if matches!(request.identity, skagent_age::Identity::AnyOf(_)) {
-            return self.unwrap_any_of(request, by, member).await;
+            // Boxed like `unwrap` itself: it holds a whole request's way to
+            // the security key.
+            return Box::pin(self.unwrap_any_of(request, by, member)).await;
         }
         let named = request.identity.recipient();
         // A member's turn is held to the end: the members that asked
@@ -1269,8 +1273,12 @@ impl AgentSession {
         )
         .await?;
         // Only now is it known what the touch was good for.
+        let starting = member.map(|member| Starting {
+            member,
+            granted: last_word.granted(),
+        });
         match self
-            .open_with(identity, ticket, request, member, derived, &purpose)
+            .open_with(identity, ticket, request, starting, derived, &purpose)
             .await
         {
             Ok(Opened::FileKey(file_key)) => {
@@ -1294,13 +1302,15 @@ impl AgentSession {
     }
 
     /// What the answer of `identity`'s security key opens of `request`.
-    /// The identity's recipient is known from then on.
+    /// The identity's recipient is known from then on. `starting`: the
+    /// request is a batch's first, whose seed the batch keeps if the user
+    /// saw that.
     async fn open_with(
         &self,
         identity: &AgeIdentity,
         ticket: &SigningTicket,
         request: &UnwrapRequest,
-        member: Option<&Member>,
+        starting: Option<Starting<'_>>,
         derived: Derived,
         purpose: &str,
     ) -> Result<Opened> {
@@ -1327,8 +1337,9 @@ impl AgentSession {
             return Ok(Opened::AnotherIdentity);
         }
         let unwrapped = seed.unwrap(&request.stanzas)?;
-        if let Some(member) = member {
-            // The user agreed to the batch with this request's touch.
+        if let Some(Starting { member, granted }) = starting {
+            // The user agreed to the batch with this request's touch, if
+            // they saw that it starts one.
             let kept = self
                 .shared
                 .signer
@@ -1338,7 +1349,10 @@ impl AgentSession {
                     (&seed, recipient.clone()),
                     device,
                     ticket,
-                    unwrapped.is_some(),
+                    BatchOutcome {
+                        decrypted: unwrapped.is_some(),
+                        granted,
+                    },
                 )
                 .await?;
             if kept {
@@ -1350,6 +1364,12 @@ impl AgentSession {
                     memory = ?skagent_secret::strongest_backend(),
                     "the batch started: its command's further decryptions with this identity \
                      need no touch"
+                );
+            } else if !granted {
+                tracing::info!(
+                    batch = %member.id,
+                    "nothing showed that this touch starts the batch: further decryptions take a \
+                     touch each"
                 );
             } else {
                 tracing::info!(
@@ -1732,10 +1752,17 @@ enum Unwrapped {
     Nothing(Box<LastWord>),
 }
 
+/// A batch's first request, whose touch starts it.
+struct Starting<'a> {
+    member: &'a Member,
+    /// The user saw that the touch starts the batch.
+    granted: bool,
+}
+
 /// Why a decryption that failed with `error` is refused, as far as the
 /// requester is told.
 fn refusal_of(error: &anyhow::Error, ticket: &SigningTicket) -> Refusal {
-    if cancelled_in_popup(error) || ticket.check().is_err() {
+    if cancelled_in_popup(error) || declined(error) || ticket.check().is_err() {
         return Refusal::Cancelled;
     }
     let not_plugged_in = error

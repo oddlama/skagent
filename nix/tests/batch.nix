@@ -1,7 +1,8 @@
 # Batches of decryptions (skagent batch), end to end with stock age and a
 # (virtual) security key: many files for one touch, who is a member of a
-# batch, every way a batch ends, and the notification that shows a running
-# batch and stops it.
+# batch, that nothing is kept unless the user saw that the touch starts one,
+# every way a batch ends, and the notification that shows a running batch
+# and stops it.
 {
   pkgs,
   package,
@@ -18,6 +19,8 @@ let
   unpluggedFile = "/run/testkey-unplugged";
   answerFile = "${socketDir}/pin";
   promptLog = "${socketDir}/prompts";
+  # What test-askpass answers a confirmation with: yes unless it exists.
+  confirmFile = "${socketDir}/confirm";
   popupLog = "${socketDir}/log";
   notifications = common.notificationSetup socketDir;
   notificationLog = "${socketDir}/notifications";
@@ -197,6 +200,7 @@ pkgs.testers.runNixOSTest {
             f"systemd-run --unit {unit} --uid alice"
             " --setenv SKAGENT_TEST_ANSWER_FILE=${answerFile}"
             " --setenv SKAGENT_TEST_ASKPASS_LOG=${promptLog}"
+            " --setenv SKAGENT_TEST_CONFIRM_FILE=${confirmFile}"
             " --setenv SKAGENT_TEST_POPUP_DIR=${socketDir}"
             " --setenv DBUS_SESSION_BUS_ADDRESS=${notifications.address}"
             " ${package}/bin/skagent serve --no-pairing"
@@ -305,6 +309,41 @@ pkgs.testers.runNixOSTest {
     with subtest("after the command, a file takes a touch again and no key is kept"):
         retry(lambda _last_try: kept_keys("skagent") == 0, timeout_seconds=5)
         untouched("f1.age", "after the batch")
+
+    with subtest("with a cached PIN and no popup, a batch keeps nothing the user didn't confirm"):
+        # Touch notifications are off: nothing but a confirmation can say
+        # that the touch starts a batch.
+        def confirmations() -> list[str]:
+            return [line for line in machine.succeed("cat ${promptLog}").splitlines() if line.startswith("Use ")]
+
+        command = "./decrypt-all f1.age f2.age"
+        asked = len(confirmations())
+        # Said no; and an askpass that ignores the hint and answers like a
+        # PIN prompt, which is no yes either.
+        for answer, why in [("no", "said no"), ("${pin}", "an askpass that ignores the hint")]:
+            machine.succeed(f"echo {answer} > ${confirmFile}")
+            before = (prompts(), touches())
+            status, out = alice(f"skagent batch -- {command}")
+            assert status != 0 and decrypted(out) == [], (why, status, out)
+            # Ended before the touch: not tried without the batch.
+            expect(before, 0, 0, why)
+            assert kept_keys("skagent") == 0, why
+            said = confirmations()
+            assert len(said) == asked + 1, (why, said)
+            asked += 1
+            assert said[-1].startswith("Use age identity (age1pq1") and said[-1].endswith(
+                f'to decrypt the files "{command}" asks for, without another touch,'
+                " for up to 10 minutes (a batch)? Then touch the key"
+            ), said[-1]
+        machine.succeed("rm ${confirmFile}")
+        before = (prompts(), touches())
+        touch()
+        out = alice_ok(f"skagent batch -- {command}")
+        assert decrypted(out) == ["file-1", "file-2"], out
+        expect(before, 0, 1, "a confirmed batch")
+        assert len(confirmations()) == asked + 1, confirmations()
+        assert "the user confirmed" in journal("skagent")
+        retry(lambda _last_try: kept_keys("skagent") == 0, timeout_seconds=5)
 
     with subtest("a batch for a number of files refuses those after the last"):
         alice_ok("skagent forget --socket ${socket}")

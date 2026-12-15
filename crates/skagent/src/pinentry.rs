@@ -15,7 +15,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::process::{ChildStdin, ChildStdout};
 use zeroize::Zeroizing;
 
-use crate::prompt::prompt_command;
+use crate::prompt::{Declined, prompt_command};
 
 /// Longest Assuan line, without the newline (Assuan spec).
 const MAX_LINE: usize = 1000;
@@ -63,6 +63,28 @@ impl Pinentry {
     /// Returns an error if pinentry can't be started, the user cancels, or
     /// pinentry doesn't speak the protocol.
     pub async fn get_pin(&self, dialog: &Dialog<'_>) -> Result<SecretBuffer> {
+        self.converse(async |session: &mut Session| session.get_pin(dialog).await)
+            .await
+    }
+
+    /// Asks the user to confirm `description` (`CONFIRM`), in a dialog
+    /// titled `title`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Declined`] if the user says no or closes the dialog, and
+    /// another error if pinentry can't be started or doesn't speak the
+    /// protocol.
+    pub async fn confirm(&self, title: &str, description: &str) -> Result<()> {
+        self.converse(async |session: &mut Session| session.confirm(title, description).await)
+            .await
+    }
+
+    /// Runs pinentry for one exchange, `exchange`, and ends it.
+    async fn converse<T>(
+        &self,
+        exchange: impl AsyncFnOnce(&mut Session) -> Result<T>,
+    ) -> Result<T> {
         let mut child = prompt_command(&self.program)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -75,8 +97,7 @@ impl Pinentry {
             line: SecretBuffer::with_capacity(MAX_LINE)?,
         };
 
-        let answer = session
-            .converse(dialog)
+        let answer = exchange(&mut session)
             .await
             .with_context(|| format!("talking to pinentry program {}", self.program.display()));
         // Best effort: pinentry quits on BYE or when its stdin closes.
@@ -105,14 +126,33 @@ enum Response {
 }
 
 impl Session {
-    async fn converse(&mut self, dialog: &Dialog<'_>) -> Result<SecretBuffer> {
+    /// The greeting, then the dialog's title and text.
+    async fn set_up(&mut self, title: &str, description: &str) -> Result<()> {
         match self.read_response().await? {
             Response::Ok => {}
             Response::Err => bail!("pinentry refused to start"),
             _ => bail!("pinentry didn't greet with OK"),
         }
-        self.command("SETTITLE", dialog.title).await?;
-        self.command("SETDESC", dialog.description).await?;
+        self.command("SETTITLE", title).await?;
+        self.command("SETDESC", description).await
+    }
+
+    async fn confirm(&mut self, title: &str, description: &str) -> Result<()> {
+        self.set_up(title, description).await?;
+        self.command("SETOK", "Allow").await?;
+        self.send("CONFIRM", None).await?;
+        loop {
+            match self.read_response().await? {
+                Response::Ok => return Ok(()),
+                Response::Err => return Err(anyhow::Error::new(Declined)),
+                Response::Ignored => {}
+                Response::Data | Response::Unexpected => bail!("unexpected answer to CONFIRM"),
+            }
+        }
+    }
+
+    async fn get_pin(&mut self, dialog: &Dialog<'_>) -> Result<SecretBuffer> {
+        self.set_up(dialog.title, dialog.description).await?;
         self.command("SETPROMPT", dialog.prompt).await?;
         if let Some(error) = dialog.error {
             self.command("SETERROR", error).await?;
