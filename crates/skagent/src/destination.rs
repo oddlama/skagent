@@ -74,6 +74,26 @@ pub struct SessionBindings {
     bindings: Vec<Binding>,
     /// Set by any bind request, also a failed one.
     attempted: bool,
+    /// Set by a bind request that failed, for good.
+    failed: bool,
+}
+
+/// Where a connection's requests come from, as far as its session binds
+/// tell. Ordered: of two, the later one is less trusted, and a connection
+/// is the least trusted that any of its binds made it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Reach {
+    /// This machine: no bind was attempted, or every one succeeded and
+    /// bound for authentication (ssh's own connection, authenticating).
+    Local,
+    /// Another machine, through a forwarded agent: a hop bound for
+    /// forwarding.
+    Forwarded,
+    /// A bind failed: a host key skagent can't decode, a signature that
+    /// doesn't verify, a contradiction. OpenSSH forwards the agent all the
+    /// same (`clientloop.c`), so this is never taken for local, whatever
+    /// came before or after.
+    Unverified,
 }
 
 /// Outcome of a successful bind.
@@ -94,7 +114,8 @@ impl SessionBindings {
     /// ID and the consistency with earlier bindings, then records the hop.
     ///
     /// Any attempt counts, also a failed one: a connection whose binding
-    /// failed never sees destination-constrained keys.
+    /// failed never sees destination-constrained keys, and is
+    /// [`Reach::Unverified`] for good.
     ///
     /// # Errors
     ///
@@ -102,6 +123,15 @@ impl SessionBindings {
     /// verify, or the binding contradicts an earlier one.
     pub fn bind(&mut self, details: &[u8]) -> Result<Bound> {
         self.attempted = true;
+        let bound = self.record(details);
+        if bound.is_err() {
+            self.failed = true;
+        }
+        bound
+    }
+
+    /// Checks and records one binding, see [`SessionBindings::bind`].
+    fn record(&mut self, details: &[u8]) -> Result<Bound> {
         let request = decode_session_bind(details)?;
         ensure!(
             request.session_id.len() <= MAX_SESSION_ID_LEN,
@@ -145,15 +175,41 @@ impl SessionBindings {
         self.attempted
     }
 
+    /// Where the connection's requests come from: the least trusted of
+    /// what its binds made it, in whatever order they came.
+    #[must_use]
+    pub fn reach(&self) -> Reach {
+        if self.failed {
+            Reach::Unverified
+        } else if self.bindings.iter().any(|binding| binding.forwarding) {
+            // Also when a bind for authentication followed: that is ssh on
+            // the other machine, logging in with the forwarded agent.
+            Reach::Forwarded
+        } else {
+            Reach::Local
+        }
+    }
+
     /// Where a request on this connection comes from, as far as ssh vouches
     /// for it: the host the agent was forwarded to last, and the first one
     /// if that is another. This machine's ssh connected to the first; every
     /// further hop is the word of the one before it. Unverified on a
     /// connection that isn't bound, whose binding failed, or that is bound
-    /// to authenticate: that one is ssh's own, not a remote program's.
+    /// to authenticate: that one is ssh's own, not a remote program's. A
+    /// binding that failed after the agent was forwarded somewhere leaves
+    /// the request coming from a host beyond that nobody vouches for: it is
+    /// unverified, through the first host.
     #[must_use]
     pub fn forwarded_to(&self) -> (Destination, Option<Destination>) {
         let hop = |binding: &Binding| Destination::HostKey(fingerprint(&binding.host_key));
+        if self.failed {
+            let via = self
+                .bindings
+                .first()
+                .filter(|first| first.forwarding)
+                .map(hop);
+            return (Destination::Unverified, via);
+        }
         match (self.bindings.first(), self.bindings.last()) {
             (Some(first), Some(last)) if last.forwarding => {
                 let via = (self.bindings.len() > 1).then(|| hop(first));
@@ -167,9 +223,20 @@ impl SessionBindings {
     /// agent was forwarded to and the last (see
     /// [`SessionBindings::forwarded_to`]), in that order. Each is the word
     /// of the one before it. Empty unless the agent was forwarded on from
-    /// the first host.
+    /// the first host. After a binding that failed, every verified host
+    /// after the first: the one the request comes from is unknown.
     #[must_use]
     pub fn forwarded_between(&self) -> Vec<Destination> {
+        if self.failed {
+            return match self.bindings.split_first() {
+                Some((first, rest)) if first.forwarding => rest
+                    .iter()
+                    .filter(|binding| binding.forwarding)
+                    .map(|binding| Destination::HostKey(fingerprint(&binding.host_key)))
+                    .collect(),
+                _ => Vec::new(),
+            };
+        }
         match self.bindings.last() {
             Some(last) if last.forwarding => between(&self.bindings)
                 .iter()

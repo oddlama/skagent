@@ -8,8 +8,9 @@ mod support;
 use anyhow::{Context as _, Result, ensure};
 use signature::Signer as _;
 use skagent::destination::{
-    Bound, Destination, MAX_USER_LEN, Purpose, SessionBindings, authorize_signature, glob_matches,
-    parse_destination_constraints, parse_sshsig_request, parse_userauth_request, permitted,
+    Bound, Destination, MAX_USER_LEN, Purpose, Reach, SessionBindings, authorize_signature,
+    glob_matches, parse_destination_constraints, parse_sshsig_request, parse_userauth_request,
+    permitted,
 };
 use skagent::known_hosts::KnownHosts;
 use ssh_agent_lib::proto::extension::{
@@ -857,5 +858,75 @@ fn a_request_comes_from_the_last_host_the_agent_was_forwarded_to() -> Result<()>
     bindings.bind(&jump.bind(b"session-1", true)?)?;
     bindings.bind(&target.bind(b"session-2", false)?)?;
     ensure!(bindings.forwarded_to() == (Destination::Unverified, None));
+
+    // A hop nobody vouches for, beyond one that bound: the request comes
+    // from a host that is unknown, through the first.
+    let mut beyond = SessionBindings::default();
+    beyond.bind(&jump.bind(b"session-1", true)?)?;
+    ensure!(beyond.bind(b"garbage").is_err());
+    ensure!(beyond.forwarded_to() == (Destination::Unverified, Some(host(&jump))));
+    ensure!(beyond.forwarded_between().is_empty());
+    let mut beyond = SessionBindings::default();
+    beyond.bind(&jump.bind(b"session-1", true)?)?;
+    beyond.bind(&bastion.bind(b"session-2", true)?)?;
+    ensure!(beyond.bind(b"garbage").is_err());
+    ensure!(beyond.forwarded_to() == (Destination::Unverified, Some(host(&jump))));
+    ensure!(beyond.forwarded_between() == [host(&bastion)]);
+    Ok(())
+}
+
+#[test]
+fn a_connection_is_as_trusted_as_its_least_trusted_bind() -> Result<()> {
+    let (jump, target) = (Host::new("jump", 1), Host::new("target", 2));
+    ensure!(Reach::Local < Reach::Forwarded && Reach::Forwarded < Reach::Unverified);
+
+    // Nothing bound: a program on this machine.
+    ensure!(SessionBindings::default().reach() == Reach::Local);
+    // ssh on this machine, authenticating.
+    let mut local = SessionBindings::default();
+    local.bind(&jump.bind(b"session-1", false)?)?;
+    ensure!(local.reach() == Reach::Local);
+
+    // Forwarded, also when ssh on the other machine binds to authenticate
+    // after it: that is a login with the forwarded agent.
+    let mut forwarded = SessionBindings::default();
+    forwarded.bind(&jump.bind(b"session-1", true)?)?;
+    ensure!(forwarded.reach() == Reach::Forwarded);
+    forwarded.bind(&target.bind(b"session-2", false)?)?;
+    ensure!(forwarded.reach() == Reach::Forwarded);
+
+    // A failed bind, before or after binds that verified, for good. OpenSSH
+    // forwards the agent when its bind fails, e.g. for a host key this
+    // agent can't decode.
+    let mut failed_first = SessionBindings::default();
+    ensure!(failed_first.bind(b"garbage").is_err());
+    ensure!(failed_first.reach() == Reach::Unverified);
+    failed_first.bind(&jump.bind(b"session-1", false)?)?;
+    ensure!(failed_first.reach() == Reach::Unverified);
+
+    // Nothing may follow a bind for authentication: that fails too.
+    let mut after_authentication = SessionBindings::default();
+    after_authentication.bind(&jump.bind(b"session-1", false)?)?;
+    ensure!(after_authentication.reach() == Reach::Local);
+    ensure!(
+        after_authentication
+            .bind(&target.bind(b"session-2", true)?)
+            .is_err()
+    );
+    ensure!(after_authentication.reach() == Reach::Unverified);
+
+    let mut failed_after = SessionBindings::default();
+    failed_after.bind(&jump.bind(b"session-1", true)?)?;
+    ensure!(failed_after.bind(b"garbage").is_err());
+    ensure!(failed_after.reach() == Reach::Unverified);
+    // A repeat of the bind that verified changes nothing.
+    ensure!(failed_after.bind(&jump.bind(b"session-1", true)?)? == Bound::AlreadyBound);
+    ensure!(failed_after.reach() == Reach::Unverified);
+
+    let mut forwarded_then_failed = SessionBindings::default();
+    forwarded_then_failed.bind(&jump.bind(b"session-1", true)?)?;
+    ensure!(forwarded_then_failed.bind(b"garbage").is_err());
+    forwarded_then_failed.bind(&target.bind(b"session-2", false)?)?;
+    ensure!(forwarded_then_failed.reach() == Reach::Unverified);
     Ok(())
 }
