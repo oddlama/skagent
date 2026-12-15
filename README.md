@@ -190,7 +190,7 @@ a wrong PIN on that key in the meantime, skagent asks again.
 | `--pinentry PATH` | `pinentry.package` | `pinentry`, home-manager: `pinentry-qt` | Ask with this pinentry program instead. |
 | `--askpass PATH` | `askpass` | | Ask with an askpass program instead. |
 | `--no-touch-notification` | `touchNotification` | | No notification while a key waits for a touch. |
-| `--plug-in-timeout 1m` | `plugInTimeout` | `15s` | How long a request waits for its security key to be plugged in. `0` fails right away. |
+| `--plug-in-timeout 30s` | `plugInTimeout` | `2m` | How long a request waits for its security key to be plugged in. `0` fails right away. |
 | `--no-pairing` | `pairing` | on | Don't [pair](#pairing) with security keys on first use. |
 | `--secret-memory memfd-secret` | `secretMemory` | `locked` | Keep PINs in `memfd_secret(2)` memory, which is also removed from the kernel's direct map. The system can't hibernate while skagent holds any. |
 
@@ -401,8 +401,8 @@ Work and personal keys work side by side, each with its own PIN cache.
   another security key.
 - **Not plugged in:** keys on a plugged-in security key are listed first, so of
   two keys a server accepts, ssh uses the one you have at hand. For a key that
-  isn't plugged in, skagent waits 15 seconds and tells you which YubiKey it
-  needs. Ctrl-C on `ssh` stops the wait.
+  isn't plugged in, skagent waits 2 minutes and tells you which YubiKey it
+  needs. Esc in the popup or Ctrl-C on `ssh` stops the wait.
 
 <details>
 <summary>Several accounts on one host, like two GitHub accounts</summary>

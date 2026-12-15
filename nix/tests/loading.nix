@@ -132,7 +132,8 @@ pkgs.testers.runNixOSTest {
     machine.wait_for_unit("multi-user.target")
     machine.succeed("install -d -m 0700 -o alice -g users ${dir}")
     alice("umask 077; echo ${pin} > ${dir}/pin")
-    start_agent("skagent")
+    # Loading with nothing plugged in waits for a key this long, then fails.
+    start_agent("skagent", "--plug-in-timeout 15s")
 
     with subtest("no device fails without a PIN prompt"):
         alice_fail("skagent load --socket ${socket}")

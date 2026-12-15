@@ -147,8 +147,8 @@ let
       && !lib.hasInfix ''"--pinentry"'' (execStart settings);
     "the popup defaults to this flake's skagent-pinentry" =
       lib.hasSuffix "/bin/skagent-pinentry" popupExe;
-    "requests wait 15 s for their security key by default" =
-      lib.hasInfix ''"--plug-in-timeout" "15s"''
+    "requests wait 2 min for their security key by default" =
+      lib.hasInfix ''"--plug-in-timeout" "2m"''
         (execStart { });
     "the plug-in timeout reaches the agent" = lib.hasInfix ''"--plug-in-timeout" "0"'' (execStart {
       plugInTimeout = "0";

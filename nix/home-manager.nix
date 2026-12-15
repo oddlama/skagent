@@ -501,8 +501,8 @@ in
 
     plugInTimeout = mkOption {
       type = duration;
-      default = "15s";
-      example = "1m";
+      default = "2m";
+      example = "30s";
       description = ''
         How long a request waits for its security key to be plugged in,
         asking for it by name once skagent knows which YubiKey holds the key.

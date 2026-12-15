@@ -278,10 +278,10 @@ pub struct ServeArgs {
     pub no_touch_notification: bool,
 
     /// How long a request waits for its security key to be plugged in, e.g.
-    /// `15s` or `1m`, asking for it by name once skagent knows which YubiKey
-    /// holds the key. The client hanging up (Ctrl-C) ends the wait too. `0`
-    /// fails right away.
-    #[arg(long, value_parser = parse_duration, default_value = "15s")]
+    /// `30s` or `5m`, asking for it by name once skagent knows which YubiKey
+    /// holds the key. The client hanging up (Ctrl-C) or Esc in the popup ends
+    /// the wait too. `0` fails right away.
+    #[arg(long, value_parser = parse_duration, default_value = "2m")]
     pub plug_in_timeout: Duration,
 
     /// The longest a batch of decryptions (`skagent batch`) lasts, e.g.

@@ -388,7 +388,7 @@ be done ("Couldn't log in to **github.com**").
    `no-key`, waiting for the re-plug in `replug`). Done but the last:
    bindings carry the YubiKey's serial and are remembered in
    `$XDG_STATE_HOME/skagent/bindings.toml`; a request waits for its key
-   (`--plug-in-timeout`, 15 s) and fails with `not-plugged-in`. Still to
+   (`--plug-in-timeout`, 2 min) and fails with `not-plugged-in`. Still to
    do: `replug` waiting for the re-plug instead of ending.
 6. **Host names** from `known_hosts`, the touch timeout measured on a
    YubiKey.
