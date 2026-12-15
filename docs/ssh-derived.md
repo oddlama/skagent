@@ -37,8 +37,9 @@ Agreed in the design discussion and its review.
   batches included.
 - **A failed session bind never makes a connection local.** Connections are
   local, forwarded or unverified, and stay what they became.
-- **`no-touch-required` on sk keys is honoured for logins, from local
-  connections, on `verify-required` keys,** once granted. Forwarded requests
+- **`no-touch-required` on sk keys is honoured for logins the agent
+  recognized as such, from local connections, on `verify-required` keys,**
+  once granted. Forwarded requests
   ask for the touch unless the key's configuration offers otherwise. Signed
   data (SSHSIG: git commits and tags) asks for the touch by default: nothing
   that verifies it looks at the flag.
@@ -95,13 +96,33 @@ requests or to signed data where the configuration offers that.
   answered with the PIN, or with a cached PIN, a confirmation dialog
   (pinentry's `CONFIRM`, askpass's `confirm` prompt) and then the touch. A
   notification doesn't count: it may never show (`--no-touch-notification`,
-  no notification service, do not disturb). Without a way to confirm,
-  nothing is granted and the request is an ordinary one.
-- **The touch confirms.** For a batch or an unlock it is the derivation's
-  touch; for a native sk key it is a **confirming touch**: a plain assertion
-  with `up=true` over a random challenge, its signature checked with the
-  credential's public key. A forwarded request to a held seed, and signed
-  data from one, use the same.
+  no notification service, do not disturb).
+- **Declined is not unavailable.** A confirmation declined or timed out, or a
+  popup that never says `SHOWN`, ends the request; it isn't tried again
+  without the grant. Only where the agent has no way to confirm by design
+  (no prompt program, PINs not cached) is nothing granted and the request an
+  ordinary one, with its touch.
+- **The prompt programs are trusted to show it.** pinentry's `CONFIRM` and
+  askpass with `SSH_ASKPASS_PROMPT=confirm` ask a program the user
+  configured; the hint says what to show, nothing proves that it was shown.
+  A helper that ignores the hint still gets the text, and its answer is taken
+  as OpenSSH takes it: exit status 0 is yes. Tested with such a helper.
+- **What confirms:**
+  - a batch's grant: the touch of its first request for the key, always,
+    whatever was typed;
+  - an unlock: the derivation's touch;
+  - a native sk key without a touch: a PIN typed into a prompt that named
+    the grant; with a cached PIN, the request's own signature, asked with
+    `up=true` on a prompt that names the grant.
+
+  A grant is installed only once the request's result verified.
+- **A confirming touch** stands in for a touch where a held seed answers: a
+  plain assertion with `up=true` over a random challenge, its signature
+  checked with the credential's public key. Forwarded requests and signed
+  data that their settings don't let through use it.
+- **Only what is recognized qualifies.** A grant for logins covers what the
+  agent parsed as an SSH user authentication request; SSHSIG data follows
+  `touch-data`; anything else always takes a touch, whatever was granted.
 - **A grant belongs to one key,** and to one batch where it is a batch's,
   recorded apart from membership: membership says who may ask, the grant that
   the user agreed for this key.
@@ -134,9 +155,12 @@ messages (`destination.rs`):
   A bind fails for every host key skagent can't decode, an
   `ssh-mldsa44-ed25519` host key or a certificate among them. So a failure
   can't fall back to local.
-- **Sticky:** a connection that was forwarded or unverified stays so; a later
-  bind for authentication doesn't change it. The agent already marks every
-  attempt, failed ones too.
+- **Unverified, then forwarded, then local.** A connection is the strongest
+  of what any of its binds made it, in whatever order they came: a failed
+  bind dominates successful ones before and after it, for the connection's
+  lifetime, and a bind for authentication after a forwarding one changes
+  nothing. The agent already marks every attempt, failed ones too.
+  `"refuse"` holds wherever it applies.
 - **Limit:** a client that never attempts a bind (OpenSSH before 8.9, other
   implementations) looks local. The age socket's rule, everything on the
   ssh-agent socket counts as forwarded, can't apply: local ssh uses that
@@ -155,9 +179,8 @@ the verified flag set and the present flag clear; the pairing challenge
 already asks with `up=false`. The virtual key lets `up=false` through for
 plain assertions and refuses it only with hmac-secret.
 
-- **`verify-required` keys only,** unless the configuration names a key
-  without it: then dropping the PIN ends silent use as it ends everything
-  else.
+- **`verify-required` keys only,** without an exception, at least at first:
+  dropping the PIN has to end silent use, as it ends everything else.
 - **Offered by the key's flags or the configuration,** under the key's
   fingerprint (`[keys."SHA256:…"]`). A key added from a stub with `ssh-add`
   carries its flags. A resident key found by `skagent load` always requires
@@ -170,9 +193,13 @@ plain assertions and refuses it only with hmac-secret.
     Default `"always"`.
   - `forwarded = "touch" | "refuse" | "allow"`: forwarded requests ask for the
     touch, are refused, or follow the local rules. Default `"touch"`.
-- **Granted** with a confirmation (consent): the PIN prompt when it is typed
-  says "then without a touch until …"; with a cached PIN, a confirming touch.
-  From then on the key signs what the grant names with `up=false`.
+    `"allow"` makes a forwarded request a local one's equal and never more:
+    it doesn't loosen `touch` or `touch-data`.
+- **Granted** with a confirmation (consent): a PIN typed into a prompt that
+  says "then logins without a touch until …"; with a cached PIN, the first
+  signature asks with `up=true` on a prompt that says it, and the grant is
+  installed once that signature verified. From then on the key signs what
+  the grant names with `up=false`.
 - `accept` requires the present flag where the request asked for it, and the
   verified flag where it sent a PIN, as now.
 - **Who checks the flag afterwards:** sshd refuses a login signature without
@@ -234,10 +261,18 @@ seed = HKDF-SHA-256(ikm = out, salt = "", info = "skagent/ssh/v1/<algorithm>")  
 - **A random id, not a counter.** Making a key draws a new id, so it is never
   a key made before, whatever state was lost: a counter would make a key
   replaced after a compromise again on a machine that doesn't know the
-  counter. Making and recovering are separate commands. The id is public: it
-  is in `ssh.toml`, in the comment of the public key `skagent ssh new`
-  prints (`skagent:<policy>:<id>`), and in the configuration where the key is
-  named. Losing every copy loses the key; a new one is made and enrolled.
+  counter. Making and recovering are separate commands. The id is public, in
+  `ssh.toml`, in the configuration where the key is named, and in the
+  recovery descriptor. Losing every copy loses the key; a new one is made
+  and enrolled.
+- **The recovery descriptor** is the comment of the public key
+  `skagent ssh new` prints, versioned:
+  `skagent:v1:<mode>:<policy>:<id>`, the mode `portable` or `host` (and
+  `host-pcr7` if PCR 7 becomes an option), the id in 32 lowercase hex
+  digits; the algorithm is the key line's. A comment of the user's follows it
+  after a space and never replaces it. Recovering from a key line derives
+  the key and compares it with the line's public key; a mismatch recovers
+  nothing.
 - **Every key's own `info`:** the Ed25519 half of a post-quantum key isn't
   the plain Ed25519 key, so servers can't link the two.
 - **Two salts, one touch:** hmac-secret answers two salts in one request, so
@@ -265,7 +300,9 @@ with their own policies, lifetimes and grants. So two scopes:
 For native sk keys the two coincide. `--pin-policy` rules match keys: the PIN
 cache entry takes the strictest lifetime and idle time of the rules that
 match any key the agent offers on the credential, so a permissive sibling
-can't stretch it. A seed or a grant takes the rule of its own key, and ends
+can't stretch it. It is kept as a deadline that only ever moves earlier: a
+stricter sibling added shortens a cached entry at once, or ends it if its
+time is up already; a sibling removed never lengthens it. A seed or a grant takes the rule of its own key, and ends
 with every event that clears PINs; a stricter sibling shortens the PIN, not
 the unlock.
 
@@ -285,8 +322,8 @@ granted, follows consent.
 - **`unlocked`:** the first local use derives with the PIN and a touch, on a
   prompt that says it unlocks the key, for which requests and until when;
   `skagent ssh unlock` does the same ahead of time. Then local logins sign
-  without a touch, and signed data and forwarded requests where offered and
-  granted, until the unlock ends: its key's lifetime and idle time, what
+  without a touch, signed data and forwarded requests where offered and
+  granted, other data never, until the unlock ends: its key's lifetime and idle time, what
   clears PINs, removal, and unplugging its security key.
 - **`unlocked-detached`:** the same, but unplugging the security key doesn't
   end it. The PIN is dropped as now; the seed stays. For a machine that goes
@@ -419,7 +456,9 @@ already trusts, not a way to notice relays in general.
 
 `forwarded = "touch" | "refuse" | "allow"` under the key's fingerprint,
 default `"touch"`, for sk keys (above) and derived keys. Unverified
-connections take `"allow"` for `"touch"`.
+connections take `"allow"` for `"touch"`. `"allow"` makes a forwarded request
+a local one's equal and never more: signed data keeps `touch-data`, and
+other data its touch.
 
 - **A `touch` key** always derives with a touch.
 - **An unlocked key that is held:** a confirming touch, then the held seed
@@ -513,13 +552,17 @@ home-manager module for what it adds. For every safety property: break it,
 watch the test fail, restore.
 
 1. **Consent and connections.** age's batches keep a seed only after a
-   confirmation the user saw ([`age.md`](age.md), step 7). Connections local,
-   forwarded or unverified, sticky; tested with a failed bind and with
-   forwarding followed by a bind for authentication.
+   confirmation the user saw ([`age.md`](age.md), step 7): declined, timed
+   out or never `SHOWN` ends the request; an askpass helper that ignores the
+   hint is answered by its exit status. Connections local, forwarded or
+   unverified, by precedence; tested with a failed bind before and after a
+   successful one, and with forwarding followed by a bind for
+   authentication.
 2. **sk keys without a touch.** `verify-required`, `touch`, `touch-data`,
-   `forwarded`, grants and the confirming touch, `accept`. `vm-signing`: a
-   login without a touch after a grant and not before, sshd accepting it with
-   `no-touch-required` and refusing it without, signed data touched for, a
+   `forwarded`, grants installed after the signature verified, `accept`.
+   `vm-signing`: a login without a touch after a grant and not before, sshd
+   accepting it with `no-touch-required` and refusing it without, signed and
+   unknown data touched for, `"allow"` not loosening `touch-data`, a
    forwarded and an unverified request touched for, refused, allowed.
 3. **Checking a derivation,** for age first ([`age.md`](age.md), step 8):
    the credential's public key remembered, a random client data hash, the
@@ -527,9 +570,11 @@ watch the test fail, restore.
    recipient never replaced. The virtual key gets a switch that changes the
    encrypted answer after signing, as a relay would.
 4. **A credential and a key.** Seeds, grants, tickets and lifetimes by key;
-   the PIN's lifetime the strictest of its keys'.
+   the PIN's deadline the strictest of its keys', shortened at once by a
+   stricter sibling and never lengthened by a removal.
 5. **`skagent:ssh` and `ssh-ed25519`.** The credential, the derivation, the
-   three policies, `ssh.toml`, `skagent ssh new|recover|list|unlock`,
+   three policies, `ssh.toml`, the recovery descriptor (recovery checks the
+   key line), `skagent ssh new|recover|list|unlock`,
    `skagent load`, removal, destinations from the configuration, the standing
    notification. A VM test with sshd: touches counted per policy; an unlock
    ended by lock, sleep, forget, its lifetime and an unplug, and not by an
