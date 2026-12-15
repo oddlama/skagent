@@ -188,4 +188,4 @@ Following OpenSSH's ssh-agent (`destination.rs`, ported from `identity_permitted
 10. macOS (aarch64-darwin): planned, see [`macos.md`](macos.md).
 11. skagent-pinentry, a popup of our own for PIN, touch and errors: planned, see [`pinentry.md`](pinentry.md).
 12. ~~Decrypting age files with a key derived from the security key.~~ Done, see [`age.md`](age.md): identities, decrypting one file per touch, the plugin (`checks.vm-age`), batches (`checks.vm-batch`), forwarding (`checks.vm-age-forwarding`), the home-manager module's options. agenix-rekey on a real repository with a real key is still to be tried.
-13. SSH keys derived from a security key (`ssh-ed25519`, `ssh-mldsa44-ed25519`), sk keys without a touch, keys bound to one machine's TPM: planned, see [`ssh-derived.md`](ssh-derived.md).
+13. SSH keys derived from a security key (`ssh-ed25519`, `ssh-mldsa44-ed25519`), sk keys without a touch, keys derived with one machine's TPM: planned, see [`ssh-derived.md`](ssh-derived.md).
