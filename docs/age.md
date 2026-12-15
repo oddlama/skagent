@@ -172,9 +172,16 @@ Agreed before any code.
 - **ML-KEM from `libcrux-ml-kem`**, which is formally verified; OpenSSH's
   ML-KEM is extracted from the same project. The X-Wing combiner and HPKE's
   receiving side are small and written here, against age's test vectors.
-- **A second, never-batched identity is reserved, not built.** The salt of the
-  first is named for its policy, so the second can be added without changing
-  the first recipient.
+- **One kind of identity.** Whether an identity's seed is kept is agreed to
+  per batch, in the prompt that starts it (its command, its time, its
+  files), so it needs no key of its own: the never-batched identity once
+  reserved (`skagent/age/v1/strict`) is given up. The salt keeps its name,
+  `skagent/age/v1/batch`, which no longer names a policy. Another label would
+  be another identity: possible with an identity version that names it
+  (strings of versions 1 and 2 mean this one) and initrds rebuilt, and not
+  worth it for a name. SSH keys derived the same way carry a policy in their
+  salt, for what is agreed to once and not per use
+  ([`ssh-derived.md`](ssh-derived.md)).
 - **Sealing secrets between uses** (TPM, Secure Enclave) comes later, as a
   backend of `skagent-secret`.
 
@@ -200,8 +207,8 @@ has no other recipient.
 
 ### derivation
 
-1. `salt = SHA-256("skagent/age/v1/batch")`. Reserved for the never-batched
-   identity: `"skagent/age/v1/strict"`.
+1. `salt = SHA-256("skagent/age/v1/batch")`, for every identity (see
+   decisions for the name).
 2. `getAssertion` for `skagent:age` with the credential id, a PIN token,
    `up=true` and hmac-secret with `salt`. The key computes
    `out = HMAC-SHA-256(CredRandom, salt)` and returns it encrypted for this
@@ -854,7 +861,6 @@ What it showed on a YubiKey 5.8 is in
   TPM key that doesn't survive a reboot on Linux, a Secure Enclave key on
   macOS. It protects a memory image, not a running system whose root can ask
   the hardware too. It would cover cached PINs as well.
-- **The never-batched identity.**
 - **`hmac-secret-mc`,** which saves the second touch of `skagent age new` on
   keys that have it (a YubiKey 5.8 does, one from before 5.7 doesn't).
 - **macOS,** with [`macos.md`](macos.md): no `memfd_secret`, and peer and

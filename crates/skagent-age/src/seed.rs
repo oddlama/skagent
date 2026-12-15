@@ -23,10 +23,10 @@ pub const DEVICE_OUTPUT_BYTES: usize = 32;
 /// Bytes of an age file key.
 pub const FILE_KEY_BYTES: usize = 16;
 
-/// What the salt of the identity that may be used in batches is the SHA-256
-/// of. The salt decides which secret a security key returns, so an identity
-/// with another policy (`skagent/age/v1/strict` is reserved for one that is
-/// never kept) has an unrelated key.
+/// What the salt of every identity is the SHA-256 of. The salt decides which
+/// secret a security key returns, so it never changes. Its name is history:
+/// the never-batched identity it was told apart from was given up
+/// (`docs/age.md`, decisions).
 pub const BATCH_SALT_LABEL: &str = "skagent/age/v1/batch";
 
 /// HKDF's `info` on the way from the security key's answer to the seed. The
