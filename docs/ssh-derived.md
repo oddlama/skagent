@@ -106,7 +106,9 @@ requests or to signed data where the configuration offers that.
   askpass with `SSH_ASKPASS_PROMPT=confirm` ask a program the user
   configured; the hint says what to show, nothing proves that it was shown.
   A helper that ignores the hint still gets the text, and its answer is taken
-  as OpenSSH takes it: exit status 0 is yes. Tested with such a helper.
+  as OpenSSH takes it (`ask_permission`): yes is an exit status of 0 with an
+  empty answer or `yes`, so one answered like a PIN prompt says no. Tested
+  with such a helper (`tests/prompt.rs`, `vm-batch`).
 - **What confirms:**
   - a batch's grant: the touch of its first request for the key, always,
     whatever was typed;
@@ -134,10 +136,10 @@ requests or to signed data where the configuration offers that.
 - **It ends** with what ends PINs (lock, sleep, losing logind, `skagent
   forget`, `ssh-add -D` and `-x`), with its own key's lifetime, with its
   batch, and with the key's removal.
-- **age's batches fall short of this today:** with a cached PIN and no
-  popup, only the touch notification says that the touch keeps the seed, and
-  with `--no-touch-notification` nothing does (`Signer::show_touch`,
-  `serve.rs`). Fixed first ([`age.md`](age.md), step 7).
+- **age's batches fell short of this:** with a cached PIN and no popup,
+  only the touch notification said that the touch keeps the seed, and with
+  `--no-touch-notification` nothing did. Now the configured prompt asks
+  first (`Signer::confirm_grant`; [`age.md`](age.md), step 7).
 
 ## local, forwarded, unverified
 
@@ -551,13 +553,15 @@ Each step ends with `nix flake check` green, and updates the docs and the
 home-manager module for what it adds. For every safety property: break it,
 watch the test fail, restore.
 
-1. **Consent and connections.** age's batches keep a seed only after a
-   confirmation the user saw ([`age.md`](age.md), step 7): declined, timed
-   out or never `SHOWN` ends the request; an askpass helper that ignores the
-   hint is answered by its exit status. Connections local, forwarded or
-   unverified, by precedence; tested with a failed bind before and after a
-   successful one, and with forwarding followed by a bind for
-   authentication.
+1. ~~**Consent and connections.**~~ Done. age's batches keep a seed only
+   after a confirmation the user saw ([`age.md`](age.md), step 7): declined,
+   timed out or never `SHOWN` ends the request; an askpass helper that
+   ignores the hint says yes with an empty answer only. Connections local,
+   forwarded or unverified, by precedence (`SessionBindings::reach`), tested
+   with a failed bind before and after a successful one and with forwarding
+   followed by a bind for authentication; a request through a hop that
+   failed to bind is named as coming from an unverified host. Nothing
+   decides by `reach` yet: step 2 is its first user.
 2. **sk keys without a touch.** `verify-required`, `touch`, `touch-data`,
    `forwarded`, grants installed after the signature verified, `accept`.
    `vm-signing`: a login without a touch after a grant and not before, sshd

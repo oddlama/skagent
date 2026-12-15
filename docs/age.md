@@ -9,9 +9,9 @@ or one touch for all the files one command decrypts.
 Findings this is based on: [`research/hmac-secret.md`](research/hmac-secret.md)
 and [`research/age.md`](research/age.md). Steps 1 to 6 below are done:
 identities, decrypting, batches, forwarding and the home-manager module.
-Steps 7 and 8 came out of the review of [`ssh-derived.md`](ssh-derived.md)
-and are still plan: a batch's consent always shown, and a derivation checked
-against what is trusted.
+Steps 7 and 8 came out of the review of [`ssh-derived.md`](ssh-derived.md):
+a batch's consent always shown (done), and a derivation checked against what
+is trusted (still plan).
 
 ## what it is for
 
@@ -177,9 +177,9 @@ Agreed before any code.
 - **One kind of identity.** Whether an identity's seed is kept is agreed to
   per batch, in the prompt that starts it (its command, its time, its
   files), so it needs no key of its own: the never-batched identity once
-  reserved (`skagent/age/v1/strict`) is given up. That holds only where the
-  prompt is always seen, which isn't so yet with a cached PIN and no popup
-  (step 7). The salt keeps its name,
+  reserved (`skagent/age/v1/strict`) is given up. That holds because a batch
+  keeps nothing unless the user saw that prompt (batches, 3). The salt keeps
+  its name,
   `skagent/age/v1/batch`, which no longer names a policy. Another label would
   be another identity: possible with an identity version that names it
   (strings of versions 1 and 2 mean this one) and initrds rebuilt, and not
@@ -636,10 +636,9 @@ Extension messages of the ssh-agent protocol, so forwarding carries them:
    It stays only if the user saw that: the popup said `SHOWN` for the state
    that names the batch, or pinentry or askpass asked for the PIN with it,
    or with a cached PIN for a confirmation before the touch. A notification
-   doesn't count; without any of these the request is an ordinary one
-   ([`ssh-derived.md`](ssh-derived.md), consent). Not so yet: with a cached
-   PIN and no popup, the touch notification alone says it, and with
-   `--no-touch-notification` nothing does (step 7).
+   doesn't count. Declined, timed out, or a popup that never said `SHOWN`
+   ends the request; only without any prompt at all is it an ordinary one
+   (`Signer::confirm_grant`, [`ssh-derived.md`](ssh-derived.md), consent).
 4. Further requests of members need no PIN and no touch: expand the seed,
    decapsulate, wipe the expanded keys. Members that ask while another one
    is at the security key wait for it, and find its seed. A notification
@@ -738,7 +737,10 @@ the threat model already has.
   short. Names of the user's own, like SSH keys have, are open.
 - **Stock pinentry and askpass** work with the texts alone: "decrypt the
   files "agenix rekey" asks for, without another touch, for up to 10 minutes
-  (a batch)".
+  (a batch)". With the PIN cached they confirm it instead: pinentry's
+  `CONFIRM` with an Allow button, askpass with `SSH_ASKPASS_PROMPT=confirm`
+  ("Use age identity (…) to decrypt the files … (a batch)? Then touch the
+  key"), whose yes is OpenSSH's: an empty answer or `yes`.
 
 ## secret memory
 
@@ -824,12 +826,14 @@ break it, watch the test fail, restore.
    source, its calls are run in `vm-age`, and agenix-rekey itself was run
    with a plugin identity standing in (see the top); running it with the
    identity on a real security key is still to do.
-7. **A batch's consent, shown.** A seed is kept only after a confirmation
-   the user saw (batches, 3): the popup's `SHOWN`, or pinentry or askpass
-   with the PIN or, with a cached PIN, a confirmation (`CONFIRM`, askpass's
-   `confirm` prompt) before the touch. `vm-batch`: with a cached PIN, no
-   popup and `--no-touch-notification`, the first file is an ordinary one
-   until the confirmation is answered.
+7. ~~**A batch's consent, shown.**~~ Done. A seed is kept only after a
+   confirmation the user saw (batches, 3): the popup's `SHOWN`, or pinentry
+   or askpass with the PIN or, with a cached PIN, a confirmation (`CONFIRM`,
+   askpass's `confirm` prompt) before the touch. A file decrypted without it
+   still counts towards `--files`. `vm-batch`: with a cached PIN, no popup
+   and `--no-touch-notification`, a confirmation said no to, and one
+   answered like a PIN prompt, end the request before the touch and keep
+   nothing; a yes starts the batch.
 8. **A derivation checked against what is trusted**
    ([`ssh-derived.md`](ssh-derived.md), USB): the credential's public key in
    `age.toml`, a random client data hash, the assertion's signature checked
