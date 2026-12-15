@@ -9,7 +9,7 @@ Target design; the milestones below distinguish implemented and pending pieces. 
 - The PIN is typed once and cached in the agent for a bounded time. It's evicted on lock, suspend, explicit request or errors.
 - Drop-in: speaks the ssh-agent protocol on a unix socket. Works with ssh, git, agent forwarding and `ssh-add -K`.
 
-Non-goals: OpenPGP/PIV, non-Linux, and non-sk keys. Those are **refused** (decided). To mix agents, point ssh at skagent per host with `IdentityAgent` (e.g. only for `github.com`) and keep a normal agent for the rest.
+Non-goals: OpenPGP/PIV, non-Linux, and non-sk keys. Those are **refused** (decided). The one exception planned is keys the agent derives from a security key itself, for post-quantum keys no security key can hold ([`ssh-derived.md`](ssh-derived.md)): never taken from a file, never given out. To mix agents, point ssh at skagent per host with `IdentityAgent` (e.g. only for `github.com`) and keep a normal agent for the rest.
 
 Beside SSH, skagent decrypts [age](https://age-encryption.org) files with a key derived from a security key. That has a design document of its own, [`age.md`](age.md); what it adds to the points below is noted there and under "age" here.
 
@@ -188,3 +188,4 @@ Following OpenSSH's ssh-agent (`destination.rs`, ported from `identity_permitted
 10. macOS (aarch64-darwin): planned, see [`macos.md`](macos.md).
 11. skagent-pinentry, a popup of our own for PIN, touch and errors: planned, see [`pinentry.md`](pinentry.md).
 12. ~~Decrypting age files with a key derived from the security key.~~ Done, see [`age.md`](age.md): identities, decrypting one file per touch, the plugin (`checks.vm-age`), batches (`checks.vm-batch`), forwarding (`checks.vm-age-forwarding`), the home-manager module's options. agenix-rekey on a real repository with a real key is still to be tried.
+13. SSH keys derived from a security key (`ssh-ed25519`, `ssh-mldsa44-ed25519`), sk keys without a touch, keys bound to one machine's TPM: planned, see [`ssh-derived.md`](ssh-derived.md).
