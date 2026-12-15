@@ -372,6 +372,23 @@ pkgs.testers.runNixOSTest {
         assert names(mark) == ["finding", "wrong-key", "no-key", "pin", "touch", "signed"], names(mark)
         plug_in("other key", "${otherUnpluggedFile}")
 
+    with subtest("another security key plugged in during the wait doesn't end it"):
+        unplug("other key", "${otherUnpluggedFile}")
+        unplug("popup key", "${unpluggedFile}")
+        mark = len(popup_log())
+        start_sign("elsewhere")
+        retry(lambda _last_try: "no-key" in names(mark), timeout_seconds=10)
+        plug_in("other key", "${otherUnpluggedFile}")
+        retry(lambda _last_try: "wrong-key" in names(mark), timeout_seconds=10)
+        # Still waiting a while later.
+        time.sleep(3)
+        assert names(mark) == ["finding", "no-key", "wrong-key"], names(mark)
+        touch()
+        plug_in("popup key", "${unpluggedFile}")
+        finished("elsewhere")
+        closed()
+        assert names(mark) == ["finding", "no-key", "wrong-key", "pin", "touch", "signed"], names(mark)
+
     with subtest("cancelling in the popup ends the wait"):
         unplug("popup key", "${unpluggedFile}")
         alice_ok("touch ${dir}/cancel-wait")
