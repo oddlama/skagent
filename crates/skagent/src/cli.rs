@@ -157,6 +157,14 @@ pub enum SshCommand {
         /// A comment of yours, after the descriptor.
         #[arg(long)]
         comment: Option<String>,
+
+        /// What the key may do, which is part of the key: `touch` (a touch
+        /// for every signature), `unlocked` (the first use unlocks it, and
+        /// it signs logins without a touch until skagent forgets the PIN or
+        /// the security key is unplugged) or `unlocked-detached` (the same,
+        /// also with the security key unplugged).
+        #[arg(long, default_value = "touch", value_parser = parse_policy)]
+        policy: crate::derived::Policy,
     },
     /// Bring back a derived key that was removed (`ssh-add -d`, `-D`) and
     /// print its public key line. Takes the key's recovery descriptor, or
@@ -170,6 +178,22 @@ pub enum SshCommand {
 
         /// `skagent:v1:…`, or the key's public key line.
         key: String,
+    },
+    /// Unlock a derived key of the policy `unlocked` or `unlocked-detached`
+    /// ahead of its first use: the agent asks for the PIN (or, with the PIN
+    /// cached, to confirm) on a prompt that says what the unlock grants,
+    /// then the key wants a touch. It then signs logins from this machine
+    /// without a touch until skagent forgets the PIN, its lifetime is up or
+    /// (unless detached) the security key is unplugged. Not with the popup,
+    /// which can't show an unlock yet.
+    Unlock {
+        /// Where the agent listens for skagent's own programs.
+        #[command(flatten)]
+        socket: AgeSocketArgs,
+
+        /// The key: its fingerprint (`SHA256:…`), its descriptor or its
+        /// public key line. Without it, the one key that unlocks.
+        key: Option<String>,
     },
 }
 
@@ -369,6 +393,22 @@ pub enum SecretMemory {
     /// `memfd_secret(2)` memory.
     #[value(name = "memfd-secret")]
     MemfdSecret,
+}
+
+/// Parses a derived key's `--policy`.
+///
+/// # Errors
+///
+/// Returns the policies there are for anything else.
+pub fn parse_policy(text: &str) -> Result<crate::derived::Policy, String> {
+    text.parse().map_err(|_unknown| {
+        format!(
+            "{text:?} is no policy; there are {}",
+            crate::derived::Policy::ALL
+                .map(crate::derived::Policy::label)
+                .join(", ")
+        )
+    })
 }
 
 /// Parses a `--pin-policy` rule: comma-separated `name=value` settings.

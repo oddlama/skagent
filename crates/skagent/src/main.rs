@@ -163,9 +163,16 @@ fn list(runtime: &tokio::runtime::Runtime, args: ListArgs) -> Result<()> {
 /// `skagent ssh`: what the user needs on stdout, hints on stderr.
 fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
     match command {
-        SshCommand::New { socket, comment } => {
-            let line =
-                runtime.block_on(client::ssh_new(&age_socket(socket)?, comment.as_deref()))?;
+        SshCommand::New {
+            socket,
+            comment,
+            policy,
+        } => {
+            let line = runtime.block_on(client::ssh_new(
+                &age_socket(socket)?,
+                policy,
+                comment.as_deref(),
+            ))?;
             writeln!(io::stdout(), "{line}").context("writing the new key's public key line")?;
             writeln!(
                 io::stderr(),
@@ -174,6 +181,19 @@ fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
                  with the line."
             )
             .context("writing the hints")
+        }
+        SshCommand::Unlock { socket, key } => {
+            let reply =
+                runtime.block_on(client::ssh_unlock(&age_socket(socket)?, key.as_deref()))?;
+            let lasts = skagent::display::about(reply.seconds);
+            let said = if reply.now {
+                format!(
+                    "Unlocked: signs without a touch for up to {lasts}, until skagent forgets the PIN."
+                )
+            } else {
+                format!("Unlocked already, for up to {lasts} more.")
+            };
+            writeln!(io::stdout(), "{said}").context("writing what was unlocked")
         }
         SshCommand::Recover { socket, key } => {
             let line = runtime.block_on(client::ssh_recover(&age_socket(socket)?, &key))?;

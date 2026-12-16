@@ -272,6 +272,16 @@ impl Descriptor {
 }
 
 impl Descriptor {
+    /// A key of the security key alone, of `policy`, with the id `id`.
+    #[must_use]
+    pub fn portable(policy: Policy, id: DerivationId) -> Self {
+        Self {
+            mode: Mode::Portable,
+            policy,
+            id,
+        }
+    }
+
     /// A digest of everything that makes the key: what tells two keys of
     /// one credential apart ([`KeyId`]).
     #[must_use]
@@ -724,6 +734,16 @@ impl DerivedKeys {
         Ok(())
     }
 
+    /// Whether this agent changes the file, so that it may hold seeds:
+    /// an unlocked key has to end when it is removed, which only the agent
+    /// that writes its removal down can promise. Not for an agent with no
+    /// place for the file, one whose file can't be read, or one another
+    /// agent holds the lock of.
+    #[must_use]
+    pub fn owns_file(&self) -> bool {
+        !matches!(self.store, Store::Unusable { .. })
+    }
+
     /// Every key in the file: the known ones, then the removed ones.
     fn every(&self) -> impl Iterator<Item = &DerivedKey> {
         self.known.iter().chain(&self.removed)
@@ -767,6 +787,50 @@ impl DerivedKeys {
     #[must_use]
     pub fn find(&self, key: &KeyData) -> Option<&DerivedKey> {
         self.known.iter().find(|known| known.matches(key))
+    }
+
+    /// The known key `text` names: by its fingerprint (`SHA256:…`), its
+    /// descriptor, or its public key line, whose key has to be the one the
+    /// descriptor gives. An empty `text` names the one known key whose
+    /// policy unlocks, if there is one alone.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `text` names no known key, or an empty one more
+    /// or less than one.
+    pub fn named(&self, text: &str) -> Result<&DerivedKey> {
+        let text = text.trim();
+        if text.is_empty() {
+            let mut unlocking = self
+                .known
+                .iter()
+                .filter(|known| known.descriptor.policy.unlocks());
+            return match (unlocking.next(), unlocking.next()) {
+                (Some(only), None) => Ok(only),
+                (None, _) => bail!("skagent knows no derived key that unlocks"),
+                (Some(_), Some(_)) => {
+                    bail!("skagent knows several keys that unlock: name one")
+                }
+            };
+        }
+        if text.starts_with("SHA256:") {
+            return self
+                .known
+                .iter()
+                .find(|known| known.fingerprint() == text)
+                .with_context(|| format!("skagent knows no derived key {text}"));
+        }
+        let named: Recovery = text.parse()?;
+        let key = self
+            .known
+            .iter()
+            .find(|known| known.descriptor == named.descriptor)
+            .with_context(|| format!("skagent knows no derived key {}", named.descriptor))?;
+        ensure!(
+            named.public.is_none_or(|public| public == key.public),
+            "the line's key isn't the one this descriptor gives"
+        );
+        Ok(key)
     }
 
     /// The keys derived from the credential `key`.
@@ -1033,29 +1097,35 @@ fn remembered_text(known: &[DerivedKey], removed: &[DerivedKey]) -> Result<Strin
 /// skagent's own programs.
 pub const NEW_EXTENSION: &str = "ssh-new@skagent";
 
-/// The version of [`NEW_EXTENSION`]'s request and reply.
-const NEW_VERSION: u8 = 1;
+/// The version of the requests and replies of `skagent ssh`: a version
+/// byte, then a number of strings each message kind fixes, each with its
+/// length as a big-endian u32.
+const NEW_VERSION: u8 = 2;
 
-/// A request for a new derived key: the user's comment, if any.
+/// A request for a new derived key of `policy`, with the user's comment if
+/// any.
 ///
 /// # Errors
 ///
 /// Returns an error for a comment [`check_comment`] refuses.
-pub fn new_request(comment: Option<&str>) -> Result<Vec<u8>> {
+pub fn new_request(policy: Policy, comment: Option<&str>) -> Result<Vec<u8>> {
     let comment = comment.unwrap_or_default();
     check_comment(comment)?;
-    encode_string(comment)
+    encode_strings(&[policy.label(), comment])
 }
 
-/// The comment a request for a new derived key carries.
+/// The policy and the comment a request for a new derived key carries.
 ///
 /// # Errors
 ///
 /// Returns an error for anything but a request [`new_request`] makes.
-pub fn decode_new_request(details: &[u8]) -> Result<Option<String>> {
-    let comment = decode_string(details)?;
+pub fn decode_new_request(details: &[u8]) -> Result<(Policy, Option<String>)> {
+    let [policy, comment] = decode_strings(details)?;
     check_comment(&comment)?;
-    Ok(Some(comment).filter(|comment| !comment.is_empty()))
+    Ok((
+        policy.parse()?,
+        Some(comment).filter(|comment| !comment.is_empty()),
+    ))
 }
 
 /// The reply to a request for a new derived key: its public key line.
@@ -1163,23 +1233,118 @@ pub fn decode_recover_request(details: &[u8]) -> Result<Recovery> {
 /// longest comment.
 const MAX_RECOVERY_BYTES: usize = 1024;
 
+/// The extension `skagent ssh unlock` asks the agent with, on the socket
+/// for skagent's own programs.
+pub const UNLOCK_EXTENSION: &str = "ssh-unlock@skagent";
+
+/// A request to unlock the key `key` names ([`DerivedKeys::named`]), or
+/// the only key that unlocks.
+///
+/// # Errors
+///
+/// Returns an error for a name longer than any.
+pub fn unlock_request(key: Option<&str>) -> Result<Vec<u8>> {
+    let key = key.unwrap_or_default().trim();
+    ensure!(
+        key.len() <= MAX_RECOVERY_BYTES,
+        "at most {MAX_RECOVERY_BYTES} bytes"
+    );
+    encode_string(key)
+}
+
+/// What a request to unlock a key names.
+///
+/// # Errors
+///
+/// Returns an error for anything but a request [`unlock_request`] makes.
+pub fn decode_unlock_request(details: &[u8]) -> Result<String> {
+    let key = decode_string(details)?;
+    ensure!(
+        key.len() <= MAX_RECOVERY_BYTES,
+        "at most {MAX_RECOVERY_BYTES} bytes"
+    );
+    Ok(key)
+}
+
+/// What unlocking a key came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnlockReply {
+    /// How long the unlock lasts at most, unless it is used: in seconds.
+    pub seconds: u64,
+    /// It was unlocked by this request, rather than before.
+    pub now: bool,
+}
+
+/// The reply to a request to unlock a key.
+///
+/// # Errors
+///
+/// Returns an error if it can't be encoded.
+pub fn unlock_reply(reply: UnlockReply) -> Result<Vec<u8>> {
+    let now = if reply.now { "now" } else { "before" };
+    encode_strings(&[&reply.seconds.to_string(), now])
+}
+
+/// What a reply to a request to unlock a key says.
+///
+/// # Errors
+///
+/// Returns an error for anything but a reply [`unlock_reply`] makes.
+pub fn decode_unlock_reply(details: &[u8]) -> Result<UnlockReply> {
+    let [seconds, now] = decode_strings(details)?;
+    let seconds = seconds
+        .parse()
+        .ok()
+        .filter(|_| seconds.bytes().all(|byte| byte.is_ascii_digit()))
+        .context("a reply without its seconds")?;
+    let now = match now.as_str() {
+        "now" => true,
+        "before" => false,
+        _ => bail!("a reply that doesn't say when the key was unlocked"),
+    };
+    Ok(UnlockReply { seconds, now })
+}
+
 /// A version byte and one string with its length, as a big-endian u32.
 fn encode_string(text: &str) -> Result<Vec<u8>> {
-    let length = u32::try_from(text.len()).context("a string too long to send")?;
+    encode_strings(&[text])
+}
+
+/// The version byte, then each of `texts` with its length as a big-endian
+/// u32.
+fn encode_strings(texts: &[&str]) -> Result<Vec<u8>> {
     let mut bytes = vec![NEW_VERSION];
-    bytes.extend_from_slice(&length.to_be_bytes());
-    bytes.extend_from_slice(text.as_bytes());
+    for text in texts {
+        let length = u32::try_from(text.len()).context("a string too long to send")?;
+        bytes.extend_from_slice(&length.to_be_bytes());
+        bytes.extend_from_slice(text.as_bytes());
+    }
     Ok(bytes)
 }
 
 /// The string [`encode_string`] encoded, and nothing after it.
 fn decode_string(bytes: &[u8]) -> Result<String> {
-    let (&version, rest) = bytes.split_first().context("an empty message")?;
+    let [text] = decode_strings(bytes)?;
+    Ok(text)
+}
+
+/// The `N` strings [`encode_strings`] encoded, and nothing after them.
+fn decode_strings<const N: usize>(bytes: &[u8]) -> Result<[String; N]> {
+    let (&version, mut rest) = bytes.split_first().context("an empty message")?;
     ensure!(version == NEW_VERSION, "version {version} isn't known");
-    let (length, text) = rest
-        .split_first_chunk::<4>()
-        .context("a message cut short")?;
-    let length = usize::try_from(u32::from_be_bytes(*length)).context("a length out of range")?;
-    ensure!(text.len() == length, "a message of the wrong length");
-    String::from_utf8(text.to_vec()).context("a message that isn't UTF-8")
+    let mut texts: [String; N] = std::array::from_fn(|_| String::new());
+    for text in &mut texts {
+        let (length, after) = rest
+            .split_first_chunk::<4>()
+            .context("a message cut short")?;
+        let length =
+            usize::try_from(u32::from_be_bytes(*length)).context("a length out of range")?;
+        let (bytes, after) = after
+            .split_at_checked(length)
+            .context("a message cut short")?;
+        *text = String::from_utf8(bytes.to_vec()).context("a message that isn't UTF-8")?;
+        rest = after;
+    }
+    ensure!(rest.is_empty(), "a message with more after it");
+    Ok(texts)
 }

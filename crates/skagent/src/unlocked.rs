@@ -375,6 +375,13 @@ impl UnlockedKeys {
         overdue
     }
 
+    /// When `key`'s unlock ends at the latest, unless it is used, if it is
+    /// unlocked.
+    #[must_use]
+    pub fn ends_at(&self, key: &KeyId) -> Option<Instant> {
+        self.by_key.get(key).map(Held::ends_at)
+    }
+
     /// When the next unlock ends at the latest, unless it is used: for a
     /// timer that sweeps then.
     #[must_use]

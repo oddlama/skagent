@@ -52,7 +52,7 @@ use crate::at_hand::{KEY_AT_HAND_EXTENSION, KeyAtHandReply, KeyAtHandRequest};
 use crate::batch::{BatchId, Command, Member, Membership, Served, UsedUp};
 use crate::bindings::{NotPluggedIn, Presence};
 use crate::cancel::Hangup;
-use crate::derived::{self, DerivationId, DerivedKey, DerivedKeys, Descriptor, Mode, Policy};
+use crate::derived::{self, DerivationId, DerivedKey, DerivedKeys, Descriptor};
 use crate::destination::{self, Bound, Purpose, Remote, SESSION_BIND_EXTENSION, SessionBindings};
 use crate::display::{self, MAX_COMMAND_CHARS};
 use crate::frames::BoundedStream;
@@ -93,7 +93,7 @@ const SUPPORTED_EXTENSIONS: [&str; 5] = [
 ];
 
 /// What `query` answers on the socket for age requests.
-const AGE_EXTENSIONS: [&str; 8] = [
+const AGE_EXTENSIONS: [&str; 9] = [
     QUERY_EXTENSION,
     UNWRAP_EXTENSION,
     NEW_EXTENSION,
@@ -102,6 +102,7 @@ const AGE_EXTENSIONS: [&str; 8] = [
     listing::EXTENSION,
     derived::NEW_EXTENSION,
     derived::RECOVER_EXTENSION,
+    derived::UNLOCK_EXTENSION,
 ];
 
 /// How long reading the `known_hosts` files may take. A request then goes
@@ -567,9 +568,11 @@ impl AgentSession {
                     .find(key)
                     .cloned()
                     .ok_or_else(|| anyhow!("the key is not in the agent"))?;
+                let may_hold = state.derived.owns_file();
                 let ticket = self.shared.signer.ticket_for_derived(&derived).await;
                 drop(state);
-                return Box::pin(self.sign_with_derived(&derived, request, ticket)).await;
+                return Box::pin(self.sign_with_derived(&derived, request, (ticket, may_hold)))
+                    .await;
             };
             let ticket = self.shared.signer.ticket_for(&identity).await;
             (identity, ticket)
@@ -616,12 +619,14 @@ impl AgentSession {
         Ok(signature)
     }
 
-    /// Signs `request` with the derived key `key`, authorized by `ticket`.
+    /// Signs `request` with the derived key `key`, authorized by `ticket`;
+    /// `may_hold`: whether the agent may hold the key unlocked
+    /// ([`DerivedKeys::owns_file`]).
     async fn sign_with_derived(
         &self,
         key: &DerivedKey,
         request: &SignRequest,
-        ticket: SigningTicket,
+        (ticket, may_hold): (SigningTicket, bool),
     ) -> Result<Signature> {
         // Its credential isn't `ssh:`: like a FIDO key of another relying
         // party, it signs SSH logins and SSHSIG data, and nothing else.
@@ -649,9 +654,11 @@ impl AgentSession {
                 &request.data,
                 ticket,
                 (&purpose, caller.as_ref(), self.bindings.reach()),
+                may_hold,
             ),
         )
         .await?;
+        let (signature, _unlocked) = signature;
         tracing::info!(
             fingerprint = %key.fingerprint(),
             descriptor = %key.descriptor(),
@@ -666,7 +673,7 @@ impl AgentSession {
     /// and returns its public key line.
     async fn ssh_new(&self, details: &[u8]) -> Result<Extension> {
         self.age_peer(Program::Agent)?;
-        let comment = derived::decode_new_request(details)?;
+        let (policy, comment) = derived::decode_new_request(details)?;
         // What could refuse the key once it is made, before the security
         // key is asked anything.
         let (ticket, known) = {
@@ -685,18 +692,16 @@ impl AgentSession {
         // The commit below always runs to the end once it started.
         let mut created = Hangup::unless_closed(
             self.hangup.as_ref(),
-            self.shared
-                .signer
-                .create_ssh_key((user_id, id), &known, ticket),
+            self.shared.signer.create_ssh_key(
+                (user_id, Descriptor::portable(policy, id)),
+                &known,
+                ticket,
+            ),
         )
         .await?;
         let key = DerivedKey::new(
             (created.credential.clone(), created.credential_key),
-            Descriptor {
-                mode: Mode::Portable,
-                policy: Policy::Touch,
-                id,
-            },
+            Descriptor::portable(policy, id),
             created.public,
             comment,
         )?;
@@ -733,6 +738,35 @@ impl AgentSession {
         Ok(Extension {
             name: derived::NEW_EXTENSION.to_owned(),
             details: Unparsed::from(derived::new_reply(&line)?),
+        })
+    }
+
+    /// Answers `ssh-unlock@skagent`: unlocks a derived key ahead of its
+    /// first use, with the PIN and a touch, on a prompt that says what the
+    /// unlock grants.
+    async fn ssh_unlock(&self, details: &[u8]) -> Result<Extension> {
+        self.age_peer(Program::Agent)?;
+        let named = derived::decode_unlock_request(details)?;
+        let (key, ticket, may_hold) = {
+            let (state, _now) = self.shared.state_now().await;
+            ensure!(state.lock.is_none(), "the agent is locked");
+            let key = state.derived.named(&named)?.clone();
+            let ticket = self.shared.signer.ticket_for_derived(&key).await;
+            (key, ticket, state.derived.owns_file())
+        };
+        // The prompt and the touch end when the client leaves.
+        let (ends, unlocked) = Hangup::unless_closed(
+            self.hangup.as_ref(),
+            self.shared.signer.unlock_derived(&key, ticket, may_hold),
+        )
+        .await?;
+        let seconds = ends.saturating_duration_since(Instant::now()).as_secs();
+        Ok(Extension {
+            name: derived::UNLOCK_EXTENSION.to_owned(),
+            details: Unparsed::from(derived::unlock_reply(derived::UnlockReply {
+                seconds,
+                now: unlocked.is_some(),
+            })?),
         })
     }
 
@@ -1891,6 +1925,7 @@ impl AgentSession {
             BATCH_EXTENSION => self.age_batch(details).await,
             derived::NEW_EXTENSION => self.ssh_new(details).await,
             derived::RECOVER_EXTENSION => self.ssh_recover(details).await,
+            derived::UNLOCK_EXTENSION => Box::pin(self.ssh_unlock(details)).await,
             listing::EXTENSION => self.list(details).await,
             SESSION_BIND_EXTENSION => {
                 // ssh binds the connections it forwards. None of skagent's

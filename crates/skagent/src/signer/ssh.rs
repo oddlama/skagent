@@ -9,7 +9,7 @@
 //! lives for that one signature.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use skagent_fido::{
@@ -21,12 +21,13 @@ use skagent_secret::SecretBuffer;
 use ssh_agent_lib::ssh_key::Signature;
 use ssh_agent_lib::ssh_key::public::Ed25519PublicKey;
 
-use super::create::{Creating, Touches, Unlocked};
+use super::create::{Creating, Opened, Touches};
 use super::{
     Asked, Caching, Job, Signer, SigningTicket, Work, final_state, popup_request, show_best_effort,
+    still_plugged_in,
 };
 use crate::age::{AnswerMismatch, signed_by};
-use crate::derived::{self, DerivationId, DerivedKey, DerivedKeys, Ed25519Seed, Policy};
+use crate::derived::{self, DerivedKey, DerivedKeys, Descriptor, Ed25519Seed};
 use crate::destination::{Purpose, Reach};
 use crate::device::DeviceIdentity;
 use crate::display::{self, MAX_COMMENT_CHARS};
@@ -34,19 +35,57 @@ use crate::peer;
 use crate::pin_cache::{CachePolicy, CredentialKey, policy_for};
 use crate::popup::PopupSession;
 use crate::routing::RoutedDevice;
-use crate::touchless::{self, Decision, Kind, Settings, Touch};
-use crate::unlocked::Ended as UnlockEnded;
+use crate::touchless::{self, Decision, Forwarded, Kind, Scope, Settings, Touch};
+use crate::unlocked::{Ended as UnlockEnded, Signed, Unlocked};
 
 /// How a derived key is called where it has neither a label nor a comment.
 const KEY_NAME: &str = "derived SSH key";
 
-/// A signature with a derived SSH key.
-struct DerivedSignJob<'a> {
+/// What a request of a key that unlocks offers to unlock, as its prompt
+/// says it: what the unlock covers, for how long at most, and whether
+/// unplugging the security key ends it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct UnlockOffer {
+    covers: Scope,
+    lifetime: Duration,
+    detached: bool,
+}
+
+impl UnlockOffer {
+    /// What an unlock grants, as the prompt that offers it says.
+    fn grants(self) -> String {
+        let unplugged = if self.detached {
+            ", also while the security key is unplugged"
+        } else {
+            ""
+        };
+        format!(
+            "for up to {} it signs {} from this machine without a touch{unplugged}, until skagent \
+             forgets the PIN",
+            display::about(self.lifetime.as_secs()),
+            self.covers
+        )
+    }
+}
+
+/// What a request does with a derived key.
+enum Task<'a> {
+    /// Signs `data` for `purpose`, which `caller` asks for.
+    Sign {
+        data: &'a [u8],
+        purpose: &'a Purpose,
+        caller: Option<&'a Caller>,
+    },
+    /// Unlocks the key and signs nothing (`skagent ssh unlock`).
+    Unlock,
+}
+
+/// A derivation of a derived SSH key: for a signature, or to unlock it.
+struct DerivedJob<'a> {
     key: &'a DerivedKey,
-    data: &'a [u8],
-    purpose: &'a Purpose,
-    /// Who asks, as the process list tells.
-    caller: Option<&'a Caller>,
+    task: Task<'a>,
+    /// What the request offers to unlock, if it does.
+    unlock: Option<UnlockOffer>,
     credential: CredentialKey,
     popup_key: Key,
     described: String,
@@ -54,9 +93,17 @@ struct DerivedSignJob<'a> {
     policy: CachePolicy,
 }
 
-impl Job for DerivedSignJob<'_> {
+/// What a derivation gives: the signature it was for, if any, and the seed
+/// with the plug-in it came from where the request offered to unlock the
+/// key, to be kept if the user saw that.
+struct Derived {
+    signature: Option<Signature>,
+    kept: Option<(Ed25519Seed, DeviceIdentity)>,
+}
+
+impl Job for DerivedJob<'_> {
     type Raw = Derivation;
-    type Done = Signature;
+    type Done = Derived;
 
     fn credential(&self) -> &CredentialKey {
         &self.credential
@@ -67,7 +114,13 @@ impl Job for DerivedSignJob<'_> {
     }
 
     fn popup_request(&self) -> Request {
-        popup_request(self.purpose, self.caller)
+        match self.task {
+            Task::Sign {
+                purpose, caller, ..
+            } => popup_request(purpose, caller),
+            // An unlock never goes to the popup: it can't say what one is.
+            Task::Unlock => Request::Unknown { from: None },
+        }
     }
 
     fn described(&self) -> &str {
@@ -79,9 +132,24 @@ impl Job for DerivedSignJob<'_> {
     }
 
     fn purpose(&self) -> String {
-        match self.caller {
-            Some(caller) => format!("{} (asked by {})", self.purpose, peer::described(caller)),
-            None => self.purpose.to_string(),
+        let purpose = match self.task {
+            Task::Sign {
+                purpose,
+                caller: Some(caller),
+                ..
+            } => format!("{purpose} (asked by {})", peer::described(caller)),
+            Task::Sign { purpose, .. } => purpose.to_string(),
+            Task::Unlock => "unlock it".to_owned(),
+        };
+        match (self.unlock, &self.task) {
+            (Some(offer), Task::Sign { .. }) => {
+                format!(
+                    "{purpose}, and then keep the key unlocked: {}",
+                    offer.grants()
+                )
+            }
+            (Some(offer), Task::Unlock) => format!("{purpose}: {}", offer.grants()),
+            (None, _) => purpose,
         }
     }
 
@@ -95,7 +163,10 @@ impl Job for DerivedSignJob<'_> {
     }
 
     fn doing(&self) -> &'static str {
-        "signing"
+        match self.task {
+            Task::Sign { .. } => "signing",
+            Task::Unlock => "unlocking",
+        }
     }
 
     fn work(&self, _touch: bool) -> Work<Derivation> {
@@ -109,14 +180,9 @@ impl Job for DerivedSignJob<'_> {
         })
     }
 
-    fn accept(
-        &self,
-        answer: Derivation,
-        asked: Asked,
-        _device: &DeviceIdentity,
-    ) -> Result<Signature> {
+    fn accept(&self, answer: Derivation, asked: Asked, device: &DeviceIdentity) -> Result<Derived> {
         ensure!(asked.pin, "a derived key was used without the PIN");
-        // Before the PIN is cached, a binding made, or anything signed.
+        // Before the PIN is cached, a binding made, anything signed or kept.
         if !signed_by(&answer, self.key.credential_key()) {
             return Err(anyhow::Error::new(AnswerMismatch::Signature));
         }
@@ -125,7 +191,14 @@ impl Job for DerivedSignJob<'_> {
         if seed.public_key()? != *self.key.public() {
             return Err(anyhow::Error::new(AnswerMismatch::Key));
         }
-        seed.sign(self.data)
+        let signature = match self.task {
+            Task::Sign { data, .. } => Some(seed.sign(data)?),
+            Task::Unlock => None,
+        };
+        Ok(Derived {
+            signature,
+            kept: self.unlock.map(|_| (seed, device.clone())),
+        })
     }
 
     fn done(&self, security_key: Option<skagent_popup::SecurityKey>) -> Shown {
@@ -134,6 +207,16 @@ impl Job for DerivedSignJob<'_> {
             request: self.popup_request(),
             security_key,
         }
+    }
+
+    fn grants(&self) -> bool {
+        self.unlock.is_some()
+    }
+
+    fn popup_shows_grant(&self) -> bool {
+        // The popup has no words for an unlock yet
+        // (`docs/briefs/touchless.md`): never unlocked through it.
+        false
     }
 }
 
@@ -293,10 +376,77 @@ impl Signer {
         self.ticket_for_key(key.key_id()).await
     }
 
-    /// Signs `data` with `key` for `purpose`: the security key derives its
-    /// secret (the PIN, a touch), the key is derived from it, checked, signs
-    /// and is wiped. The PIN of its credential is cached under the
-    /// strictest of its keys' policies, whatever this one's is.
+    /// What `key` may do without a touch, as its policy and its
+    /// configuration offer it: nothing for a key of the policy `touch`; for
+    /// one that unlocks, logins from this machine and signed data where
+    /// `touch-data` says so. Forwarded requests always take a touch or are
+    /// refused until a confirming touch exists (`docs/ssh-derived.md`,
+    /// forwarded requests): `forwarded = "allow"` counts as `"touch"`.
+    fn derived_settings(&self, key: &DerivedKey) -> Settings {
+        let configured = self.config.key(&key.fingerprint());
+        let unlocks = key.descriptor().policy.unlocks();
+        Settings {
+            verify_required: true,
+            logins: if unlocks { Touch::Local } else { Touch::Always },
+            data: configured
+                .and_then(|configured| configured.touch_data)
+                .filter(|_| unlocks)
+                .unwrap_or(Touch::Always),
+            forwarded: match configured.and_then(|configured| configured.forwarded) {
+                Some(Forwarded::Refuse) => Forwarded::Refuse,
+                _ => Forwarded::Touch,
+            },
+        }
+    }
+
+    /// What a request of `key` on a connection that is `reach` offers to
+    /// unlock, if anything: decided before its prompt, which says it, and
+    /// kept to when the security key is asked. Only for a key whose policy
+    /// unlocks and that isn't unlocked already, from this machine, by an agent that
+    /// changes `ssh.toml` (`may_hold`), with a prompt that can say it and
+    /// not the popup (which can't yet), while PINs can be cached and the
+    /// key's own policy keeps one.
+    async fn unlock_offer(
+        &self,
+        key: &DerivedKey,
+        reach: Reach,
+        may_hold: bool,
+    ) -> Option<UnlockOffer> {
+        let policy = key.descriptor().policy;
+        if !policy.unlocks()
+            || reach != Reach::Local
+            || !may_hold
+            || self.popup.is_some()
+            || self.prompt.is_none()
+        {
+            return None;
+        }
+        let kept = self.policy_for_derived(key);
+        let state = self.state.lock().await;
+        if state.caching != Caching::Available
+            || !kept.caches()
+            || state
+                .unlocks
+                .is_held(&key.key_id(), Instant::now(), still_plugged_in)
+        {
+            return None;
+        }
+        Some(UnlockOffer {
+            covers: self.derived_settings(key).offers(),
+            lifetime: kept.lifetime,
+            detached: policy.detached(),
+        })
+    }
+
+    /// Signs `data` with `key` for `purpose`. A key that is unlocked signs
+    /// what its grant covers with the seed it holds, without a touch.
+    /// Otherwise the security key derives its secret (the PIN, a touch),
+    /// the key is derived from it, checked, signs and is wiped, unless the
+    /// request offered to unlock it ([`Signer::unlock_offer`]) and the user
+    /// saw that: then it is held. The PIN of its credential is cached under
+    /// the strictest of its keys' policies, whatever this one's is.
+    /// `may_hold`: whether this agent may hold seeds, see
+    /// [`crate::derived::DerivedKeys::owns_file`].
     ///
     /// # Errors
     ///
@@ -309,30 +459,33 @@ impl Signer {
         data: &[u8],
         ticket: SigningTicket,
         (purpose, caller, reach): (&Purpose, Option<&Caller>, Reach),
-    ) -> Result<Signature> {
-        // A touch, always: what `forwarded` can say is whether to refuse.
-        let settings = Settings {
-            verify_required: true,
-            logins: Touch::Always,
-            data: Touch::Always,
-            forwarded: self
-                .config
-                .key(&key.fingerprint())
-                .and_then(|configured| configured.forwarded)
-                .unwrap_or_default(),
-        };
-        if touchless::decide(settings, Kind::of(purpose), reach) == Decision::Refuse {
-            bail!(
+        may_hold: bool,
+    ) -> Result<(Signature, Option<Unlocked>)> {
+        match touchless::decide(self.derived_settings(key), Kind::of(purpose), reach) {
+            Decision::Refuse => bail!(
                 "{} refuses requests through a forwarded agent (forwarded = \"refuse\" in the \
                  configuration)",
                 self.describe_derived(key)
-            );
+            ),
+            Decision::Touchless { needs, .. } => {
+                if let Signed::Signature(signature) = self.sign_unlocked(key, needs, data).await? {
+                    tracing::info!(
+                        key = %self.describe_derived(key),
+                        "signed with the unlocked key, without a touch"
+                    );
+                    return Ok((signature, None));
+                }
+            }
+            Decision::Touch => {}
         }
-        let job = DerivedSignJob {
+        let job = DerivedJob {
             key,
-            data,
-            purpose,
-            caller,
+            task: Task::Sign {
+                data,
+                purpose,
+                caller,
+            },
+            unlock: self.unlock_offer(key, reach, may_hold).await,
             credential: key.key(),
             popup_key: self.derived_popup_key(key),
             described: self.describe_derived(key),
@@ -340,11 +493,121 @@ impl Signer {
             name: display::shown(&self.derived_name(key), MAX_COMMENT_CHARS),
             policy: self.policy_for_derived(key),
         };
-        self.run(&job, ticket).await
+        let (Derived { signature, kept }, last_word) =
+            self.run_open(&job, ticket.clone(), None).await?;
+        let signature = signature.context("a signature's derivation signed nothing")?;
+        let unlocked = self
+            .unlocked(&job, kept, last_word.granted(), &ticket)
+            .await?;
+        last_word.done();
+        Ok((signature, unlocked))
     }
 
-    /// Creates a derived key with the policy `touch` and the derivation id
-    /// `id` on a security key, picked like a load picks it: asks for its PIN,
+    /// Holds what `job` kept, if the user saw that its touch unlocks the
+    /// key (`granted`), see [`Signer::keep_unlocked`].
+    async fn unlocked(
+        &self,
+        job: &DerivedJob<'_>,
+        kept: Option<(Ed25519Seed, DeviceIdentity)>,
+        granted: bool,
+        ticket: &SigningTicket,
+    ) -> Result<Option<Unlocked>> {
+        let (Some(offer), Some((seed, device))) = (job.unlock, kept) else {
+            return Ok(None);
+        };
+        let unlocked = self
+            .keep_unlocked(job.key, (&seed, device), (offer.covers, granted), ticket)
+            .await?;
+        if unlocked.is_some() {
+            tracing::info!(
+                key = %job.described,
+                covers = %offer.covers,
+                detached = offer.detached,
+                "unlocked the key: it signs without a touch until skagent forgets the PIN"
+            );
+        } else {
+            tracing::info!(
+                key = %job.described,
+                granted,
+                "the key isn't unlocked: its next signature takes a touch"
+            );
+        }
+        Ok(unlocked)
+    }
+
+    /// Unlocks `key` ahead of its first use (`skagent ssh unlock`): the
+    /// derivation of a signature, on a prompt that says what the unlock
+    /// grants, and nothing signed. Returns when the unlock ends at the
+    /// latest, and the unlock if it began now (a key that is unlocked
+    /// already stays as it is).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming why the key can't be unlocked (its policy,
+    /// this agent, the popup, no prompt, PINs that can't be cached), where
+    /// [`Signer::sign`] does, or if nothing was kept.
+    pub async fn unlock_derived(
+        &self,
+        key: &DerivedKey,
+        ticket: SigningTicket,
+        may_hold: bool,
+    ) -> Result<(Instant, Option<Unlocked>)> {
+        let policy = key.descriptor().policy;
+        ensure!(
+            policy.unlocks(),
+            "{} is of the policy {policy}: it takes a touch for every signature, and `skagent ssh \
+             new --policy unlocked` makes a key that unlocks",
+            self.describe_derived(key)
+        );
+        ensure!(
+            may_hold,
+            "this agent doesn't keep the derived keys' file (another skagent does, or it has no \
+             place for it), so it unlocks none"
+        );
+        ensure!(
+            self.popup.is_none(),
+            "the popup can't show what an unlock grants yet; with --pinentry or --askpass a key \
+             can be unlocked"
+        );
+        ensure!(
+            self.prompt.is_some(),
+            "unlocking a key takes a prompt that says so (--pinentry or --askpass)"
+        );
+        if let Some(ends) = self.unlock_ends(&key.key_id()).await {
+            return Ok((ends, None));
+        }
+        let offer = self
+            .unlock_offer(key, Reach::Local, may_hold)
+            .await
+            .context(
+                "PINs can't be cached now (lock and sleep aren't watched), or the key's \
+                 --pin-policy keeps none: nothing can be unlocked",
+            )?;
+        let job = DerivedJob {
+            key,
+            task: Task::Unlock,
+            unlock: Some(offer),
+            credential: key.key(),
+            popup_key: self.derived_popup_key(key),
+            described: self.describe_derived(key),
+            name: display::shown(&self.derived_name(key), MAX_COMMENT_CHARS),
+            policy: self.policy_for_derived(key),
+        };
+        let (Derived { kept, .. }, last_word) = self.run_open(&job, ticket.clone(), None).await?;
+        let unlocked = self
+            .unlocked(&job, kept, last_word.granted(), &ticket)
+            .await?
+            .context("nothing showed that the touch unlocks the key, so nothing is kept")?;
+        last_word.done();
+        let ends = self
+            .unlock_ends(&key.key_id())
+            .await
+            .context("the unlock ended right away")?;
+        Ok((ends, Some(unlocked)))
+    }
+
+    /// Creates the derived key `descriptor` names (its policy, its id) on a
+    /// security key, picked like a load picks it: asks for its PIN,
     /// creates the credential SSH keys are derived from if the key holds
     /// none (a touch, `user_id` its random user id) and derives the key (a
     /// touch). A credential the security key lists has to have the public
@@ -360,7 +623,7 @@ impl Signer {
     /// cancelled.
     pub(crate) async fn create_ssh_key(
         &self,
-        (user_id, id): ([u8; AGE_USER_ID_BYTES], DerivationId),
+        (user_id, descriptor): ([u8; AGE_USER_ID_BYTES], Descriptor),
         known: &[(SshCredential, [u8; AGE_PUBLIC_KEY_BYTES])],
         ticket: SigningTicket,
     ) -> Result<CreatedSshKey> {
@@ -387,7 +650,7 @@ impl Signer {
         let mut security_key = None;
         let created = self
             .create_ssh_on_device(
-                (user_id, id),
+                (user_id, descriptor),
                 known,
                 &ticket,
                 &key,
@@ -420,7 +683,7 @@ impl Signer {
 
     async fn create_ssh_on_device(
         &self,
-        (user_id, id): ([u8; AGE_USER_ID_BYTES], DerivationId),
+        (user_id, descriptor): ([u8; AGE_USER_ID_BYTES], Descriptor),
         known: &[(SshCredential, [u8; AGE_PUBLIC_KEY_BYTES])],
         ticket: &SigningTicket,
         key: &Key,
@@ -435,13 +698,13 @@ impl Signer {
         // Looking takes the PIN and no touch: a wrong PIN, or a credential
         // that isn't the one known, never asks for one.
         let known = known.to_vec();
-        let Unlocked {
+        let Opened {
             routed,
             pin,
             listed,
             pairing,
         } = self
-            .unlock_to_create(
+            .open_to_create(
                 ticket,
                 session.as_deref_mut(),
                 (key, &creating),
@@ -478,7 +741,7 @@ impl Signer {
             (routed, pin, made, true)
         };
 
-        let salt = derived::salt(Policy::Touch, &id);
+        let salt = derived::salt(descriptor.policy, &descriptor.id);
         let derived_from = credential.clone();
         let (routed, pin, (answer, retries)) = shown
             .run(session, again, routed, pin, move |device, pin| {

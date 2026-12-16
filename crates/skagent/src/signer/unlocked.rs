@@ -84,6 +84,17 @@ impl Signer {
         self.state.lock().await.unlocks.end(key, reason)
     }
 
+    /// When `key`'s unlock ends at the latest, unless it is used, if `key`
+    /// is unlocked and may sign now.
+    pub async fn unlock_ends(&self, key: &KeyId) -> Option<Instant> {
+        let state = self.state.lock().await;
+        state
+            .unlocks
+            .is_held(key, Instant::now(), still_plugged_in)
+            .then(|| state.unlocks.ends_at(key))
+            .flatten()
+    }
+
     /// Whether `key` is unlocked and may sign now.
     pub async fn is_unlocked(&self, key: &KeyId) -> bool {
         self.state

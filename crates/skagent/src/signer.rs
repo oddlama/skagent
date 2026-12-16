@@ -319,6 +319,13 @@ pub(crate) trait Job: Sync {
     fn grants(&self) -> bool {
         false
     }
+    /// Whether the popup says what the touch grants beyond the request
+    /// ([`Job::grants`]): it does for a batch. Where it doesn't, the
+    /// request goes through the popup as an ordinary one, and grants
+    /// nothing.
+    fn popup_shows_grant(&self) -> bool {
+        true
+    }
     /// Whether the request may go without a touch, once granted.
     fn touchless(&self) -> Option<Touchless> {
         None
@@ -1727,10 +1734,14 @@ impl Signer {
         in_popup: bool,
         source: &PinSource,
     ) -> Result<bool> {
-        if in_popup || matches!(source, PinSource::User(..)) {
+        let job = running.job;
+        if in_popup {
+            return Ok(job.popup_shows_grant());
+        }
+        // The prompt it was typed into said what the touch grants.
+        if matches!(source, PinSource::User(..)) {
             return Ok(true);
         }
-        let job = running.job;
         let Some(prompt) = &self.prompt else {
             tracing::info!(
                 key = %job.described(),

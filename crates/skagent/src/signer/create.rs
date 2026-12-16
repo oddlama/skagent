@@ -35,7 +35,7 @@ pub(super) struct Creating<'a> {
 }
 
 /// A security key unlocked to create something on.
-pub(super) struct Unlocked<T> {
+pub(super) struct Opened<T> {
     /// The security key.
     pub(super) routed: RoutedDevice,
     /// The PIN it accepted.
@@ -62,14 +62,14 @@ impl Signer {
     ///
     /// Returns an error if selection, the PIN prompt or `list` fails, the
     /// key's PIN is blocked, or the request is revoked or cancelled.
-    pub(super) async fn unlock_to_create<T: Send + 'static>(
+    pub(super) async fn open_to_create<T: Send + 'static>(
         &self,
         ticket: &SigningTicket,
         mut session: Option<&mut PopupSession>,
         (key, creating): (&Key, &Creating<'_>),
         security_key: &mut Option<SecurityKey>,
         list: Arc<Operation<T>>,
-    ) -> Result<Unlocked<T>> {
+    ) -> Result<Opened<T>> {
         let on_select = match session.as_deref() {
             Some(session) => Some(select_in_popup(
                 session,
@@ -160,7 +160,7 @@ impl Signer {
         // with it, once.
         let (routed, pairing) = self.pair(None, ticket, session, routed, &pin).await?;
         ticket.check()?;
-        Ok(Unlocked {
+        Ok(Opened {
             routed,
             pin,
             listed,

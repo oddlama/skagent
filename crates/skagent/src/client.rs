@@ -188,14 +188,35 @@ pub async fn age_new(socket: &Path, another: bool) -> Result<Recipient> {
 ///
 /// Returns an error if the agent can't be reached, refuses, or answers
 /// something else than a public key line.
-pub async fn ssh_new(socket: &Path, comment: Option<&str>) -> Result<String> {
+pub async fn ssh_new(
+    socket: &Path,
+    policy: crate::derived::Policy,
+    comment: Option<&str>,
+) -> Result<String> {
     let details = age_request(
         socket,
         crate::derived::NEW_EXTENSION,
-        crate::derived::new_request(comment)?,
+        crate::derived::new_request(policy, comment)?,
     )
     .await?;
     crate::derived::decode_new_reply(&details)
+}
+
+/// Unlocks the derived key `key` names (by fingerprint, descriptor or
+/// public key line), or the only one that unlocks.
+///
+/// # Errors
+///
+/// Returns an error if the agent can't be reached or refuses, or answers
+/// something else than an unlock's reply.
+pub async fn ssh_unlock(socket: &Path, key: Option<&str>) -> Result<crate::derived::UnlockReply> {
+    let details = age_request(
+        socket,
+        crate::derived::UNLOCK_EXTENSION,
+        crate::derived::unlock_request(key)?,
+    )
+    .await?;
+    crate::derived::decode_unlock_reply(&details)
 }
 
 /// Brings back the removed derived key `text` names (a descriptor, or a

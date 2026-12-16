@@ -151,7 +151,8 @@ impl Settings {
     }
 
     /// What a grant for this key covers.
-    fn offers(self) -> Scope {
+    #[must_use]
+    pub fn offers(self) -> Scope {
         Scope {
             logins: self.logins == Touch::Local,
             data: self.data == Touch::Local,

@@ -10,8 +10,9 @@ use anyhow::{Context as _, Result, ensure};
 use signature::Verifier as _;
 use skagent::derived::{
     DerivationId, DerivedKey, DerivedKeys, Descriptor, Ed25519Seed, Mode, Policy, Recovery,
-    decode_new_reply, decode_new_request, decode_recover_request, listed_credential, new_reply,
-    new_request, recover_request, salt,
+    UnlockReply, decode_new_reply, decode_new_request, decode_recover_request, decode_unlock_reply,
+    decode_unlock_request, listed_credential, new_reply, new_request, recover_request, salt,
+    unlock_reply, unlock_request,
 };
 use skagent::pin_cache::{CredentialKey, KeyId};
 use skagent_fido::SshCredential;
@@ -238,10 +239,11 @@ fn every_derived_key_is_a_key_of_its_own() -> Result<()> {
 #[test]
 fn the_messages_of_ssh_new_are_read_strictly() -> Result<()> {
     ensure!(
-        decode_new_request(&new_request(Some("work laptop"))?)? == Some("work laptop".to_owned())
+        decode_new_request(&new_request(Policy::Unlocked, Some("work laptop"))?)?
+            == (Policy::Unlocked, Some("work laptop".to_owned()))
     );
-    ensure!(decode_new_request(&new_request(None)?)?.is_none());
-    ensure!(new_request(Some("line\nbreak")).is_err());
+    ensure!(decode_new_request(&new_request(Policy::Touch, None)?)? == (Policy::Touch, None));
+    ensure!(new_request(Policy::Touch, Some("line\nbreak")).is_err());
     // A reply is one key line as the agent writes it, with a descriptor.
     let line = key(1, Some("work laptop"))?.line()?;
     ensure!(decode_new_reply(&new_reply(&line)?)? == line);
@@ -261,20 +263,27 @@ fn the_messages_of_ssh_new_are_read_strictly() -> Result<()> {
         );
     }
 
-    let mut trailing = new_request(Some("x"))?;
+    let mut trailing = new_request(Policy::Touch, Some("x"))?;
     trailing.push(0);
-    let mut wrong_version = new_request(Some("x"))?;
-    if let Some(version) = wrong_version.first_mut() {
-        *version = 2;
-    }
-    let cut = new_request(Some("xyz"))?
+    let version = |byte| -> Result<Vec<u8>> {
+        let mut request = new_request(Policy::Touch, Some("x"))?;
+        *request.first_mut().context("empty")? = byte;
+        Ok(request)
+    };
+    let cut = new_request(Policy::Touch, Some("xyz"))?
         .get(..6)
         .context("short")?
         .to_vec();
+    let unknown_policy = new_request(Policy::Touch, None)?
+        .iter()
+        .map(|&byte| if byte == b't' { b'x' } else { byte })
+        .collect();
     for wrong in [
         trailing,
-        wrong_version,
+        version(1)?,
+        version(3)?,
         cut,
+        unknown_policy,
         Vec::new(),
         vec![1, 0, 0, 0, 1, b'\n'],
     ] {
@@ -426,15 +435,18 @@ fn a_comment_hides_nothing() -> Result<()> {
         "a\tb",
     ] {
         ensure!(
-            new_request(Some(hidden)).is_err(),
+            new_request(Policy::Touch, Some(hidden)).is_err(),
             "a comment with {hidden:?}"
         );
     }
-    ensure!(new_request(Some("Ünïcødé ✓ laptop")).is_ok());
+    ensure!(new_request(Policy::Touch, Some("Ünïcødé ✓ laptop")).is_ok());
     // A key line's reader drops whitespace at its end: the line has to read
     // back as written.
     for spaced in ["work ", " work", "work\u{a0}", "\u{2003}work", " "] {
-        ensure!(new_request(Some(spaced)).is_err(), "a comment {spaced:?}");
+        ensure!(
+            new_request(Policy::Touch, Some(spaced)).is_err(),
+            "a comment {spaced:?}"
+        );
         ensure!(
             key(1, Some(spaced)).is_err(),
             "a key with the comment {spaced:?}"
@@ -583,5 +595,82 @@ fn without_a_place_for_the_file_no_key_is_made() -> Result<()> {
     let refused = nowhere.check_room().err().context("room without a file")?;
     ensure!(format!("{refused:#}").contains("no state directory"));
     ensure!(nowhere.add(key(1, None)?).is_err() && nowhere.all().is_empty());
+    Ok(())
+}
+
+/// A key to unlock is named by its fingerprint, its descriptor or its line,
+/// or left out where one known key unlocks.
+#[test]
+fn a_key_to_unlock_is_named_or_the_only_one() -> Result<()> {
+    let unlocking = |byte| -> Result<DerivedKey> {
+        let touch = key(byte, None)?;
+        DerivedKey::new(
+            (touch.credential().clone(), *touch.credential_key()),
+            Descriptor {
+                policy: Policy::Unlocked,
+                ..descriptor(byte)
+            },
+            *touch.public(),
+            None,
+        )
+    };
+    let mut known = DerivedKeys::default();
+    ensure!(known.named("").is_err(), "no key, and one named");
+    known.add(key(1, None)?)?;
+    ensure!(known.named("").is_err(), "a touch key unlocks");
+    known.add(unlocking(2)?)?;
+    let two = unlocking(2)?;
+    ensure!(known.named("")? == &two);
+    ensure!(known.named(&two.fingerprint())? == &two);
+    ensure!(known.named(&two.descriptor().to_string())? == &two);
+    ensure!(known.named(&two.line()?)? == &two);
+    // The touch key, named, is found; whether it unlocks is the agent's.
+    ensure!(known.named(&key(1, None)?.fingerprint())? == &key(1, None)?);
+    // A line whose key isn't its descriptor's, and keys not known.
+    let mixed = format!(
+        "{} {}",
+        key(1, None)?
+            .line()?
+            .split(' ')
+            .take(2)
+            .collect::<Vec<_>>()
+            .join(" "),
+        two.descriptor()
+    );
+    ensure!(known.named(&mixed).is_err());
+    ensure!(known.named(&key(3, None)?.fingerprint()).is_err());
+    ensure!(known.named(&descriptor(4).to_string()).is_err());
+    known.add(unlocking(5)?)?;
+    ensure!(known.named("").is_err(), "one of several taken");
+    Ok(())
+}
+
+#[test]
+fn the_messages_of_ssh_unlock_are_read_strictly() -> Result<()> {
+    ensure!(decode_unlock_request(&unlock_request(Some(" SHA256:x "))?)? == "SHA256:x");
+    ensure!(decode_unlock_request(&unlock_request(None)?)?.is_empty());
+    ensure!(unlock_request(Some(&"x".repeat(2000))).is_err());
+    for reply in [
+        UnlockReply {
+            seconds: 28_800,
+            now: true,
+        },
+        UnlockReply {
+            seconds: 0,
+            now: false,
+        },
+    ] {
+        ensure!(decode_unlock_reply(&unlock_reply(reply)?)? == reply);
+    }
+    let mut trailing = unlock_reply(UnlockReply {
+        seconds: 1,
+        now: true,
+    })?;
+    trailing.push(0);
+    ensure!(decode_unlock_reply(&trailing).is_err());
+    ensure!(
+        decode_unlock_reply(&new_reply("12")?).is_err(),
+        "one string for two"
+    );
     Ok(())
 }

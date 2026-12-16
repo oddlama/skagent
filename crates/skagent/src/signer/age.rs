@@ -17,7 +17,7 @@ use skagent_fido::{
 use skagent_popup::{Host, Key, Queued, Request, Requester, State as Shown};
 use skagent_secret::SecretBuffer;
 
-use super::create::{Creating, Touches, Unlocked};
+use super::create::{Creating, Opened, Touches};
 use super::{
     Asked, Caching, Candidate, Job, LastWord, Signer, SigningTicket, Work, final_state,
     show_best_effort,
@@ -497,13 +497,13 @@ impl Signer {
         };
         // Listing takes the PIN and no touch, so a wrong PIN or an identity
         // that exists already never asks for one.
-        let Unlocked {
+        let Opened {
             routed,
             pin,
             listed: (),
             pairing,
         } = self
-            .unlock_to_create(
+            .open_to_create(
                 ticket,
                 session.as_deref_mut(),
                 (key, &creating),

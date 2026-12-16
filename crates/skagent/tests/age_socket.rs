@@ -286,7 +286,7 @@ async fn the_plugin_may_ask_for_file_keys_and_nothing_else() -> Result<()> {
         Running::ask(
             &agent.age,
             derived::NEW_EXTENSION,
-            derived::new_request(None)?
+            derived::new_request(derived::Policy::Touch, None)?
         )
         .await?
         .is_none(),
@@ -301,6 +301,16 @@ async fn the_plugin_may_ask_for_file_keys_and_nothing_else() -> Result<()> {
         .await?
         .is_none(),
         "the plugin recovered an SSH key"
+    );
+    ensure!(
+        Running::ask(
+            &agent.age,
+            derived::UNLOCK_EXTENSION,
+            derived::unlock_request(None)?
+        )
+        .await?
+        .is_none(),
+        "the plugin unlocked an SSH key"
     );
     // Its own request is answered: here, that there is no identity.
     ensure!(refused(agent.unwrap(&agent.age, Identity::AtHand).await?)? == Refusal::NoIdentity);
@@ -411,7 +421,7 @@ async fn a_stranger_is_answered_nothing() -> Result<()> {
         Running::ask(
             &agent.age,
             derived::NEW_EXTENSION,
-            derived::new_request(None)?
+            derived::new_request(derived::Policy::Touch, None)?
         )
         .await?
         .is_none()
@@ -509,11 +519,15 @@ async fn the_ssh_agent_socket_answers_no_age_request() -> Result<()> {
         (NEW_EXTENSION, wire::new_request(false)),
         (BATCH_EXTENSION, batch_request(0, None)?),
         (listing::EXTENSION, wire::simple_request()),
-        (derived::NEW_EXTENSION, derived::new_request(None)?),
+        (
+            derived::NEW_EXTENSION,
+            derived::new_request(derived::Policy::Touch, None)?,
+        ),
         (
             derived::RECOVER_EXTENSION,
             derived::recover_request(&format!("skagent:v1:portable:touch:{}", "00".repeat(16)))?,
         ),
+        (derived::UNLOCK_EXTENSION, derived::unlock_request(None)?),
     ] {
         ensure!(
             Running::ask(&agent.ssh, name, details).await?.is_none(),
@@ -558,11 +572,15 @@ async fn with_age_forwarding_the_ssh_agent_socket_decrypts_and_nothing_more() ->
         (NEW_EXTENSION, wire::new_request(false)),
         (BATCH_EXTENSION, batch_request(0, None)?),
         (listing::EXTENSION, wire::simple_request()),
-        (derived::NEW_EXTENSION, derived::new_request(None)?),
+        (
+            derived::NEW_EXTENSION,
+            derived::new_request(derived::Policy::Touch, None)?,
+        ),
         (
             derived::RECOVER_EXTENSION,
             derived::recover_request(&format!("skagent:v1:portable:touch:{}", "00".repeat(16)))?,
         ),
+        (derived::UNLOCK_EXTENSION, derived::unlock_request(None)?),
     ] {
         ensure!(
             Running::ask(&agent.ssh, name, details).await?.is_none(),
@@ -885,7 +903,8 @@ async fn each_socket_names_its_own_extensions() -> Result<()> {
             BATCH_EXTENSION,
             listing::EXTENSION,
             derived::NEW_EXTENSION,
-            derived::RECOVER_EXTENSION
+            derived::RECOVER_EXTENSION,
+            derived::UNLOCK_EXTENSION
         ],
         "{age:?}"
     );
@@ -894,6 +913,10 @@ async fn each_socket_names_its_own_extensions() -> Result<()> {
     ensure!(!ssh.contains(&derived::NEW_EXTENSION.to_owned()), "{ssh:?}");
     ensure!(
         !ssh.contains(&derived::RECOVER_EXTENSION.to_owned()),
+        "{ssh:?}"
+    );
+    ensure!(
+        !ssh.contains(&derived::UNLOCK_EXTENSION.to_owned()),
         "{ssh:?}"
     );
     ensure!(!ssh.contains(&listing::EXTENSION.to_owned()), "{ssh:?}");

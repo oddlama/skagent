@@ -205,3 +205,73 @@ async fn a_removal_that_cant_be_written_still_ends_the_unlocks() -> Result<()> {
     ensure!(std::fs::read_to_string(&file)? == edited);
     running.stop().await
 }
+
+/// Unlocking ahead of the first use is refused before a security key is
+/// asked anything, wherever it can't be done as the user would agree to it.
+#[tokio::test]
+async fn an_unlock_is_refused_where_it_cant_be_shown_or_kept() -> Result<()> {
+    use skagent::pin_cache::CachePolicy;
+    use skagent::prompt::{Askpass, PinPrompt};
+
+    let unlocking = key(1, Policy::Unlocked)?;
+    let askpass = || PinPrompt::Askpass(Askpass::new("/nonexistent/askpass".into()));
+    let with_prompt =
+        || Signer::new(Some(askpass()), CachePolicy::default()).without_security_keys();
+    let refused = |result: Result<_>| -> Result<String> {
+        match result {
+            Ok(_) => anyhow::bail!("unlocked"),
+            Err(error) => Ok(format!("{error:#}")),
+        }
+    };
+
+    let signer = with_prompt();
+    signer.set_caching_available(true).await;
+    let why = refused(
+        signer
+            .unlock_derived(&key(1, Policy::Touch)?, signer.ticket(), true)
+            .await,
+    )?;
+    ensure!(why.contains("of the policy touch"), "{why}");
+    let why = refused(
+        signer
+            .unlock_derived(&unlocking, signer.ticket(), false)
+            .await,
+    )?;
+    ensure!(why.contains("doesn't keep the derived keys' file"), "{why}");
+
+    // No prompt that could say it.
+    let silent = Signer::default().without_security_keys();
+    silent.set_caching_available(true).await;
+    let why = refused(
+        silent
+            .unlock_derived(&unlocking, silent.ticket(), true)
+            .await,
+    )?;
+    ensure!(why.contains("takes a prompt"), "{why}");
+
+    // The popup can't show an unlock yet.
+    let popup = with_prompt().with_popup(std::sync::Arc::new(skagent::popup::Popup::new(
+        "/nonexistent/popup".into(),
+        skagent_popup::style::Style::default(),
+    )));
+    popup.set_caching_available(true).await;
+    let why = refused(popup.unlock_derived(&unlocking, popup.ticket(), true).await)?;
+    ensure!(why.contains("popup can't show"), "{why}");
+
+    // PINs can't be cached: nothing can be kept.
+    let pending = with_prompt();
+    let why = refused(
+        pending
+            .unlock_derived(&unlocking, pending.ticket(), true)
+            .await,
+    )?;
+    ensure!(why.contains("can't be cached"), "{why}");
+
+    // Unlocked already: nothing is asked, and it says until when.
+    ensure!(unlock(&signer, &unlocking, 1, plugged_in()?, &signer.ticket()).await?);
+    let (ends, unlocked) = signer
+        .unlock_derived(&unlocking, signer.ticket(), true)
+        .await?;
+    ensure!(unlocked.is_none() && ends > std::time::Instant::now());
+    Ok(())
+}
