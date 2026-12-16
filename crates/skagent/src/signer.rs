@@ -104,8 +104,9 @@ pub struct Signer {
 #[derive(Debug, Clone)]
 pub struct SigningTicket {
     all: watch::Receiver<()>,
-    /// Closed (sender dropped) when this key is removed.
-    credential: Option<watch::Receiver<()>>,
+    /// Closed (sender dropped) when this key is removed: one key, not its
+    /// credential, which derived keys share ([`KeyId`]).
+    key: Option<watch::Receiver<()>>,
     /// When the request was authorized: how long its steps took is logged
     /// from here (debug).
     issued: Instant,
@@ -132,9 +133,9 @@ impl SigningTicket {
         // A closed channel is an error, and an error means revoked.
         let revoked = self.all.has_changed().unwrap_or(true)
             || self
-                .credential
+                .key
                 .as_ref()
-                .is_some_and(|credential| credential.has_changed().unwrap_or(true));
+                .is_some_and(|key| key.has_changed().unwrap_or(true));
         ensure!(
             !revoked,
             "request cancelled by PIN eviction or key removal; request it again"
@@ -149,11 +150,11 @@ impl SigningTicket {
     /// [`SigningTicket::check`] pass again after a global revocation.
     pub async fn revoked(&self) {
         let mut all = self.all.clone();
-        match self.credential.clone() {
-            Some(mut credential) => {
+        match self.key.clone() {
+            Some(mut key) => {
                 tokio::select! {
                     _ = all.changed() => {}
-                    _ = credential.changed() => {}
+                    _ = key.changed() => {}
                 }
             }
             None => {
@@ -468,14 +469,7 @@ impl Job for SignJob<'_> {
         // handle, or the identity's public key may not be the one the
         // handle belongs to.
         let signature = verified_signature(self.identity, self.data, &statement)?;
-        ensure!(
-            !asked.touch || statement.user_present(),
-            "the assertion lacks user presence"
-        );
-        ensure!(
-            !asked.pin || statement.user_verified(),
-            "the assertion lacks user verification"
-        );
+        check_statement_flags(asked.touch, asked.pin, &statement)?;
         Ok(signature)
     }
 
@@ -839,7 +833,7 @@ impl Signer {
     pub fn ticket(&self) -> SigningTicket {
         SigningTicket {
             all: self.invalidation.subscribe(),
-            credential: None,
+            key: None,
             issued: Instant::now(),
         }
     }
@@ -851,21 +845,20 @@ impl Signer {
             .await
     }
 
-    /// Authorizes a request for the credential `key`, see
-    /// [`Signer::ticket_for`].
+    /// Authorizes a request for the key `key`, see [`Signer::ticket_for`].
     async fn ticket_for_key(&self, key: KeyId) -> SigningTicket {
         let mut state = self.state.lock().await;
         state
             .revocations
             .retain(|_, sender| sender.receiver_count() > 0);
-        let credential = state
+        let revoked = state
             .revocations
             .entry(key)
             .or_insert_with(|| watch::channel(()).0)
             .subscribe();
         SigningTicket {
             all: self.invalidation.subscribe(),
-            credential: Some(credential),
+            key: Some(revoked),
             issued: Instant::now(),
         }
     }
@@ -1329,15 +1322,15 @@ impl Signer {
             job.doing()
         );
         match done {
-            Ok((done, granted)) => Ok((
+            Ok((done, consent)) => Ok((
                 done,
                 LastWord {
                     session,
                     key: job.popup_key(),
                     request: job.popup_request(),
                     security_key,
-                    touched: true,
-                    granted,
+                    touched: consent.touch,
+                    granted: consent.batch,
                 },
             )),
             Err(error) => {
@@ -1380,15 +1373,16 @@ impl Signer {
     }
 
     /// The job on the security key that holds its credential, with the PIN
-    /// and a touch, and whether the touch grants what the job offers beyond
-    /// itself.
+    /// and a touch unless a grant covers it, and what the user agreed to:
+    /// whether there was a touch, and whether it grants what the job offers
+    /// beyond itself.
     async fn run_on_device<J: Job>(
         &self,
         job: &J,
         ticket: &SigningTicket,
         mut session: Option<&mut PopupSession>,
         security_key: &mut Option<SecurityKey>,
-    ) -> Result<(J::Done, bool)> {
+    ) -> Result<(J::Done, Consent)> {
         let key = job.credential().clone();
         let _credential = tokio::select! {
             biased;
@@ -1450,7 +1444,7 @@ impl Signer {
                 .attempt(&running, session.as_deref_mut(), routed, round)
                 .await?
             {
-                Attempt::Done(done, granted) => return Ok((done, granted)),
+                Attempt::Done(done, consent) => return Ok((done, consent)),
                 Attempt::WrongPin(back) => {
                     routed = back;
                     Round {
@@ -1620,7 +1614,7 @@ impl Signer {
             pairing,
         )
         .await?;
-        Ok(Attempt::Done(done, consent.batch))
+        Ok(Attempt::Done(done, consent))
     }
 
     /// After an attempt failed with `error`: notes it, and in the popup
@@ -2396,9 +2390,9 @@ struct Consent {
 
 /// How an attempt ended, short of an error.
 enum Attempt<T> {
-    /// The result, and whether the touch grants what the job offers beyond
-    /// it.
-    Done(T, bool),
+    /// The result, and what the user agreed to for it: whether there was a
+    /// touch, and what it grants beyond the request.
+    Done(T, Consent),
     /// The user typed a wrong PIN in the popup: ask again on this device.
     WrongPin(RoutedDevice),
     /// Nobody touched the key in time: the popup offers to try again with
@@ -2759,6 +2753,27 @@ pub fn popup_remote(remote: &Remote) -> Forwarded {
         via: remote.via.as_ref().map(popup_host),
         further: remote.further.iter().map(popup_host).collect(),
     }
+}
+
+/// Checks the flags of a signature's statement against what was asked of
+/// the security key: a touch (`touch`) has to show as user presence, the
+/// PIN (`pin`) as user verification. What wasn't asked may show or not: a
+/// key made with `no-touch-required` may still say it saw a touch.
+///
+/// # Errors
+///
+/// Returns an error naming the flag that is missing: the signature isn't
+/// used.
+pub fn check_statement_flags(touch: bool, pin: bool, statement: &Statement) -> Result<()> {
+    ensure!(
+        !touch || statement.user_present(),
+        "the assertion lacks user presence"
+    );
+    ensure!(
+        !pin || statement.user_verified(),
+        "the assertion lacks user verification"
+    );
+    Ok(())
 }
 
 /// What a signature is for, as the popup shows it: `purpose`, and who

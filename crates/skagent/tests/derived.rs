@@ -27,6 +27,16 @@ const TOUCH_SALT_FOR_ID_ZERO: &str =
 const SEED_FOR_ANSWER_ONE: &str =
     "7996836dce6fa0679ff14d65330e0bff556fe6772beaec9086025b690bcc91aa";
 
+/// `SHA-256("skagent/ssh/v1/touch/" ‖ "000102…0f")`, computed apart: an id
+/// of distinct bytes, which a mistake in their order or encoding changes.
+const TOUCH_SALT_FOR_ID_COUNTING: &str =
+    "e57700d3495917e45e191c891b2c6c95aae4c7dd419127d1a87d1b49b94e8017";
+
+/// HKDF-SHA-256 of the bytes 0 to 31 with info `skagent/ssh/v1/ed25519`,
+/// computed apart.
+const SEED_FOR_ANSWER_COUNTING: &str =
+    "4801c543f7cb283325f776c587f87ca42fa43603b24bd7420e7dd2d4ab523808";
+
 fn unhex(text: &str) -> Result<Vec<u8>> {
     (0..text.len())
         .step_by(2)
@@ -69,6 +79,23 @@ fn the_salt_and_the_seed_are_what_the_labels_say() -> Result<()> {
     ensure!(
         seed.public_key()? == Ed25519Keypair::from_seed(&expected).public,
         "the seed changed"
+    );
+    // Distinct bytes, in their order.
+    let counting: [u8; 16] = std::array::from_fn(|index| u8::try_from(index).unwrap_or(0));
+    ensure!(
+        salt(Policy::Touch, &DerivationId::from(counting)).to_vec()
+            == unhex(TOUCH_SALT_FOR_ID_COUNTING)?,
+        "the salt of a counting id changed"
+    );
+    ensure!(DerivationId::from(counting).to_string() == "000102030405060708090a0b0c0d0e0f");
+    let answer: [u8; 32] = std::array::from_fn(|index| u8::try_from(index).unwrap_or(0));
+    let seed = Ed25519Seed::from_device_output(&SecretBuffer::from_slice(&answer)?)?;
+    let expected: [u8; 32] = unhex(SEED_FOR_ANSWER_COUNTING)?
+        .try_into()
+        .map_err(|_short| anyhow::anyhow!("32 bytes"))?;
+    ensure!(
+        seed.public_key()? == Ed25519Keypair::from_seed(&expected).public,
+        "the seed of a counting answer changed"
     );
     // Another id, another salt.
     ensure!(
@@ -183,6 +210,9 @@ fn every_derived_key_is_a_key_of_its_own() -> Result<()> {
     ensure!(one.key_id() != two.key_id(), "two keys");
     ensure!(one.key_id() != KeyId::of(one.key()));
     ensure!(one.key_id().credential() == &one.key());
+    // By the whole descriptor: the same one, the same key.
+    ensure!(descriptor(1).digest() == descriptor(1).digest());
+    ensure!(descriptor(1).digest() != descriptor(2).digest());
     Ok(())
 }
 

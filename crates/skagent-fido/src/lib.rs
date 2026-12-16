@@ -24,7 +24,7 @@ mod ssh_derived;
 pub mod yubikey;
 pub use age::{
     AGE_PUBLIC_KEY_BYTES, AGE_RP_ID, AGE_USER_ID_BYTES, AgeCredential, DERIVED_SECRET_BYTES,
-    Derivation,
+    Derivation, check_derivation_flags,
 };
 pub use pairing::{PAIRING_RP_ID, PairingCredential};
 pub use resident::ResidentCredential;

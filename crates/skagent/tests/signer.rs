@@ -9,7 +9,7 @@ use anyhow::{Context as _, Result, ensure};
 use signature::Signer as _;
 use skagent::destination::{Destination, Purpose};
 use skagent::identities::SkIdentity;
-use skagent::signer::{popup_request, ssh_signature, verified_signature};
+use skagent::signer::{check_statement_flags, popup_request, ssh_signature, verified_signature};
 use skagent_fido::Statement;
 use ssh_agent_lib::ssh_key::sha2::{Digest as _, Sha256};
 use ssh_agent_lib::ssh_key::{Algorithm, Signature};
@@ -136,5 +136,42 @@ fn the_popup_gets_every_host_on_the_way() -> Result<()> {
                 },
             ]
     );
+    Ok(())
+}
+
+/// What was asked of a security key shows in the flags it signed: a touch
+/// as user presence, the PIN as user verification. What wasn't asked may
+/// show or not. Independent of what a real or the virtual key sets: the
+/// virtual one says it saw a touch whenever a PIN came along.
+#[test]
+fn a_signature_shows_what_was_asked_for_it() -> Result<()> {
+    let statement = |flags| Statement {
+        signature: vec![0; 64],
+        flags,
+        counter: 1,
+    };
+    let (up, uv) = (Statement::USER_PRESENT, Statement::USER_VERIFIED);
+    // (touch asked, PIN asked, flags, taken)
+    for (touch, pin, flags, taken) in [
+        // An ordinary signature of a verify-required key.
+        (true, true, up | uv, true),
+        (true, true, uv, false),
+        (true, true, up, false),
+        (true, true, 0, false),
+        // Without a touch, as granted: the verified PIN is enough.
+        (false, true, uv, true),
+        (false, true, up | uv, true),
+        (false, true, up, false),
+        (false, true, 0, false),
+        // A key without verify-required: the touch.
+        (true, false, up, true),
+        (true, false, up | uv, true),
+        (true, false, uv, false),
+    ] {
+        ensure!(
+            check_statement_flags(touch, pin, &statement(flags)).is_ok() == taken,
+            "touch {touch}, PIN {pin}, flags {flags:#04x}: taken should be {taken}"
+        );
+    }
     Ok(())
 }

@@ -78,7 +78,9 @@ impl fmt::Debug for CredentialKey {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct KeyId {
     credential: CredentialKey,
-    derivation: Option<[u8; 16]>,
+    /// For a derived key, a digest of its whole descriptor: the same id
+    /// with another policy is another key.
+    derivation: Option<[u8; 32]>,
 }
 
 impl KeyId {
@@ -91,9 +93,10 @@ impl KeyId {
         }
     }
 
-    /// One of the keys derived from `credential`, by its derivation's id.
+    /// One of the keys derived from `credential`, by a digest of its
+    /// descriptor (`crate::derived::Descriptor::digest`).
     #[must_use]
-    pub fn derived(credential: CredentialKey, derivation: [u8; 16]) -> Self {
+    pub fn derived(credential: CredentialKey, derivation: [u8; 32]) -> Self {
         Self {
             credential,
             derivation: Some(derivation),

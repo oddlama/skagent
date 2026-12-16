@@ -283,7 +283,8 @@ impl Device {
         credential.set_type_eddsa()?;
         credential.set_rp(rp.rp_id, RP_NAME)?;
         credential.set_user(user_id, rp.user_name)?;
-        // Nothing to attest to anyone, and the credential never signs for us.
+        // Nothing to attest to anyone: the attestation isn't kept. What the
+        // credential signs later is checked with the public key it returns.
         credential.set_clientdata_hash(&[0; 32])?;
         credential.set_resident(raw::Opt::True)?;
         credential.set_protection_uv_required()?;
@@ -364,19 +365,7 @@ impl Device {
                 self.path
             )
         })?;
-        // Without verification a key may answer with another secret (CTAP 2.1
-        // keeps one for either case), and without a touch it shouldn't answer
-        // at all.
-        ensure!(
-            flags & Statement::USER_VERIFIED != 0,
-            "{} derived a secret without verifying the PIN; it is not used",
-            self.path
-        );
-        ensure!(
-            flags & Statement::USER_PRESENT != 0,
-            "{} derived a secret without a touch; it is not used",
-            self.path
-        );
+        check_derivation_flags(flags).with_context(|| format!("deriving on {}", self.path))?;
         let secret = assertion
             .with_hmac_secret(0, SecretBuffer::from_slice)
             .with_context(|| format!("{} returned no secret for {}", self.path, rp.what))?
@@ -394,4 +383,24 @@ impl Device {
             signature,
         })
     }
+}
+
+/// Checks the flags of a derivation's answer: the security key verified the
+/// PIN and saw a touch. Without verification a key may answer with another
+/// secret (CTAP 2.1 keeps one for either case), and without a touch it
+/// shouldn't answer at all.
+///
+/// # Errors
+///
+/// Returns an error naming the flag that is missing: the answer isn't used.
+pub fn check_derivation_flags(flags: u8) -> Result<()> {
+    ensure!(
+        flags & Statement::USER_VERIFIED != 0,
+        "the security key derived a secret without verifying the PIN; it is not used"
+    );
+    ensure!(
+        flags & Statement::USER_PRESENT != 0,
+        "the security key derived a secret without a touch; it is not used"
+    );
+    Ok(())
 }

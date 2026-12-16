@@ -240,6 +240,19 @@ impl Descriptor {
     }
 }
 
+impl Descriptor {
+    /// A digest of everything that makes the key: what tells two keys of
+    /// one credential apart ([`KeyId`]).
+    #[must_use]
+    pub fn digest(&self) -> [u8; 32] {
+        Sha256::new()
+            .chain_update(b"skagent derived key\0")
+            .chain_update(self.to_string().as_bytes())
+            .finalize()
+            .into()
+    }
+}
+
 impl fmt::Display for Descriptor {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -275,6 +288,14 @@ impl FromStr for Descriptor {
 
 /// The private key of a derived Ed25519 key, in locked memory, for as long
 /// as one signature takes.
+///
+/// Locked memory holds the seed only. Deriving it and signing with it make
+/// short-lived copies in ordinary memory: the HKDF output, and the key pair
+/// `ssh-key` builds for one signature, with the signing key `ed25519-dalek`
+/// expands from it. Each is wiped when it is dropped (`Zeroizing`, their
+/// own `Drop`), but isn't locked: it may be swapped out while it lives. No
+/// core dump has it: the agent turns them off
+/// (`skagent_secret::harden_process`).
 pub struct Ed25519Seed(SecretBuffer);
 
 impl Ed25519Seed {
@@ -467,7 +488,7 @@ impl DerivedKey {
     /// The key as tickets know it: one of its credential's.
     #[must_use]
     pub fn key_id(&self) -> KeyId {
-        KeyId::derived(self.key(), *self.descriptor.id.bytes())
+        KeyId::derived(self.key(), self.descriptor.digest())
     }
 }
 
