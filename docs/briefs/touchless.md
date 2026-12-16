@@ -107,6 +107,22 @@ screen says it; the agent will tell the popup in the request.
 - **One screen or two** for "this request" and "the grant": the slot can
   carry only one action.
 
+## unlocked derived keys
+
+Derived SSH keys of the policy `unlocked` (`docs/ssh-derived.md`) are
+unlocked by their first use from this machine, or by `skagent ssh unlock`:
+the derivation's PIN and touch keep the key in memory, and it signs logins
+without a touch until skagent forgets the PIN, its lifetime is up, the user
+presses Stop in its standing notification, or (unless `unlocked-detached`)
+the security key is unplugged. With pinentry and askpass the prompt says so;
+the popup has no words for it yet, so there such keys take a touch every
+time. What it would need, next to the cases above:
+
+- `pin` and `touch` for a signature that unlocks the key, and for `skagent
+  ssh unlock` (no signature: "Unlock work laptop", with what it grants and
+  until when, and whether it outlasts unplugging);
+- what shows that a key is unlocked, if anything beyond the notification.
+
 ## what to hand back
 
 Screens with names, in both themes, for: `pin` with the grant, `touch` with

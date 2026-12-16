@@ -647,11 +647,43 @@ watch the test fail, restore.
      (`ssh-add -d`, `-D`; a removed key stays in `ssh.toml`, marked) and
      `skagent ssh recover` for a key that file holds. `vm-ssh-derived` has
      each, with sshd.
-   - **5b.** The `unlocked` and `unlocked-detached` policies, `skagent ssh
-     unlock`, the ends of an unlock, the standing notification. A VM test:
-     an unlock ended by lock, sleep, forget, its lifetime and an unplug, and
-     not by an unplug for `unlocked-detached`; nothing kept without a
-     confirmation.
+   - ~~**5b.**~~ Done, in four parts:
+     - `crate::unlocked`, a state machine over explicit time: an unlock is
+       one key's, holds its seed in `memfd_secret` memory where the kernel
+       has it and signs where it lies, covers what its grant names, lasts
+       the key's own lifetime from the unlock and its idle time from the
+       last use, and ends for good with a reason (stopped, time, idle,
+       unplugged unless detached, PINs evicted, removed). The signer keeps
+       the unlocks next to the PINs, so `Signer::evict` ends them under the
+       same lock. Revocation doesn't wait for `ssh.toml`: `ssh-add -D` ends
+       every unlock before it tries to write the removal, and removing one
+       key ends its unlock first.
+     - Unlocking: `skagent ssh new --policy`; a key's first use from this
+       machine offers the unlock in its prompt (decided before the prompt
+       and kept to), confirmed with the PIN typed there or, with the PIN
+       cached, a confirmation; `skagent ssh unlock` the same ahead of time.
+       Decided with the review: only the agent that holds `ssh.toml.lock`
+       holds seeds (`DerivedKeys::owns_file`); the popup can't show an
+       unlock yet, so with it such keys take a touch every time, twice
+       over (no offer, and `Job::popup_shows_grant`); forwarded requests
+       never unlock and never sign with a held seed, `forwarded = "allow"`
+       counting as `"touch"` until step 7. Signing with a held seed happens
+       under the signer's state lock, so a signature and a revocation never
+       interleave.
+     - The watcher of each unlock: its time and idle time end it at that
+       moment, a standing notification counts what it signed and has a Stop
+       button (`signer::indicator`, now shared with batches), the end is
+       logged with its reason. Held keys are listed first.
+     - `vm-ssh-derived`: the unlock offered and confirmed, a no ending the
+       request, `skagent ssh unlock`, signed data and forwarded logins
+       touched for, a second agent and the popup unlocking nothing, the
+       notification and Stop, and every end: the agent's lock, the
+       session's lock, suspend, forget, an unplug (not of a detached key,
+       which signs on without its security key), removal, `-D`, forget
+       during the unlock's touch, the lifetime and the idle time.
+     Open: the popup's screens for an unlock
+     ([`briefs/touchless.md`](briefs/touchless.md)), forwarded requests of
+     unlocked keys (step 7).
    - **5c.** `skagent ssh recover` for a key this machine never knew (from
      its security key, checking the key line), `skagent ssh list` and
      `skagent list`, `skagent load` on a fresh machine (keys named in the

@@ -585,8 +585,38 @@ brings one back:
 $ skagent ssh recover "$(cat work-laptop.pub)"
 ```
 
-Recovering a key on a machine that never knew it, post-quantum keys and keys
-unlocked once are planned ([`docs/ssh-derived.md`](docs/ssh-derived.md)).
+#### Keys that unlock
+
+A key made with `--policy unlocked` is unlocked once, with the PIN and a
+touch, and then signs logins from this machine without a touch:
+
+```sh
+$ skagent ssh new --policy unlocked --comment "work laptop"
+$ skagent ssh unlock          # or just use it: the first login offers it
+```
+
+The prompt says what you agree to ("and then keep the key unlocked: for up
+to 8 hours it signs logins from this machine without a touch, until skagent
+forgets the PIN"); typing the PIN agrees, and with the PIN cached skagent
+asks you to confirm first. A standing notification shows the key while it is
+unlocked, counts what it signed, and has a Stop button. The unlock ends with
+whatever makes skagent [forget your PIN](#when-skagent-forgets-your-pin), the
+key's `--pin-policy` lifetime and idle time, removing the key, Stop, and
+unplugging the security key. A key made with `--policy unlocked-detached`
+stays unlocked when you unplug it: for a machine that goes on working while
+you walk away with the key. The policy is part of the key: another policy is
+another public key, so nothing can turn a key that takes a touch into one
+that doesn't.
+
+Still touched for: signed data (unless `touch-data = "local"` for the key),
+requests through a forwarded agent (`forwarded = "allow"` doesn't change that
+yet), and everything while you use [the popup](#the-popup), which can't show
+an unlock yet. Only the agent that keeps `ssh.toml` unlocks keys. While a key
+is unlocked, its private key is in skagent's memory, and anything running as
+you can log in with it without you doing anything.
+
+Recovering a key on a machine that never knew it and post-quantum keys are
+planned ([`docs/ssh-derived.md`](docs/ssh-derived.md)).
 
 ### age
 
@@ -734,8 +764,8 @@ Protected:
 
 Not protected:
 
-- **Malware running as you** in an unlocked session can get signatures whenever you touch the key, like with any agent. It could also log your PIN while you type it. While a key may sign [without a touch](#keys-that-sign-without-a-touch), it gets that key's signatures without you doing anything at all.
-- **root** can do anything anyway. That includes reading an age key from skagent's memory during the moment it decrypts a file, or while a batch runs, which opens every file for that key, old and new.
+- **Malware running as you** in an unlocked session can get signatures whenever you touch the key, like with any agent. It could also log your PIN while you type it. While a key may sign [without a touch](#keys-that-sign-without-a-touch), or a derived key is [unlocked](#keys-that-unlock), it gets that key's signatures without you doing anything at all.
+- **root** can do anything anyway. That includes reading an age key from skagent's memory during the moment it decrypts a file, or while a batch runs, which opens every file for that key, old and new; and a derived SSH key while it signs, or for as long as it is unlocked, which gives that key for good.
 - **A program you run in a batch** decrypts what it likes while the batch lasts, and so does anything that can change what the batch runs.
 - **A malicious USB device** you use before skagent paired with your real key, or one that sits between your key and the computer and passes its messages on, receives the PIN, same as with OpenSSH.
 

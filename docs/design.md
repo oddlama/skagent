@@ -95,6 +95,7 @@ Secrets (cached PINs, the `LOCK` passphrase) live in `skagent-secret` buffers:
 | `EXTENSION session-bind@openssh.com` | verify the host key's signature over the session ID and record the hop for this connection; also while locked, like OpenSSH. Failures answer `EXTENSION_FAILURE` |
 | `EXTENSION query` | lists the supported extensions |
 | `EXTENSION ssh-new@skagent` | on the socket for skagent's own programs, from `skagent ssh new` only: derives a new SSH key from a security key ([`ssh-derived.md`](ssh-derived.md)) and answers with its public key line. Derived keys are listed by `REQUEST_IDENTITIES` after the sk keys and sign with a derivation per signature |
+| `EXTENSION ssh-unlock@skagent` | on the socket for skagent's own programs, from `skagent ssh unlock` only: unlocks a derived key of the policy `unlocked` or `unlocked-detached` ahead of its first use, on a prompt that says what it grants; refused for a key of the policy `touch`, an agent that doesn't keep `ssh.toml`, the popup, an agent without a prompt, and while PINs can't be cached |
 | `EXTENSION ssh-recover@skagent` | on the socket for skagent's own programs, from `skagent ssh recover` only: brings back a removed derived key that `ssh.toml` holds, by its descriptor or its public key line (whose key is checked), and answers with the line. No security key is asked |
 | anything else | `FAILURE` |
 
@@ -193,4 +194,4 @@ Following OpenSSH's ssh-agent (`destination.rs`, ported from `identity_permitted
 10. macOS (aarch64-darwin): planned, see [`macos.md`](macos.md).
 11. skagent-pinentry, a popup of our own for PIN, touch and errors: planned, see [`pinentry.md`](pinentry.md).
 12. ~~Decrypting age files with a key derived from the security key.~~ Done, see [`age.md`](age.md): identities, decrypting one file per touch, the plugin (`checks.vm-age`), batches (`checks.vm-batch`), forwarding (`checks.vm-age-forwarding`), the home-manager module's options. agenix-rekey on a real repository with a real key is still to be tried.
-13. SSH keys derived from a security key (`ssh-ed25519`, `ssh-mldsa44-ed25519`), sk keys without a touch, keys derived with one machine's TPM, see [`ssh-derived.md`](ssh-derived.md). Built: sk keys without a touch; `ssh-ed25519` keys with a touch per signature, their removal, and recovering removed ones (`checks.vm-ssh-derived`). The rest is planned.
+13. SSH keys derived from a security key (`ssh-ed25519`, `ssh-mldsa44-ed25519`), sk keys without a touch, keys derived with one machine's TPM, see [`ssh-derived.md`](ssh-derived.md). Built: sk keys without a touch; `ssh-ed25519` keys with a touch per signature, and keys that unlock (`unlocked`, `unlocked-detached`); their removal, and recovering removed ones (`checks.vm-ssh-derived`). The rest is planned.
