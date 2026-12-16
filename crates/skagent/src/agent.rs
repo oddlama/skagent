@@ -557,7 +557,7 @@ impl AgentSession {
                 &identity,
                 &request.data,
                 ticket,
-                (&purpose, caller.as_ref()),
+                (&purpose, caller.as_ref(), self.bindings.reach()),
             ),
         )
         .await?;

@@ -14,7 +14,7 @@ use skagent_popup::{Host, Key, Mistake, Queued, Request, Requester, State as Sho
 use skagent_secret::SecretBuffer;
 
 use super::{
-    Caching, Candidate, Job, LastWord, Signer, SigningTicket, TOUCH_TIMEOUT_HINT, Work,
+    Asked, Caching, Candidate, Job, LastWord, Signer, SigningTicket, TOUCH_TIMEOUT_HINT, Work,
     final_state, popup_cancelled, read_retries, select_in_popup, show_best_effort, with_tries_left,
 };
 use crate::age::AgeIdentity;
@@ -217,7 +217,9 @@ impl Job for DeriveJob {
         "decrypting"
     }
 
-    fn work(&self) -> Work<SecretBuffer> {
+    fn work(&self, _touch: bool) -> Work<SecretBuffer> {
+        // Always with a touch: the security key refuses hmac-secret without
+        // one, and is never asked (`skagent_fido::Device::derive`).
         let credential = self.credential.clone();
         let salt = batch_salt();
         Box::new(move |device, pin| {
@@ -229,12 +231,12 @@ impl Job for DeriveJob {
     fn accept(
         &self,
         answer: SecretBuffer,
-        with_pin: bool,
+        asked: Asked,
         device: &DeviceIdentity,
     ) -> Result<Derived> {
         // The fido layer refused an answer without a touch or without the
         // PIN verified; this is the same rule from this side.
-        ensure!(with_pin, "an age identity was used without the PIN");
+        ensure!(asked.pin, "an age identity was used without the PIN");
         ensure!(
             answer.len() == DERIVED_SECRET_BYTES,
             "the security key's answer has {} bytes, not {DERIVED_SECRET_BYTES}",

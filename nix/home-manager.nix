@@ -139,7 +139,18 @@ let
   # Only what's set: the agent refuses unknown or empty settings.
   generatedConfig = (pkgs.formats.toml { }).generate "skagent-config.toml" (
     {
-      keys = lib.mapAttrs (_: key: lib.filterAttrs (_: value: value != null) key) cfg.keys;
+      keys = lib.mapAttrs (
+        _: key:
+        lib.filterAttrs (_: value: value != null) {
+          inherit (key)
+            emoji
+            label
+            touch
+            forwarded
+            ;
+          touch-data = key.touchData;
+        }
+      ) cfg.keys;
       security-keys = lib.mapAttrs (
         _: securityKey: lib.filterAttrs (_: value: value != null) securityKey
       ) cfg.securityKeys;
@@ -417,6 +428,57 @@ in
               example = "github-work";
               description = "Shown instead of the key's comment in prompts and logs.";
             };
+            touch = mkOption {
+              type = types.nullOr (
+                types.enum [
+                  "always"
+                  "local"
+                ]
+              );
+              default = null;
+              example = "local";
+              description = ''
+                When logins with the key go without a touch. `always`: never.
+                `local`: requests from this machine, once you granted it: the
+                PIN prompt says so, or with the PIN cached skagent asks you to
+                confirm, and the grant ends with the PIN. Unset: what the key
+                says (`ssh-keygen -O no-touch-required` means `local`). Only
+                for `verify-required` keys, and not with the popup yet: it
+                asks for a touch every time.
+              '';
+            };
+            touchData = mkOption {
+              type = types.nullOr (
+                types.enum [
+                  "always"
+                  "local"
+                ]
+              );
+              default = null;
+              example = "local";
+              description = ''
+                Like `touch`, for signed data: git commits and tags,
+                `ssh-keygen -Y sign`. `ssh-keygen -Y verify` doesn't check
+                whether a signature was touched for, so unset means `always`.
+              '';
+            };
+            forwarded = mkOption {
+              type = types.nullOr (
+                types.enum [
+                  "touch"
+                  "refuse"
+                  "allow"
+                ]
+              );
+              default = null;
+              example = "refuse";
+              description = ''
+                What requests through a forwarded agent get: a touch (unset),
+                refused, or `allow`: the same as a local request, if your
+                grant says so too. A connection whose session binding failed
+                gets a touch for `allow`.
+              '';
+            };
           };
         }
       );
@@ -430,8 +492,8 @@ in
         }
       '';
       description = ''
-        How SSH keys are shown, by their fingerprint as `ssh-add -l` shows
-        it.
+        How SSH keys are shown, and when they sign without a touch, by their
+        fingerprint as `ssh-add -l` shows it.
       '';
     };
 

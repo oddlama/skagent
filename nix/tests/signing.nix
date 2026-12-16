@@ -1,6 +1,7 @@
 # Signing through skagent with a (virtual) security key, end to end: stock
 # ssh-keygen and ssh as clients, a real sshd as the server, logind for screen
-# lock events. Covers the PIN cache and every way a cached PIN goes away.
+# lock events. Covers the PIN cache and every way a cached PIN goes away, and
+# keys that sign without a touch once the user granted it.
 {
   pkgs,
   package,
@@ -119,6 +120,7 @@ pkgs.testers.runNixOSTest {
             " --setenv SKAGENT_TEST_ASKPASS_LOG=${promptLog}"
             " --setenv SKAGENT_TEST_ASKPASS_GATE=${socketDir}/hold-prompt"
             " --setenv SKAGENT_TEST_PINENTRY_LOG=${pinentryLog}"
+            " --setenv SKAGENT_TEST_CONFIRM_FILE=${socketDir}/confirm"
             " --setenv DBUS_SESSION_BUS_ADDRESS=${notifications.address}"
             # No pairing: its first-use touch is vm-popup's subject.
             f" ${package}/bin/skagent serve --no-pairing --socket ${socket} {' '.join(args)}"
@@ -456,6 +458,124 @@ pkgs.testers.runNixOSTest {
         assert "secretmem" in maps, "no memfd_secret memory in the agent"
         stop_agent("skagent-secretmem")
 
+    def login(identity: str, command: str = "echo logged-in", forward: bool = False) -> tuple[int, str]:
+        agent = "-A" if forward else ""
+        return alice(
+            f"SSH_AUTH_SOCK=${socket} ssh {agent} -o IdentitiesOnly=yes -i ~/{identity}.pub"
+            f" -o StrictHostKeyChecking=accept-new -o BatchMode=yes localhost {shlex.quote(command)}"
+        )
+
+    # From the session the agent was forwarded to, back to this machine.
+    inner = "ssh -o IdentitiesOnly=yes -i ~/id_nt.pub -o BatchMode=yes localhost echo inner"
+
+    def confirmations() -> list[str]:
+        return [line for line in machine.succeed("cat ${promptLog}").splitlines() if line.startswith("Use ")]
+
+    def latest_prompt() -> str:
+        return machine.succeed("tail -n 1 ${promptLog}").strip()
+
+    def counts() -> tuple[int, int]:
+        return (prompts(), touches())
+
+    # The virtual key sets the present flag from a fresh PIN token even
+    # when asked without a touch, unlike a YubiKey (docs/research/test-key.md):
+    # what these show is that the key isn't asked for a touch.
+    with subtest("a key made with no-touch-required logs in without a touch once the PIN prompt said so"):
+        touch()
+        alice_ok(
+            "${askpass} ssh-keygen -q -t ed25519-sk -O resident -O verify-required -O no-touch-required"
+            " -O application=ssh:touchless -N ''' -C alice@touchless -f ~/id_nt"
+        )
+        alice_ok("echo \"no-touch-required,verify-required $(cat ~/id_nt.pub)\" >> ~/.ssh/authorized_keys")
+        alice_ok("echo \"alice $(cat ~/id_nt.pub)\" >> ~/allowed")
+        start_agent("skagent-touchless", askpass_agent)
+        alice_ok("SSH_AUTH_SOCK=${socket} ssh-add ~/id_nt")
+        before = counts()
+        status, out = login("id_nt")
+        assert status == 0 and "logged-in" in out, out
+        # The PIN, asked for with what it grants, and no touch for this one.
+        assert counts() == (before[0] + 1, before[1]), (before, counts())
+        prompted = latest_prompt()
+        assert "Enter PIN for alice@touchless" in prompted, prompted
+        assert prompted.endswith(", and then sign logins without a touch until the PIN is forgotten"), prompted
+        # The next ones ask nothing.
+        before = counts()
+        for _ in range(2):
+            status, out = login("id_nt")
+            assert status == 0 and "logged-in" in out, out
+        assert counts() == before, (before, counts())
+        assert "the key signs this without a touch until its PIN is forgotten" in journal("skagent-touchless")
+
+    with subtest("signed data and a login through a forwarded agent still take a touch"):
+        # ssh-keygen -Y verify doesn't look at the flag: data is touched for.
+        before = counts()
+        touch()
+        alice_ok("rm -f ~/msg.sig && SSH_AUTH_SOCK=${socket} ssh-keygen -Y sign -f ~/id_nt.pub -n test ~/msg")
+        assert "Good" in alice_ok("ssh-keygen -Y verify -f ~/allowed -I alice -n test -s ~/msg.sig < ~/msg")
+        assert counts() == (before[0], before[1] + 1), (before, counts())
+        # The login here goes without; the one from there, through the
+        # forwarded agent, takes a touch.
+        before = counts()
+        touch()
+        status, out = login("id_nt", inner, forward=True)
+        assert status == 0 and "inner" in out, out
+        assert counts() == (before[0], before[1] + 1), (before, counts())
+
+    with subtest("with the PIN cached and nothing granted, askpass confirms first, and a no ends the request"):
+        alice_ok("skagent forget --socket ${socket}")
+        # Signed data asks for the PIN, which grants nothing.
+        before = counts()
+        touch()
+        alice_ok("rm -f ~/msg.sig && SSH_AUTH_SOCK=${socket} ssh-keygen -Y sign -f ~/id_nt.pub -n test ~/msg")
+        assert counts() == (before[0] + 1, before[1] + 1), (before, counts())
+        assert "without a touch" not in latest_prompt(), latest_prompt()
+        # Said no: no touch, no login.
+        machine.succeed("echo no > ${socketDir}/confirm")
+        confirmed_before = len(confirmations())
+        before = counts()
+        status, out = login("id_nt")
+        assert status != 0, out
+        assert counts() == before, (before, counts())
+        said = confirmations()
+        assert len(said) == confirmed_before + 1, said
+        assert said[-1].startswith("Use alice@touchless") and said[-1].endswith(
+            ", and then sign logins without a touch until the PIN is forgotten? Then touch the key"
+        ), said[-1]
+        # Yes: this login takes the touch, and the next ones none.
+        machine.succeed("rm ${socketDir}/confirm")
+        before = counts()
+        touch()
+        status, out = login("id_nt")
+        assert status == 0 and "logged-in" in out, out
+        assert counts() == (before[0], before[1] + 1), (before, counts())
+        before = counts()
+        status, out = login("id_nt")
+        assert status == 0 and counts() == before, (out, before, counts())
+
+    with subtest("whatever drops the PIN ends the grant"):
+        alice_ok("skagent forget --socket ${socket}")
+        before = counts()
+        status, out = login("id_nt")
+        assert status == 0, out
+        # Asked again, with what typing it grants.
+        assert counts() == (before[0] + 1, before[1]), (before, counts())
+        assert latest_prompt().endswith("until the PIN is forgotten"), latest_prompt()
+        stop_agent("skagent-touchless")
+
+    with subtest("forwarded = refuse in the configuration refuses forwarded requests"):
+        fingerprint = alice_ok("ssh-keygen -lf ~/id_nt.pub").split()[1]
+        alice_ok(f"printf '[keys.\"%s\"]\\nforwarded = \"refuse\"\\n' '{fingerprint}' > ${socketDir}/touchless.toml")
+        start_agent("skagent-refuse", askpass_agent, "--config ${socketDir}/touchless.toml")
+        alice_ok("SSH_AUTH_SOCK=${socket} ssh-add ~/id_nt")
+        before = counts()
+        status, out = login("id_nt", inner, forward=True)
+        # The login here with the PIN and without a touch; the one through
+        # the forwarded agent refused, without a touch.
+        assert status != 0 and "inner" not in out, out
+        assert counts() == (before[0] + 1, before[1]), (before, counts())
+        assert "refuses requests through a forwarded agent" in journal("skagent-refuse")
+        stop_agent("skagent-refuse")
+
     with subtest("pinentry asks, shows errors, and its PIN is cached too"):
         # At debug level: the unplug below is to be seen noticed.
         start_agent("skagent-pinentry", "--pinentry /run/current-system/sw/bin/test-pinentry --log skagent=debug")
@@ -504,7 +624,17 @@ pkgs.testers.runNixOSTest {
         assert prompts() == before + 1, "the cached PIN went to a replugged device"
 
     with subtest("PINs never reach the journal"):
-        for unit in ["skagent", "skagent-short", "skagent-idle", "skagent-no-cache", "skagent-policy", "skagent-secretmem", "skagent-pinentry"]:
+        for unit in [
+            "skagent",
+            "skagent-short",
+            "skagent-idle",
+            "skagent-no-cache",
+            "skagent-policy",
+            "skagent-secretmem",
+            "skagent-touchless",
+            "skagent-refuse",
+            "skagent-pinentry",
+        ]:
             assert "${pin}" not in messages(unit), f"PIN in the journal of {unit}"
   '';
 }

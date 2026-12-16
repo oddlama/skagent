@@ -7,6 +7,7 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, ensure};
 use skagent::config::{Config, Seen, default_config_path, grouped_digits, pairing_name};
+use skagent::touchless::{Forwarded, Touch};
 
 const FINGERPRINT: &str = "SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ";
 
@@ -65,6 +66,26 @@ emoji = "🐢"
 }
 
 #[test]
+fn when_a_key_signs_without_a_touch_is_read() -> Result<()> {
+    let config = Config::parse(&format!(
+        r#"
+[keys."{FINGERPRINT}"]
+touch = "local"
+touch-data = "always"
+forwarded = "refuse"
+"#
+    ))?;
+    let key = config.key(FINGERPRINT).context("key missing")?;
+    ensure!(key.touch == Some(Touch::Local));
+    ensure!(key.touch_data == Some(Touch::Always));
+    ensure!(key.forwarded == Some(Forwarded::Refuse));
+    let config = Config::parse(&format!("[keys.\"{FINGERPRINT}\"]\nforwarded = \"allow\""))?;
+    let key = config.key(FINGERPRINT).context("key missing")?;
+    ensure!(key.forwarded == Some(Forwarded::Allow) && key.touch.is_none());
+    Ok(())
+}
+
+#[test]
 fn everything_is_optional() -> Result<()> {
     ensure!(Config::parse("")? == Config::default());
     let only_emoji = Config::parse(&format!("[keys.\"{FINGERPRINT}\"]\nemoji = \"🔑\""))?;
@@ -97,6 +118,12 @@ fn unknown_or_malformed_settings_are_refused() {
         "[security-keys.pairing-66687AADF862BD77]\nname = \"upper case\"",
         "[security-keys.pairing-66687aadf862bdzz]\nname = \"not hex\"",
         "[security-keys.pairing-66687aadf862bd77]",
+        // Batches of signatures aren't built yet.
+        &format!("[keys.\"{FINGERPRINT}\"]\ntouch = \"batch\""),
+        &format!("[keys.\"{FINGERPRINT}\"]\ntouch = \"never\""),
+        &format!("[keys.\"{FINGERPRINT}\"]\ntouch-data = true"),
+        &format!("[keys.\"{FINGERPRINT}\"]\nforwarded = \"yes\""),
+        &format!("[keys.\"{FINGERPRINT}\"]\ntouch_data = \"local\""),
     ];
     for text in refused {
         assert!(Config::parse(text).is_err(), "accepted: {text}");

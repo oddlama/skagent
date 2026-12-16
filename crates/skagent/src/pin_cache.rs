@@ -10,6 +10,9 @@
 //! - Entries end at a hard lifetime after creation, and optionally after an
 //!   idle period. A lifetime of zero disables caching.
 //! - Dropped entries are zeroized right away (`SecretBuffer`).
+//! - What the user granted to sign without a touch (`crate::touchless`)
+//!   lives on the entry: whatever ends the PIN ends it, and a new PIN starts
+//!   without it.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -20,6 +23,7 @@ use sha2::{Digest as _, Sha256};
 use skagent_secret::SecretBuffer;
 
 use crate::device::DeviceIdentity;
+use crate::touchless::Scope;
 
 /// Which credential a PIN belongs to.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -215,6 +219,8 @@ struct Entry {
     last_used: Instant,
     /// The policy the PIN was stored under; keys can differ.
     policy: CachePolicy,
+    /// What the user granted to sign without a touch while the PIN lasts.
+    granted: Scope,
 }
 
 impl Entry {
@@ -353,8 +359,39 @@ impl PinCache {
                 created_at: now,
                 last_used: now,
                 policy,
+                granted: Scope::default(),
             },
         );
+    }
+
+    /// What the user granted to sign without a touch for `key`: nothing
+    /// unless a PIN is cached for it.
+    #[must_use]
+    pub fn granted(&self, key: &CredentialKey) -> Scope {
+        self.entries
+            .get(key)
+            .map(|entry| entry.granted)
+            .unwrap_or_default()
+    }
+
+    /// Adds `scope` to what is granted for `key`, on the PIN cached for it
+    /// on `device` if that is still usable at `now`. A grant lives and ends
+    /// with its PIN, so without one nothing is granted. Returns whether it
+    /// was.
+    pub fn grant(
+        &mut self,
+        key: &CredentialKey,
+        device: &DeviceIdentity,
+        scope: Scope,
+        now: Instant,
+    ) -> bool {
+        match self.entries.get_mut(key) {
+            Some(entry) if entry.device == *device && entry.ended(now).is_none() => {
+                entry.granted = entry.granted.and(scope);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Records that the cached PIN for `key` was used successfully at `now`.

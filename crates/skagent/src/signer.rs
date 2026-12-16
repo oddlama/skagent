@@ -42,7 +42,7 @@ use crate::bindings::{
 };
 use crate::cancel::{DeviceInterrupt, Ended};
 use crate::config::{Config, Seen};
-use crate::destination::{Destination, Purpose};
+use crate::destination::{Destination, Purpose, Reach};
 use crate::device::{DeviceGone, DeviceIdentity};
 use crate::display::{self, MAX_COMMENT_CHARS};
 use crate::identities::SkIdentity;
@@ -57,6 +57,7 @@ use crate::prompt::{ConfirmRequest, PinPrompt, PinRequest};
 use crate::routing::{
     DeviceSource, OnSelect, OnWait, Plugged, QUEUE_TIMEOUT, RoutedDevice, Router, SELECTION_TIMEOUT,
 };
+use crate::touchless::{self, Decision, Kind, Scope, Settings};
 
 /// Length of an Ed25519 signature.
 const ED25519_SIGNATURE_BYTES: usize = 64;
@@ -187,7 +188,8 @@ enum Caching {
 /// Where the PIN for one signature came from.
 enum PinSource {
     None,
-    Cache(SecretBuffer),
+    /// Cached, with what the user granted on it to sign without a touch.
+    Cache(SecretBuffer, Scope),
     User(SecretBuffer),
 }
 
@@ -195,9 +197,32 @@ impl PinSource {
     fn pin(&self) -> Option<&SecretBuffer> {
         match self {
             Self::None => None,
-            Self::Cache(pin) | Self::User(pin) => Some(pin),
+            Self::Cache(pin, _) | Self::User(pin) => Some(pin),
         }
     }
+}
+
+/// What a request asked the security key for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Asked {
+    /// The PIN went with it.
+    pub pin: bool,
+    /// A touch (`up=true`).
+    pub touch: bool,
+}
+
+/// A request that may go without a touch (see [`crate::touchless`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Touchless {
+    /// What a grant has to cover for it to go without one.
+    needs: Scope,
+    /// What a grant given with this request covers.
+    offers: Scope,
+}
+
+/// What a request that offers `offers` says it asks for besides `purpose`.
+fn with_grant(purpose: &str, offers: Scope) -> String {
+    format!("{purpose}, and then sign {offers} without a touch until the PIN is forgotten")
 }
 
 /// The security key's part of a [`Job`], run in the device thread with the
@@ -231,13 +256,12 @@ pub(crate) trait Job: Sync {
     fn policy(&self) -> CachePolicy;
     /// What is done with the key, for errors and logs: "signing".
     fn doing(&self) -> &'static str;
-    /// The security key's part.
-    fn work(&self) -> Work<Self::Raw>;
-    /// Checks what the security key `device` returned. Nothing is returned
-    /// to the client or cached before this passed. `with_pin`: the request
-    /// carried a PIN.
-    fn accept(&self, raw: Self::Raw, with_pin: bool, device: &DeviceIdentity)
-    -> Result<Self::Done>;
+    /// The security key's part, with a touch or (`touch` false) without.
+    fn work(&self, touch: bool) -> Work<Self::Raw>;
+    /// Checks what the security key `device` returned for what was
+    /// `asked`. Nothing is returned to the client or cached before this
+    /// passed.
+    fn accept(&self, raw: Self::Raw, asked: Asked, device: &DeviceIdentity) -> Result<Self::Done>;
     /// What the popup shows last, after the request succeeded on
     /// `security_key`.
     fn done(&self, security_key: Option<SecurityKey>) -> Shown;
@@ -251,6 +275,10 @@ pub(crate) trait Job: Sync {
     /// before the touch ([`Signer::run_open`] says whether they did).
     fn grants(&self) -> bool {
         false
+    }
+    /// Whether the request may go without a touch, once granted.
+    fn touchless(&self) -> Option<Touchless> {
+        None
     }
 }
 
@@ -361,6 +389,7 @@ struct SignJob<'a> {
     described: String,
     name: String,
     policy: CachePolicy,
+    touchless: Option<Touchless>,
 }
 
 impl Job for SignJob<'_> {
@@ -406,12 +435,12 @@ impl Job for SignJob<'_> {
         "signing"
     }
 
-    fn work(&self) -> Work<Statement> {
+    fn work(&self, touch: bool) -> Work<Statement> {
         let request = OwnedAssertRequest {
             rp_id: self.identity.application().to_owned(),
             client_data_hash: Sha256::digest(self.data).into(),
             key_handle: self.identity.key_handle().to_vec(),
-            user_presence: true,
+            user_presence: touch,
         };
         Box::new(move |device, pin| {
             device.assert(
@@ -429,7 +458,7 @@ impl Job for SignJob<'_> {
     fn accept(
         &self,
         statement: Statement,
-        with_pin: bool,
+        asked: Asked,
         _device: &DeviceIdentity,
     ) -> Result<Signature> {
         // Neither returned nor cached unless it is the identity's own
@@ -438,14 +467,18 @@ impl Job for SignJob<'_> {
         // handle belongs to.
         let signature = verified_signature(self.identity, self.data, &statement)?;
         ensure!(
-            statement.user_present(),
+            !asked.touch || statement.user_present(),
             "the assertion lacks user presence"
         );
         ensure!(
-            !with_pin || statement.user_verified(),
+            !asked.pin || statement.user_verified(),
             "the assertion lacks user verification"
         );
         Ok(signature)
+    }
+
+    fn touchless(&self) -> Option<Touchless> {
+        self.touchless
     }
 
     fn done(&self, security_key: Option<SecurityKey>) -> Shown {
@@ -1184,8 +1217,18 @@ impl Signer {
         identity: &SkIdentity,
         data: &[u8],
         ticket: SigningTicket,
-        (purpose, caller): (&Purpose, Option<&Caller>),
+        (purpose, caller, reach): (&Purpose, Option<&Caller>, Reach),
     ) -> Result<Signature> {
+        let touchless =
+            match touchless::decide(self.touch_settings(identity), Kind::of(purpose), reach) {
+                Decision::Touch => None,
+                Decision::Touchless { needs, offers } => Some(Touchless { needs, offers }),
+                Decision::Refuse => bail!(
+                    "{} refuses requests through a forwarded agent (forwarded = \"refuse\" in the \
+                 configuration)",
+                    self.describe(identity)
+                ),
+            };
         let job = SignJob {
             identity,
             data,
@@ -1196,8 +1239,25 @@ impl Signer {
             described: self.describe(identity),
             name: shown_name(identity, self.label(identity)),
             policy: self.policy_for(identity),
+            touchless,
         };
         self.run(&job, ticket).await
+    }
+
+    /// When `identity` may sign without a touch: its configuration, else
+    /// its flags.
+    fn touch_settings(&self, identity: &SkIdentity) -> Settings {
+        let configured = self
+            .config
+            .key(&identity.fingerprint())
+            .map_or((None, None, None), |key| {
+                (key.touch, key.touch_data, key.forwarded)
+            });
+        Settings::of(
+            identity.requires_pin(),
+            identity.requires_presence(),
+            configured,
+        )
     }
 
     /// Takes `job` from routing to its result, see [`Signer::sign`].
@@ -1472,29 +1532,15 @@ impl Signer {
                 .await;
         }
 
-        // What the touch grants beyond the request, the user has to have
-        // seen before it.
-        let granted = if job.grants() {
-            self.confirm_grant(running, session.is_some(), &source)
-                .await
-                .with_context(|| format!("{} with {}", job.doing(), job.described()))?
-        } else {
-            false
-        };
-
-        let work = job.work();
+        let (consent, notification) = self
+            .consent(running, session.as_deref_mut(), &source, again)
+            .await
+            .with_context(|| format!("{} with {}", job.doing(), job.described()))?;
+        let work = job.work(consent.touch);
         ticket.check()?;
-        let retry_guard = matches!(source, PinSource::Cache(_))
+        let retry_guard = matches!(source, PinSource::Cache(..))
             .then_some(retries)
             .flatten();
-        // The security key blinks once the user was told what for.
-        let notification = tokio::select! {
-            biased;
-            () = ticket.revoked() => bail!("the request was cancelled by PIN eviction or key removal"),
-            shown = self.show_touch(running, session.as_deref_mut(), again) => {
-                shown.with_context(|| format!("{} with {}", job.doing(), job.described()))?
-            }
-        };
         // Revocation, a cancel in the popup or a dropped request cancels the
         // request on the device, which ends the wait for a touch and with
         // it the PIN copy.
@@ -1519,29 +1565,57 @@ impl Signer {
         // Revoked meanwhile: never return the result or refill the cache.
         ticket.check()?;
         match outcome {
-            Ok((raw, retries_after)) => {
-                let done = job
-                    .accept(raw, source.pin().is_some(), &running.device)
-                    .with_context(|| format!("{} with {}", job.doing(), job.described()))?;
-                // The key just proved it holds the credential with a PIN the
-                // user typed: the moment to pair with it, once.
-                let pairing = match &source {
-                    PinSource::User(pin) => {
-                        self.pair(Some(&running.key), ticket, session, routed, pin)
-                            .await?
-                            .1
-                    }
-                    PinSource::Cache(_) | PinSource::None => None,
-                };
-                self.remember(running, source, retries_after, job.policy(), pairing)
-                    .await?;
-                Ok(Attempt::Done(done, granted))
+            Ok(answer) => {
+                self.succeeded(running, session, routed, source, answer, consent)
+                    .await
             }
             Err(error) => {
                 self.attempt_failed(running, session.is_some(), routed, source, error)
                     .await
             }
         }
+    }
+
+    /// After the security key answered an attempt of `running` with
+    /// `answer` and the retry counter after it: checks the answer, pairs
+    /// with a key a typed PIN just worked on, and remembers the PIN and what
+    /// the user granted.
+    async fn succeeded<J: Job>(
+        &self,
+        running: &Running<'_, J>,
+        session: Option<&mut PopupSession>,
+        routed: RoutedDevice,
+        source: PinSource,
+        (raw, retries_after): (J::Raw, Option<u32>),
+        consent: Consent,
+    ) -> Result<Attempt<J::Done>> {
+        let job = running.job;
+        let asked = Asked {
+            pin: source.pin().is_some(),
+            touch: consent.touch,
+        };
+        let done = job
+            .accept(raw, asked, &running.device)
+            .with_context(|| format!("{} with {}", job.doing(), job.described()))?;
+        // The key just proved it holds the credential with a PIN the user
+        // typed: the moment to pair with it, once.
+        let pairing = match &source {
+            PinSource::User(pin) => {
+                self.pair(Some(&running.key), running.ticket, session, routed, pin)
+                    .await?
+                    .1
+            }
+            PinSource::Cache(..) | PinSource::None => None,
+        };
+        self.remember(
+            running,
+            (source, consent.touchless),
+            retries_after,
+            job.policy(),
+            pairing,
+        )
+        .await?;
+        Ok(Attempt::Done(done, consent.batch))
     }
 
     /// After an attempt failed with `error`: notes it, and in the popup
@@ -1618,6 +1692,92 @@ impl Signer {
         }
         tracing::info!(key = %job.described(), %purpose, "the user confirmed");
         Ok(true)
+    }
+
+    /// What the user agrees to with this attempt, right before the security
+    /// key is asked: what a batch's touch grants ([`Signer::confirm_grant`]),
+    /// whether there is a touch at all and what it grants
+    /// ([`Signer::touchless`]). The security key blinks once the user was
+    /// told what for: the touch is shown, and its notification comes back
+    /// with it, to last while the key waits.
+    async fn consent<J: Job>(
+        &self,
+        running: &Running<'_, J>,
+        session: Option<&mut PopupSession>,
+        source: &PinSource,
+        again: bool,
+    ) -> Result<(Consent, Option<Notification>)> {
+        let job = running.job;
+        let in_popup = session.is_some();
+        let batch = job.grants() && self.confirm_grant(running, in_popup, source).await?;
+        let (touch, touchless) = self.touchless(running, in_popup, source).await?;
+        let notification = if touch {
+            tokio::select! {
+                biased;
+                () = running.ticket.revoked() => bail!("the request was cancelled by PIN eviction or key removal"),
+                shown = self.show_touch(running, session, again) => shown?,
+            }
+        } else {
+            tracing::info!(key = %job.described(), "{} without a touch, as the user granted", job.doing());
+            None
+        };
+        Ok((
+            Consent {
+                batch,
+                touch,
+                touchless,
+            },
+            notification,
+        ))
+    }
+
+    /// Whether `running` asks for a touch, and what the user grants with
+    /// it (see [`crate::touchless`]). None where a grant covers the request.
+    /// Else a touch, which grants what the key offers if the user saw that:
+    /// a PIN they typed was asked for with it, and with a cached PIN the
+    /// configured prompt asks them to confirm it. The popup doesn't say it
+    /// yet (`docs/briefs/touchless.md`): with it, every signature takes a
+    /// touch.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::prompt::Declined`] if the user doesn't confirm, and
+    /// another error if the prompt fails or the request is revoked: the
+    /// request ends, it isn't signed with a touch instead.
+    async fn touchless<J: Job>(
+        &self,
+        running: &Running<'_, J>,
+        in_popup: bool,
+        source: &PinSource,
+    ) -> Result<(bool, Option<Scope>)> {
+        let job = running.job;
+        let Some(Touchless { needs, offers }) = job.touchless() else {
+            return Ok((true, None));
+        };
+        match source {
+            PinSource::Cache(_, granted) if granted.covers(needs) => Ok((false, None)),
+            _ if in_popup => Ok((true, None)),
+            // The prompt it was typed into said what it grants.
+            PinSource::User(_) => Ok((false, Some(offers))),
+            PinSource::None => Ok((true, None)),
+            PinSource::Cache(..) => {
+                let Some(prompt) = &self.prompt else {
+                    return Ok((true, None));
+                };
+                let purpose = with_grant(&job.purpose(), offers);
+                let request = ConfirmRequest {
+                    key: job.described(),
+                    purpose: &purpose,
+                };
+                tokio::select! {
+                    biased;
+                    () = running.ticket.revoked() => bail!("the confirmation was cancelled by PIN eviction or key removal"),
+                    confirmed = prompt.confirm(&request) => confirmed?,
+                }
+                tracing::info!(key = %job.described(), %purpose, "the user confirmed");
+                Ok((true, Some(offers)))
+            }
+        }
     }
 
     /// Tells the user to touch the key: in the popup, which has it on the
@@ -2030,14 +2190,19 @@ impl Signer {
                 )));
             }
             let lookup = state.cache.lookup(key, device, retries, Instant::now())?;
+            // What is granted on that PIN, read with it.
+            let lookup = match lookup {
+                Lookup::Hit(pin) => Ok((pin, state.cache.granted(key))),
+                Lookup::Miss(miss) => Err(miss),
+            };
             (lookup, state.last_failure.get(key).cloned())
         };
         let miss = match lookup {
-            Lookup::Hit(pin) => {
+            Ok((pin, granted)) => {
                 tracing::debug!(key = %job.described(), "using the cached PIN");
-                return Ok(PinSource::Cache(pin));
+                return Ok(PinSource::Cache(pin, granted));
             }
-            Lookup::Miss(miss) => miss,
+            Err(miss) => miss,
         };
         if miss != Miss::NotCached {
             tracing::info!(key = %job.described(), reason = %miss, "asking for the PIN again");
@@ -2065,13 +2230,18 @@ impl Signer {
                 job.described()
             )
         })?;
-        let purpose = job.purpose();
+        // What typing the PIN grants, it has to say.
+        let offers = job.touchless().map(|touchless| touchless.offers);
+        let purpose = match offers {
+            Some(offers) => with_grant(&job.purpose(), offers),
+            None => job.purpose(),
+        };
         let pin = prompt
             .ask(&PinRequest {
                 key: job.described(),
                 retries: Some(retries),
                 error: last_failure.as_deref(),
-                then_touch: true,
+                then_touch: offers.is_none(),
                 purpose: Some(&purpose),
             })
             .await?;
@@ -2083,7 +2253,7 @@ impl Signer {
     async fn remember<J: Job>(
         &self,
         running: &Running<'_, J>,
-        source: PinSource,
+        (source, grant): (PinSource, Option<Scope>),
         retries_after: Option<u32>,
         policy: CachePolicy,
         pairing: Option<PairingCredential>,
@@ -2103,7 +2273,7 @@ impl Signer {
         }
         match source {
             PinSource::None => {}
-            PinSource::Cache(_) if still_same_device => state.cache.mark_used(key, Instant::now()),
+            PinSource::Cache(..) if still_same_device => state.cache.mark_used(key, Instant::now()),
             PinSource::User(pin) if still_same_device => {
                 if let Some(retries) = retries_after {
                     state.cache.store(
@@ -2120,13 +2290,24 @@ impl Signer {
                     );
                 }
             }
-            PinSource::Cache(_) | PinSource::User(_) => {
+            PinSource::Cache(..) | PinSource::User(_) => {
                 state.cache.evict(key);
                 tracing::warn!(
                     device = device.path(),
                     "the security key changed during the signature, not caching its PIN"
                 );
             }
+        }
+        // On the PIN just cached or used: it ends with it.
+        if let Some(scope) = grant
+            && still_same_device
+            && state.cache.grant(key, device, scope, Instant::now())
+        {
+            tracing::info!(
+                key = %running.job.described(),
+                granted = %scope,
+                "the key signs this without a touch until its PIN is forgotten"
+            );
         }
         Ok(())
     }
@@ -2153,7 +2334,7 @@ impl Signer {
             }
             _ => return,
         };
-        if matches!(source, PinSource::Cache(_)) {
+        if matches!(source, PinSource::Cache(..)) {
             // The retry guard should make this impossible, unless the PIN was
             // changed elsewhere without a failed attempt in between.
             tracing::warn!(key = %described, "the device rejected the cached PIN, dropped it");
@@ -2194,6 +2375,17 @@ struct Running<'a, J: Job> {
     /// Its YubiKey serial, if it reports one.
     serial: Option<u32>,
     security_key: Option<SecurityKey>,
+}
+
+/// What the user agreed to in an attempt, see [`Signer::consent`].
+#[derive(Debug, Clone, Copy)]
+struct Consent {
+    /// The touch starts what the job offers beyond itself (a batch).
+    batch: bool,
+    /// The security key is asked for a touch.
+    touch: bool,
+    /// What the touch, or the typed PIN, grants to sign without one.
+    touchless: Option<Scope>,
 }
 
 /// How an attempt ended, short of an error.
@@ -2246,7 +2438,7 @@ async fn check_typed_pin(
     tokio::task::spawn_blocking(move || {
         let checked = match &source {
             PinSource::User(pin) => check_pin_on(&mut routed, pin),
-            PinSource::None | PinSource::Cache(_) => Ok(()),
+            PinSource::None | PinSource::Cache(..) => Ok(()),
         };
         (routed, source, checked)
     })

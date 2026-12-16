@@ -5,6 +5,8 @@
 //! [keys."SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ"]
 //! emoji = "🦊"
 //! label = "github-work"
+//! # Logins without a touch once the user granted it (`touchless.rs`).
+//! touch = "local"
 //!
 //! # A YubiKey, by its serial.
 //! [security-keys.12345678]
@@ -45,6 +47,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, bail, ensure};
 use serde::Deserialize;
 use skagent_popup::style::Style;
+
+use crate::touchless::{Forwarded, Touch};
 
 /// File name below `$XDG_CONFIG_HOME/skagent`.
 pub const DEFAULT_CONFIG_NAME: &str = "config.toml";
@@ -90,14 +94,21 @@ pub struct Seen {
     pub make: Option<String>,
 }
 
-/// How an SSH key is shown.
+/// How an SSH key is shown, and when it may sign without a touch.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct KeyConfig {
     /// Shown in the popup's avatar.
     pub emoji: Option<String>,
     /// Shown instead of the key's comment.
     pub label: Option<String>,
+    /// When logins may go without a touch, once granted. Unset: what the
+    /// key's flags say.
+    pub touch: Option<Touch>,
+    /// When signed data may go without a touch, once granted. Unset: never.
+    pub touch_data: Option<Touch>,
+    /// What forwarded requests get. Unset: a touch.
+    pub forwarded: Option<Forwarded>,
 }
 
 /// How a security key is shown.

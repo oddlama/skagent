@@ -42,8 +42,15 @@ let
 
   # Every style setting, so the generated file goes through `skagent
   # check-config` with all of them. And a security key with a name and an
-  # emoji, one with an emoji alone, and one named by its pairing.
+  # emoji, one with an emoji alone, and one named by its pairing, and a key
+  # with every setting of when it signs without a touch.
   styled = {
+    keys."SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ" = {
+      label = "github-work";
+      touch = "local";
+      touchData = "always";
+      forwarded = "refuse";
+    };
     securityKeys = {
       "12345678" = {
         name = "Desk 5C NFC";
@@ -236,6 +243,9 @@ pkgs.runCommand "home-manager-options" { } (
       grep -qx 'muted-text = "#88c0d0"' ${styledConfig}
       grep -qx 'emoji = "🐢"' ${styledConfig}
       grep -qx 'name = "Desk 5C NFC"' ${styledConfig}
+      grep -qx 'touch = "local"' ${styledConfig}
+      grep -qx 'touch-data = "always"' ${styledConfig}
+      grep -qx 'forwarded = "refuse"' ${styledConfig}
       grep -qE '^\[security-keys\."?pairing-9f86d081884c7d65"?\]$' ${styledConfig}
       echo "${toString (lib.length (lib.attrNames checks))} checks passed"
       touch $out

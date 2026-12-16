@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail, ensure};
 use skagent::device::DeviceIdentity;
 use skagent::pin_cache::{CachePolicy, CredentialKey, Lookup, Miss, PinCache};
+use skagent::touchless::Scope;
 use skagent_secret::SecretBuffer;
 
 const PIN: &[u8] = b"246810";
@@ -396,5 +397,91 @@ fn how_long_a_pin_is_kept_is_told_without_using_it() -> Result<()> {
     // Without an idle time, the lifetime.
     let cache = cache_with_work_pin(policy(600, None), start)?;
     ensure!(cache.kept(&work(), at(start, 100)?) == Some(Duration::from_secs(500)));
+    Ok(())
+}
+
+const LOGINS: Scope = Scope {
+    logins: true,
+    data: false,
+    forwarded: false,
+};
+
+const DATA: Scope = Scope {
+    logins: false,
+    data: true,
+    forwarded: false,
+};
+
+#[test]
+fn a_grant_lives_and_ends_with_its_pin() -> Result<()> {
+    let start = Instant::now();
+    let mut cache = PinCache::new(policy(3600, None));
+    // Nothing to grant on without a PIN.
+    ensure!(!cache.grant(&work(), &device(), LOGINS, start));
+    ensure!(cache.granted(&work()) == Scope::default());
+
+    cache.store(
+        work(),
+        SecretBuffer::from_slice(PIN)?,
+        device(),
+        8,
+        start,
+        policy(3600, None),
+    );
+    ensure!(
+        cache.granted(&work()) == Scope::default(),
+        "a new PIN grants nothing"
+    );
+    ensure!(cache.grant(&work(), &device(), LOGINS, start));
+    ensure!(cache.grant(&work(), &device(), DATA, start));
+    ensure!(cache.granted(&work()) == LOGINS.and(DATA), "grants add up");
+    ensure!(
+        cache.granted(&personal()) == Scope::default(),
+        "one key's grant only"
+    );
+
+    // Not on another plug-in, nor on a PIN whose time is up.
+    ensure!(!cache.grant(&work(), &replugged(), LOGINS, start));
+    ensure!(!cache.grant(&work(), &device(), LOGINS, at(start, 3600)?));
+
+    // A PIN typed again starts without it.
+    cache.store(
+        work(),
+        SecretBuffer::from_slice(PIN)?,
+        device(),
+        8,
+        start,
+        policy(3600, None),
+    );
+    ensure!(cache.granted(&work()) == Scope::default());
+
+    // Whatever ends the PIN ends the grant.
+    ensure!(cache.grant(&work(), &device(), LOGINS, start));
+    ensure!(cache.evict(&work()));
+    ensure!(cache.granted(&work()) == Scope::default());
+    cache.store(
+        work(),
+        SecretBuffer::from_slice(PIN)?,
+        device(),
+        8,
+        start,
+        policy(3600, None),
+    );
+    ensure!(cache.grant(&work(), &device(), LOGINS, start));
+    let Lookup::Miss(_) = cache.lookup(&work(), &replugged(), 8, start)? else {
+        bail!("a replugged device got the PIN");
+    };
+    ensure!(cache.granted(&work()) == Scope::default());
+    cache.store(
+        work(),
+        SecretBuffer::from_slice(PIN)?,
+        device(),
+        8,
+        start,
+        policy(3600, None),
+    );
+    ensure!(cache.grant(&work(), &device(), LOGINS, start));
+    ensure!(cache.expire(at(start, 3600)?) == 1);
+    ensure!(cache.granted(&work()) == Scope::default());
     Ok(())
 }

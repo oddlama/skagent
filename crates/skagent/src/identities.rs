@@ -266,6 +266,15 @@ impl SkIdentity {
         self.flags & SK_USER_VERIFICATION_REQUIRED != 0
     }
 
+    /// Whether its flags ask for a touch on every signature: not for a key
+    /// made with `no-touch-required`. A resident key found by `skagent
+    /// load` always does, as with OpenSSH: the security key doesn't know.
+    /// What the agent does with it is [`crate::touchless`]'s.
+    #[must_use]
+    pub fn requires_presence(&self) -> bool {
+        self.flags & SK_USER_PRESENCE_REQUIRED != 0
+    }
+
     /// The key comment.
     #[must_use]
     pub fn comment(&self) -> &str {
