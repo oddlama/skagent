@@ -178,6 +178,7 @@ fn commit() -> Request {
             command: Some(ran("git commit")),
             ..Caller::default()
         }),
+        from: None,
     }
 }
 

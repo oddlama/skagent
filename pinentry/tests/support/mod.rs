@@ -121,6 +121,7 @@ pub fn git_commit() -> Request {
     Request::Sign {
         namespace: "git".to_owned(),
         by: Some(commit()),
+        from: None,
     }
 }
 

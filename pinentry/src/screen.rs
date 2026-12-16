@@ -13,7 +13,8 @@
 use std::time::Duration;
 
 use skagent_popup::{
-    Caller, CommandLine, Failure, Host, Key, Mistake, Request, Requester, SecurityKey, State, Wait,
+    Caller, CommandLine, Failure, Forwarded, Host, Key, Mistake, Request, Requester, SecurityKey,
+    State, Wait,
 };
 
 /// Final screens stay this long before the next request or the end.
@@ -617,10 +618,10 @@ impl<'state> Doing<'state> {
     fn of(request: Option<&'state Request>) -> Self {
         match request {
             Some(Request::Login { user, host, .. }) => Self::LogIn { user, host },
-            Some(Request::Sign { namespace, by }) => Self::Sign {
+            Some(Request::Sign { namespace, by, .. }) => Self::Sign {
                 what: signed_thing(namespace, by.as_ref()),
             },
-            Some(Request::Unknown) => Self::Unknown,
+            Some(Request::Unknown { .. }) => Self::Unknown,
             Some(Request::Decrypt {
                 by: Requester::Program { file, .. },
             }) => Self::Decrypt {
@@ -768,7 +769,7 @@ fn doubtful(host: &Host) -> bool {
 /// isn't known or verified, or what it signs isn't.
 fn deserves_second_look(request: Option<&Request>) -> bool {
     match request {
-        Some(Request::Unknown) => true,
+        Some(Request::Unknown { .. }) => true,
         request => hops(request)
             .is_some_and(|(host, through)| doubtful(host) || through.into_iter().any(doubtful)),
     }
@@ -776,7 +777,8 @@ fn deserves_second_look(request: Option<&Request>) -> bool {
 
 /// The host a request goes to, and those it came through in the order the
 /// agent was forwarded, this machine's first: for a login, or a decryption
-/// for another machine.
+/// for another machine. For a signature through a forwarded agent, the
+/// host it comes from.
 fn hops(request: Option<&Request>) -> Option<(&Host, Vec<&Host>)> {
     match request? {
         Request::Login {
@@ -784,9 +786,25 @@ fn hops(request: Option<&Request>) -> Option<(&Host, Vec<&Host>)> {
         }
         | Request::Decrypt {
             by: Requester::Forwarded { host, via, further },
+        }
+        | Request::Sign {
+            from: Some(Forwarded { host, via, further }),
+            ..
+        }
+        | Request::Unknown {
+            from: Some(Forwarded { host, via, further }),
         } => Some((host, via.iter().chain(further).collect())),
         _ => None,
     }
+}
+
+/// Whether `request` is a signature from another machine: its headline
+/// names no host, so the line under it names them all.
+fn signs_for_another_machine(request: Option<&Request>) -> bool {
+    matches!(
+        request,
+        Some(Request::Sign { from: Some(_), .. } | Request::Unknown { from: Some(_) })
+    )
 }
 
 /// What a signature of `namespace` signs, as the headline names it: in
@@ -1072,7 +1090,7 @@ impl<'state> Context<'state> {
                 }
                 caller_command(caller).map(Line::Command)
             }
-            Request::Unknown => Some(Line::Plain(Plain::said(
+            Request::Unknown { .. } => Some(Line::Plain(Plain::said(
                 "skagent can’t tell what this signature is for",
             ))),
             Request::Decrypt {
@@ -1134,9 +1152,15 @@ impl<'state> Context<'state> {
     /// The hosts a request came through: the first, and how many more,
     /// amber if one of those isn't known. Details names them all.
     fn via(&self) -> Option<Plain> {
-        let (host, through) = hops(self.request)?;
+        let (host, mut through) = hops(self.request)?;
+        let again = if signs_for_another_machine(self.request) {
+            // The host it comes from, last on the way.
+            through.push(host);
+            false
+        } else {
+            matches!(host, Host::HostKey { .. })
+        };
         let (first, further) = through.split_first()?;
-        let again = matches!(host, Host::HostKey { .. });
         let mut words = vec![Words::plain("via ")];
         words.extend(host_words(first, again).into_iter().map(|words| Words {
             // A plain line has no bold.
@@ -1403,16 +1427,28 @@ fn request_details(request: &Request, row: &mut impl FnMut(&'static str, Value))
                 caller_details(caller, row);
             }
         }
-        Request::Sign { namespace, by } => {
+        Request::Sign {
+            namespace,
+            by,
+            from,
+        } => {
             row("Signs", Value::Text(signed_thing(namespace, by.as_ref())));
+            if let Some(Forwarded { host, via, further }) = from {
+                host_details(host, None, via.as_ref(), further, row);
+            }
             if let Some(caller) = by {
                 caller_details(caller, row);
             }
         }
-        Request::Unknown => row(
-            "Signs",
-            Value::Text("data of no kind skagent knows".to_owned()),
-        ),
+        Request::Unknown { from } => {
+            row(
+                "Signs",
+                Value::Text("data of no kind skagent knows".to_owned()),
+            );
+            if let Some(Forwarded { host, via, further }) = from {
+                host_details(host, None, via.as_ref(), further, row);
+            }
+        }
         Request::Decrypt {
             by:
                 Requester::Program {

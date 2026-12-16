@@ -228,6 +228,7 @@ fn a_long_directory_is_shortened_in_the_middle_beside_its_program() -> Result<()
         Request::Sign {
             namespace: "git".to_owned(),
             by: Some(caller),
+            from: None,
         },
         Some(desk()),
     ));

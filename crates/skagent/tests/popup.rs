@@ -66,6 +66,7 @@ fn pin_state() -> State {
         request: Request::Sign {
             namespace: "git".to_owned(),
             by: None,
+            from: None,
         },
         security_key: None,
         mistake: None,
@@ -75,7 +76,7 @@ fn pin_state() -> State {
 fn touch_state() -> State {
     State::Touch {
         key: key(),
-        request: Request::Unknown,
+        request: Request::Unknown { from: None },
         security_key: None,
         timeout_ms: 15_000,
         again: false,

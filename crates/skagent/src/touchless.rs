@@ -107,7 +107,7 @@ impl Kind {
         match purpose {
             Purpose::Login { .. } => Self::Login,
             Purpose::SignData { .. } => Self::Data,
-            Purpose::Unknown => Self::Other,
+            Purpose::Unknown { .. } => Self::Other,
         }
     }
 }

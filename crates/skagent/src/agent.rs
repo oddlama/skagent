@@ -33,7 +33,7 @@ use skagent_age::wire::{
 };
 use skagent_age::{FileKey, Recipient, RecipientHash};
 use skagent_fido::{AGE_USER_ID_BYTES, AgeCredential, ErrorKind, error_kind};
-use skagent_popup::{Failure, Host, Requester};
+use skagent_popup::{Failure, Forwarded, Requester};
 use skagent_secret::SecretBuffer;
 use ssh_agent_lib::agent::{Agent, Session};
 use ssh_agent_lib::error::AgentError;
@@ -53,9 +53,7 @@ use crate::batch::{BatchId, Command, Member, Membership, Served, UsedUp};
 use crate::bindings::{NotPluggedIn, Presence};
 use crate::cancel::Hangup;
 use crate::derived::{self, DerivationId, DerivedKey, DerivedKeys, Descriptor, Mode, Policy};
-use crate::destination::{
-    self, Bound, Destination, Purpose, SESSION_BIND_EXTENSION, SessionBindings,
-};
+use crate::destination::{self, Bound, Purpose, Remote, SESSION_BIND_EXTENSION, SessionBindings};
 use crate::display::{self, MAX_COMMAND_CHARS};
 use crate::frames::BoundedStream;
 use crate::identities::{
@@ -942,45 +940,28 @@ impl AgentSession {
     /// from a batch.
     async fn forwarded_unwrap(&self, details: &[u8]) -> Result<Extension> {
         let request = UnwrapRequest::decode(details).context("decoding the request to unwrap")?;
-        let host = |destination: Destination| match destination {
-            Destination::Named(name) => Host::Named { name, others: 0 },
-            Destination::Known { name, others } => Host::Named {
-                name,
-                others: u32::try_from(others).unwrap_or(u32::MAX),
-            },
-            Destination::HostKey(fingerprint) => Host::HostKey { fingerprint },
-            Destination::Unverified => Host::Unverified,
+        let (host, via) = self.bindings.forwarded_to();
+        let remote = Remote {
+            host,
+            via,
+            further: self.bindings.forwarded_between(),
         };
-        let (from, via) = self.bindings.forwarded_to();
-        let further = self.bindings.forwarded_between();
         // By the names the user knows the hosts' keys under, if any. This
         // machine's ssh, which forwards the agent, connected to the first;
         // what it was told to connect to says nothing about the others.
-        let unnamed = from.lacks_name()
-            || via.as_ref().is_some_and(Destination::lacks_name)
-            || further.iter().any(Destination::lacks_name);
-        let (from, via, further) = if unnamed {
-            let hosts = self.known_hosts().await;
+        let remote = if remote.lacks_name() {
             let asked = asked_for(
                 self.client
                     .as_ref()
                     .and_then(|client| client.caller(false))
                     .as_ref(),
             );
-            let (from, via) = Destination::hops_named_by(from, via, &hosts, asked.as_deref());
-            let further = further
-                .into_iter()
-                .map(|hop| hop.named_by(&hosts, None))
-                .collect();
-            (from, via, further)
+            remote.named_by(&self.known_hosts().await, asked.as_deref())
         } else {
-            (from, via, further)
+            remote
         };
-        let by = Requester::Forwarded {
-            host: host(from),
-            via: via.map(host),
-            further: further.into_iter().map(host).collect(),
-        };
+        let Forwarded { host, via, further } = signer::popup_remote(&remote);
+        let by = Requester::Forwarded { host, via, further };
         let reply = Box::pin(self.unwrap(&request, by, None)).await;
         Ok(Extension {
             name: UNWRAP_EXTENSION.to_owned(),

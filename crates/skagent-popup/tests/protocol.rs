@@ -81,7 +81,7 @@ fn a_label_with_a_newline_stays_on_one_line() -> Result<()> {
         waiting: Vec::new(),
         state: Box::new(State::Signed {
             key,
-            request: Request::Unknown,
+            request: Request::Unknown { from: None },
             security_key: None,
         }),
     })?;
@@ -174,6 +174,7 @@ fn request() -> Request {
     Request::Sign {
         namespace: "git".to_owned(),
         by: None,
+        from: None,
     }
 }
 
@@ -318,6 +319,7 @@ fn any_key_says_what_for_unless_the_agent_doesnt() -> Result<()> {
     let signature = Request::Sign {
         namespace: "git".to_owned(),
         by: None,
+        from: None,
     };
     let said = line(r#","request":{"kind":"sign","namespace":"git"}"#);
     ensure!(decode_message(&said)? == any_key(Some(signature.clone())));
@@ -355,6 +357,7 @@ fn waiting_states_say_what_for_and_whose_name_a_key_has() -> Result<()> {
     let signature = Request::Sign {
         namespace: "git".to_owned(),
         by: None,
+        from: None,
     };
     ensure!(decode_message(&said)? == timeout(true, Some(signature.clone())));
     ensure!(
@@ -381,6 +384,7 @@ fn signed_names_the_security_key_unless_the_agent_doesnt() -> Result<()> {
             request: Request::Sign {
                 namespace: "git".to_owned(),
                 by: None,
+                from: None,
             },
             security_key,
         }),
@@ -542,6 +546,7 @@ fn who_asks_goes_with_the_request_when_known() -> Result<()> {
     let sign = |by| Request::Sign {
         namespace: "git".to_owned(),
         by,
+        from: None,
     };
     let text = serde_json::to_string(&sign(None))?;
     ensure!(text == r#"{"kind":"sign","namespace":"git"}"#, "{text}");

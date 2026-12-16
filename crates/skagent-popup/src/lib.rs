@@ -437,6 +437,10 @@ pub enum Request {
         /// Who asks, as far as the process list tells.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         by: Option<Caller>,
+        /// Another machine, through a forwarded agent: a popup has to say
+        /// so. `by` is then this machine's ssh that forwards it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<Forwarded>,
     },
     /// Decrypting an age file. The [`Key`] of the state is then an age
     /// identity: its label, and its recipient cut short where an SSH key has
@@ -477,7 +481,28 @@ pub enum Request {
     /// for the key to be.
     CreateSshKey,
     /// Data of no known kind.
-    Unknown,
+    Unknown {
+        /// Another machine, through a forwarded agent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<Forwarded>,
+    },
+}
+
+/// Where a signature request comes from when that is another machine:
+/// through the agent forwarded to `via`, then `further`, then `host`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Forwarded {
+    /// The host the agent was forwarded to last, or
+    /// [`Host::Unverified`] where nothing vouches for it.
+    pub host: Host,
+    /// The first host the agent was forwarded to, if `host` isn't it: the
+    /// one this machine's ssh connected to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<Host>,
+    /// The hosts between `via` and `host`, in order, each the word of the
+    /// one before it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub further: Vec<Host>,
 }
 
 /// Who asks for a signature: what the process list says about the program

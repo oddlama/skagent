@@ -171,8 +171,9 @@ fn only_a_parsed_login_is_a_login() -> Result<()> {
     ensure!(Kind::of(&login) == Kind::Login);
     let data = Purpose::SignData {
         namespace: "git".to_owned(),
+        from: None,
     };
     ensure!(Kind::of(&data) == Kind::Data);
-    ensure!(Kind::of(&Purpose::Unknown) == Kind::Other);
+    ensure!(Kind::of(&Purpose::Unknown { from: None }) == Kind::Other);
     Ok(())
 }

@@ -246,6 +246,23 @@ impl SessionBindings {
         }
     }
 
+    /// Where a request on this connection comes from if not from this
+    /// machine: [`SessionBindings::forwarded_to`] and
+    /// [`SessionBindings::forwarded_between`]. `None` for a local
+    /// connection ([`Reach::Local`]).
+    #[must_use]
+    pub fn remote(&self) -> Option<Remote> {
+        if self.reach() == Reach::Local {
+            return None;
+        }
+        let (host, via) = self.forwarded_to();
+        Some(Remote {
+            host,
+            via,
+            further: self.forwarded_between(),
+        })
+    }
+
     /// Number of recorded hops.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -507,8 +524,10 @@ pub fn permitted<'a>(
     if constraints.is_empty() {
         return Ok(permitted);
     }
+    // Stricter than OpenSSH, which only looks for a bind that failed before
+    // any succeeded: a failure at any point leaves hops nobody vouches for.
     ensure!(
-        !(bindings.attempted && bindings.bindings.is_empty()),
+        !bindings.failed,
         "binding this connection to its SSH session failed earlier"
     );
     let Some(last_index) = bindings.bindings.len().checked_sub(1) else {
@@ -694,9 +713,68 @@ pub enum Purpose {
     SignData {
         /// What kind of data, e.g. `git` or `file`.
         namespace: String,
+        /// Where the request comes from, if not from this machine.
+        from: Option<Remote>,
     },
     /// Data of no known kind.
-    Unknown,
+    Unknown {
+        /// Where the request comes from, if not from this machine.
+        from: Option<Remote>,
+    },
+}
+
+/// Where a request comes from that isn't this machine's
+/// ([`SessionBindings::remote`]): through the agent forwarded to `via`, then
+/// `further`, then `host`, each the word of the one before it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Remote {
+    /// The host the agent was forwarded to last;
+    /// [`Destination::Unverified`] where a bind failed or the connection
+    /// was bound to authenticate.
+    pub host: Destination,
+    /// The first host the agent was forwarded to, if `host` isn't it.
+    pub via: Option<Destination>,
+    /// The hosts between `via` and `host`, in order.
+    pub further: Vec<Destination>,
+}
+
+impl Remote {
+    /// The same hosts by the names `hosts` hold their keys for, see
+    /// [`Destination::hops_named_by`].
+    #[must_use]
+    pub fn named_by(self, hosts: &KnownHosts, asked: Option<&str>) -> Self {
+        let (host, via) = Destination::hops_named_by(self.host, self.via, hosts, asked);
+        Self {
+            host,
+            via,
+            further: self
+                .further
+                .into_iter()
+                .map(|hop| hop.named_by(hosts, None))
+                .collect(),
+        }
+    }
+
+    /// Whether one of its hosts is known by its key alone.
+    #[must_use]
+    pub fn lacks_name(&self) -> bool {
+        self.host.lacks_name()
+            || self.via.as_ref().is_some_and(Destination::lacks_name)
+            || self.further.iter().any(Destination::lacks_name)
+    }
+}
+
+impl fmt::Display for Remote {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut hops = self.via.iter().chain(&self.further).chain([&self.host]);
+        if let Some(first) = hops.next() {
+            write!(formatter, "through your agent forwarded to {first}")?;
+        }
+        for hop in hops {
+            write!(formatter, ", then to {hop}")?;
+        }
+        Ok(())
+    }
 }
 
 /// A host as far as the agent can tell.
@@ -790,7 +868,13 @@ impl Purpose {
                         .collect(),
                 }
             }
-            other => other,
+            Self::SignData { namespace, from } => Self::SignData {
+                namespace,
+                from: from.map(|from| from.named_by(hosts, asked)),
+            },
+            Self::Unknown { from } => Self::Unknown {
+                from: from.map(|from| from.named_by(hosts, asked)),
+            },
         }
     }
 
@@ -808,7 +892,19 @@ impl Purpose {
                     || forwarded_to.as_ref().is_some_and(Destination::lacks_name)
                     || further.iter().any(Destination::lacks_name)
             }
-            Self::SignData { .. } | Self::Unknown => false,
+            Self::SignData { from, .. } | Self::Unknown { from } => {
+                from.as_ref().is_some_and(Remote::lacks_name)
+            }
+        }
+    }
+
+    /// Where the request comes from, if not from this machine, for a
+    /// request that isn't a login (a login names its hosts itself).
+    #[must_use]
+    pub fn remote(&self) -> Option<&Remote> {
+        match self {
+            Self::Login { .. } => None,
+            Self::SignData { from, .. } | Self::Unknown { from } => from.as_ref(),
         }
     }
 }
@@ -852,8 +948,16 @@ impl fmt::Display for Purpose {
                 }
                 Ok(())
             }
-            Self::SignData { namespace } => write!(formatter, "sign \"{namespace}\" data"),
-            Self::Unknown => formatter.write_str("sign data of an unknown kind"),
+            Self::SignData { namespace, from } => {
+                write!(formatter, "sign \"{namespace}\" data")?;
+                from.as_ref()
+                    .map_or(Ok(()), |from| write!(formatter, " ({from})"))
+            }
+            Self::Unknown { from } => {
+                formatter.write_str("sign data of an unknown kind")?;
+                from.as_ref()
+                    .map_or(Ok(()), |from| write!(formatter, " ({from})"))
+            }
         }
     }
 }
@@ -915,14 +1019,20 @@ fn describe(
     named: &Permitted<'_>,
 ) -> Purpose {
     let Some(request) = userauth else {
-        return sshsig.map_or(Purpose::Unknown, |namespace| Purpose::SignData {
-            namespace: shown(&namespace),
-        });
+        let from = bindings.remote();
+        return match sshsig {
+            Some(namespace) => Purpose::SignData {
+                namespace: shown(&namespace),
+                from,
+            },
+            None => Purpose::Unknown { from },
+        };
     };
     // Only a request for the most recently bound, authenticating session
-    // names a verified host.
+    // names a verified host, and only on a connection no bind failed on.
     let verified = bindings.bindings.last().filter(|last| {
-        !last.forwarding
+        !bindings.failed
+            && !last.forwarding
             && last.session_id == request.session_id
             && request
                 .host_key
@@ -940,12 +1050,17 @@ fn describe(
             |hostname| Destination::Named(shown(hostname)),
         )
     };
-    let forwarded_to = (bindings.bindings.len() > 1)
-        .then(|| bindings.bindings.first())
-        .flatten()
-        .map(|first| hop(first, named.forwarded_to));
-    let further = between(&bindings.bindings)
+    // The hosts the agent was forwarded to, in order: every hop bound for
+    // forwarding, also when the request's own session wasn't bound. A
+    // constrained key's are those before the last ([`permitted`]).
+    let mut forwarding = bindings
+        .bindings
         .iter()
+        .filter(|binding| binding.forwarding);
+    let forwarded_to = forwarding
+        .next()
+        .map(|first| hop(first, named.forwarded_to));
+    let further = forwarding
         .enumerate()
         .map(|(index, binding)| hop(binding, named.further.get(index).copied().flatten()))
         .collect();

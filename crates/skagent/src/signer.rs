@@ -30,7 +30,8 @@ use skagent_fido::{
     error_kind,
 };
 use skagent_popup::{
-    Caller, Failure, Host, Key, Mistake, Queued, Request, SecurityKey, State as Shown, Wait,
+    Caller, Failure, Forwarded, Host, Key, Mistake, Queued, Request, SecurityKey, State as Shown,
+    Wait,
 };
 use skagent_secret::SecretBuffer;
 use ssh_agent_lib::ssh_key::{Algorithm, Signature};
@@ -43,7 +44,7 @@ use crate::bindings::{
 };
 use crate::cancel::{DeviceInterrupt, Ended};
 use crate::config::{Config, Seen};
-use crate::destination::{Destination, Purpose, Reach};
+use crate::destination::{Destination, Purpose, Reach, Remote};
 use crate::device::{DeviceGone, DeviceIdentity};
 use crate::display::{self, MAX_COMMENT_CHARS};
 use crate::identities::SkIdentity;
@@ -1856,6 +1857,7 @@ impl Signer {
         let signature = Request::Sign {
             namespace: "git".to_owned(),
             by: None,
+            from: None,
         };
         let (index, _session) = self
             .any_at_hand(&candidates, ticket, None, signature)
@@ -2730,11 +2732,10 @@ fn failure(error: &anyhow::Error, kind: Option<ErrorKind>) -> Failure {
     }
 }
 
-/// What a signature is for, as the popup shows it: `purpose`, and who
-/// asks for it.
+/// A host as the popup shows it.
 #[must_use]
-pub fn popup_request(purpose: &Purpose, caller: Option<&Caller>) -> Request {
-    let host = |destination: &Destination| match destination {
+pub fn popup_host(destination: &Destination) -> Host {
+    match destination {
         Destination::Named(name) => Host::Named {
             name: name.clone(),
             others: 0,
@@ -2747,7 +2748,24 @@ pub fn popup_request(purpose: &Purpose, caller: Option<&Caller>) -> Request {
             fingerprint: fingerprint.clone(),
         },
         Destination::Unverified => Host::Unverified,
-    };
+    }
+}
+
+/// Where a forwarded request comes from, as the popup shows it.
+#[must_use]
+pub fn popup_remote(remote: &Remote) -> Forwarded {
+    Forwarded {
+        host: popup_host(&remote.host),
+        via: remote.via.as_ref().map(popup_host),
+        further: remote.further.iter().map(popup_host).collect(),
+    }
+}
+
+/// What a signature is for, as the popup shows it: `purpose`, and who
+/// asks for it.
+#[must_use]
+pub fn popup_request(purpose: &Purpose, caller: Option<&Caller>) -> Request {
+    let host = popup_host;
     match purpose {
         Purpose::Login {
             user,
@@ -2761,11 +2779,14 @@ pub fn popup_request(purpose: &Purpose, caller: Option<&Caller>) -> Request {
             further: further.iter().map(host).collect(),
             by: caller.cloned(),
         },
-        Purpose::SignData { namespace } => Request::Sign {
+        Purpose::SignData { namespace, from } => Request::Sign {
             namespace: namespace.clone(),
             by: caller.cloned(),
+            from: from.as_ref().map(popup_remote),
         },
-        Purpose::Unknown => Request::Unknown,
+        Purpose::Unknown { from } => Request::Unknown {
+            from: from.as_ref().map(popup_remote),
+        },
     }
 }
 

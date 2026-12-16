@@ -14,7 +14,7 @@ use skagent_pinentry::screen::{
     Tone, Value, about, article, card_hint, grouped_digits, no_widow, shell_word, text_of,
     wrong_pin,
 };
-use skagent_popup::{Caller, Failure, Host, Mistake, Request, Requester, State, Wait};
+use skagent_popup::{Caller, Failure, Forwarded, Host, Mistake, Request, Requester, State, Wait};
 use support::{
     agenix, commit, desk, git_commit, github, host_key, identity, key, login_to, named, nano,
     nitrokey, octopus, own, pin, push, ran, touch, unnamed,
@@ -389,6 +389,7 @@ fn signatures_name_what_they_sign() -> Result<()> {
             command: Some(ran("", "git tag -s v1")),
             ..commit()
         }),
+        from: None,
     };
     ensure!(headline(&Screen::of(&pin(tag))) == "Sign a git tag");
     let signed_push = Request::Sign {
@@ -398,18 +399,20 @@ fn signatures_name_what_they_sign() -> Result<()> {
             command: Some(ran("", "git push --signed")),
             ..commit()
         }),
+        from: None,
     };
     ensure!(headline(&Screen::of(&pin(signed_push))) == "Sign a git push");
     for (namespace, said) in [("file", "Sign a file"), ("email", "Sign an email")] {
         let request = Request::Sign {
             namespace: namespace.to_owned(),
             by: None,
+            from: None,
         };
         let screen = Screen::of(&pin(request));
         ensure!(headline(&screen) == said, "{}", headline(&screen));
         ensure!(screen.line.is_none());
     }
-    let screen = Screen::of(&pin(Request::Unknown));
+    let screen = Screen::of(&pin(Request::Unknown { from: None }));
     ensure!(bold(&screen) == [(Look::Warning, "an unknown request".to_owned())]);
     ensure!(plain(&screen)?.0.starts_with("skagent can’t tell"));
     ensure!(matches!(
@@ -1288,4 +1291,77 @@ fn small_words_read_right() {
     assert_eq!(no_widow("Only a reset helps"), "Only a reset\u{a0}helps");
     assert_eq!(no_widow("into skagent"), "into skagent");
     assert_eq!(wrong_pin(6), "Wrong PIN, 6 tries left");
+}
+
+/// A signature through a forwarded agent says where it comes from: its
+/// headline names no host, so the line under the command names the way,
+/// the asking host last, and Details names every host.
+#[test]
+fn a_signature_for_another_machine_says_where_it_comes_from() -> Result<()> {
+    let from = |host, via, further| Request::Sign {
+        namespace: "git".to_owned(),
+        by: Some(commit()),
+        from: Some(Forwarded { host, via, further }),
+    };
+    let direct = Screen::of(&pin(from(named("build01.example.com"), None, Vec::new())));
+    ensure!(headline(&direct) == "Sign a git commit");
+    let via = direct.via.as_ref().context("no host")?;
+    ensure!(read(&text_of(&via.words)) == "via build01.example.com");
+    ensure!(matches!(
+        direct.slot,
+        Slot::Pin {
+            tone: Field::Normal,
+            ..
+        }
+    ));
+    let hosts: Vec<(&str, String)> = direct
+        .details
+        .iter()
+        .filter_map(|detail| match &detail.value {
+            Value::Noted { text, .. } => Some((detail.label, text.clone())),
+            _ => None,
+        })
+        .collect();
+    ensure!(
+        hosts == [("Host", "build01.example.com".to_owned())],
+        "{hosts:?}"
+    );
+
+    // On and on: the first host, and how many more.
+    let chain = Screen::of(&pin(from(
+        named("build01.example.com"),
+        Some(named("jump.example.com")),
+        vec![named("bastion.example.com")],
+    )));
+    let via = chain.via.as_ref().context("no host")?;
+    ensure!(read(&text_of(&via.words)) == "via jump.example.com and 2 more");
+
+    // From a host nobody vouches for: amber, a second look, its key on the
+    // card.
+    let unverified = Screen::of(&pin(from(Host::Unverified, None, Vec::new())));
+    let via = unverified.via.as_ref().context("no host")?;
+    ensure!(read(&text_of(&via.words)) == "via an unverified host");
+    ensure!(matches!(
+        unverified.slot,
+        Slot::Pin {
+            tone: Field::Warning,
+            ..
+        }
+    ));
+    let unknown = Screen::of(&pin(from(host_key(), None, Vec::new())));
+    ensure!(unknown.card.len() == 1);
+
+    // Data of no known kind, the same.
+    let unknown = Screen::of(&pin(Request::Unknown {
+        from: Some(Forwarded {
+            host: named("build01.example.com"),
+            via: None,
+            further: Vec::new(),
+        }),
+    }));
+    let via = unknown.via.as_ref().context("no host")?;
+    ensure!(read(&text_of(&via.words)) == "via build01.example.com");
+    // This machine's: no line.
+    ensure!(Screen::of(&pin(git_commit())).via.is_none());
+    Ok(())
 }

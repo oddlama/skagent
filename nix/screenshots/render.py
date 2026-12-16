@@ -160,11 +160,21 @@ def login(host: dict, via: dict | None = None, by: dict | None = PUSH, user: str
     return request
 
 
-def sign(namespace: str, by: dict | None = COMMIT) -> dict:
+def sign(namespace: str, by: dict | None = COMMIT, origin: dict | None = None) -> dict:
     request = {"kind": "sign", "namespace": namespace}
     if by is not None:
         request["by"] = by
+    if origin is not None:
+        request["from"] = origin
     return request
+
+
+def remote(host: dict, via: dict | None = None) -> dict:
+    """Where a signature through a forwarded agent comes from."""
+    origin = {"host": host}
+    if via is not None:
+        origin["via"] = via
+    return origin
 
 
 def decrypt(
@@ -314,6 +324,9 @@ VARIANTS: list[tuple[str, dict, list[dict], str]] = [
         "",
     ),
     ("pin-unknown-request", pin(request={"kind": "unknown"}), [], ""),
+    ("pin-sshsig-forwarded", pin(request=sign("git", by=caller("ssh", destination=BUILD, command=ran(f"ssh -A {BUILD}")), origin=remote(named(BUILD)))), [], ""),
+    ("pin-sshsig-forwarded-unverified", pin(request=sign("git", by=None, origin=remote(UNVERIFIED))), [], ""),
+    ("touch-sshsig-forwarded-host-key", touch(request=sign("git", by=None, origin=remote(JUMP_KEY, named(BASTION)))), [], ""),
     ("pin-no-emoji", pin(NO_EMOJI), [], ""),
     ("pin-long-label", pin(LONG_LABEL), [], ""),
     ("pin-queue-2", pin(), queued(2), ""),
@@ -556,6 +569,9 @@ def has_card(state: dict) -> bool:
     elif request.get("kind") == "decrypt" and request["by"]["kind"] == "forwarded":
         by = request["by"]
         hosts = [by.get("host"), by.get("via"), *by.get("further", [])]
+    elif request.get("kind") in ("sign", "unknown") and request.get("from"):
+        origin = request["from"]
+        hosts = [origin.get("host"), origin.get("via"), *origin.get("further", [])]
     else:
         return False
     return any(host and host.get("kind") == "host-key" for host in hosts)

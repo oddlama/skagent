@@ -8,7 +8,7 @@ mod support;
 use anyhow::{Context as _, Result, ensure};
 use signature::Signer as _;
 use skagent::destination::{
-    Bound, Destination, MAX_USER_LEN, Purpose, Reach, SessionBindings, authorize_signature,
+    Bound, Destination, MAX_USER_LEN, Purpose, Reach, Remote, SessionBindings, authorize_signature,
     glob_matches, parse_destination_constraints, parse_sshsig_request, parse_userauth_request,
     permitted,
 };
@@ -563,7 +563,7 @@ fn unconstrained_keys_describe_what_they_sign() -> Result<()> {
     let purpose = authorize_signature(&key, "ssh:example", &[], &local, &sshsig("git")?)?;
     ensure!(purpose.to_string() == "sign \"git\" data");
     let purpose = authorize_signature(&key, "ssh:example", &[], &local, b"anything")?;
-    ensure!(purpose == Purpose::Unknown);
+    ensure!(purpose == Purpose::Unknown { from: None });
 
     // Names from another machine can't break the prompt's layout.
     let purpose = authorize_signature(
@@ -928,5 +928,167 @@ fn a_connection_is_as_trusted_as_its_least_trusted_bind() -> Result<()> {
     ensure!(forwarded_then_failed.bind(b"garbage").is_err());
     forwarded_then_failed.bind(&target.bind(b"session-2", false)?)?;
     ensure!(forwarded_then_failed.reach() == Reach::Unverified);
+    Ok(())
+}
+
+/// A bind that failed leaves hops nobody vouches for, before or after the
+/// ones that verified: no destination-constrained key is seen or signs on
+/// that connection, and no purpose names a verified host.
+#[test]
+fn after_a_failed_bind_nothing_counts_as_verified() -> Result<()> {
+    let (jump, target) = (Host::new("jump", 1), Host::new("target", 2));
+    let key = user_key();
+    let only_jump = constraints(&[(None, &jump, "")])?;
+    let through_jump = constraints(&[(None, &jump, ""), (Some(&jump), &target, "")])?;
+
+    // A bind that fails, then one that verifies, for authentication.
+    let mut failed_first = SessionBindings::default();
+    ensure!(failed_first.bind(b"garbage").is_err());
+    failed_first.bind(&jump.bind(b"s1", false)?)?;
+    ensure!(failed_first.reach() == Reach::Unverified);
+    ensure!(
+        permitted(&only_jump, &failed_first, None).is_err(),
+        "listed"
+    );
+    let login = userauth(b"s1", "alice", &key, None)?;
+    ensure!(
+        authorize_signature(&key, "ssh:example", &only_jump, &failed_first, &login).is_err(),
+        "a constrained key signed"
+    );
+    let purpose = authorize_signature(&key, "ssh:example", &[], &failed_first, &login)?;
+    ensure!(
+        purpose
+            == Purpose::Login {
+                user: "alice".to_owned(),
+                destination: Destination::Unverified,
+                forwarded_to: None,
+                further: Vec::new(),
+            },
+        "{purpose:?}"
+    );
+
+    // Forwarded to jump, a bind that fails there, then target's.
+    let mut failed_between = SessionBindings::default();
+    failed_between.bind(&jump.bind(b"s1", true)?)?;
+    ensure!(failed_between.bind(b"garbage").is_err());
+    failed_between.bind(&target.bind(b"s2", false)?)?;
+    ensure!(permitted(&through_jump, &failed_between, None).is_err());
+    let login = userauth(b"s2", "alice", &key, Some(&target.key()))?;
+    ensure!(
+        authorize_signature(&key, "ssh:example", &through_jump, &failed_between, &login).is_err()
+    );
+    let purpose = authorize_signature(&key, "ssh:example", &[], &failed_between, &login)?;
+    ensure!(
+        purpose
+            == Purpose::Login {
+                user: "alice".to_owned(),
+                destination: Destination::Unverified,
+                forwarded_to: Some(Destination::HostKey(jump.fingerprint())),
+                further: Vec::new(),
+            },
+        "{purpose:?}"
+    );
+    Ok(())
+}
+
+/// Whatever a request signs, its prompt says where it comes from when that
+/// isn't this machine: also SSHSIG data and data of no known kind, and a
+/// login whose own session wasn't bound.
+#[test]
+fn every_purpose_names_the_hosts_a_request_came_through() -> Result<()> {
+    let (jump, bastion, target) = (
+        Host::new("jump", 1),
+        Host::new("bastion", 2),
+        Host::new("target", 3),
+    );
+    let host = |host: &Host| Destination::HostKey(host.fingerprint());
+    let key = user_key();
+
+    // Forwarded to jump; ssh there didn't bind the session it logs in with.
+    let mut forwarded = SessionBindings::default();
+    forwarded.bind(&jump.bind(b"s1", true)?)?;
+    let login = userauth(b"s2", "alice", &key, None)?;
+    let purpose = authorize_signature(&key, "ssh:example", &[], &forwarded, &login)?;
+    ensure!(
+        purpose
+            == Purpose::Login {
+                user: "alice".to_owned(),
+                destination: Destination::Unverified,
+                forwarded_to: Some(host(&jump)),
+                further: Vec::new(),
+            },
+        "{purpose:?}"
+    );
+    let purpose = authorize_signature(&key, "ssh:example", &[], &forwarded, &sshsig("git")?)?;
+    ensure!(
+        purpose
+            == Purpose::SignData {
+                namespace: "git".to_owned(),
+                from: Some(Remote {
+                    host: host(&jump),
+                    via: None,
+                    further: Vec::new(),
+                }),
+            },
+        "{purpose:?}"
+    );
+    ensure!(
+        purpose.to_string()
+            == format!(
+                "sign \"git\" data (through your agent forwarded to the host with key {})",
+                jump.fingerprint()
+            ),
+        "{purpose}"
+    );
+    ensure!(purpose.lacks_name());
+
+    // On and on: every host, in the order the agent was forwarded.
+    let mut chain = SessionBindings::default();
+    chain.bind(&jump.bind(b"s1", true)?)?;
+    chain.bind(&bastion.bind(b"s2", true)?)?;
+    chain.bind(&target.bind(b"s3", true)?)?;
+    let purpose = authorize_signature(&key, "ssh:example", &[], &chain, b"anything")?;
+    ensure!(
+        purpose
+            == Purpose::Unknown {
+                from: Some(Remote {
+                    host: host(&target),
+                    via: Some(host(&jump)),
+                    further: vec![host(&bastion)],
+                }),
+            },
+        "{purpose:?}"
+    );
+    ensure!(
+        purpose.to_string()
+            == format!(
+                "sign data of an unknown kind (through your agent forwarded to the host with key \
+                 {}, then to the host with key {}, then to the host with key {})",
+                jump.fingerprint(),
+                bastion.fingerprint(),
+                target.fingerprint()
+            ),
+        "{purpose}"
+    );
+
+    // A failed bind: from somewhere nobody vouches for.
+    let mut failed = SessionBindings::default();
+    ensure!(failed.bind(b"garbage").is_err());
+    let purpose = authorize_signature(&key, "ssh:example", &[], &failed, &sshsig("file")?)?;
+    ensure!(
+        purpose.to_string()
+            == "sign \"file\" data (through your agent forwarded to an unverified host)",
+        "{purpose}"
+    );
+
+    // This machine's: nothing to say.
+    let purpose = authorize_signature(
+        &key,
+        "ssh:example",
+        &[],
+        &SessionBindings::default(),
+        &sshsig("git")?,
+    )?;
+    ensure!(purpose.remote().is_none() && purpose.to_string() == "sign \"git\" data");
     Ok(())
 }
