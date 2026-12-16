@@ -341,6 +341,18 @@ impl Router {
         self.route_key(None, ticket, "", on_select, on_wait).await
     }
 
+    /// The device to create `what` on ("a new SSH key"), picked like the
+    /// one to load from: see [`Router::for_load`].
+    pub async fn for_creating(
+        &self,
+        what: &str,
+        ticket: SigningTicket,
+        on_select: Option<OnSelect>,
+        on_wait: Option<OnWait>,
+    ) -> Result<RoutedDevice> {
+        self.route_key(None, ticket, what, on_select, on_wait).await
+    }
+
     /// Whether any security key is plugged in.
     pub async fn any_connected(&self) -> bool {
         self.connected()
@@ -694,17 +706,7 @@ impl Router {
             Resolution::Unrecognized { serial } => return Err(unrecognized(serial)),
             Resolution::Touch => {}
         }
-        let body = if key.is_some() {
-            tracing::info!(
-                "touch the key holding the requested credential to select it; signing will need another touch"
-            );
-            format!("The one holding {label}. Signing then needs another touch.")
-        } else {
-            tracing::info!(
-                "touch the security key whose resident SSH credentials you want to load"
-            );
-            "The one to load resident SSH keys from.".to_owned()
-        };
+        let body = selection_said(key.is_some(), label);
         let _selecting = self
             .notifier
             .as_ref()
@@ -984,4 +986,22 @@ fn select_by_touch(
         }
     }
     bail!("timed out selecting a security key; touch the key holding this credential")
+}
+
+/// What a selection by touch says it is for, in the log and in its
+/// notification: signing with the key `label` names, loading (no label),
+/// or creating what `label` names.
+fn selection_said(for_key: bool, label: &str) -> String {
+    if for_key {
+        tracing::info!(
+            "touch the key holding the requested credential to select it; signing will need another touch"
+        );
+        format!("The one holding {label}. Signing then needs another touch.")
+    } else if label.is_empty() {
+        tracing::info!("touch the security key whose resident SSH credentials you want to load");
+        "The one to load resident SSH keys from.".to_owned()
+    } else {
+        tracing::info!(what = label, "touch the security key to create it on");
+        format!("The one to create {label} on.")
+    }
 }

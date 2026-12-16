@@ -91,7 +91,7 @@ impl Signer {
             biased;
             () = ticket.revoked() => bail!("creating {} cancelled by PIN eviction", creating.what),
             () = popup_cancelled(session.as_deref_mut()) => return Err(anyhow::Error::new(CancelledInPopup)),
-            routed = self.router.for_load(ticket.clone(), on_select, on_wait) => {
+            routed = self.router.for_creating(creating.what, ticket.clone(), on_select, on_wait) => {
                 self.waited_for(routed, None, security_key)?
             }
         };
