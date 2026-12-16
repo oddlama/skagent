@@ -2126,6 +2126,7 @@ dependencies = [
  "colored",
  "ed25519-dalek 2.2.0",
  "futures-util",
+ "hkdf 0.12.4",
  "hmac 0.12.1",
  "rustix",
  "serde",

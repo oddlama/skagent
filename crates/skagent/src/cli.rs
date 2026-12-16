@@ -42,6 +42,10 @@ pub enum Command {
     /// are encrypted to an identity's recipient with stock age, and decrypted
     /// through `age-plugin-skagent`, which asks the running agent.
     Age(AgeArgs),
+    /// SSH keys derived from a security key: plain `ssh-ed25519` keys whose
+    /// private key the agent derives from the security key's answer for
+    /// every signature, with the PIN and a touch.
+    Ssh(SshArgs),
     /// Run a command whose age decryptions take one touch together: the
     /// first file its processes decrypt through `age-plugin-skagent` takes
     /// the PIN and a touch, the following ones neither, until the command
@@ -126,6 +130,34 @@ pub struct AgeArgs {
     /// What to do.
     #[command(subcommand)]
     pub command: AgeCommand,
+}
+
+/// Arguments of `skagent ssh`.
+#[derive(Debug, Args)]
+pub struct SshArgs {
+    /// What to do.
+    #[command(subcommand)]
+    pub command: SshCommand,
+}
+
+/// `skagent ssh` subcommands.
+#[derive(Debug, Subcommand)]
+pub enum SshCommand {
+    /// Derive a new SSH key from a security key and print its public key
+    /// line, for `authorized_keys`. The running agent asks for the PIN;
+    /// the key then wants a touch, and one more the first time, to create
+    /// the credential keys are derived from. Every signature takes the PIN
+    /// (cached) and a touch. The comment starts with the key's recovery
+    /// descriptor: keep it.
+    New {
+        /// Where the agent listens for skagent's own programs.
+        #[command(flatten)]
+        socket: AgeSocketArgs,
+
+        /// A comment of yours, after the descriptor.
+        #[arg(long)]
+        comment: Option<String>,
+    },
 }
 
 /// `skagent age` subcommands.

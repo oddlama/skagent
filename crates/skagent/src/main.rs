@@ -8,7 +8,9 @@ use std::process::ExitCode;
 
 use anyhow::{Context as _, Result, bail};
 use clap::Parser as _;
-use skagent::cli::{AgeCommand, AgeSocketArgs, CheckConfigArgs, Cli, Command, ListArgs};
+use skagent::cli::{
+    AgeCommand, AgeSocketArgs, CheckConfigArgs, Cli, Command, ListArgs, SshCommand,
+};
 use skagent::config::Config;
 use skagent::serve::Activated;
 use skagent::{
@@ -42,7 +44,7 @@ fn run(cli: Cli, color: bool) -> Result<ExitCode> {
     // all: the command it runs would inherit it.
     match cli.command {
         Command::Batch(_) => {}
-        Command::Age(_) | Command::GitSigningKey(_) | Command::List(_) => {
+        Command::Age(_) | Command::Ssh(_) | Command::GitSigningKey(_) | Command::List(_) => {
             hardening::disable_core_dumps()?;
         }
         Command::Serve(_) | Command::Forget(_) | Command::Load(_) | Command::CheckConfig(_) => {
@@ -61,6 +63,7 @@ fn run(cli: Cli, color: bool) -> Result<ExitCode> {
         | Command::Load(_)
         | Command::CheckConfig(_)
         | Command::Age(_)
+        | Command::Ssh(_)
         | Command::Batch(_)
         | Command::GitSigningKey(_)
         | Command::List(_) => Activated::default(),
@@ -103,6 +106,7 @@ fn run(cli: Cli, color: bool) -> Result<ExitCode> {
                 .context("writing the key for git")
         }
         Command::Age(args) => age(&runtime, args.command),
+        Command::Ssh(args) => ssh(&runtime, args.command),
         Command::List(args) => list(&runtime, args),
     }
     .map(|()| ExitCode::SUCCESS)
@@ -154,6 +158,24 @@ fn list(runtime: &tokio::runtime::Runtime, args: ListArgs) -> Result<()> {
         .context("writing the hints")?;
     }
     Ok(())
+}
+
+/// `skagent ssh`: what the user needs on stdout, hints on stderr.
+fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
+    match command {
+        SshCommand::New { socket, comment } => {
+            let line =
+                runtime.block_on(client::ssh_new(&age_socket(socket)?, comment.as_deref()))?;
+            writeln!(io::stdout(), "{line}").context("writing the new key's public key line")?;
+            writeln!(
+                io::stderr(),
+                "Derived an SSH key. Put the line above into `authorized_keys`; ssh finds the \
+                 key in the agent.\nIts comment starts with the key's recovery descriptor: keep it \
+                 with the line."
+            )
+            .context("writing the hints")
+        }
+    }
 }
 
 /// `skagent age`: what the user needs on stdout, hints on stderr.

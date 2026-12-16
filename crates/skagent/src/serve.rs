@@ -13,6 +13,7 @@ use crate::agent::SkAgent;
 use crate::bindings::{Bindings, default_bindings_path};
 use crate::cli::{SecretMemory, ServeArgs, SocketArgs};
 use crate::config::{self, Config};
+use crate::derived::{DerivedKeys, default_ssh_path};
 use crate::hotplug;
 use crate::identities::{IdentityStore, default_keys_path};
 use crate::known_hosts;
@@ -188,9 +189,9 @@ fn sockets(
     ))
 }
 
-/// The keys and the age identities remembered from before a restart, where
-/// they can be remembered at all.
-fn remembered() -> (IdentityStore, AgeIdentities) {
+/// The keys, the age identities and the derived SSH keys remembered from
+/// before a restart, where they can be remembered at all.
+fn remembered() -> (IdentityStore, AgeIdentities, DerivedKeys) {
     let state_home = std::env::var_os("XDG_STATE_HOME");
     let home = std::env::var_os("HOME");
     let identities = match default_keys_path(state_home.as_deref(), home.as_deref()) {
@@ -213,7 +214,17 @@ fn remembered() -> (IdentityStore, AgeIdentities) {
             AgeIdentities::default()
         }
     };
-    (identities, age)
+    let derived = match default_ssh_path(state_home.as_deref(), home.as_deref()) {
+        Ok(file) => DerivedKeys::remembered_in(file),
+        Err(error) => {
+            tracing::warn!(
+                error = %format!("{error:#}"),
+                "not remembering derived SSH keys across restarts"
+            );
+            DerivedKeys::default()
+        }
+    };
+    (identities, age, derived)
 }
 
 /// Says in the log how the agent asks and what it keeps for how long.
@@ -308,7 +319,7 @@ pub async fn run(args: ServeArgs, activated: Activated) -> Result<()> {
     } else {
         signer = signer.with_notifier(notifier);
     }
-    let (identities, age) = remembered();
+    let (identities, age, derived) = remembered();
     // The socket for age requests only answers skagent's own programs, and
     // without knowing them it answers nobody.
     let (own, age_listening) = match OwnPrograms::locate() {
@@ -329,7 +340,7 @@ pub async fn run(args: ServeArgs, activated: Activated) -> Result<()> {
             (None, None)
         }
     };
-    let agent = SkAgent::with_stores(signer, identities, age, own);
+    let agent = SkAgent::with_stores(signer, identities, (age, derived), own);
     let host_files = if args.known_hosts.is_empty() {
         known_hosts::default_files(std::env::var_os("HOME").map(PathBuf::from).as_deref())
     } else {

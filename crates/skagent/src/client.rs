@@ -180,6 +180,24 @@ pub async fn age_new(socket: &Path, another: bool) -> Result<Recipient> {
     Ok(NewReply::decode(&details)?.recipient)
 }
 
+/// Asks the agent to derive a new SSH key from a security key, with
+/// `comment` after its descriptor. The agent asks for the PIN, and the key
+/// for a touch (two the first time). Returns the new key's public key line.
+///
+/// # Errors
+///
+/// Returns an error if the agent can't be reached, refuses, or answers
+/// something else than a public key line.
+pub async fn ssh_new(socket: &Path, comment: Option<&str>) -> Result<String> {
+    let details = age_request(
+        socket,
+        crate::derived::NEW_EXTENSION,
+        crate::derived::new_request(comment)?,
+    )
+    .await?;
+    crate::derived::decode_new_reply(&details)
+}
+
 /// The age identities the agent knows: the recipient of each, where the
 /// agent derived it on this machine already.
 ///

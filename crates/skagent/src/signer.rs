@@ -11,6 +11,7 @@
 
 mod age;
 mod batch;
+mod ssh;
 
 pub use age::purpose as decryption_purpose;
 pub(crate) use age::{Derived, Offer};

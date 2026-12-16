@@ -28,6 +28,7 @@ base64.workspace = true
 clap.workspace = true
 colored.workspace = true
 futures-util.workspace = true
+hkdf.workspace = true
 hmac.workspace = true
 rustix = { workspace = true, features = ["rand"] }
 serde.workspace = true

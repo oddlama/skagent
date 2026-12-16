@@ -23,6 +23,7 @@ fn serve(args: &[&str]) -> Result<ServeArgs> {
         | Command::Load(_)
         | Command::CheckConfig(_)
         | Command::Age(_)
+        | Command::Ssh(_)
         | Command::Batch(_)
         | Command::GitSigningKey(_)
         | Command::List(_) => {

@@ -286,11 +286,24 @@ impl Job for DeriveJob {
     }
 }
 
-/// What the two touches of creating an identity have in common.
-struct Touches<'a> {
-    ticket: &'a SigningTicket,
-    key: &'a Key,
-    security_key: Option<skagent_popup::SecurityKey>,
+/// What is created, for the PIN prompt.
+pub(super) struct Creating<'a> {
+    /// As the popup shows it.
+    pub(super) request: Request,
+    /// For the configured prompt: "a new age identity on Desk 5C NFC".
+    pub(super) label: &'a str,
+    /// What the PIN is for, there: "create it (the key blinks twice)".
+    pub(super) purpose: &'a str,
+}
+
+/// What the touches of creating an identity or a derived SSH key have in
+/// common.
+pub(super) struct Touches<'a> {
+    pub(super) ticket: &'a SigningTicket,
+    pub(super) key: &'a Key,
+    /// What is created, as the popup shows it.
+    pub(super) request: Request,
+    pub(super) security_key: Option<skagent_popup::SecurityKey>,
 }
 
 impl Touches<'_> {
@@ -298,7 +311,7 @@ impl Touches<'_> {
     /// key blinks twice) and runs `work` on the device while it waits for
     /// it. Revocation, a cancel in the popup or a dropped request end the
     /// wait. The device and the PIN come back with the result.
-    async fn run<T: Send + 'static>(
+    pub(super) async fn run<T: Send + 'static>(
         &self,
         mut session: Option<&mut PopupSession>,
         again: bool,
@@ -309,7 +322,7 @@ impl Touches<'_> {
         if let Some(session) = session.as_deref_mut() {
             let touch = Shown::Touch {
                 key: self.key.clone(),
-                request: Request::Create,
+                request: self.request.clone(),
                 security_key: self.security_key.clone(),
                 timeout_ms: u64::try_from(TOUCH_TIMEOUT_HINT.as_millis()).unwrap_or(u64::MAX),
                 again,
@@ -581,6 +594,7 @@ impl Signer {
         let shown = Touches {
             ticket,
             key,
+            request: Request::Create,
             security_key: security_key.clone(),
         };
         // The first touch creates the credential.
@@ -659,10 +673,30 @@ impl Signer {
         device_name: &str,
         retries: u32,
     ) -> Result<SecretBuffer> {
+        let label = format!("a new age identity on {device_name}");
+        let creating = Creating {
+            request: Request::Create,
+            label: &label,
+            purpose: "create it (the key blinks twice)",
+        };
+        self.pin_to_create(ticket, session, (key, security_key), &creating, retries)
+            .await
+    }
+
+    /// Asks for the PIN to create what `creating` says: in the popup, or with
+    /// the configured prompt.
+    pub(super) async fn pin_to_create(
+        &self,
+        ticket: &SigningTicket,
+        session: Option<&mut PopupSession>,
+        (key, security_key): (&Key, Option<skagent_popup::SecurityKey>),
+        creating: &Creating<'_>,
+        retries: u32,
+    ) -> Result<SecretBuffer> {
         if let Some(session) = session {
             let state = Shown::Pin {
                 key: key.clone(),
-                request: Request::Create,
+                request: creating.request.clone(),
                 security_key,
                 mistake: None::<Mistake>,
             };
@@ -672,16 +706,18 @@ impl Signer {
                 pin = session.ask_pin(state) => pin,
             };
         }
-        let prompt = self.prompt.as_ref().context(
-            "creating an age identity needs a PIN prompt (--pinentry, --askpass or --popup)",
-        )?;
-        let label = format!("a new age identity on {device_name}");
+        let prompt = self.prompt.as_ref().with_context(|| {
+            format!(
+                "creating {} needs a PIN prompt (--pinentry, --askpass or --popup)",
+                creating.label
+            )
+        })?;
         let request = PinRequest {
-            key: &label,
+            key: creating.label,
             retries: Some(retries),
             error: None,
             then_touch: true,
-            purpose: Some("create it (the key blinks twice)"),
+            purpose: Some(creating.purpose),
         };
         tokio::select! {
             biased;

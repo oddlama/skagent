@@ -123,6 +123,8 @@ pub enum AnswerMismatch {
     Signature,
     /// The answer gives another recipient than the identity's.
     Recipient,
+    /// The answer gives another SSH key than the derived key's.
+    Key,
 }
 
 impl fmt::Display for AnswerMismatch {
@@ -130,6 +132,7 @@ impl fmt::Display for AnswerMismatch {
         let what = match self {
             Self::Signature => "isn't signed by the credential skagent knows",
             Self::Recipient => "gives another recipient than the identity skagent knows",
+            Self::Key => "gives another key than the derived SSH key skagent knows",
         };
         write!(
             formatter,
@@ -140,6 +143,15 @@ impl fmt::Display for AnswerMismatch {
 }
 
 impl std::error::Error for AnswerMismatch {}
+
+/// Whether the credential whose public key is `credential_key` signed
+/// `answer`: what it signed, over the client data hash of the request.
+#[must_use]
+pub fn signed_by(answer: &Derivation, credential_key: &[u8; AGE_PUBLIC_KEY_BYTES]) -> bool {
+    let key = KeyData::Ed25519(Ed25519PublicKey(*credential_key));
+    Signature::new(Algorithm::Ed25519, answer.signature.clone())
+        .is_ok_and(|signature| key.verify(&answer.signed_message(), &signature).is_ok())
+}
 
 /// Checks a security key's `answer` against what is known of its identity:
 /// the credential's signature over it with `credential_key`, and the
@@ -156,13 +168,8 @@ pub fn check_answer(
     derived: &Recipient,
     (credential_key, known): (Option<&[u8; AGE_PUBLIC_KEY_BYTES]>, Option<&Recipient>),
 ) -> Result<(), AnswerMismatch> {
-    if let Some(credential_key) = credential_key {
-        let key = KeyData::Ed25519(Ed25519PublicKey(*credential_key));
-        let verified = Signature::new(Algorithm::Ed25519, answer.signature.clone())
-            .is_ok_and(|signature| key.verify(&answer.signed_message(), &signature).is_ok());
-        if !verified {
-            return Err(AnswerMismatch::Signature);
-        }
+    if credential_key.is_some_and(|credential_key| !signed_by(answer, credential_key)) {
+        return Err(AnswerMismatch::Signature);
     }
     if known.is_some_and(|known| known != derived) {
         return Err(AnswerMismatch::Recipient);

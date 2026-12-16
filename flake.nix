@@ -260,6 +260,11 @@
                 package = config.packages.default;
                 testkey = config.packages.testkey;
               };
+              vm-ssh-derived = import ./nix/tests/ssh-derived.nix {
+                inherit pkgs;
+                package = config.packages.default;
+                testkey = config.packages.testkey;
+              };
               vm-destinations = import ./nix/tests/destinations.nix {
                 inherit pkgs;
                 package = config.packages.default;

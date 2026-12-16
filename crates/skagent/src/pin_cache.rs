@@ -73,18 +73,31 @@ impl fmt::Debug for CredentialKey {
 /// and a key). What goes with the credential (routing, bindings, the PIN, the
 /// device's lock) is [`CredentialKey`]'s; what goes with one key (its
 /// tickets, a batch's seed for it, its removal) is this. Every key today is
-/// its credential's own: the keys derived from one come with their
+/// its credential's own, but for derived SSH keys, which come with their
 /// derivation's id.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct KeyId {
     credential: CredentialKey,
+    derivation: Option<[u8; 16]>,
 }
 
 impl KeyId {
     /// The key a credential is by itself: an sk key, an age identity.
     #[must_use]
     pub fn of(credential: CredentialKey) -> Self {
-        Self { credential }
+        Self {
+            credential,
+            derivation: None,
+        }
+    }
+
+    /// One of the keys derived from `credential`, by its derivation's id.
+    #[must_use]
+    pub fn derived(credential: CredentialKey, derivation: [u8; 16]) -> Self {
+        Self {
+            credential,
+            derivation: Some(derivation),
+        }
     }
 
     /// The credential the key is on.
@@ -99,6 +112,7 @@ impl fmt::Debug for KeyId {
         formatter
             .debug_struct("KeyId")
             .field("credential", &self.credential)
+            .field("derived", &self.derivation.is_some())
             .finish()
     }
 }

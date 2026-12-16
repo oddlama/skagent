@@ -11,6 +11,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use skagent::age::AgeIdentities;
 use skagent::agent::SkAgent;
+use skagent::derived;
 use skagent::identities::IdentityStore;
 use skagent::listing::{self, Listing};
 use skagent::peer::{FileId, OwnPrograms};
@@ -90,7 +91,12 @@ impl Running {
                 known.derived(&credential, &recipient(byte)?);
             }
         }
-        let agent = SkAgent::with_stores(signer, IdentityStore::default(), known, Some(own));
+        let agent = SkAgent::with_stores(
+            signer,
+            IdentityStore::default(),
+            (known, derived::DerivedKeys::default()),
+            Some(own),
+        );
         let served = agent.clone();
         let (shutdown, shutdown_received) = oneshot::channel::<()>();
         let (ssh_path, age_path) = (ssh.clone(), age.clone());
@@ -276,6 +282,16 @@ async fn the_plugin_may_ask_for_file_keys_and_nothing_else() -> Result<()> {
             .is_none(),
         "the plugin created an identity"
     );
+    ensure!(
+        Running::ask(
+            &agent.age,
+            derived::NEW_EXTENSION,
+            derived::new_request(None)?
+        )
+        .await?
+        .is_none(),
+        "the plugin derived an SSH key"
+    );
     // Its own request is answered: here, that there is no identity.
     ensure!(refused(agent.unwrap(&agent.age, Identity::AtHand).await?)? == Refusal::NoIdentity);
     ensure!(
@@ -382,6 +398,15 @@ async fn a_stranger_is_answered_nothing() -> Result<()> {
             .is_none()
     );
     ensure!(
+        Running::ask(
+            &agent.age,
+            derived::NEW_EXTENSION,
+            derived::new_request(None)?
+        )
+        .await?
+        .is_none()
+    );
+    ensure!(
         Running::ask(&agent.age, listing::EXTENSION, wire::simple_request())
             .await?
             .is_none()
@@ -474,6 +499,7 @@ async fn the_ssh_agent_socket_answers_no_age_request() -> Result<()> {
         (NEW_EXTENSION, wire::new_request(false)),
         (BATCH_EXTENSION, batch_request(0, None)?),
         (listing::EXTENSION, wire::simple_request()),
+        (derived::NEW_EXTENSION, derived::new_request(None)?),
     ] {
         ensure!(
             Running::ask(&agent.ssh, name, details).await?.is_none(),
@@ -518,6 +544,7 @@ async fn with_age_forwarding_the_ssh_agent_socket_decrypts_and_nothing_more() ->
         (NEW_EXTENSION, wire::new_request(false)),
         (BATCH_EXTENSION, batch_request(0, None)?),
         (listing::EXTENSION, wire::simple_request()),
+        (derived::NEW_EXTENSION, derived::new_request(None)?),
     ] {
         ensure!(
             Running::ask(&agent.ssh, name, details).await?.is_none(),
@@ -838,12 +865,14 @@ async fn each_socket_names_its_own_extensions() -> Result<()> {
             NEW_EXTENSION,
             LIST_EXTENSION,
             BATCH_EXTENSION,
-            listing::EXTENSION
+            listing::EXTENSION,
+            derived::NEW_EXTENSION
         ],
         "{age:?}"
     );
     let ssh = query(agent.ssh.clone()).await?;
     ensure!(ssh.iter().all(|name| !name.starts_with("age-")), "{ssh:?}");
+    ensure!(!ssh.contains(&derived::NEW_EXTENSION.to_owned()), "{ssh:?}");
     ensure!(!ssh.contains(&listing::EXTENSION.to_owned()), "{ssh:?}");
     ensure!(
         ssh.contains(&"session-bind@openssh.com".to_owned()),

@@ -52,6 +52,7 @@ use crate::at_hand::{KEY_AT_HAND_EXTENSION, KeyAtHandReply, KeyAtHandRequest};
 use crate::batch::{BatchId, Command, Member, Membership, Served, UsedUp};
 use crate::bindings::{NotPluggedIn, Presence};
 use crate::cancel::Hangup;
+use crate::derived::{self, DerivationId, DerivedKey, DerivedKeys, Descriptor, Mode, Policy};
 use crate::destination::{
     self, Bound, Destination, Purpose, SESSION_BIND_EXTENSION, SessionBindings,
 };
@@ -63,7 +64,7 @@ use crate::identities::{
 use crate::known_hosts::{self, KnownHosts};
 use crate::listing::{self, Held, Holder};
 use crate::peer::{self, Client, OwnPrograms, Peer, Program};
-use crate::pin_cache::CredentialKey;
+use crate::pin_cache::{CachePolicy, CredentialKey};
 use crate::popup::cancelled_in_popup;
 use crate::prompt::declined;
 use crate::signer::{
@@ -93,13 +94,14 @@ const SUPPORTED_EXTENSIONS: [&str; 5] = [
 ];
 
 /// What `query` answers on the socket for age requests.
-const AGE_EXTENSIONS: [&str; 6] = [
+const AGE_EXTENSIONS: [&str; 7] = [
     QUERY_EXTENSION,
     UNWRAP_EXTENSION,
     NEW_EXTENSION,
     LIST_EXTENSION,
     BATCH_EXTENSION,
     listing::EXTENSION,
+    derived::NEW_EXTENSION,
 ];
 
 /// How long reading the `known_hosts` files may take. A request then goes
@@ -130,17 +132,22 @@ impl SkAgent {
     /// the ones remembered from before a restart.
     #[must_use]
     pub fn with_identities(signer: Signer, identities: IdentityStore) -> Self {
-        Self::with_stores(signer, identities, AgeIdentities::default(), None)
+        Self::with_stores(
+            signer,
+            identities,
+            (AgeIdentities::default(), DerivedKeys::default()),
+            None,
+        )
     }
 
-    /// An agent that also starts with the age identities `age`. `own`: its
-    /// executables, whose requests the socket for age requests takes;
-    /// without them it takes none.
+    /// An agent that also starts with the age identities and the derived
+    /// SSH keys of `stores`. `own`: its executables, whose requests the
+    /// socket for age requests takes; without them it takes none.
     #[must_use]
     pub fn with_stores(
         signer: Signer,
         identities: IdentityStore,
-        age: AgeIdentities,
+        (age, derived): (AgeIdentities, DerivedKeys),
         own: Option<OwnPrograms>,
     ) -> Self {
         Self {
@@ -150,6 +157,7 @@ impl SkAgent {
                 state: Mutex::new(State {
                     identities,
                     age,
+                    derived,
                     ..State::default()
                 }),
                 ..Shared::default()
@@ -271,6 +279,8 @@ struct State {
     identities: IdentityStore,
     /// The age identities found on security keys.
     age: AgeIdentities,
+    /// The SSH keys derived from security keys.
+    derived: DerivedKeys,
     /// The lock passphrase while the agent is locked.
     lock: Option<SecretBuffer>,
     failed_unlocks: u32,
@@ -521,11 +531,26 @@ impl AgentSession {
             if state.lock.is_some() {
                 bail!("the agent is locked");
             }
-            let identity = state
-                .identities
-                .find(key, now)
-                .ok_or_else(|| anyhow!("the key is not in the agent"))?
-                .clone();
+            let Some(identity) = state.identities.find(key, now).cloned() else {
+                let derived = state
+                    .derived
+                    .find(key)
+                    .cloned()
+                    .ok_or_else(|| anyhow!("the key is not in the agent"))?;
+                // The PIN of its credential, under the strictest policy of
+                // the keys derived from it.
+                let policy = state
+                    .derived
+                    .of_credential(&derived.key())
+                    .map(|sibling| self.shared.signer.policy_for_derived(sibling))
+                    .fold(
+                        self.shared.signer.policy_for_derived(&derived),
+                        CachePolicy::stricter,
+                    );
+                let ticket = self.shared.signer.ticket_for_derived(&derived).await;
+                drop(state);
+                return Box::pin(self.sign_with_derived(&derived, request, ticket, policy)).await;
+            };
             let ticket = self.shared.signer.ticket_for(&identity).await;
             (identity, ticket)
         };
@@ -569,6 +594,122 @@ impl AgentSession {
             "signed"
         );
         Ok(signature)
+    }
+
+    /// Signs `request` with the derived key `key`, authorized by `ticket`;
+    /// `policy`: how long its credential's PIN is cached.
+    async fn sign_with_derived(
+        &self,
+        key: &DerivedKey,
+        request: &SignRequest,
+        ticket: SigningTicket,
+        policy: CachePolicy,
+    ) -> Result<Signature> {
+        // Its credential isn't `ssh:`: like a FIDO key of another relying
+        // party, it signs SSH logins and SSHSIG data, and nothing else.
+        let purpose = destination::authorize_signature(
+            &key.key_data(),
+            skagent_fido::SSH_DERIVED_RP_ID,
+            &[],
+            &self.bindings,
+            &request.data,
+        )?;
+        let caller = self
+            .client
+            .as_ref()
+            .and_then(|client| client.caller(!matches!(purpose, Purpose::Login { .. })));
+        let purpose = if purpose.lacks_name() {
+            let asked = asked_for(caller.as_ref());
+            purpose.named_by(&self.known_hosts().await, asked.as_deref())
+        } else {
+            purpose
+        };
+        let signature = Hangup::unless_closed(
+            self.hangup.as_ref(),
+            self.shared.signer.sign_derived(
+                key,
+                &request.data,
+                ticket,
+                (&purpose, caller.as_ref(), self.bindings.reach()),
+                policy,
+            ),
+        )
+        .await?;
+        tracing::info!(
+            fingerprint = %key.fingerprint(),
+            descriptor = %key.descriptor(),
+            by = caller.as_ref().map(peer::described),
+            %purpose,
+            "signed with a derived key"
+        );
+        Ok(signature)
+    }
+
+    /// Answers `ssh-new@skagent`: derives a new SSH key from a security key
+    /// and returns its public key line.
+    async fn ssh_new(&self, details: &[u8]) -> Result<Extension> {
+        self.age_peer(Program::Agent)?;
+        let comment = derived::decode_new_request(details)?;
+        let ticket = {
+            let (state, _now) = self.shared.state_now().await;
+            ensure!(state.lock.is_none(), "the agent is locked");
+            self.shared.signer.ticket()
+        };
+        let mut user_id = [0_u8; skagent_fido::AGE_USER_ID_BYTES];
+        rustix::rand::getrandom(&mut user_id, rustix::rand::GetRandomFlags::empty())
+            .ok()
+            .filter(|&written| written == user_id.len())
+            .context("getting random bytes for the credential's user id")?;
+        let id = DerivationId::random()?;
+        // Selection, the prompt and the touches end when the client leaves.
+        // The commit below always runs to the end once it started.
+        let mut created = Hangup::unless_closed(
+            self.hangup.as_ref(),
+            self.shared.signer.create_ssh_key((user_id, id), ticket),
+        )
+        .await?;
+        let key = DerivedKey::new(
+            (created.credential.clone(), created.credential_key),
+            Descriptor {
+                mode: Mode::Portable,
+                policy: Policy::Touch,
+                id,
+            },
+            created.public,
+            comment,
+        )?;
+        let line = key.line()?;
+        let (mut state, _now) = self.shared.state_now().await;
+        ensure!(
+            state.lock.is_none(),
+            "the agent was locked while the key was made; its descriptor is {}",
+            key.descriptor()
+        );
+        // The PIN its credential's keys share, under the strictest policy
+        // of theirs, the new one's included.
+        let policy = state
+            .derived
+            .of_credential(&key.key())
+            .map(|sibling| self.shared.signer.policy_for_derived(sibling))
+            .fold(
+                self.shared.signer.policy_for_derived(&key),
+                CachePolicy::stricter,
+            );
+        self.shared
+            .signer
+            .commit_created_ssh(&mut created, policy)
+            .await?;
+        // No awaits from the commit through noting the key.
+        let fingerprint = key.fingerprint();
+        let descriptor = key.descriptor().to_string();
+        state.derived.add(key)?;
+        drop(state);
+        created.show_created();
+        tracing::info!(%fingerprint, %descriptor, "derived a new SSH key");
+        Ok(Extension {
+            name: derived::NEW_EXTENSION.to_owned(),
+            details: Unparsed::from(derived::new_reply(&line)?),
+        })
     }
 
     /// What the user's `known_hosts` files hold, to name hosts by their
@@ -1661,6 +1802,7 @@ impl AgentSession {
             NEW_EXTENSION => self.age_new(details).await,
             LIST_EXTENSION => self.age_list(details).await,
             BATCH_EXTENSION => self.age_batch(details).await,
+            derived::NEW_EXTENSION => self.ssh_new(details).await,
             listing::EXTENSION => self.list(details).await,
             SESSION_BIND_EXTENSION => {
                 // ssh binds the connections it forwards. None of skagent's
@@ -1797,18 +1939,27 @@ fn refusal_of(error: &anyhow::Error, ticket: &SigningTicket) -> Refusal {
 impl Session for AgentSession {
     async fn request_identities(&mut self) -> Result<Vec<Identity>, AgentError> {
         self.on_ssh_socket("listing keys")?;
-        let visible: Vec<SkIdentity> = {
+        let (visible, derived): (Vec<SkIdentity>, Vec<Identity>) = {
             let (mut state, now) = self.shared.state_now().await;
             if state.lock.is_some() {
                 return Ok(Vec::new());
             }
-            state
+            let visible = state
                 .identities
                 .identities(now)
                 .iter()
                 .filter(|identity| self.visible(identity).is_ok())
                 .cloned()
-                .collect()
+                .collect();
+            // Derived keys carry no destination constraints (yet): every
+            // connection sees them, after the sk keys.
+            let derived = state
+                .derived
+                .all()
+                .iter()
+                .map(DerivedKey::identity)
+                .collect();
+            (visible, derived)
         };
         // Not under the state lock: placing the keys may ask the devices.
         let started = Instant::now();
@@ -1818,7 +1969,11 @@ impl Session for AgentSession {
             duration_ms = crate::logging::millis(started.elapsed()),
             "listed the keys, those on a plugged-in security key first"
         );
-        Ok(ordered.iter().map(SkIdentity::identity).collect())
+        Ok(ordered
+            .iter()
+            .map(SkIdentity::identity)
+            .chain(derived)
+            .collect())
     }
 
     async fn sign(&mut self, request: SignRequest) -> Result<Signature, AgentError> {
