@@ -634,7 +634,16 @@ watch the test fail, restore.
      popup, a rejected PIN dropping the key's cached PINs, a listing that
      can be cancelled, pairing); skagent's relying parties never SSH keys of
      the agent; a load checks age credentials before it caches anything; a
-     batch keeps a seed only after it opened a file. From 5c: removal
+     batch keeps a seed only after it opened a file. After a second
+     review: one agent at a time changes `ssh.toml` (an `flock` on
+     `ssh.toml.lock` held while the agent lives; another one signs with
+     the keys and changes nothing), and only over what it read; an agent
+     with no place for the file makes no key; a load checks a listing
+     whole (a credential twice with two keys, room for the new ones) and
+     creating an age identity checks the room first; a comment has no
+     whitespace at either end, and the line sent back is read back before
+     anything is committed; a confirmation in pinentry names its Cancel
+     button. From 5c: removal
      (`ssh-add -d`, `-D`; a removed key stays in `ssh.toml`, marked) and
      `skagent ssh recover` for a key that file holds. `vm-ssh-derived` has
      each, with sshd.

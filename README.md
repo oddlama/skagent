@@ -104,8 +104,9 @@ it for these keys. With several security keys connected, touch the one to load.
 - **`--if-connected`** does nothing when no security key is plugged in.
   `loadAtLogin` uses it, so logging in without your key is fine.
 - **`ssh-add -K` and `ssh-add <stub>`** work too. skagent only accepts
-  `ed25519-sk` keys, and refuses `ssh-add -c`: the touch already confirms every
-  signature.
+  `ed25519-sk` keys, and refuses `ssh-add -c`: a touch confirms every
+  signature, and where a key may sign without one, you agreed to that in a
+  prompt of its own ([below](#keys-that-sign-without-a-touch)).
 - **Keys are remembered** across logouts and restarts, until `ssh-add -d` or
   `ssh-add -D`. Nothing secret is stored, only public keys and what a stub file
   holds, in `~/.local/state/skagent/keys.toml`. Keys added with a lifetime
@@ -575,7 +576,8 @@ The keys of one security key share its PIN, cached under the strictest
 skagent remembers the keys in `~/.local/state/skagent/ssh.toml`. Keep that
 file: a key's descriptor is random, and the security key can't tell it. If
 skagent can't read the file, it leaves it alone and makes no new key until
-you fix it. `ssh-add -d` and `ssh-add -D` remove derived keys, which stay in
+you fix it. Only one agent at a time changes it: a second one signs with the
+keys but makes or removes none. `ssh-add -d` and `ssh-add -D` remove derived keys, which stay in
 the file, marked; `skagent ssh recover` with the key's line or descriptor
 brings one back:
 
