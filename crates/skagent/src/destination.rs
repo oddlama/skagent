@@ -681,15 +681,29 @@ pub fn parse_userauth_request(data: &[u8], key: &KeyData) -> Option<UserauthRequ
 }
 
 /// The namespace of an SSHSIG signature request (`ssh-keygen -Y sign`,
-/// git commit signing), or `None` if `data` isn't one.
+/// git commit signing), or `None` if `data` isn't one that OpenSSH could
+/// verify (`sshsig.c`): a namespace (`ssh-keygen` refuses an empty one), the
+/// reserved field empty, the message's hash by SHA-256 or SHA-512 with the
+/// length of its digest, nothing after it. Whether a request counts decides
+/// what a key signs (a web origin's, a derived key) and whether it may go
+/// without a touch: something merely shaped like one doesn't.
 #[must_use]
 pub fn parse_sshsig_request(data: &[u8]) -> Option<String> {
     let mut reader = data.strip_prefix(b"SSHSIG")?;
     let namespace = decode_name(&mut reader).ok()?;
-    let _reserved = Vec::<u8>::decode(&mut reader).ok()?;
-    let _hash_algorithm = decode_name(&mut reader).ok()?;
-    let _message_hash = Vec::<u8>::decode(&mut reader).ok()?;
-    reader.is_finished().then_some(namespace)
+    let reserved = Vec::<u8>::decode(&mut reader).ok()?;
+    let hash_algorithm = decode_name(&mut reader).ok()?;
+    let message_hash = Vec::<u8>::decode(&mut reader).ok()?;
+    let digest_len = match hash_algorithm.as_str() {
+        "sha256" => 32,
+        "sha512" => 64,
+        _ => return None,
+    };
+    (!namespace.is_empty()
+        && reserved.is_empty()
+        && message_hash.len() == digest_len
+        && reader.is_finished())
+    .then_some(namespace)
 }
 
 /// What a signature request is for, as shown in PIN prompts and touch

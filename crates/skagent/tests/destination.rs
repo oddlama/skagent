@@ -631,6 +631,63 @@ fn only_well_formed_requests_for_this_key_count_as_logins() -> Result<()> {
     Ok(())
 }
 
+/// What `ssh-keygen -Y sign` asks a key to sign, field by field.
+fn sshsig_with(
+    namespace: &str,
+    reserved: &[u8],
+    algorithm: &str,
+    digest: &[u8],
+) -> Result<Vec<u8>> {
+    let mut data = b"SSHSIG".to_vec();
+    namespace.encode(&mut data)?;
+    reserved.to_vec().encode(&mut data)?;
+    algorithm.encode(&mut data)?;
+    digest.to_vec().encode(&mut data)?;
+    Ok(data)
+}
+
+/// Only what OpenSSH could verify counts as an SSHSIG request: it decides
+/// what a key of a web origin or a derived key signs at all.
+#[test]
+fn only_requests_openssh_could_verify_count_as_sshsig() -> Result<()> {
+    ensure!(parse_sshsig_request(&sshsig_with("git", &[], "sha512", &[7; 64])?).is_some());
+    ensure!(parse_sshsig_request(&sshsig_with("file", &[], "sha256", &[7; 32])?).is_some());
+    for (case, data) in [
+        ("no namespace", sshsig_with("", &[], "sha512", &[7; 64])?),
+        (
+            "reserved data",
+            sshsig_with("git", &[1], "sha512", &[7; 64])?,
+        ),
+        ("an unknown hash", sshsig_with("git", &[], "md5", &[7; 16])?),
+        (
+            "a short digest",
+            sshsig_with("git", &[], "sha512", &[7; 32])?,
+        ),
+        (
+            "a long digest",
+            sshsig_with("git", &[], "sha256", &[7; 64])?,
+        ),
+        ("no digest", sshsig_with("git", &[], "sha256", &[])?),
+    ] {
+        ensure!(parse_sshsig_request(&data).is_none(), "{case} counted");
+        let key = user_key();
+        let local = SessionBindings::default();
+        ensure!(
+            authorize_signature(&key, "https://example.com", &[], &local, &data).is_err(),
+            "a web origin's key signed {case}"
+        );
+        ensure!(
+            authorize_signature(&key, "ssh:example", &[], &local, &data)?
+                == Purpose::Unknown { from: None },
+            "{case} is no SSHSIG request"
+        );
+    }
+    let mut trailing = sshsig_with("git", &[], "sha512", &[7; 64])?;
+    trailing.push(0);
+    ensure!(parse_sshsig_request(&trailing).is_none());
+    Ok(())
+}
+
 #[test]
 fn globs_match_like_openssh() {
     for (pattern, text, expected) in [
