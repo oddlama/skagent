@@ -421,6 +421,37 @@ pkgs.testers.runNixOSTest {
         assert (status, out.strip()) == (0, "from-age"), out
         expect(before, 1, 1, "the PIN of a refused answer was cached")
 
+    with subtest("a load that lists an identity with another public key than the one known keeps nothing"):
+        # What skagent knows says another public key: the security key isn't
+        # the one, or what is known is wrong. Either way the load stops before
+        # it caches a PIN or binds a credential.
+        stop_agent("skagent")
+        remembered = alice_ok(f"cat {state_file}")
+        planted = "ab" * 32
+        wrong = re.sub(r'(?m)^credential-key = "[0-9a-f]+"\n', "", remembered)
+        wrong = re.sub(r'(?m)^(credential = "[0-9a-f]+")$', rf'\1\ncredential-key = "{planted}"', wrong, count=1)
+        assert planted in wrong, wrong
+        alice_ok(f"printf %s {shlex.quote(wrong)} > {state_file}")
+        start_agent("skagent")
+        before = (prompts(), touches())
+        status, out = alice("skagent load --socket ${socket}")
+        assert status != 0, out
+        expect(before, 1, 0, "the refused load")
+        assert "lists an age credential with another public key" in journal("skagent")
+
+        def kept_until(value: object) -> list[object]:
+            """Every pin_kept_until in what skagent list --json says."""
+            if isinstance(value, dict):
+                return [v for key, inner in value.items() for v in ([inner] if key == "pin_kept_until" else kept_until(inner))]
+            if isinstance(value, list):
+                return [v for inner in value for v in kept_until(inner)]
+            return []
+
+        listing = json.loads(alice_ok("skagent list --json 2>/dev/null"))
+        kept = kept_until(listing)
+        assert kept and all(until is None for until in kept), listing
+        assert planted in alice_ok(f"cat {state_file}"), "the known public key was replaced"
+
     with subtest("skagent load finds the identity on a fresh machine and takes its PIN"):
         stop_agent("skagent")
         alice_ok("rm -rf ~/.local/state/skagent")

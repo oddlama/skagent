@@ -576,6 +576,21 @@ pkgs.testers.runNixOSTest {
         assert "refuses requests through a forwarded agent" in journal("skagent-refuse")
         stop_agent("skagent-refuse")
 
+    with subtest("without PIN caching there is no grant: a touch, and no prompt promises one"):
+        start_agent("skagent-uncached", askpass_agent, "--pin-lifetime 0")
+        alice_ok("SSH_AUTH_SOCK=${socket} ssh-add ~/id_nt")
+        for _ in range(2):
+            before = counts()
+            touch()
+            status, out = login("id_nt")
+            assert status == 0 and "logged-in" in out, out
+            # The PIN each time, and the touch: an ordinary request.
+            assert counts() == (before[0] + 1, before[1] + 1), (before, counts())
+            prompted = latest_prompt()
+            assert "Enter PIN for alice@touchless" in prompted and "without a touch" not in prompted, prompted
+        assert "the key signs this without a touch" not in journal("skagent-uncached")
+        stop_agent("skagent-uncached")
+
     with subtest("pinentry asks, shows errors, and its PIN is cached too"):
         # At debug level: the unplug below is to be seen noticed.
         start_agent("skagent-pinentry", "--pinentry /run/current-system/sw/bin/test-pinentry --log skagent=debug")
