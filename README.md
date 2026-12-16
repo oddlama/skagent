@@ -223,6 +223,39 @@ Forgetting also cancels whatever is still running: an open PIN prompt closes,
 and a key that waits for a touch stops blinking. Ctrl-C on `ssh` cancels just
 that one request and keeps the PIN.
 
+### Keys that sign without a touch
+
+A key made with `ssh-keygen -O verify-required -O no-touch-required` logs in
+without a touch once you agreed to it:
+
+- the PIN prompt says "…, and then sign logins without a touch until the PIN
+  is forgotten", and typing the PIN agrees;
+- with the PIN already cached, skagent asks first (pinentry's or askpass's
+  confirmation), and that login takes a touch.
+
+From then on its logins from this machine go through without a touch or a
+prompt, until skagent [forgets the PIN](#when-skagent-forgets-your-pin). The
+private key stays on the security key, and sshd only accepts such a signature
+with `no-touch-required` in `authorized_keys`.
+
+Still touched for: signed data (git commits, `ssh-keygen -Y sign`, whose
+verification doesn't check for a touch), requests through a forwarded agent,
+anything skagent can't tell, keys without `verify-required`, and every key
+while you use [the popup](#the-popup), which can't show this yet. Saying no
+ends the request.
+
+Per key, by fingerprint:
+
+```nix
+services.skagent.keys."SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ" = {
+  touch = "local"; # logins without a touch once you agreed; "always": a touch every time
+  touchData = "local"; # signed data too
+  forwarded = "refuse"; # "touch" (default), "refuse", or "allow": like a local request
+};
+```
+
+In `config.toml` these are `touch`, `touch-data` and `forwarded`.
+
 ### Naming keys
 
 Give your SSH keys a label and an emoji, and your security keys a name and an
@@ -637,7 +670,7 @@ Protected:
 - **A leaked key handle** (a stub file or agent memory) is useless without the PIN, too
 - **A stolen laptop with the key** still needs the PIN once skagent forgot it (lock, suspend, reboot)
 - **Other users** can't use the agent: its socket is private, and skagent checks every client's user id
-- **A hostile host with your forwarded agent** still needs a touch for every signature, and `ssh-add -h` limits where keys work
+- **A hostile host with your forwarded agent** still needs a touch for every signature (unless you set `forwarded = "allow"` for a key and agreed to it), and `ssh-add -h` limits where keys work
 - **Other processes of yours** can't read the memory of the agent or of its popup, since core dumps and ptrace are disabled
 - **A fake security key** swapped in for yours, or plugged in next to it, gets no PIN once skagent paired with your key
 - **age files** need the security key, its PIN and a touch per file, and stay safe against a future quantum computer if all their recipients are post-quantum

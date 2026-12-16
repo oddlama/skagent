@@ -562,12 +562,20 @@ watch the test fail, restore.
    followed by a bind for authentication; a request through a hop that
    failed to bind is named as coming from an unverified host. Nothing
    decides by `reach` yet: step 2 is its first user.
-2. **sk keys without a touch.** `verify-required`, `touch`, `touch-data`,
-   `forwarded`, grants installed after the signature verified, `accept`.
-   `vm-signing`: a login without a touch after a grant and not before, sshd
-   accepting it with `no-touch-required` and refusing it without, signed and
-   unknown data touched for, `"allow"` not loosening `touch-data`, a
-   forwarded and an unverified request touched for, refused, allowed.
+2. ~~**sk keys without a touch.**~~ Done for pinentry and askpass
+   (`touchless.rs`, the grant on the cached PIN, `touch`, `touch-data` and
+   `forwarded` in the configuration and the home-manager module). With the
+   popup every signature still takes a touch, until it has screens for it
+   ([`briefs/touchless.md`](briefs/touchless.md)); `touch = "batch"` comes
+   with step 6. The Rust tests cover the rules (`decide` for every kind and
+   connection, `"allow"` never loosening `touch-data`, unverified
+   connections) and grants on the PIN cache. `vm-signing`: a login without a
+   touch after the PIN prompt named it, the next ones asking nothing, signed
+   data and a login through a forwarded agent touched for, a cached PIN
+   confirmed first and a no ending the request, the grant gone with the PIN,
+   `forwarded = "refuse"`. The virtual key sets the present flag without a
+   touch (`research/test-key.md`), so sshd refusing a signature without it
+   is for a real key to show.
 3. **Checking a derivation,** for age first ([`age.md`](age.md), step 8):
    the credential's public key remembered, a random client data hash, the
    signature and the public key checked before anything is noted, a known
@@ -605,4 +613,5 @@ watch the test fail, restore.
   it forwarded), for clients that never bind.
 - How the agent reaches the TPM, and PCR 7 as an option.
 - `ssh-key` and `ssh-mldsa44-ed25519`.
-- The grant's screens and words, for [`pinentry.md`](pinentry.md).
+- The grant's screens and words, for [`pinentry.md`](pinentry.md): the
+  designer's brief is [`briefs/touchless.md`](briefs/touchless.md).
