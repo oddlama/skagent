@@ -516,8 +516,9 @@ pub fn check_comment(comment: &str) -> Result<()> {
 /// Their file is what recovers them: a key's derivation id is random, and
 /// no security key can tell it. It is never replaced by anything the agent
 /// didn't read from it: a file that can't be read is left as it is, and
-/// nothing changes until it can be ([`DerivedKeys::remembered_in`]). A
-/// change is written down before the agent makes it ([`DerivedKeys::add`],
+/// nothing changes until it can be ([`DerivedKeys::remembered_in`]). One
+/// agent at a time changes it, and only what it read: a change is written
+/// down before the agent makes it ([`DerivedKeys::add`],
 /// [`DerivedKeys::remove`]). A removed key stays in the file, marked, so
 /// that `skagent ssh recover` brings it back.
 #[derive(Debug, Default)]
@@ -525,27 +526,69 @@ pub struct DerivedKeys {
     known: Vec<DerivedKey>,
     /// Keys removed (`ssh-add -d`, `-D`), kept to recover them.
     removed: Vec<DerivedKey>,
-    /// Where they are remembered, if anywhere.
-    file: Option<PathBuf>,
-    /// Why the file couldn't be read, if it couldn't.
-    unreadable: Option<String>,
+    store: Store,
+}
+
+/// Where the derived keys are remembered.
+#[derive(Debug, Default)]
+enum Store {
+    /// Nowhere: the keys last as long as the agent. Only for tests; an
+    /// agent without a place for its file gets [`Store::Unusable`].
+    #[default]
+    Memory,
+    /// In `path`, which this agent alone writes while `_lock` is open
+    /// ([`state_files::lock`]). `text`: what the file held when the agent
+    /// last read or wrote it, `None` for no file.
+    File {
+        path: PathBuf,
+        _lock: std::fs::File,
+        text: Option<String>,
+    },
+    /// Nowhere, and nothing changes: `reason` says why.
+    Unusable { reason: String },
+}
+
+impl Store {
+    /// Writes `known` and `removed` down, before the agent's own lists
+    /// change: only over what the file held when the agent last read or
+    /// wrote it.
+    fn write(&mut self, known: &[DerivedKey], removed: &[DerivedKey]) -> Result<()> {
+        match self {
+            Self::Memory => Ok(()),
+            Self::Unusable { reason } => bail!("{reason}"),
+            Self::File { path, text, .. } => {
+                let now = state_files::read(path)?;
+                ensure!(
+                    now == *text,
+                    "{} changed since skagent read it; it changes nothing in it until the agent is \
+                     restarted",
+                    path.display()
+                );
+                let written = remembered_text(known, removed)?;
+                state_files::write(path, &written)
+                    .with_context(|| format!("writing {}", path.display()))?;
+                *text = Some(written);
+                Ok(())
+            }
+        }
+    }
 }
 
 impl DerivedKeys {
-    /// The keys remembered in `file`, and remembered there from now on. A
-    /// file that can't be read, or holds what skagent wouldn't have written
-    /// (two public keys for one credential), is kept as it is: the agent
-    /// starts without derived keys and makes none until the file is fixed
-    /// or moved away and the agent restarted.
+    /// The keys remembered in `file`, and remembered there from now on, by
+    /// this agent alone: it holds the file's lock while it lives.
+    ///
+    /// A file that can't be read, or holds what skagent wouldn't have
+    /// written (two public keys for one credential), is kept as it is: the
+    /// agent starts without derived keys and makes none until the file is
+    /// fixed or moved away and the agent restarted. While another agent
+    /// holds the lock, this one signs with the keys it read and changes
+    /// nothing.
     #[must_use]
     pub fn remembered_in(file: PathBuf) -> Self {
-        match read_remembered(&file) {
-            Ok(Self { known, removed, .. }) => Self {
-                known,
-                removed,
-                file: Some(file),
-                unreadable: None,
-            },
+        let lock = state_files::lock(&file);
+        let (known, removed, text) = match read_remembered(&file) {
+            Ok(read) => read,
             Err(error) => {
                 let error = format!("{error:#}");
                 tracing::error!(
@@ -554,30 +597,75 @@ impl DerivedKeys {
                     "can't read the derived SSH keys; their file is kept as it is, and no derived \
                      key is made until it is fixed or moved away"
                 );
-                Self {
-                    known: Vec::new(),
-                    removed: Vec::new(),
-                    file: Some(file),
-                    unreadable: Some(error),
+                return Self::unavailable(format!(
+                    "{} can't be read ({error}); skagent keeps it as it is and makes no derived \
+                     key until it is fixed or moved away, and the agent restarted",
+                    file.display()
+                ));
+            }
+        };
+        let store = match lock {
+            Ok(Some(lock)) => Store::File {
+                path: file,
+                _lock: lock,
+                text,
+            },
+            Ok(None) => {
+                tracing::warn!(
+                    file = %file.display(),
+                    "another skagent holds the derived SSH keys' file: this one signs with the \
+                     keys in it and changes nothing"
+                );
+                Store::Unusable {
+                    reason: format!(
+                        "another skagent holds {}; only one agent at a time changes it",
+                        file.display()
+                    ),
                 }
             }
+            Err(error) => {
+                let error = format!("{error:#}");
+                tracing::error!(
+                    file = %file.display(),
+                    %error,
+                    "can't lock the derived SSH keys' file: this agent changes nothing in it"
+                );
+                Store::Unusable {
+                    reason: format!(
+                        "{} can't be locked ({error}), so skagent changes nothing in it",
+                        file.display()
+                    ),
+                }
+            }
+        };
+        Self {
+            known,
+            removed,
+            store,
         }
     }
 
-    /// Whether a key can be added at all: the file was read, and there is
-    /// room. For a request to check before anything is asked of a security
-    /// key.
+    /// No derived keys, and none can be made or changed, for `reason`: an
+    /// agent with no place for their file.
+    #[must_use]
+    pub fn unavailable(reason: String) -> Self {
+        Self {
+            known: Vec::new(),
+            removed: Vec::new(),
+            store: Store::Unusable { reason },
+        }
+    }
+
+    /// Whether a key can be added at all: the file is this agent's to
+    /// change, and there is room. For a request to check before anything is
+    /// asked of a security key.
     ///
     /// # Errors
     ///
     /// Returns an error naming why not.
     pub fn check_room(&self) -> Result<()> {
-        if let (Some(file), Some(error)) = (&self.file, &self.unreadable) {
-            bail!(
-                "{} can't be read ({error}); skagent keeps it as it is and makes no derived key \
-                 until it is fixed or moved away, and the agent restarted",
-                file.display()
-            );
+        if let Store::Unusable { reason } = &self.store {
+            bail!("{reason}");
         }
         ensure!(
             self.known.len().saturating_add(self.removed.len()) < MAX_KEYS,
@@ -589,22 +677,6 @@ impl DerivedKeys {
     /// Every key in the file: the known ones, then the removed ones.
     fn every(&self) -> impl Iterator<Item = &DerivedKey> {
         self.known.iter().chain(&self.removed)
-    }
-
-    /// Writes `known` and `removed` down, if there is a file: before the
-    /// agent's own lists change.
-    fn write(&self, known: &[DerivedKey], removed: &[DerivedKey]) -> Result<()> {
-        if let (Some(file), Some(error)) = (&self.file, &self.unreadable) {
-            bail!(
-                "{} can't be read ({error}); skagent changes nothing in it",
-                file.display()
-            );
-        }
-        match &self.file {
-            Some(file) => write_remembered(file, known, removed)
-                .with_context(|| format!("writing {}", file.display())),
-            None => Ok(()),
-        }
     }
 
     /// The public key known for the credential `credential`, if a key
@@ -690,7 +762,8 @@ impl DerivedKeys {
         self.check(&key)?;
         let mut staged = self.known.clone();
         staged.push(key);
-        self.write(&staged, &self.removed)
+        self.store
+            .write(&staged, &self.removed)
             .context("remembering the new derived key; it isn't made")?;
         self.known = staged;
         Ok(())
@@ -710,7 +783,8 @@ impl DerivedKeys {
         let removed = known.remove(position);
         let mut staged = self.removed.clone();
         staged.push(removed.clone());
-        self.write(&known, &staged)
+        self.store
+            .write(&known, &staged)
             .context("remembering that the derived key was removed; it stays")?;
         self.known = known;
         self.removed = staged;
@@ -727,7 +801,8 @@ impl DerivedKeys {
             return Ok(Vec::new());
         }
         let staged: Vec<DerivedKey> = self.removed.iter().chain(&self.known).cloned().collect();
-        self.write(&[], &staged)
+        self.store
+            .write(&[], &staged)
             .context("remembering that the derived keys were removed; they stay")?;
         self.removed = staged;
         Ok(std::mem::take(&mut self.known))
@@ -763,7 +838,8 @@ impl DerivedKeys {
         let recovered = removed.remove(position);
         let mut known = self.known.clone();
         known.push(recovered.clone());
-        self.write(&known, &removed)
+        self.store
+            .write(&known, &removed)
             .context("remembering the recovered derived key; it stays removed")?;
         self.known = known;
         self.removed = removed;
@@ -834,10 +910,10 @@ struct Remembered {
 }
 
 /// The keys in `file`, known and removed, checked like keys added one by
-/// one.
-fn read_remembered(file: &Path) -> Result<DerivedKeys> {
+/// one, and the file's text (`None`: no file).
+fn read_remembered(file: &Path) -> Result<(Vec<DerivedKey>, Vec<DerivedKey>, Option<String>)> {
     let Some(text) = state_files::read(file)? else {
-        return Ok(DerivedKeys::default());
+        return Ok((Vec::new(), Vec::new(), None));
     };
     let parsed: RememberedFile =
         toml::from_str(&text).with_context(|| format!("parsing {}", file.display()))?;
@@ -873,11 +949,11 @@ fn read_remembered(file: &Path) -> Result<DerivedKeys> {
             known.known.push(key);
         }
     }
-    Ok(known)
+    Ok((known.known, known.removed, Some(text)))
 }
 
-/// Replaces `file` with `known` and `removed`.
-fn write_remembered(file: &Path, known: &[DerivedKey], removed: &[DerivedKey]) -> Result<()> {
+/// The file that remembers `known` and `removed`.
+fn remembered_text(known: &[DerivedKey], removed: &[DerivedKey]) -> Result<String> {
     let mut text = HEADER.to_owned();
     for (key, removed) in known
         .iter()
@@ -900,7 +976,7 @@ fn write_remembered(file: &Path, known: &[DerivedKey], removed: &[DerivedKey]) -
             text.push_str("removed = true\n");
         }
     }
-    state_files::write(file, &text)
+    Ok(text)
 }
 
 /// The extension `skagent ssh new` asks the agent with, on the socket for

@@ -300,6 +300,7 @@ fn a_credential_has_one_public_key() -> Result<()> {
     let text = std::fs::read_to_string(&file)?;
     let tampered = text.replacen(&"08".repeat(32), &"07".repeat(32), 1);
     ensure!(tampered != text);
+    drop(known);
     std::fs::write(&file, &tampered)?;
     let mut reread = DerivedKeys::remembered_in(file.clone());
     ensure!(reread.all().is_empty());
@@ -331,11 +332,11 @@ fn the_file_is_never_replaced_and_a_key_not_written_down_is_not_made() -> Result
     ensure!(unreadable.add(key(1, None)?).is_err());
     ensure!(std::fs::read_to_string(&file)? == "[[key]]\nnot = \"what skagent writes\"\n");
 
-    // The directory the file goes to turned into a file: nothing is known
-    // that isn't written down.
-    let parent = directory.path().join("state");
-    let mut known = DerivedKeys::remembered_in(parent.join("ssh.toml"));
-    std::fs::write(&parent, "")?;
+    // Where the file goes, a directory: nothing is known that isn't
+    // written down.
+    let unwritable = directory.path().join("state").join("ssh.toml");
+    let mut known = DerivedKeys::remembered_in(unwritable.clone());
+    std::fs::create_dir(&unwritable)?;
     let failed = known.add(key(1, None)?).err().context("added unwritten")?;
     ensure!(
         format!("{failed:#}").contains("it isn't made"),
@@ -461,6 +462,7 @@ fn a_removed_key_is_kept_until_it_is_recovered() -> Result<()> {
     ensure!(known.all() == [key(2, None)?] && known.removed() == [one.clone()]);
     ensure!(std::fs::read_to_string(&file)?.contains("removed = true"));
     // Across a restart.
+    drop(known);
     let mut known = DerivedKeys::remembered_in(file.clone());
     ensure!(known.all() == [key(2, None)?] && known.removed() == [one.clone()]);
     // Not added again as new, and its credential keeps its public key.
@@ -473,6 +475,7 @@ fn a_removed_key_is_kept_until_it_is_recovered() -> Result<()> {
     // All of them.
     ensure!(known.remove_all()?.len() == 2);
     ensure!(known.all().is_empty() && known.removed().len() == 2);
+    drop(known);
     let restarted = DerivedKeys::remembered_in(file.clone());
     ensure!(restarted.all().is_empty() && restarted.removed().len() == 2);
 
@@ -485,5 +488,71 @@ fn a_removed_key_is_kept_until_it_is_recovered() -> Result<()> {
     ensure!(known.remove(&key(1, None)?.key_data()).is_err());
     ensure!(known.remove_all().is_err());
     ensure!(known.all() == [key(1, None)?] && known.removed().is_empty());
+    Ok(())
+}
+
+/// One agent at a time changes the file: a second one reading it signs
+/// with its keys and changes nothing, so neither's keys are lost to the
+/// other's write.
+#[test]
+fn one_agent_at_a_time_changes_the_file() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let file = directory.path().join("ssh.toml");
+    let mut first = DerivedKeys::remembered_in(file.clone());
+    let mut second = DerivedKeys::remembered_in(file.clone());
+    first.add(key(1, None)?)?;
+    let refused = second.add(key(2, None)?).err().context("two writers")?;
+    ensure!(
+        format!("{refused:#}").contains("another skagent holds"),
+        "{refused:#}"
+    );
+    ensure!(second.check_room().is_err() && second.remove_all().is_ok());
+    // Once the first is gone, the next agent has it all.
+    drop((first, second));
+    let mut next = DerivedKeys::remembered_in(file.clone());
+    ensure!(next.all() == [key(1, None)?]);
+    next.add(key(2, None)?)?;
+    // A second agent knows the keys from the file, to sign with.
+    let reader = DerivedKeys::remembered_in(file);
+    ensure!(reader.all() == [key(1, None)?, key(2, None)?]);
+    Ok(())
+}
+
+/// A file changed while the agent runs (restored from a backup, edited) is
+/// never written over: what the agent writes is only ever a change of what
+/// it read.
+#[test]
+fn a_file_changed_under_the_agent_is_kept() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let file = directory.path().join("ssh.toml");
+    let mut known = DerivedKeys::remembered_in(file.clone());
+    known.add(key(1, None)?)?;
+    let edited = format!("{}# kept\n", std::fs::read_to_string(&file)?);
+    std::fs::write(&file, &edited)?;
+    let refused = known.add(key(2, None)?).err().context("written over")?;
+    ensure!(
+        format!("{refused:#}").contains("changed since"),
+        "{refused:#}"
+    );
+    ensure!(known.remove(&key(1, None)?.key_data()).is_err());
+    ensure!(std::fs::read_to_string(&file)? == edited);
+    ensure!(known.all() == [key(1, None)?]);
+    // A file that appeared since the agent found none, too.
+    let other = directory.path().join("other").join("ssh.toml");
+    let mut empty = DerivedKeys::remembered_in(other.clone());
+    std::fs::write(&other, &edited)?;
+    ensure!(empty.add(key(3, None)?).is_err());
+    ensure!(std::fs::read_to_string(&other)? == edited);
+    Ok(())
+}
+
+/// An agent with no place for the file makes no key: one that isn't
+/// written down is lost with the agent.
+#[test]
+fn without_a_place_for_the_file_no_key_is_made() -> Result<()> {
+    let mut nowhere = DerivedKeys::unavailable("no state directory".to_owned());
+    let refused = nowhere.check_room().err().context("room without a file")?;
+    ensure!(format!("{refused:#}").contains("no state directory"));
+    ensure!(nowhere.add(key(1, None)?).is_err() && nowhere.all().is_empty());
     Ok(())
 }

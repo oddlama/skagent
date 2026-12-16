@@ -6,7 +6,7 @@ mod support;
 
 use anyhow::{Context as _, Result, ensure};
 use skagent::client;
-use skagent::serve::{Listening, serve_until};
+use skagent::serve::{Listening, remembered_at, serve_until};
 use ssh_agent_lib::agent::Session as _;
 use ssh_agent_lib::proto::SignRequest;
 use support::{RunningAgent, sk_key_data};
@@ -133,5 +133,35 @@ async fn an_activated_socket_is_served_and_left_in_place() -> Result<()> {
     stop.send(()).map_err(|()| anyhow::anyhow!("agent gone"))?;
     served.await.context("joining the agent")??;
     ensure!(socket.exists(), "the agent removed the socket systemd owns");
+    Ok(())
+}
+
+/// Without a place for the state files, no derived key is made: one that
+/// isn't written down is lost with the agent. Keys and age identities are
+/// merely not remembered.
+#[test]
+fn without_a_state_directory_no_derived_key_is_made() -> Result<()> {
+    let relative = std::ffi::OsStr::new("relative/home");
+    for (state_home, home) in [(None, None), (None, Some(relative)), (Some(relative), None)] {
+        let (_, _, derived) = remembered_at(state_home, home);
+        let refused = derived
+            .check_room()
+            .err()
+            .context("a derived key could be made without its file")?;
+        ensure!(
+            format!("{refused:#}").contains("can't be remembered"),
+            "{refused:#}"
+        );
+    }
+    let directory = tempfile::tempdir().context("creating a temporary directory")?;
+    let (_, _, derived) = remembered_at(Some(directory.path().as_os_str()), None);
+    derived.check_room()?;
+    ensure!(
+        directory
+            .path()
+            .join("skagent")
+            .join("ssh.toml.lock")
+            .exists()
+    );
     Ok(())
 }

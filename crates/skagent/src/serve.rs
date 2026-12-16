@@ -1,5 +1,6 @@
 //! `skagent serve`: bind the socket, serve until shutdown, clean up.
 
+use std::ffi::OsStr;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -194,7 +195,19 @@ fn sockets(
 fn remembered() -> (IdentityStore, AgeIdentities, DerivedKeys) {
     let state_home = std::env::var_os("XDG_STATE_HOME");
     let home = std::env::var_os("HOME");
-    let identities = match default_keys_path(state_home.as_deref(), home.as_deref()) {
+    remembered_at(state_home.as_deref(), home.as_deref())
+}
+
+/// [`remembered`] for `XDG_STATE_HOME` `state_home` and `HOME` `home`.
+/// Without either as an absolute path, keys and age identities aren't
+/// remembered across restarts, and no derived key is made: its file is the
+/// only thing that recovers it.
+#[must_use]
+pub fn remembered_at(
+    state_home: Option<&OsStr>,
+    home: Option<&OsStr>,
+) -> (IdentityStore, AgeIdentities, DerivedKeys) {
+    let identities = match default_keys_path(state_home, home) {
         Ok(file) => IdentityStore::remembered_in(file),
         Err(error) => {
             tracing::warn!(
@@ -204,7 +217,7 @@ fn remembered() -> (IdentityStore, AgeIdentities, DerivedKeys) {
             IdentityStore::default()
         }
     };
-    let age = match default_age_path(state_home.as_deref(), home.as_deref()) {
+    let age = match default_age_path(state_home, home) {
         Ok(file) => AgeIdentities::remembered_in(file),
         Err(error) => {
             tracing::warn!(
@@ -214,14 +227,16 @@ fn remembered() -> (IdentityStore, AgeIdentities, DerivedKeys) {
             AgeIdentities::default()
         }
     };
-    let derived = match default_ssh_path(state_home.as_deref(), home.as_deref()) {
+    // A derived key not written down is lost with the agent: without a
+    // place for their file, none is made.
+    let derived = match default_ssh_path(state_home, home) {
         Ok(file) => DerivedKeys::remembered_in(file),
         Err(error) => {
-            tracing::warn!(
-                error = %format!("{error:#}"),
-                "not remembering derived SSH keys across restarts"
-            );
-            DerivedKeys::default()
+            let error = format!("{error:#}");
+            tracing::warn!(%error, "no place to remember derived SSH keys: none are made");
+            DerivedKeys::unavailable(format!(
+                "derived SSH keys can't be remembered ({error}), so none are made"
+            ))
         }
     };
     (identities, age, derived)

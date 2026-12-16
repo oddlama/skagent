@@ -45,6 +45,45 @@ pub(crate) fn read(file: &Path) -> Result<Option<String>> {
     }
 }
 
+/// Takes the lock of `file` for as long as the returned file is open: an
+/// exclusive `flock` on `<file>.lock` next to it (private, made with its
+/// directory if missing). `None` if another process holds it. The lock
+/// isn't on `file` itself, which [`write`] replaces.
+///
+/// # Errors
+///
+/// Returns an error if the directory or the lock file can't be made or
+/// opened, or locking fails for another reason.
+pub(crate) fn lock(file: &Path) -> Result<Option<fs::File>> {
+    let directory = file
+        .parent()
+        .with_context(|| format!("{} has no parent directory", file.display()))?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(directory)
+        .with_context(|| format!("creating {}", directory.display()))?;
+    let mut name = file
+        .file_name()
+        .with_context(|| format!("{} has no file name", file.display()))?
+        .to_owned();
+    name.push(".lock");
+    let path = file.with_file_name(name);
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(&path)
+        .with_context(|| format!("opening {}", path.display()))?;
+    match rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Ok(Some(lock)),
+        Err(rustix::io::Errno::WOULDBLOCK) => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("locking {}", path.display())),
+    }
+}
+
 /// Replaces `file` with `text`: written to a new, private file first, then
 /// renamed over the old one.
 pub(crate) fn write(file: &Path, text: &str) -> Result<()> {
