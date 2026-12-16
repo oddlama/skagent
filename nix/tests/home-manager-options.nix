@@ -40,16 +40,25 @@ let
   # home-manager throws on failed assertions when the configuration is read.
   evaluates = settings: (builtins.tryEval (builtins.deepSeq (execStart settings) true)).success;
 
+  # A derived key's line as `skagent ssh new` prints it; its fingerprint is
+  # the key's name below.
+  derivedLine = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGiJCjPpSFYa7lemOHTxu9IJXuXmylC4PyzESWXJGfY6 skagent:v1:portable:unlocked:3f2a9c4e1b7d8605a1c2e3f4b5a69788 work laptop";
+
   # Every style setting, so the generated file goes through `skagent
   # check-config` with all of them. And a security key with a name and an
-  # emoji, one with an emoji alone, and one named by its pairing, and a key
-  # with every setting of when it signs without a touch.
+  # emoji, one with an emoji alone, and one named by its pairing, a key
+  # with every setting of when it signs without a touch, and a derived key
+  # on a security key of its own.
   styled = {
     keys."SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ" = {
       label = "github-work";
       touch = "local";
       touchData = "always";
       forwarded = "refuse";
+    };
+    keys."SHA256:m8goYKGdUIe3lhgGzUX2JuwTkqu07D4W+EUzkpaLOZk" = {
+      derived = derivedLine;
+      securityKey = "12345678";
     };
     securityKeys = {
       "12345678" = {
@@ -246,6 +255,8 @@ pkgs.runCommand "home-manager-options" { } (
       grep -qx 'touch = "local"' ${styledConfig}
       grep -qx 'touch-data = "always"' ${styledConfig}
       grep -qx 'forwarded = "refuse"' ${styledConfig}
+      grep -qxF 'derived = "${derivedLine}"' ${styledConfig}
+      grep -qx 'security-key = "12345678"' ${styledConfig}
       grep -qE '^\[security-keys\."?pairing-9f86d081884c7d65"?\]$' ${styledConfig}
       echo "${toString (lib.length (lib.attrNames checks))} checks passed"
       touch $out

@@ -109,6 +109,15 @@ pub struct KeyConfig {
     pub touch_data: Option<Touch>,
     /// What forwarded requests get. Unset: a touch.
     pub forwarded: Option<Forwarded>,
+    /// For an SSH key derived from a security key: its public key line, as
+    /// `skagent ssh new` printed it. `skagent load` adds it on a machine
+    /// that doesn't know it, and every derivation of it is checked against
+    /// it.
+    pub derived: Option<String>,
+    /// For a derived key: the security key that holds it, by its serial
+    /// or skagent's pairing with it (`pairing-…`), as `[security-keys]`
+    /// names security keys. `skagent load` adds it only from that one.
+    pub security_key: Option<String>,
 }
 
 /// How a security key is shown.
@@ -119,6 +128,41 @@ pub struct SecurityKeyConfig {
     pub name: Option<String>,
     /// Shown as its picture in the popup.
     pub emoji: Option<String>,
+}
+
+/// A derived SSH key the configuration names ([`KeyConfig::derived`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfiguredDerived {
+    /// Its fingerprint, `SHA256:…`.
+    pub fingerprint: String,
+    /// What derives it.
+    pub descriptor: crate::derived::Descriptor,
+    /// Its public key.
+    pub public: ssh_agent_lib::ssh_key::public::Ed25519PublicKey,
+    /// The comment after the descriptor, if any.
+    pub comment: Option<String>,
+    /// The security key that holds it, as the configuration names it: a
+    /// serial, or `pairing-…`.
+    pub security_key: Option<String>,
+}
+
+/// The derived key `line` names, if it is one derived key's line as skagent
+/// writes it, on `security_key` if named.
+fn configured_derived(line: &str, security_key: Option<&str>) -> Result<ConfiguredDerived> {
+    crate::derived::check_line(line)?;
+    let recovery: crate::derived::Recovery = line.parse()?;
+    let public = recovery
+        .public
+        .context("a public key line without its key")?;
+    Ok(ConfiguredDerived {
+        fingerprint: ssh_agent_lib::ssh_key::public::KeyData::Ed25519(public)
+            .fingerprint(ssh_agent_lib::ssh_key::HashAlg::Sha256)
+            .to_string(),
+        descriptor: recovery.descriptor,
+        public,
+        comment: recovery.comment,
+        security_key: security_key.map(str::to_owned),
+    })
 }
 
 /// The file as written, before validation.
@@ -143,6 +187,7 @@ impl Config {
     /// or out of range.
     pub fn parse(text: &str) -> Result<Self> {
         let raw: RawConfig = toml::from_str(text).context("parsing the configuration")?;
+        let mut descriptors = Vec::new();
         for (fingerprint, key) in &raw.keys {
             check_fingerprint(fingerprint)?;
             if let Some(emoji) = &key.emoji {
@@ -152,6 +197,32 @@ impl Config {
             if let Some(label) = &key.label {
                 check_text(label, MAX_NAME_CHARS)
                     .with_context(|| format!("the label of key {fingerprint}"))?;
+            }
+            if let Some(line) = &key.derived {
+                let named = configured_derived(line, None)
+                    .with_context(|| format!("the derived key of {fingerprint}"))?;
+                ensure!(
+                    named.fingerprint == *fingerprint,
+                    "the derived key of {fingerprint} is another key, {}",
+                    named.fingerprint
+                );
+                ensure!(
+                    !descriptors.contains(&named.descriptor),
+                    "two derived keys are derived by {}",
+                    named.descriptor
+                );
+                descriptors.push(named.descriptor);
+            }
+            if let Some(security_key) = &key.security_key {
+                ensure!(
+                    key.derived.is_some(),
+                    "key {fingerprint} names a security key, which only a derived key does"
+                );
+                if security_key.starts_with(PAIRING_PREFIX) {
+                    check_pairing_name(security_key)?;
+                } else {
+                    parse_serial(security_key)?;
+                }
             }
         }
         let mut security_keys = BTreeMap::new();
@@ -227,6 +298,29 @@ impl Config {
     #[must_use]
     pub fn key(&self, fingerprint: &str) -> Option<&KeyConfig> {
         self.keys.get(fingerprint)
+    }
+
+    /// The derived SSH keys the configuration names, in the order of their
+    /// fingerprints. Each was checked when the file was read.
+    #[must_use]
+    pub fn derived_keys(&self) -> Vec<ConfiguredDerived> {
+        self.keys
+            .values()
+            .filter_map(|key| {
+                configured_derived(key.derived.as_deref()?, key.security_key.as_deref()).ok()
+            })
+            .collect()
+    }
+
+    /// The derived key the configuration names with `descriptor`, if any.
+    #[must_use]
+    pub fn derived_key(
+        &self,
+        descriptor: &crate::derived::Descriptor,
+    ) -> Option<ConfiguredDerived> {
+        self.derived_keys()
+            .into_iter()
+            .find(|named| named.descriptor == *descriptor)
     }
 
     /// The label of the key with `fingerprint`, if configured.

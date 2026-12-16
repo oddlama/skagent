@@ -147,8 +147,10 @@ let
             label
             touch
             forwarded
+            derived
             ;
           touch-data = key.touchData;
+          security-key = key.securityKey;
         }
       ) cfg.keys;
       security-keys = lib.mapAttrs (
@@ -477,6 +479,30 @@ in
                 refused, or `allow`: the same as a local request, if your
                 grant says so too. A connection whose session binding failed
                 gets a touch for `allow`.
+              '';
+            };
+            derived = mkOption {
+              type = types.nullOr types.str;
+              default = null;
+              example = "ssh-ed25519 AAAAC3Nz… skagent:v1:portable:touch:3f9c… work laptop";
+              description = ''
+                For an SSH key derived from a security key: its public key
+                line, as `skagent ssh new` printed it, under the key's
+                fingerprint. `skagent load` adds the key on a machine that
+                doesn't know it, from the security key that holds it, and its
+                first use checks that it does.
+              '';
+            };
+            securityKey = mkOption {
+              type = types.nullOr types.str;
+              default = null;
+              example = "12345678";
+              description = ''
+                For a derived key: the security key that holds it, by its
+                serial or by skagent's pairing with it (`pairing-…`), as
+                `securityKeys` names them. `skagent load` adds the key from
+                that one only. Unset: from any security key that holds
+                skagent's credential for derived keys.
               '';
             };
           };

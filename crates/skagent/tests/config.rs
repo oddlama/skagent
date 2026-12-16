@@ -319,3 +319,103 @@ emoji = "🐸"
     ensure!(unnamed.name == "YubiKey 1" && !unnamed.own_name);
     Ok(())
 }
+
+/// A derived key's line, as `skagent ssh new` prints it, and its
+/// fingerprint: the key of seed `byte`, derived by descriptor `id`.
+fn derived_line(byte: u8, id: u8) -> Result<(String, String)> {
+    use skagent::derived::{DerivationId, DerivedKey, Descriptor, Mode, Policy};
+    let key = DerivedKey::new(
+        (skagent_fido::SshCredential::new(vec![9; 32])?, [8; 32]),
+        Descriptor {
+            mode: Mode::Portable,
+            policy: Policy::Unlocked,
+            id: DerivationId::from([id; 16]),
+        },
+        ssh_agent_lib::ssh_key::private::Ed25519Keypair::from_seed(&[byte; 32]).public,
+        Some("work laptop".to_owned()),
+    )?;
+    Ok((key.fingerprint(), key.line()?))
+}
+
+/// A derived key the configuration names is its line, under its own
+/// fingerprint, on the security key it may name.
+#[test]
+fn a_derived_key_is_named_by_its_line() -> Result<()> {
+    let (fingerprint, line) = derived_line(1, 1)?;
+    let config = Config::parse(&format!(
+        r#"
+[keys."{fingerprint}"]
+derived = "{line}"
+security-key = "12345678"
+label = "laptop"
+"#
+    ))?;
+    let [named] = config.derived_keys().try_into().ok().context("not one")?;
+    ensure!(named.fingerprint == fingerprint);
+    ensure!(named.comment.as_deref() == Some("work laptop"));
+    ensure!(named.security_key.as_deref() == Some("12345678"));
+    ensure!(line.contains(&named.descriptor.to_string()));
+    ensure!(config.derived_key(&named.descriptor) == Some(named.clone()));
+    ensure!(config.label(&fingerprint) == Some("laptop"));
+    // By pairing, or on any security key.
+    for security_key in [
+        format!("security-key = \"{}\"", pairing_name(&PAIRING)),
+        String::new(),
+    ] {
+        Config::parse(&format!(
+            "[keys.\"{fingerprint}\"]\nderived = \"{line}\"\n{security_key}\n"
+        ))
+        .with_context(|| format!("{security_key:?}"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_derived_key_that_isnt_one_is_refused() -> Result<()> {
+    let (fingerprint, line) = derived_line(1, 1)?;
+    let (other_fingerprint, other_line) = derived_line(2, 2)?;
+    let (_, same_descriptor) = derived_line(3, 1)?;
+    let (same_descriptor_fingerprint, _) = derived_line(3, 1)?;
+    let plain = line
+        .split_whitespace()
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(" ");
+    for (text, what) in [
+        (
+            format!("[keys.\"{fingerprint}\"]\nderived = \"{other_line}\"\n"),
+            "another key's line",
+        ),
+        (
+            format!("[keys.\"{fingerprint}\"]\nderived = \"{plain}\"\n"),
+            "without its descriptor",
+        ),
+        (
+            format!("[keys.\"{fingerprint}\"]\nderived = \"{line}\\n{line}\"\n"),
+            "two lines",
+        ),
+        (
+            format!("[keys.\"{fingerprint}\"]\nsecurity-key = \"12345678\"\n"),
+            "a security key for a key that isn't derived",
+        ),
+        (
+            format!("[keys.\"{fingerprint}\"]\nderived = \"{line}\"\nsecurity-key = \"desk\"\n"),
+            "a security key named by neither serial nor pairing",
+        ),
+        (
+            format!(
+                "[keys.\"{fingerprint}\"]\nderived = \"{line}\"\n\
+                 [keys.\"{same_descriptor_fingerprint}\"]\nderived = \"{same_descriptor}\"\n"
+            ),
+            "two keys with one descriptor",
+        ),
+    ] {
+        ensure!(Config::parse(&text).is_err(), "{what} accepted:\n{text}");
+    }
+    // Two keys of their own are fine.
+    Config::parse(&format!(
+        "[keys.\"{fingerprint}\"]\nderived = \"{line}\"\n\
+         [keys.\"{other_fingerprint}\"]\nderived = \"{other_line}\"\n"
+    ))?;
+    Ok(())
+}
