@@ -413,6 +413,17 @@ fn a_comment_hides_nothing() -> Result<()> {
         );
     }
     ensure!(new_request(Some("Ünïcødé ✓ laptop")).is_ok());
+    // A key line's reader drops whitespace at its end: the line has to read
+    // back as written.
+    for spaced in ["work ", " work", "work\u{a0}", "\u{2003}work", " "] {
+        ensure!(new_request(Some(spaced)).is_err(), "a comment {spaced:?}");
+        ensure!(
+            key(1, Some(spaced)).is_err(),
+            "a key with the comment {spaced:?}"
+        );
+    }
+    let inner = key(1, Some("work  laptop"))?;
+    ensure!(decode_new_reply(&new_reply(&inner.line()?)?)? == inner.line()?);
     Ok(())
 }
 

@@ -690,6 +690,10 @@ impl AgentSession {
             comment,
         )?;
         let line = key.line()?;
+        // The line as the client reads it: if it wouldn't take it, nothing
+        // is committed.
+        derived::decode_new_reply(&derived::new_reply(&line)?)
+            .context("the new key's line wouldn't read back")?;
         let (mut state, _now) = self.shared.state_now().await;
         ensure!(
             state.lock.is_none(),

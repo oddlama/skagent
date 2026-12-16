@@ -494,7 +494,8 @@ impl DerivedKey {
 
 /// Checks a comment a user gave a derived key: it is shown as it is, so
 /// nothing in it may be hidden or change the layout around it
-/// ([`crate::display::is_hidden`]).
+/// ([`crate::display::is_hidden`]), and it is read back from the key's line,
+/// so it has no whitespace at either end.
 ///
 /// # Errors
 ///
@@ -507,6 +508,12 @@ pub fn check_comment(comment: &str) -> Result<()> {
     ensure!(
         !comment.chars().any(crate::display::is_hidden),
         "a comment has no control, format or separator characters"
+    );
+    // A public key line's reader drops it at the end, and the line would
+    // read back as another one.
+    ensure!(
+        comment.trim() == comment,
+        "a comment doesn't start or end with a space"
     );
     Ok(())
 }
