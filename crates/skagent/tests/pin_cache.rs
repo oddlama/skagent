@@ -485,3 +485,59 @@ fn a_grant_lives_and_ends_with_its_pin() -> Result<()> {
     ensure!(cache.granted(&work()) == Scope::default());
     Ok(())
 }
+
+#[test]
+fn the_stricter_policy_has_the_shorter_lifetime_and_idle_time() -> Result<()> {
+    let long = policy(8 * 3600, None);
+    let short = policy(3600, Some(600));
+    ensure!(long.stricter(short) == short && short.stricter(long) == short);
+    ensure!(policy(3600, None).stricter(policy(7200, Some(60))) == policy(3600, Some(60)));
+    ensure!(policy(3600, Some(60)).stricter(policy(3600, Some(30))) == policy(3600, Some(30)));
+    // A zero idle timeout is none, and a zero lifetime caches nothing.
+    ensure!(policy(3600, Some(0)).stricter(policy(3600, None)) == policy(3600, None));
+    ensure!(!policy(0, None).stricter(long).caches());
+    Ok(())
+}
+
+#[test]
+fn a_stricter_policy_shortens_a_cached_pin_at_once_and_nothing_lengthens_it() -> Result<()> {
+    let start = Instant::now();
+    // Shortened: the PIN goes at the stricter lifetime, counted from when
+    // it was stored.
+    let mut cache = cache_with_work_pin(policy(8 * 3600, None), start)?;
+    ensure!(cache.tighten(&work(), policy(2 * 3600, None), at(start, 3600)?));
+    expect_hit(cache.lookup(&work(), &device(), 8, at(start, 7199)?)?)?;
+    expect_miss(
+        &cache.lookup(&work(), &device(), 8, at(start, 7200)?)?,
+        Miss::Expired,
+    )?;
+
+    // Ended at once when its stricter time is up already, grant and all.
+    let mut cache = cache_with_work_pin(policy(8 * 3600, None), start)?;
+    ensure!(cache.grant(&work(), &device(), LOGINS, start));
+    ensure!(!cache.tighten(&work(), policy(3600, None), at(start, 3 * 3600)?));
+    ensure!(cache.is_empty() && cache.granted(&work()) == Scope::default());
+
+    // A looser policy changes nothing: a deadline never moves later.
+    let mut cache = cache_with_work_pin(policy(3600, None), start)?;
+    ensure!(cache.tighten(&work(), policy(8 * 3600, None), start));
+    expect_miss(
+        &cache.lookup(&work(), &device(), 8, at(start, 3600)?)?,
+        Miss::Expired,
+    )?;
+
+    // An idle timeout counts from the last use.
+    let mut cache = cache_with_work_pin(policy(8 * 3600, None), start)?;
+    cache.mark_used(&work(), at(start, 1000)?);
+    ensure!(cache.tighten(&work(), policy(8 * 3600, Some(600)), at(start, 1200)?));
+    expect_miss(
+        &cache.lookup(&work(), &device(), 8, at(start, 1600)?)?,
+        Miss::Idle,
+    )?;
+
+    // Only the key's own credential, and nothing without a PIN.
+    let mut cache = cache_with_work_pin(policy(8 * 3600, None), start)?;
+    ensure!(!cache.tighten(&personal(), policy(1, None), at(start, 10)?));
+    expect_hit(cache.lookup(&work(), &device(), 8, at(start, 10)?)?)?;
+    Ok(())
+}

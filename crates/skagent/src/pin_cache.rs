@@ -68,6 +68,41 @@ impl fmt::Debug for CredentialKey {
     }
 }
 
+/// Which key a request is for. A credential on a security key can hold
+/// several: the keys derived from it (`docs/ssh-derived.md`, a credential
+/// and a key). What goes with the credential (routing, bindings, the PIN, the
+/// device's lock) is [`CredentialKey`]'s; what goes with one key (its
+/// tickets, a batch's seed for it, its removal) is this. Every key today is
+/// its credential's own: the keys derived from one come with their
+/// derivation's id.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct KeyId {
+    credential: CredentialKey,
+}
+
+impl KeyId {
+    /// The key a credential is by itself: an sk key, an age identity.
+    #[must_use]
+    pub fn of(credential: CredentialKey) -> Self {
+        Self { credential }
+    }
+
+    /// The credential the key is on.
+    #[must_use]
+    pub fn credential(&self) -> &CredentialKey {
+        &self.credential
+    }
+}
+
+impl fmt::Debug for KeyId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("KeyId")
+            .field("credential", &self.credential)
+            .finish()
+    }
+}
+
 /// How long PINs are kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CachePolicy {
@@ -92,6 +127,20 @@ impl CachePolicy {
     #[must_use]
     pub fn idle(self) -> Option<Duration> {
         self.idle_timeout.filter(|idle| !idle.is_zero())
+    }
+
+    /// The stricter of the two: the shorter lifetime, and the shorter idle
+    /// timeout where either has one. What a PIN shared by several keys is
+    /// kept under.
+    #[must_use]
+    pub fn stricter(self, other: Self) -> Self {
+        Self {
+            lifetime: self.lifetime.min(other.lifetime),
+            idle_timeout: match (self.idle(), other.idle()) {
+                (Some(mine), Some(theirs)) => Some(mine.min(theirs)),
+                (idle, None) | (None, idle) => idle,
+            },
+        }
     }
 }
 
@@ -392,6 +441,24 @@ impl PinCache {
             }
             _ => false,
         }
+    }
+
+    /// Keeps the PIN cached for `key` under `policy` too, from `now` on: the
+    /// stricter of its own and `policy`, counted from when it was stored and
+    /// last used. A deadline only ever moves earlier this way, and one that
+    /// is up already ends the PIN at once (and what was granted on it).
+    /// Nothing makes it later: a key that goes leaves its stricter policy
+    /// behind. Returns whether a PIN is still cached for `key`.
+    pub fn tighten(&mut self, key: &CredentialKey, policy: CachePolicy, now: Instant) -> bool {
+        let Some(entry) = self.entries.get_mut(key) else {
+            return false;
+        };
+        entry.policy = entry.policy.stricter(policy);
+        if entry.ended(now).is_some() {
+            self.entries.remove(key);
+            return false;
+        }
+        true
     }
 
     /// Records that the cached PIN for `key` was used successfully at `now`.

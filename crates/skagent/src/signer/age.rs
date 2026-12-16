@@ -415,7 +415,7 @@ impl Signer {
     /// Authorizes a request for the age identity `identity`, see
     /// [`Signer::ticket_for`].
     pub async fn ticket_for_age(&self, identity: &AgeIdentity) -> SigningTicket {
-        self.ticket_for_credential(identity.key()).await
+        self.ticket_for_key(identity.key_id()).await
     }
 
     /// How long the PIN of an age identity is cached: `--pin-policy

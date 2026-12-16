@@ -28,7 +28,7 @@ use skagent_fido::{AGE_PUBLIC_KEY_BYTES, AGE_RP_ID, AgeCredential, Derivation};
 use ssh_agent_lib::ssh_key::public::{Ed25519PublicKey, KeyData};
 use ssh_agent_lib::ssh_key::{Algorithm, Signature};
 
-use crate::pin_cache::CredentialKey;
+use crate::pin_cache::{CredentialKey, KeyId};
 use crate::state_files::{self, hex, parse_hex};
 
 /// The file's name in `$XDG_STATE_HOME/skagent`.
@@ -78,6 +78,13 @@ impl AgeIdentity {
     #[must_use]
     pub fn key(&self) -> CredentialKey {
         CredentialKey::new(AGE_RP_ID, self.credential.id())
+    }
+
+    /// The identity as tickets and a batch's seeds know it: its credential's
+    /// one key.
+    #[must_use]
+    pub fn key_id(&self) -> KeyId {
+        KeyId::of(self.key())
     }
 }
 

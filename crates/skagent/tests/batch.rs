@@ -15,7 +15,7 @@ use skagent::batch::{
     UsedUp,
 };
 use skagent::device::DeviceIdentity;
-use skagent::pin_cache::CredentialKey;
+use skagent::pin_cache::{CredentialKey, KeyId};
 use skagent_age::{Entry, FileKey, Identity, Recipient, RecipientHash, Seed, Stanza};
 
 /// Processes by pid: which one it is (never shared), and its parent's pid.
@@ -121,8 +121,9 @@ fn open_for(
     )
 }
 
-fn credential(byte: u8) -> CredentialKey {
-    CredentialKey::new("skagent:age", &[byte; 32])
+/// The key of an age identity, as tickets and a batch's seeds know it.
+fn credential(byte: u8) -> KeyId {
+    KeyId::of(CredentialKey::new("skagent:age", &[byte; 32]))
 }
 
 fn seed(byte: u8) -> Result<Seed> {

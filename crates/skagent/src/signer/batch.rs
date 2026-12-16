@@ -15,7 +15,7 @@ use crate::ancestry::Pinned;
 use crate::batch::{BatchId, Command, Ended, Membership, Notice, Opened, Progress, Served};
 use crate::device::DeviceIdentity;
 use crate::notify::{Answer, Notifier, Standing};
-use crate::pin_cache::CredentialKey;
+use crate::pin_cache::KeyId;
 
 /// The key of the button that stops a batch.
 const STOP: &str = "stop";
@@ -218,7 +218,7 @@ impl Signer {
     pub async fn unwrap_in_batch(
         &self,
         id: BatchId,
-        key: &CredentialKey,
+        key: &KeyId,
         named: &Identity,
         stanzas: &[Stanza],
     ) -> Result<Served> {
@@ -245,7 +245,7 @@ impl Signer {
     pub async fn keep_seed(
         &self,
         id: BatchId,
-        key: CredentialKey,
+        key: KeyId,
         (seed, recipient): (&Seed, Recipient),
         device: DeviceIdentity,
         ticket: &SigningTicket,

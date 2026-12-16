@@ -34,7 +34,7 @@ use tokio::sync::watch;
 use crate::ancestry::{NotProven, Pinned, Processes, descends};
 use crate::device::DeviceIdentity;
 use crate::display;
-use crate::pin_cache::CredentialKey;
+use crate::pin_cache::KeyId;
 
 /// How many batches there can be at once. Each is a running `skagent batch`.
 pub const MAX_BATCHES: usize = 16;
@@ -286,7 +286,8 @@ struct Batch<P> {
     command: Command,
     deadline: Instant,
     ended: Option<Ended>,
-    seeds: HashMap<CredentialKey, Kept>,
+    /// By key: one key's seed is no other's, also on the same credential.
+    seeds: HashMap<KeyId, Kept>,
     files: u64,
     allowed: Option<u64>,
     turn: Arc<tokio::sync::Mutex<()>>,
@@ -559,7 +560,7 @@ impl<T: Processes> Batches<T> {
     pub fn unwrap(
         &mut self,
         id: BatchId,
-        key: &CredentialKey,
+        key: &KeyId,
         named: &Identity,
         stanzas: &[Stanza],
         now: Instant,
@@ -629,7 +630,7 @@ impl<T: Processes> Batches<T> {
     pub fn keep(
         &mut self,
         id: BatchId,
-        key: CredentialKey,
+        key: KeyId,
         (seed, recipient): (&Seed, Recipient),
         device: DeviceIdentity,
         now: Instant,

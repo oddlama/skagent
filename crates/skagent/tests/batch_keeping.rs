@@ -12,7 +12,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use skagent::ancestry::{Proc, Processes as _};
 use skagent::batch::{Ended, Membership, Opened, Served};
 use skagent::device::DeviceIdentity;
-use skagent::pin_cache::CredentialKey;
+use skagent::pin_cache::{CredentialKey, KeyId};
 use skagent::signer::{BatchOutcome, Signer};
 use skagent_age::{FileKey, Seed, Stanza};
 
@@ -28,8 +28,9 @@ async fn open(signer: &Signer) -> Result<Opened> {
         .await
 }
 
-fn credential() -> CredentialKey {
-    CredentialKey::new("skagent:age", &[7; 32])
+/// The key of an age identity, as tickets and a batch's seeds know it.
+fn credential() -> KeyId {
+    KeyId::of(CredentialKey::new("skagent:age", &[7; 32]))
 }
 
 fn seed() -> Result<Seed> {

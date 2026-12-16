@@ -1201,7 +1201,7 @@ impl AgentSession {
             .signer
             .unwrap_in_batch(
                 member.id,
-                &identity.key(),
+                &identity.key_id(),
                 &request.identity,
                 &request.stanzas,
             )
@@ -1350,7 +1350,7 @@ impl AgentSession {
                 .signer
                 .keep_seed(
                     member.id,
-                    identity.key(),
+                    identity.key_id(),
                     (&seed, recipient.clone()),
                     device,
                     ticket,

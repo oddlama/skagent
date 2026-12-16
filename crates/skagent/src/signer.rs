@@ -50,7 +50,7 @@ use crate::loading::PreparedLoad;
 use crate::notify::{Notification, Notifier};
 use crate::peer;
 use crate::pin_cache::{
-    CachePolicy, CredentialKey, KeyPinPolicy, Lookup, Miss, PinCache, policy_for,
+    CachePolicy, CredentialKey, KeyId, KeyPinPolicy, Lookup, Miss, PinCache, policy_for,
 };
 use crate::popup::{CancelledInPopup, Popup, PopupSession, cancelled_in_popup};
 use crate::prompt::{ConfirmRequest, PinPrompt, PinRequest};
@@ -102,7 +102,7 @@ pub struct Signer {
 #[derive(Debug, Clone)]
 pub struct SigningTicket {
     all: watch::Receiver<()>,
-    /// Closed (sender dropped) when this credential's identity is removed.
+    /// Closed (sender dropped) when this key is removed.
     credential: Option<watch::Receiver<()>>,
     /// When the request was authorized: how long its steps took is logged
     /// from here (debug).
@@ -167,8 +167,8 @@ struct State {
     /// Shown with the next prompt for that credential, e.g. "wrong PIN".
     last_failure: HashMap<CredentialKey, String>,
     caching: Caching,
-    /// Per-credential revocation; dropping a sender revokes its tickets.
-    revocations: HashMap<CredentialKey, watch::Sender<()>>,
+    /// Per-key revocation; dropping a sender revokes its tickets.
+    revocations: HashMap<KeyId, watch::Sender<()>>,
     /// The batches of decryptions, with the seeds they keep: here, so that
     /// whatever evicts PINs ends them under the same lock.
     batches: Batches<Proc>,
@@ -845,12 +845,13 @@ impl Signer {
     /// Authorizes a request for `identity`, also revoked when that identity
     /// is removed or expires.
     pub async fn ticket_for(&self, identity: &SkIdentity) -> SigningTicket {
-        self.ticket_for_credential(credential_key(identity)).await
+        self.ticket_for_key(KeyId::of(credential_key(identity)))
+            .await
     }
 
     /// Authorizes a request for the credential `key`, see
     /// [`Signer::ticket_for`].
-    async fn ticket_for_credential(&self, key: CredentialKey) -> SigningTicket {
+    async fn ticket_for_key(&self, key: KeyId) -> SigningTicket {
         let mut state = self.state.lock().await;
         state
             .revocations
@@ -934,8 +935,10 @@ impl Signer {
         let mut bindings = self.router.bindings().await;
         // No awaits from here on: a cancelled caller can't stop halfway.
         let key = credential_key(identity);
-        // Dropping the sender closes the channel, which revokes.
-        state.revocations.remove(&key);
+        // Dropping the sender closes the channel, which revokes. The key's
+        // tickets only; the PIN and the binding go with the credential's
+        // last key, and every key today is its credential's own.
+        state.revocations.remove(&KeyId::of(key.clone()));
         bindings.forget(&key);
         state.last_failure.remove(&key);
         state.cache.evict(&key)
