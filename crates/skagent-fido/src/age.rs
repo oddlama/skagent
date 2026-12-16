@@ -24,7 +24,8 @@ use crate::{Device, Statement, nul_terminated_pin, raw};
 /// The relying party of age credentials.
 pub const AGE_RP_ID: &str = "skagent:age";
 const AGE_RP_ID_C: &CStr = c"skagent:age";
-const AGE_RP_NAME: &CStr = c"skagent";
+/// The relying parties' name, for every one of skagent's.
+const RP_NAME: &CStr = c"skagent";
 const AGE_USER_NAME: &CStr = c"skagent age";
 
 /// Bytes of a user id, which tells the credentials of one key apart.
@@ -109,6 +110,27 @@ impl fmt::Debug for AgeCredential {
     }
 }
 
+/// One of skagent's relying parties whose credentials derive secrets
+/// (hmac-secret): age's, or the derived SSH keys' (`crate::ssh_derived`).
+/// Their credentials are made alike: discoverable, credProtect 3,
+/// hmac-secret, Ed25519, a random user id.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Deriving {
+    /// The relying party.
+    pub(crate) rp_id: &'static CStr,
+    /// Its user name on the credentials, which credential management shows.
+    pub(crate) user_name: &'static CStr,
+    /// What one credential is, for errors: "an age identity".
+    pub(crate) what: &'static str,
+}
+
+/// The age credentials' relying party.
+const AGE: Deriving = Deriving {
+    rp_id: AGE_RP_ID_C,
+    user_name: AGE_USER_NAME,
+    what: "an age identity",
+};
+
 impl Device {
     /// Checks that this key can hold an age credential: it lists the
     /// credProtect and hmac-secret extensions and has credential management.
@@ -118,25 +140,7 @@ impl Device {
     /// Returns an error that names what is missing, or one with a
     /// [`crate::FidoError`] inside if the key can't be asked.
     pub fn check_age_support(&mut self) -> Result<()> {
-        let listed = self
-            .inner
-            .extensions()
-            .with_context(|| format!("reading the extensions of {}", self.path))?;
-        for needed in NEEDED_EXTENSIONS {
-            if !listed.iter().any(|extension| extension == needed) {
-                bail!(
-                    "security key {} doesn't support {needed}, which an age identity needs",
-                    self.path
-                );
-            }
-        }
-        if !self.inner.supports_credman() {
-            bail!(
-                "security key {} has no credential management, which an age identity needs",
-                self.path
-            );
-        }
-        Ok(())
+        self.check_deriving_support(AGE)
     }
 
     /// The age credentials on this key, ordered by id, each with its public
@@ -152,33 +156,10 @@ impl Device {
         &mut self,
         pin: &SecretBuffer,
     ) -> Result<Vec<(AgeCredential, [u8; AGE_PUBLIC_KEY_BYTES])>> {
-        if !self.inner.supports_credman() {
-            bail!(
-                "security key {} has no credential management to list age credentials",
-                self.path
-            );
-        }
-        let terminated = nul_terminated_pin(pin)?;
-        let pin = CStr::from_bytes_with_nul(terminated.expose())
-            .context("the PIN contains a NUL byte")?;
-        let keys = match self.inner.resident_keys(AGE_RP_ID_C, pin) {
-            Ok(keys) => keys,
-            Err(error) if error.kind() == ErrorKind::NoCredentials => return Ok(Vec::new()),
-            Err(error) => {
-                return Err(error)
-                    .with_context(|| format!("listing age credentials on {}", self.path));
-            }
-        };
-        let mut credentials = keys
+        self.deriving_credentials(AGE, pin)?
             .into_iter()
-            .filter(|key| key.protection == sys::FIDO_CRED_PROT_UV_REQUIRED)
-            .filter_map(|key| {
-                let public_key = public_key(&key.public_key)?;
-                Some(AgeCredential::new(key.key_handle).map(|credential| (credential, public_key)))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        credentials.sort_by(|(left, _), (right, _)| left.id.cmp(&right.id));
-        Ok(credentials)
+            .map(|(id, key)| Ok((AgeCredential::new(id)?, key)))
+            .collect()
     }
 
     /// Creates an age credential on this key. Needs `pin` and a touch. A
@@ -198,40 +179,8 @@ impl Device {
         user_id: &[u8; AGE_USER_ID_BYTES],
         pin: &SecretBuffer,
     ) -> Result<(AgeCredential, [u8; AGE_PUBLIC_KEY_BYTES])> {
-        self.check_age_support()?;
-        let terminated = nul_terminated_pin(pin)?;
-        let c_pin = CStr::from_bytes_with_nul(terminated.expose())
-            .context("the PIN contains a NUL byte")?;
-        let mut credential = raw::Credential::new()?;
-        credential.set_type_eddsa()?;
-        credential.set_rp(AGE_RP_ID_C, AGE_RP_NAME)?;
-        credential.set_user(user_id, AGE_USER_NAME)?;
-        // Nothing to attest to anyone, and the credential never signs for us.
-        credential.set_clientdata_hash(&[0; 32])?;
-        credential.set_resident(raw::Opt::True)?;
-        credential.set_protection_uv_required()?;
-        credential.enable_hmac_secret()?;
-        self.inner
-            .make_cred(&mut credential, Some(c_pin))
-            .with_context(|| format!("creating an age credential on {}", self.path))?;
-        let created = AgeCredential::new(credential.id()?)?;
-        let created_key = public_key(&credential.public_key()?).with_context(|| {
-            format!(
-                "security key {} created an age credential without an Ed25519 public key",
-                self.path
-            )
-        })?;
-        if !self
-            .age_credentials(pin)?
-            .contains(&(created.clone(), created_key))
-        {
-            bail!(
-                "security key {} created an age credential, but doesn't list it as protected by \
-                 the PIN, with the public key it was created with; it is not used",
-                self.path
-            );
-        }
-        Ok((created, created_key))
+        let (id, key) = self.create_deriving_credential(AGE, user_id, pin)?;
+        Ok((AgeCredential::new(id)?, key))
     }
 
     /// Derives the secret of `credential` for `salt`: the key computes an
@@ -253,6 +202,125 @@ impl Device {
         salt: &[u8; 32],
         pin: &SecretBuffer,
     ) -> Result<Derivation> {
+        self.derive_on(AGE, &credential.id, salt, pin)
+    }
+
+    /// Checks that this key can hold a credential of `rp`: it lists the
+    /// credProtect and hmac-secret extensions and has credential management.
+    pub(crate) fn check_deriving_support(&mut self, rp: Deriving) -> Result<()> {
+        let listed = self
+            .inner
+            .extensions()
+            .with_context(|| format!("reading the extensions of {}", self.path))?;
+        for needed in NEEDED_EXTENSIONS {
+            if !listed.iter().any(|extension| extension == needed) {
+                bail!(
+                    "security key {} doesn't support {needed}, which {} needs",
+                    self.path,
+                    rp.what
+                );
+            }
+        }
+        if !self.inner.supports_credman() {
+            bail!(
+                "security key {} has no credential management, which {} needs",
+                self.path,
+                rp.what
+            );
+        }
+        Ok(())
+    }
+
+    /// The credentials of `rp` on this key, by id and with their public
+    /// keys, ordered by id: see [`Device::age_credentials`].
+    pub(crate) fn deriving_credentials(
+        &mut self,
+        rp: Deriving,
+        pin: &SecretBuffer,
+    ) -> Result<Vec<(Vec<u8>, [u8; AGE_PUBLIC_KEY_BYTES])>> {
+        if !self.inner.supports_credman() {
+            bail!(
+                "security key {} has no credential management to list the credentials of {}",
+                self.path,
+                rp.what
+            );
+        }
+        let terminated = nul_terminated_pin(pin)?;
+        let pin = CStr::from_bytes_with_nul(terminated.expose())
+            .context("the PIN contains a NUL byte")?;
+        let keys = match self.inner.resident_keys(rp.rp_id, pin) {
+            Ok(keys) => keys,
+            Err(error) if error.kind() == ErrorKind::NoCredentials => return Ok(Vec::new()),
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!("listing the credentials of {} on {}", rp.what, self.path)
+                });
+            }
+        };
+        let mut credentials: Vec<(Vec<u8>, [u8; AGE_PUBLIC_KEY_BYTES])> = keys
+            .into_iter()
+            .filter(|key| key.protection == sys::FIDO_CRED_PROT_UV_REQUIRED)
+            .filter(|key| !key.key_handle.is_empty() && key.key_handle.len() <= 1024)
+            .filter_map(|key| Some((key.key_handle, public_key(&key.public_key)?)))
+            .collect();
+        credentials.sort_by(|(left, _), (right, _)| left.cmp(right));
+        Ok(credentials)
+    }
+
+    /// Creates a credential of `rp` on this key: see
+    /// [`Device::create_age_credential`].
+    pub(crate) fn create_deriving_credential(
+        &mut self,
+        rp: Deriving,
+        user_id: &[u8; AGE_USER_ID_BYTES],
+        pin: &SecretBuffer,
+    ) -> Result<(Vec<u8>, [u8; AGE_PUBLIC_KEY_BYTES])> {
+        self.check_deriving_support(rp)?;
+        let terminated = nul_terminated_pin(pin)?;
+        let c_pin = CStr::from_bytes_with_nul(terminated.expose())
+            .context("the PIN contains a NUL byte")?;
+        let mut credential = raw::Credential::new()?;
+        credential.set_type_eddsa()?;
+        credential.set_rp(rp.rp_id, RP_NAME)?;
+        credential.set_user(user_id, rp.user_name)?;
+        // Nothing to attest to anyone, and the credential never signs for us.
+        credential.set_clientdata_hash(&[0; 32])?;
+        credential.set_resident(raw::Opt::True)?;
+        credential.set_protection_uv_required()?;
+        credential.enable_hmac_secret()?;
+        self.inner
+            .make_cred(&mut credential, Some(c_pin))
+            .with_context(|| format!("creating a credential for {} on {}", rp.what, self.path))?;
+        let created = credential.id()?;
+        let created_key = public_key(&credential.public_key()?).with_context(|| {
+            format!(
+                "security key {} created a credential for {} without an Ed25519 public key",
+                self.path, rp.what
+            )
+        })?;
+        if !self
+            .deriving_credentials(rp, pin)?
+            .contains(&(created.clone(), created_key))
+        {
+            bail!(
+                "security key {} created a credential for {}, but doesn't list it as protected \
+                 by the PIN, with the public key it was created with; it is not used",
+                self.path,
+                rp.what
+            );
+        }
+        Ok((created, created_key))
+    }
+
+    /// Derives the secret of the credential `id` of `rp` for `salt`: see
+    /// [`Device::derive`].
+    pub(crate) fn derive_on(
+        &mut self,
+        rp: Deriving,
+        id: &[u8],
+        salt: &[u8; 32],
+        pin: &SecretBuffer,
+    ) -> Result<Derivation> {
         let terminated = nul_terminated_pin(pin)?;
         let pin = CStr::from_bytes_with_nul(terminated.expose())
             .context("the PIN contains a NUL byte")?;
@@ -267,16 +335,18 @@ impl Device {
             "drew {drawn} random bytes for a client data hash, not 32"
         );
         let mut assertion = raw::Assertion::new()?;
-        assertion.set_rp(&AGE_RP_ID_C.to_owned())?;
+        assertion.set_rp(&rp.rp_id.to_owned())?;
         assertion.set_clientdata_hash(&client_data_hash)?;
-        assertion.allow_credential(&credential.id)?;
+        assertion.allow_credential(id)?;
+        // Never without: a key refuses hmac-secret without a touch, and
+        // nothing here asks it to.
         assertion.set_user_presence(raw::Opt::True)?;
         assertion.set_user_verification(raw::Opt::Omit)?;
         assertion.derive_with(salt)?;
 
         self.inner
             .get_assert(&mut assertion, Some(pin))
-            .with_context(|| format!("deriving an age secret on {}", self.path))?;
+            .with_context(|| format!("deriving a secret for {} on {}", rp.what, self.path))?;
 
         if assertion.count() != 1 {
             bail!(
@@ -309,7 +379,7 @@ impl Device {
         );
         let secret = assertion
             .with_hmac_secret(0, SecretBuffer::from_slice)
-            .with_context(|| format!("{} returned no secret for the age credential", self.path))?
+            .with_context(|| format!("{} returned no secret for {}", self.path, rp.what))?
             .context("keeping the derived secret in locked memory")?;
         ensure!(
             secret.len() == DERIVED_SECRET_BYTES,

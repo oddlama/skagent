@@ -20,6 +20,7 @@ mod pairing;
 #[allow(unsafe_code)]
 mod raw;
 mod resident;
+mod ssh_derived;
 pub mod yubikey;
 pub use age::{
     AGE_PUBLIC_KEY_BYTES, AGE_RP_ID, AGE_USER_ID_BYTES, AgeCredential, DERIVED_SECRET_BYTES,
@@ -27,6 +28,7 @@ pub use age::{
 };
 pub use pairing::{PAIRING_RP_ID, PairingCredential};
 pub use resident::ResidentCredential;
+pub use ssh_derived::{SSH_DERIVED_RP_ID, SshCredential};
 
 use std::ffi::{CStr, CString};
 use std::sync::Arc;
