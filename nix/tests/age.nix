@@ -13,6 +13,9 @@ let
   socket = "${socketDir}/agent.sock";
   ageSocket = "${socketDir}/agent-age.sock";
   touchFile = "/run/testkey-touch";
+  # While this exists, the test key changes a derivation's answer after
+  # signing it, as a relay that read it would.
+  tamperFile = "/run/testkey-tamper";
   answerFile = "${socketDir}/pin";
   promptLog = "${socketDir}/prompts";
   # What the fake popup was shown; it answers with the PIN in the answer file.
@@ -162,7 +165,7 @@ pkgs.testers.runNixOSTest {
     machine.succeed(
         "systemd-run --unit testkey --setenv SKAGENT_TESTKEY_PIN=${pin}"
         " ${testkey}/bin/skagent-testkey --touch file --touch-file ${touchFile}"
-        " --touch-timeout 3 --name 'test key one'"
+        " --touch-timeout 3 --name 'test key one' --tamper-file ${tamperFile}"
     )
     machine.wait_until_succeeds("fido2-token -L | grep -F 'test key one' >/dev/null")
     machine.succeed("install -d -m 0700 -o alice -g users ${socketDir}")
@@ -381,6 +384,42 @@ pkgs.testers.runNixOSTest {
         assert status != 0 and "from-age" not in out, out
         assert "its program is neither skagent's plugin nor skagent itself" in journal("skagent")
         expect(before, 0, 0, "a stranger caused a prompt or a touch")
+
+    with subtest("an answer changed on its way is refused, and nothing of it is used or kept"):
+        state_file = "~/.local/state/skagent/age.toml"
+        assert "credential-key = " in alice_ok(f"cat {state_file}")
+        # The PIN typed now: one cached from the refused answer would show.
+        alice_ok("skagent forget --socket ${socket}")
+        machine.succeed("touch ${tamperFile}")
+        before = (prompts(), touches())
+        status, out = decrypt("age", "~/age.age")
+        assert status != 0 and "from-age" not in out, out
+        expect(before, 1, 1, "an answer changed after it was signed")
+        assert "changed a derivation's answer after it was signed" in journal("testkey")
+        assert "isn't signed by the credential skagent knows" in journal("skagent")
+        machine.succeed("rm ${tamperFile}")
+        before = (prompts(), touches())
+        status, out = decrypt("age", "~/age.age")
+        assert (status, out.strip()) == (0, "from-age"), out
+        expect(before, 1, 1, "the PIN of a refused answer was cached")
+
+        # Known from before credential keys were remembered: the recipient
+        # the answer gives is checked, and the one known kept.
+        stop_agent("skagent")
+        alice_ok(f"sed -i '/^credential-key = /d' {state_file}")
+        start_agent("skagent")
+        machine.succeed("touch ${tamperFile}")
+        before = (prompts(), touches())
+        status, out = decrypt("age", "~/age.age")
+        assert status != 0 and "from-age" not in out, out
+        expect(before, 1, 1, "an answer for another recipient")
+        assert "gives another recipient than the identity skagent knows" in journal("skagent")
+        assert alice_ok("skagent age list").strip() == recipient
+        machine.succeed("rm ${tamperFile}")
+        before = (prompts(), touches())
+        status, out = decrypt("age", "~/age.age")
+        assert (status, out.strip()) == (0, "from-age"), out
+        expect(before, 1, 1, "the PIN of a refused answer was cached")
 
     with subtest("skagent load finds the identity on a fresh machine and takes its PIN"):
         stop_agent("skagent")

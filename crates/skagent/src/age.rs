@@ -8,18 +8,25 @@
 //! doesn't give it without a touch.
 //!
 //! Known identities are remembered in `$XDG_STATE_HOME/skagent/age.toml`:
-//! the credential's id and the recipient. Nothing in it is secret. With the
-//! id alone the security key still denies that the credential exists; it
-//! takes the PIN and a touch to use it.
+//! the credential's id, its public key and the recipient. Nothing in it is
+//! secret. With the id alone the security key still denies that the
+//! credential exists; it takes the PIN and a touch to use it.
+//!
+//! The public key and the recipient are what a security key's answer is
+//! checked against ([`check_answer`]), and neither is ever replaced once
+//! known: an answer that doesn't fit is refused, not learned.
 
 use std::ffi::OsStr;
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use serde::Deserialize;
+use signature::Verifier as _;
 use skagent_age::{Identity, Recipient};
-use skagent_fido::{AGE_RP_ID, AgeCredential};
+use skagent_fido::{AGE_PUBLIC_KEY_BYTES, AGE_RP_ID, AgeCredential, Derivation};
+use ssh_agent_lib::ssh_key::public::{Ed25519PublicKey, KeyData};
+use ssh_agent_lib::ssh_key::{Algorithm, Signature};
 
 use crate::pin_cache::CredentialKey;
 use crate::state_files::{self, hex, parse_hex};
@@ -41,6 +48,9 @@ pub const MAX_IDENTITIES: usize = 256;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgeIdentity {
     credential: AgeCredential,
+    /// The credential's public key, as the security key gave it when the
+    /// identity was created or listed on this machine.
+    credential_key: Option<[u8; AGE_PUBLIC_KEY_BYTES]>,
     recipient: Option<Recipient>,
 }
 
@@ -55,6 +65,13 @@ impl AgeIdentity {
     #[must_use]
     pub fn recipient(&self) -> Option<&Recipient> {
         self.recipient.as_ref()
+    }
+
+    /// The credential's public key, once known: what checks the security
+    /// key's answers.
+    #[must_use]
+    pub fn credential_key(&self) -> Option<&[u8; AGE_PUBLIC_KEY_BYTES]> {
+        self.credential_key.as_ref()
     }
 
     /// The credential as routing, the PIN cache and the bindings know it.
@@ -88,6 +105,63 @@ impl std::fmt::Display for NotChosen {
 }
 
 impl std::error::Error for NotChosen {}
+
+/// A security key's answer for an identity doesn't fit what the agent knows
+/// of it: its credential's signature or the recipient it gives. It was
+/// changed on its way, by a relay that read it, or comes from another key
+/// than the one the identity was found on. Nothing of it is used or kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnswerMismatch {
+    /// The credential's signature over the answer doesn't verify.
+    Signature,
+    /// The answer gives another recipient than the identity's.
+    Recipient,
+}
+
+impl fmt::Display for AnswerMismatch {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let what = match self {
+            Self::Signature => "isn't signed by the credential skagent knows",
+            Self::Recipient => "gives another recipient than the identity skagent knows",
+        };
+        write!(
+            formatter,
+            "the security key's answer {what}: it was changed on its way, or comes from another \
+             security key; nothing of it was used or kept"
+        )
+    }
+}
+
+impl std::error::Error for AnswerMismatch {}
+
+/// Checks a security key's `answer` against what is known of its identity:
+/// the credential's signature over it with `credential_key`, and the
+/// recipient it gives against `known`, each where it is known. A relay that
+/// read the answer had to change it to pass it on: either check fails then.
+/// Neither says anything about the PIN, which went through credential
+/// management before, unsigned (`docs/ssh-derived.md`).
+///
+/// # Errors
+///
+/// Returns [`AnswerMismatch`] for an answer that doesn't fit.
+pub fn check_answer(
+    answer: &Derivation,
+    derived: &Recipient,
+    (credential_key, known): (Option<&[u8; AGE_PUBLIC_KEY_BYTES]>, Option<&Recipient>),
+) -> Result<(), AnswerMismatch> {
+    if let Some(credential_key) = credential_key {
+        let key = KeyData::Ed25519(Ed25519PublicKey(*credential_key));
+        let verified = Signature::new(Algorithm::Ed25519, answer.signature.clone())
+            .is_ok_and(|signature| key.verify(&answer.signed_message(), &signature).is_ok());
+        if !verified {
+            return Err(AnswerMismatch::Signature);
+        }
+    }
+    if known.is_some_and(|known| known != derived) {
+        return Err(AnswerMismatch::Recipient);
+    }
+    Ok(())
+}
 
 /// The age identities the agent knows.
 #[derive(Debug, Default)]
@@ -123,45 +197,114 @@ impl AgeIdentities {
         &self.known
     }
 
-    /// Takes note of `credentials` found on a security key. Returns how many
-    /// weren't known.
-    pub fn found(&mut self, credentials: &[AgeCredential]) -> usize {
+    /// Takes note of `credentials` found on a security key, each with its
+    /// public key. One known without its public key gets it now (trusted on
+    /// first use, like a pairing); one known with another keeps its own.
+    /// Returns how many weren't known.
+    pub fn found(&mut self, credentials: &[(AgeCredential, [u8; AGE_PUBLIC_KEY_BYTES])]) -> usize {
         let mut new = 0_usize;
-        for credential in credentials {
-            if self.position(credential).is_none() && self.known.len() < MAX_IDENTITIES {
-                self.known.push(AgeIdentity {
-                    credential: credential.clone(),
-                    recipient: None,
-                });
-                new = new.saturating_add(1);
+        let mut changed = false;
+        for (credential, public_key) in credentials {
+            match self.position(credential) {
+                Some(position) => {
+                    let Some(identity) = self.known.get_mut(position) else {
+                        continue;
+                    };
+                    match identity.credential_key {
+                        None => {
+                            identity.credential_key = Some(*public_key);
+                            changed = true;
+                        }
+                        Some(known) if known != *public_key => tracing::warn!(
+                            "a security key lists an age credential with another public key than \
+                             the one skagent knows; it keeps the one it knows"
+                        ),
+                        Some(_) => {}
+                    }
+                }
+                None if self.known.len() < MAX_IDENTITIES => {
+                    self.known.push(AgeIdentity {
+                        credential: credential.clone(),
+                        credential_key: Some(*public_key),
+                        recipient: None,
+                    });
+                    new = new.saturating_add(1);
+                }
+                None => {}
             }
         }
-        if new > 0 {
+        if new > 0 || changed {
             self.save();
         }
         new
     }
 
     /// Takes note of the recipient the agent derived for `credential`, which
-    /// becomes known if it wasn't.
-    pub fn derived(&mut self, credential: &AgeCredential, recipient: &Recipient) {
+    /// becomes known if it wasn't, after [`check_answer`] passed. A known
+    /// recipient is never replaced: returns whether `recipient` is the
+    /// identity's now.
+    pub fn derived(&mut self, credential: &AgeCredential, recipient: &Recipient) -> bool {
+        self.note(credential, None, recipient)
+    }
+
+    /// Takes note of an identity just created: its credential, the public
+    /// key the security key gave for it, and its recipient. Returns whether
+    /// they are the identity's now; see [`AgeIdentities::derived`].
+    pub fn created(
+        &mut self,
+        credential: &AgeCredential,
+        public_key: [u8; AGE_PUBLIC_KEY_BYTES],
+        recipient: &Recipient,
+    ) -> bool {
+        self.note(credential, Some(public_key), recipient)
+    }
+
+    /// What [`AgeIdentities::derived`] and [`AgeIdentities::created`] do:
+    /// fills in what isn't known, replaces nothing.
+    fn note(
+        &mut self,
+        credential: &AgeCredential,
+        public_key: Option<[u8; AGE_PUBLIC_KEY_BYTES]>,
+        recipient: &Recipient,
+    ) -> bool {
         match self.position(credential) {
             Some(position) => {
                 let Some(identity) = self.known.get_mut(position) else {
-                    return;
+                    return false;
                 };
-                if identity.recipient.as_ref() == Some(recipient) {
-                    return;
+                let fits = identity
+                    .recipient
+                    .as_ref()
+                    .is_none_or(|known| known == recipient)
+                    && identity
+                        .credential_key
+                        .zip(public_key)
+                        .is_none_or(|(known, given)| known == given);
+                if !fits {
+                    tracing::warn!(
+                        derived = %recipient.abbreviated(),
+                        "an age identity's recipient or credential key doesn't fit the one \
+                         skagent knows; it keeps the one it knows"
+                    );
+                    return false;
+                }
+                if identity.recipient.is_some()
+                    && (public_key.is_none() || identity.credential_key.is_some())
+                {
+                    return true;
                 }
                 identity.recipient = Some(recipient.clone());
+                identity.credential_key = identity.credential_key.or(public_key);
             }
             None if self.known.len() < MAX_IDENTITIES => self.known.push(AgeIdentity {
                 credential: credential.clone(),
+                credential_key: public_key,
                 recipient: Some(recipient.clone()),
             }),
-            None => return,
+            None => return false,
         }
         self.save();
+        true
     }
 
     /// The identity a request is for. `named`: the recipient its identity
@@ -278,9 +421,10 @@ struct RememberedFile {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct Remembered {
     credential: String,
+    credential_key: Option<String>,
     recipient: Option<String>,
 }
 
@@ -311,8 +455,20 @@ fn read_remembered(file: &Path) -> Result<Vec<AgeIdentity>> {
             .map(|recipient| recipient.parse::<Recipient>())
             .transpose()
             .context("recipient")?;
+        let credential_key = remembered
+            .credential_key
+            .map(|key| {
+                parse_hex(&key, AGE_PUBLIC_KEY_BYTES)?
+                    .try_into()
+                    .map_err(|_short: Vec<u8>| {
+                        anyhow::anyhow!("a credential key has {AGE_PUBLIC_KEY_BYTES} bytes")
+                    })
+            })
+            .transpose()
+            .context("credential key")?;
         known.push(AgeIdentity {
             credential,
+            credential_key,
             recipient,
         });
     }
@@ -329,6 +485,10 @@ fn write_remembered(file: &Path, known: &[AgeIdentity]) -> Result<()> {
             hex(identity.credential.id())
         )
         .context("formatting the remembered age identities")?;
+        if let Some(credential_key) = &identity.credential_key {
+            writeln!(text, "credential-key = \"{}\"", hex(credential_key))
+                .context("formatting the remembered age identities")?;
+        }
         if let Some(recipient) = &identity.recipient {
             writeln!(text, "recipient = \"{recipient}\"")
                 .context("formatting the remembered age identities")?;

@@ -85,7 +85,7 @@ impl Running {
         let mut known = AgeIdentities::default();
         for &(byte, derived) in identities {
             let credential = AgeCredential::new(vec![byte; 32])?;
-            known.found(std::slice::from_ref(&credential));
+            known.found(&[(credential.clone(), [byte; 32])]);
             if derived {
                 known.derived(&credential, &recipient(byte)?);
             }

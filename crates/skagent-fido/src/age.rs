@@ -33,6 +33,43 @@ pub const AGE_USER_ID_BYTES: usize = 16;
 /// Bytes a derivation returns: one HMAC-SHA-256 output.
 pub const DERIVED_SECRET_BYTES: usize = 32;
 
+/// Bytes of an age credential's public key (Ed25519).
+pub const AGE_PUBLIC_KEY_BYTES: usize = 32;
+
+/// What a security key answered for a derivation: the secret, and what its
+/// credential signed along with it. The secret arrived encrypted inside the
+/// authenticator data, so the signature over it says whether the answer is
+/// the one the key gave: whoever read it on the way (a relay) had to change
+/// it to pass it on. Checking it takes the credential's public key, known
+/// from before (`docs/ssh-derived.md`, checking a derivation).
+#[derive(Debug)]
+pub struct Derivation {
+    /// The HMAC-SHA-256 output, decrypted.
+    pub secret: SecretBuffer,
+    /// The authenticator data as the credential signed it.
+    pub authenticator_data: Vec<u8>,
+    /// The client data hash the request sent: random, for this request.
+    pub client_data_hash: [u8; 32],
+    /// The credential's Ed25519 signature over both.
+    pub signature: Vec<u8>,
+}
+
+impl Derivation {
+    /// What the credential signed: the authenticator data, then the client
+    /// data hash.
+    #[must_use]
+    pub fn signed_message(&self) -> Vec<u8> {
+        let mut message = self.authenticator_data.clone();
+        message.extend_from_slice(&self.client_data_hash);
+        message
+    }
+}
+
+/// `bytes` as an age credential's public key, if it is one.
+fn public_key(bytes: &[u8]) -> Option<[u8; AGE_PUBLIC_KEY_BYTES]> {
+    bytes.try_into().ok()
+}
+
 /// The extensions a security key has to list to hold an age credential.
 const NEEDED_EXTENSIONS: [&str; 2] = ["credProtect", "hmac-secret"];
 
@@ -102,15 +139,19 @@ impl Device {
         Ok(())
     }
 
-    /// The age credentials on this key, ordered by id. Credential management
-    /// with `pin`; no touch. Credentials of the relying party that could be
-    /// used without the PIN aren't ours and are left out.
+    /// The age credentials on this key, ordered by id, each with its public
+    /// key. Credential management with `pin`; no touch. Credentials of the
+    /// relying party that could be used without the PIN aren't ours and are
+    /// left out, and so are any that aren't Ed25519.
     ///
     /// # Errors
     ///
     /// Returns an error if the key has no credential management, refuses the
     /// PIN, or the listing fails.
-    pub fn age_credentials(&mut self, pin: &SecretBuffer) -> Result<Vec<AgeCredential>> {
+    pub fn age_credentials(
+        &mut self,
+        pin: &SecretBuffer,
+    ) -> Result<Vec<(AgeCredential, [u8; AGE_PUBLIC_KEY_BYTES])>> {
         if !self.inner.supports_credman() {
             bail!(
                 "security key {} has no credential management to list age credentials",
@@ -131,9 +172,12 @@ impl Device {
         let mut credentials = keys
             .into_iter()
             .filter(|key| key.protection == sys::FIDO_CRED_PROT_UV_REQUIRED)
-            .map(|key| AgeCredential::new(key.key_handle))
+            .filter_map(|key| {
+                let public_key = public_key(&key.public_key)?;
+                Some(AgeCredential::new(key.key_handle).map(|credential| (credential, public_key)))
+            })
             .collect::<Result<Vec<_>>>()?;
-        credentials.sort_by(|left, right| left.id.cmp(&right.id));
+        credentials.sort_by(|(left, _), (right, _)| left.id.cmp(&right.id));
         Ok(credentials)
     }
 
@@ -142,8 +186,8 @@ impl Device {
     /// this relying party would replace that credential and destroy the
     /// identity derived from it, so callers pass random bytes.
     ///
-    /// The new credential is looked up again before it is returned, so the
-    /// key is known to have stored it with credProtect 3.
+    /// The new credential is looked up again before it is returned, with its
+    /// public key, so the key is known to have stored it with credProtect 3.
     ///
     /// # Errors
     ///
@@ -153,7 +197,7 @@ impl Device {
         &mut self,
         user_id: &[u8; AGE_USER_ID_BYTES],
         pin: &SecretBuffer,
-    ) -> Result<AgeCredential> {
+    ) -> Result<(AgeCredential, [u8; AGE_PUBLIC_KEY_BYTES])> {
         self.check_age_support()?;
         let terminated = nul_terminated_pin(pin)?;
         let c_pin = CStr::from_bytes_with_nul(terminated.expose())
@@ -171,20 +215,31 @@ impl Device {
             .make_cred(&mut credential, Some(c_pin))
             .with_context(|| format!("creating an age credential on {}", self.path))?;
         let created = AgeCredential::new(credential.id()?)?;
-        if !self.age_credentials(pin)?.contains(&created) {
+        let created_key = public_key(&credential.public_key()?).with_context(|| {
+            format!(
+                "security key {} created an age credential without an Ed25519 public key",
+                self.path
+            )
+        })?;
+        if !self
+            .age_credentials(pin)?
+            .contains(&(created.clone(), created_key))
+        {
             bail!(
                 "security key {} created an age credential, but doesn't list it as protected by \
-                 the PIN; it is not used",
+                 the PIN, with the public key it was created with; it is not used",
                 self.path
             );
         }
-        Ok(created)
+        Ok((created, created_key))
     }
 
     /// Derives the secret of `credential` for `salt`: the key computes an
     /// HMAC-SHA-256 over the salt with a secret it keeps with the credential.
     /// The same salt gives the same secret, every time. Needs `pin` and a
-    /// touch; blocks until touched or until the operation times out.
+    /// touch; blocks until touched or until the operation times out. Comes
+    /// with what the credential signed, over a random client data hash, for
+    /// the caller to check ([`Derivation`]).
     ///
     /// # Errors
     ///
@@ -197,15 +252,23 @@ impl Device {
         credential: &AgeCredential,
         salt: &[u8; 32],
         pin: &SecretBuffer,
-    ) -> Result<SecretBuffer> {
+    ) -> Result<Derivation> {
         let terminated = nul_terminated_pin(pin)?;
         let pin = CStr::from_bytes_with_nul(terminated.expose())
             .context("the PIN contains a NUL byte")?;
 
+        // Random, so a signed answer from before can't stand in for this one.
+        let mut client_data_hash = [0_u8; 32];
+        let drawn =
+            rustix::rand::getrandom(&mut client_data_hash, rustix::rand::GetRandomFlags::empty())
+                .context("drawing a client data hash")?;
+        ensure!(
+            drawn == client_data_hash.len(),
+            "drew {drawn} random bytes for a client data hash, not 32"
+        );
         let mut assertion = raw::Assertion::new()?;
         assertion.set_rp(&AGE_RP_ID_C.to_owned())?;
-        // The signature isn't used: what counts comes back encrypted.
-        assertion.set_clientdata_hash(&[0; 32])?;
+        assertion.set_clientdata_hash(&client_data_hash)?;
         assertion.allow_credential(&credential.id)?;
         assertion.set_user_presence(raw::Opt::True)?;
         assertion.set_user_verification(raw::Opt::Omit)?;
@@ -222,9 +285,15 @@ impl Device {
                 assertion.count()
             );
         }
-        let Some((_, flags, _)) = assertion.statement(0) else {
+        let Some((signature, flags, _)) = assertion.statement(0) else {
             bail!("{} returned an assertion without a signature", self.path);
         };
+        let authenticator_data = assertion.authdata_raw(0).with_context(|| {
+            format!(
+                "{} returned an assertion without authenticator data",
+                self.path
+            )
+        })?;
         // Without verification a key may answer with another secret (CTAP 2.1
         // keeps one for either case), and without a touch it shouldn't answer
         // at all.
@@ -248,6 +317,11 @@ impl Device {
             self.path,
             secret.len()
         );
-        Ok(secret)
+        Ok(Derivation {
+            secret,
+            authenticator_data,
+            client_data_hash,
+            signature,
+        })
     }
 }

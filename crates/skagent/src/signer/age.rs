@@ -8,8 +8,11 @@
 use std::time::Instant;
 
 use anyhow::{Context as _, Result, bail, ensure};
-use skagent_age::batch_salt;
-use skagent_fido::{AGE_RP_ID, AGE_USER_ID_BYTES, AgeCredential, DERIVED_SECRET_BYTES};
+use skagent_age::{Recipient, Seed, batch_salt};
+use skagent_fido::{
+    AGE_PUBLIC_KEY_BYTES, AGE_RP_ID, AGE_USER_ID_BYTES, AgeCredential, DERIVED_SECRET_BYTES,
+    Derivation,
+};
 use skagent_popup::{Host, Key, Mistake, Queued, Request, Requester, State as Shown};
 use skagent_secret::SecretBuffer;
 
@@ -17,7 +20,7 @@ use super::{
     Asked, Caching, Candidate, Job, LastWord, Signer, SigningTicket, TOUCH_TIMEOUT_HINT, Work,
     final_state, popup_cancelled, read_retries, select_in_popup, show_best_effort, with_tries_left,
 };
-use crate::age::AgeIdentity;
+use crate::age::{AgeIdentity, check_answer};
 use crate::batch::Member;
 use crate::cancel::{DeviceInterrupt, Ended};
 use crate::device::DeviceIdentity;
@@ -116,11 +119,13 @@ impl Offer {
     }
 }
 
-/// What a security key answered for an age identity.
+/// What a security key answered for an age identity, checked against what
+/// is known of it ([`check_answer`]).
 pub(crate) struct Derived {
-    /// The answer for the batch salt: what the identity's seed is derived
-    /// from.
-    pub answer: SecretBuffer,
+    /// The identity's seed, from the answer for the batch salt.
+    pub seed: Seed,
+    /// Its recipient.
+    pub recipient: Recipient,
     /// The plug-in of the security key that gave it.
     pub device: DeviceIdentity,
 }
@@ -151,6 +156,9 @@ fn describe(identity: &AgeIdentity) -> String {
 struct DeriveJob {
     key: CredentialKey,
     credential: AgeCredential,
+    /// The credential's public key and the identity's recipient, where
+    /// known: what the answer is checked against.
+    known: (Option<[u8; AGE_PUBLIC_KEY_BYTES]>, Option<Recipient>),
     popup_key: Key,
     by: Requester,
     /// Set if the request starts a batch: then that is what the user is
@@ -164,7 +172,7 @@ struct DeriveJob {
 }
 
 impl Job for DeriveJob {
-    type Raw = SecretBuffer;
+    type Raw = Derivation;
     type Done = Derived;
 
     fn credential(&self) -> &CredentialKey {
@@ -217,7 +225,7 @@ impl Job for DeriveJob {
         "decrypting"
     }
 
-    fn work(&self, _touch: bool) -> Work<SecretBuffer> {
+    fn work(&self, _touch: bool) -> Work<Derivation> {
         // Always with a touch: the security key refuses hmac-secret without
         // one, and is never asked (`skagent_fido::Device::derive`).
         let credential = self.credential.clone();
@@ -228,22 +236,34 @@ impl Job for DeriveJob {
         })
     }
 
-    fn accept(
-        &self,
-        answer: SecretBuffer,
-        asked: Asked,
-        device: &DeviceIdentity,
-    ) -> Result<Derived> {
+    fn accept(&self, answer: Derivation, asked: Asked, device: &DeviceIdentity) -> Result<Derived> {
         // The fido layer refused an answer without a touch or without the
         // PIN verified; this is the same rule from this side.
         ensure!(asked.pin, "an age identity was used without the PIN");
         ensure!(
-            answer.len() == DERIVED_SECRET_BYTES,
+            answer.secret.len() == DERIVED_SECRET_BYTES,
             "the security key's answer has {} bytes, not {DERIVED_SECRET_BYTES}",
-            answer.len()
+            answer.secret.len()
         );
+        let seed = Seed::from_device_output(&answer.secret)?;
+        let recipient = seed.recipient()?;
+        // Before the PIN is cached, a binding made or the recipient noted.
+        let (credential_key, known) = &self.known;
+        check_answer(
+            &answer,
+            &recipient,
+            (credential_key.as_ref(), known.as_ref()),
+        )?;
+        if credential_key.is_none() {
+            tracing::debug!(
+                identity = %self.described,
+                "no public key of the credential is known to check the answer by; \
+                 `skagent load` reads it"
+            );
+        }
         Ok(Derived {
-            answer,
+            seed,
+            recipient,
             device: device.clone(),
         })
     }
@@ -327,8 +347,11 @@ impl Touches<'_> {
 /// remembers about the security key once it commits.
 pub(crate) struct CreatedIdentity {
     pub credential: AgeCredential,
-    /// The security key's answer for the batch salt.
-    pub answer: SecretBuffer,
+    /// The public key the security key gave for it.
+    pub credential_key: [u8; AGE_PUBLIC_KEY_BYTES],
+    /// Its recipient, from the security key's answer for the batch salt,
+    /// signed by the credential just created.
+    pub recipient: Recipient,
     pin: SecretBuffer,
     routed: RoutedDevice,
     retries: u32,
@@ -428,6 +451,10 @@ impl Signer {
         let job = DeriveJob {
             key: identity.key(),
             credential: identity.credential().clone(),
+            known: (
+                identity.credential_key().copied(),
+                identity.recipient().cloned(),
+            ),
             popup_key: popup_key(identity),
             by,
             batch,
@@ -557,7 +584,7 @@ impl Signer {
             security_key: security_key.clone(),
         };
         // The first touch creates the credential.
-        let (routed, pin, credential) = shown
+        let (routed, pin, (credential, credential_key)) = shown
             .run(
                 session.as_deref_mut(),
                 false,
@@ -600,9 +627,16 @@ impl Signer {
             .identity
             .ensure_present()
             .context("after creating an age identity")?;
+        // Signed by the credential that was just created: nothing else
+        // knows it yet.
+        let recipient = Seed::from_device_output(&answer.secret)?.recipient()?;
+        check_answer(&answer, &recipient, (Some(&credential_key), None))
+            .context("deriving the new identity's secret")?;
+        drop(answer);
         Ok(CreatedIdentity {
             credential,
-            answer,
+            credential_key,
+            recipient,
             pin,
             routed,
             retries,

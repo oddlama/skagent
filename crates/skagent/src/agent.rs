@@ -31,7 +31,7 @@ use skagent_age::wire::{
     self, BATCH_EXTENSION, BatchReply, BatchRequest, LIST_EXTENSION, ListReply, NEW_EXTENSION,
     NewReply, Refusal, UNWRAP_EXTENSION, UnwrapReply, UnwrapRequest,
 };
-use skagent_age::{FileKey, Recipient, RecipientHash, Seed};
+use skagent_age::{FileKey, Recipient, RecipientHash};
 use skagent_fido::{AGE_USER_ID_BYTES, AgeCredential, ErrorKind, error_kind};
 use skagent_popup::{Failure, Host, Requester};
 use skagent_secret::SecretBuffer;
@@ -47,7 +47,7 @@ use tokio::net::UnixStream;
 use tokio::sync::{Mutex, MutexGuard, OwnedMutexGuard};
 use zeroize::Zeroize as _;
 
-use crate::age::{AgeIdentities, AgeIdentity, MAX_IDENTITIES, NotChosen};
+use crate::age::{AgeIdentities, AgeIdentity, AnswerMismatch, MAX_IDENTITIES, NotChosen};
 use crate::at_hand::{KEY_AT_HAND_EXTENSION, KeyAtHandReply, KeyAtHandRequest};
 use crate::batch::{BatchId, Command, Member, Membership, Served, UsedUp};
 use crate::bindings::{NotPluggedIn, Presence};
@@ -1314,10 +1314,12 @@ impl AgentSession {
         derived: Derived,
         purpose: &str,
     ) -> Result<Opened> {
-        let seed = Seed::from_device_output(&derived.answer)?;
-        let device = derived.device;
-        drop(derived.answer);
-        let recipient = seed.recipient()?;
+        // Checked against what is known of the identity: see `DeriveJob`.
+        let Derived {
+            seed,
+            recipient,
+            device,
+        } = derived;
         {
             let (mut state, _now) = self.shared.state_now().await;
             ensure!(
@@ -1325,7 +1327,10 @@ impl AgentSession {
                 "the agent was locked during the decryption"
             );
             ticket.check()?;
-            state.age.derived(identity.credential(), &recipient);
+            ensure!(
+                state.age.derived(identity.credential(), &recipient),
+                AnswerMismatch::Recipient
+            );
         }
         // The identity named is checked before any stanza is tried.
         if !request.identity.accepts(&recipient) {
@@ -1415,7 +1420,7 @@ impl AgentSession {
                 .create_age_identity(user_id, another, ticket),
         )
         .await?;
-        let recipient = Seed::from_device_output(&created.answer)?.recipient()?;
+        let recipient = created.recipient.clone();
         let (mut state, _now) = self.shared.state_now().await;
         ensure!(
             state.lock.is_none(),
@@ -1423,8 +1428,14 @@ impl AgentSession {
         );
         self.shared.signer.commit_created(&mut created).await?;
         // No awaits from the commit through noting the identity.
-        state.age.derived(&created.credential, &recipient);
+        let noted = state
+            .age
+            .created(&created.credential, created.credential_key, &recipient);
         drop(state);
+        ensure!(
+            noted,
+            "the new identity's credential is known with another recipient; it isn't used"
+        );
         created.show_created();
         tracing::info!(recipient = %recipient.abbreviated(), "created an age identity");
         Ok(Extension {

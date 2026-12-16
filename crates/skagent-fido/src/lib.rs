@@ -21,7 +21,10 @@ mod pairing;
 mod raw;
 mod resident;
 pub mod yubikey;
-pub use age::{AGE_RP_ID, AGE_USER_ID_BYTES, AgeCredential, DERIVED_SECRET_BYTES};
+pub use age::{
+    AGE_PUBLIC_KEY_BYTES, AGE_RP_ID, AGE_USER_ID_BYTES, AgeCredential, DERIVED_SECRET_BYTES,
+    Derivation,
+};
 pub use pairing::{PAIRING_RP_ID, PairingCredential};
 pub use resident::ResidentCredential;
 

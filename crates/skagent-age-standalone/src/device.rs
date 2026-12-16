@@ -57,7 +57,14 @@ impl SecurityKey for PluggedIn {
     }
 
     fn credentials(&mut self, pin: &SecretBuffer) -> Result<Vec<AgeCredential>, Failure> {
-        self.device.age_credentials(pin).map_err(failure)
+        // Their public keys would check what the key answers, but listed
+        // by the same key, they say nothing a relay couldn't: whether an
+        // answer opens the file is the only check here.
+        let listed = self.device.age_credentials(pin).map_err(failure)?;
+        Ok(listed
+            .into_iter()
+            .map(|(credential, _)| credential)
+            .collect())
     }
 
     fn derive(
@@ -77,7 +84,7 @@ impl SecurityKey for PluggedIn {
             // waits for nothing ignores this.
             let _nothing_pending = self.device.canceller().cancel();
         }
-        derived.map_err(failure)
+        derived.map(|derivation| derivation.secret).map_err(failure)
     }
 }
 

@@ -8,12 +8,23 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
 use anyhow::{Context as _, Result, ensure};
-use skagent::age::{AgeIdentities, AgeIdentity, NotChosen, default_age_path};
+use signature::Signer as _;
+use skagent::age::{
+    AgeIdentities, AgeIdentity, AnswerMismatch, NotChosen, check_answer, default_age_path,
+};
 use skagent_age::{Entry, Identity, Recipient, RecipientHash, Seed};
-use skagent_fido::AgeCredential;
+use skagent_fido::{AgeCredential, Derivation};
+use skagent_secret::SecretBuffer;
+use ssh_agent_lib::ssh_key::Signature;
+use ssh_agent_lib::ssh_key::private::Ed25519Keypair;
 
 fn credential(byte: u8) -> Result<AgeCredential> {
     AgeCredential::new(vec![byte; 32])
+}
+
+/// `credential(byte)` as a security key lists it, with a public key.
+fn listed(byte: u8) -> Result<(AgeCredential, [u8; 32])> {
+    Ok((credential(byte)?, [byte; 32]))
 }
 
 fn recipient(byte: u8) -> Result<Recipient> {
@@ -28,9 +39,9 @@ fn is(identity: &AgeIdentity, byte: u8) -> bool {
 #[test]
 fn found_credentials_become_identities_once() -> Result<()> {
     let mut known = AgeIdentities::default();
-    ensure!(known.found(&[credential(1)?, credential(2)?]) == 2);
+    ensure!(known.found(&[listed(1)?, listed(2)?]) == 2);
     ensure!(
-        known.found(&[credential(2)?, credential(3)?]) == 1,
+        known.found(&[listed(2)?, listed(3)?]) == 1,
         "counted a known one"
     );
     ensure!(known.found(&[]) == 0);
@@ -52,7 +63,7 @@ fn found_credentials_become_identities_once() -> Result<()> {
 #[test]
 fn a_derivation_tells_the_recipient_and_makes_an_identity_known() -> Result<()> {
     let mut known = AgeIdentities::default();
-    known.found(&[credential(1)?]);
+    known.found(&[listed(1)?]);
     known.derived(&credential(1)?, &recipient(1)?);
     known.derived(&credential(2)?, &recipient(2)?);
     ensure!(known.all().len() == 2);
@@ -70,7 +81,7 @@ fn a_request_without_a_name_takes_the_only_identity_or_the_one_at_hand() -> Resu
     let mut known = AgeIdentities::default();
     ensure!(known.choose(None, |_| true) == Err(NotChosen::NoIdentity));
 
-    known.found(&[credential(1)?]);
+    known.found(&[listed(1)?]);
     // The only one: nobody is asked what is plugged in.
     let chosen = known.choose(None, |_| false).map_err(anyhow::Error::new)?;
     ensure!(is(&chosen, 1));
@@ -106,14 +117,14 @@ fn a_named_request_takes_its_identity_or_one_that_could_be_it() -> Result<()> {
     ensure!(known.choose(Some(&recipient(9)?), |_| true) == Err(NotChosen::NoIdentity));
 
     // An identity found but never used could be the one named.
-    known.found(&[credential(3)?]);
+    known.found(&[listed(3)?]);
     let chosen = known
         .choose(Some(&recipient(9)?), |_| false)
         .map_err(anyhow::Error::new)?;
     ensure!(is(&chosen, 3));
     // Two of them: the one at hand. With both at hand, or none, the first:
     // the security key's answer says whether it was the one.
-    known.found(&[credential(4)?]);
+    known.found(&[listed(4)?]);
     let chosen = known
         .choose(Some(&recipient(9)?), |identity| is(identity, 4))
         .map_err(anyhow::Error::new)?;
@@ -153,12 +164,7 @@ fn a_named_request_takes_its_identity_or_one_that_could_be_it() -> Result<()> {
 #[test]
 fn an_identity_of_several_keys_is_any_it_names_or_could_name() -> Result<()> {
     let mut known = AgeIdentities::default();
-    known.found(&[
-        credential(1)?,
-        credential(2)?,
-        credential(3)?,
-        credential(4)?,
-    ]);
+    known.found(&[listed(1)?, listed(2)?, listed(3)?, listed(4)?]);
     known.derived(&credential(1)?, &recipient(1)?);
     known.derived(&credential(2)?, &recipient(2)?);
     known.derived(&credential(3)?, &recipient(3)?);
@@ -191,7 +197,7 @@ fn identities_are_remembered_in_a_private_file() -> Result<()> {
     {
         let mut known = AgeIdentities::remembered_in(file.clone());
         ensure!(known.all().is_empty());
-        known.found(&[credential(1)?, credential(2)?]);
+        known.found(&[listed(1)?, listed(2)?]);
         known.derived(&credential(2)?, &recipient(2)?);
     }
     let mode = std::fs::metadata(&file)?.permissions().mode() & 0o777;
@@ -211,6 +217,159 @@ fn identities_are_remembered_in_a_private_file() -> Result<()> {
     let second = known.all().get(1).context("one")?;
     ensure!(is(first, 1) && first.recipient().is_none());
     ensure!(is(second, 2) && second.recipient() == Some(&recipient(2)?));
+    // The public keys the listing gave come back too.
+    ensure!(first.credential_key() == Some(&[1; 32]));
+    ensure!(second.credential_key() == Some(&[2; 32]));
+    Ok(())
+}
+
+#[test]
+fn a_known_recipient_or_credential_key_is_never_replaced() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let file = directory.path().join("age.toml");
+    {
+        let mut known = AgeIdentities::remembered_in(file.clone());
+        known.found(&[listed(1)?]);
+        ensure!(known.derived(&credential(1)?, &recipient(1)?));
+        ensure!(
+            known.derived(&credential(1)?, &recipient(1)?),
+            "the same again"
+        );
+        // Another answer for the same credential isn't learned.
+        ensure!(!known.derived(&credential(1)?, &recipient(9)?));
+        // Nor another public key from a listing.
+        known.found(&[(credential(1)?, [9; 32])]);
+        let only = known.all().first().context("empty")?;
+        ensure!(only.recipient() == Some(&recipient(1)?));
+        ensure!(only.credential_key() == Some(&[1; 32]));
+        // A created identity whose credential is known with another
+        // recipient or key isn't noted either.
+        ensure!(!known.created(&credential(1)?, [1; 32], &recipient(9)?));
+        ensure!(!known.created(&credential(1)?, [9; 32], &recipient(1)?));
+        ensure!(known.created(&credential(2)?, [2; 32], &recipient(2)?));
+    }
+    let known = AgeIdentities::remembered_in(file);
+    let first = known.all().first().context("empty")?;
+    let second = known.all().get(1).context("one")?;
+    ensure!(first.recipient() == Some(&recipient(1)?) && first.credential_key() == Some(&[1; 32]));
+    ensure!(
+        second.recipient() == Some(&recipient(2)?) && second.credential_key() == Some(&[2; 32])
+    );
+    Ok(())
+}
+
+#[test]
+fn an_identity_known_without_its_credential_key_learns_it_from_a_listing() -> Result<()> {
+    let mut known = AgeIdentities::default();
+    // Known from a derivation, before credential keys were remembered.
+    ensure!(known.derived(&credential(1)?, &recipient(1)?));
+    ensure!(
+        known
+            .all()
+            .first()
+            .context("empty")?
+            .credential_key()
+            .is_none()
+    );
+    ensure!(known.found(&[listed(1)?]) == 0, "not a new identity");
+    let only = known.all().first().context("empty")?;
+    ensure!(only.credential_key() == Some(&[1; 32]));
+    ensure!(only.recipient() == Some(&recipient(1)?));
+    Ok(())
+}
+
+#[test]
+fn a_remembered_credential_key_has_32_bytes() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let file = directory.path().join("age.toml");
+    let id = "01".repeat(32);
+    std::fs::write(
+        &file,
+        format!(
+            "[[identity]]\ncredential = \"{id}\"\ncredential-key = \"{}\"\n",
+            "02".repeat(31)
+        ),
+    )?;
+    ensure!(
+        AgeIdentities::remembered_in(file.clone()).all().is_empty(),
+        "a short key accepted"
+    );
+    std::fs::write(
+        &file,
+        format!(
+            "[[identity]]\ncredential = \"{id}\"\ncredential-key = \"{}\"\n",
+            "02".repeat(32)
+        ),
+    )?;
+    let known = AgeIdentities::remembered_in(file);
+    ensure!(known.all().first().context("empty")?.credential_key() == Some(&[2; 32]));
+    Ok(())
+}
+
+/// A credential that signs like a security key's, and what it signed for a
+/// derivation with `secret`.
+fn signed_answer(keypair: &Ed25519Keypair, authenticator_data: &[u8]) -> Result<Derivation> {
+    let client_data_hash = [7; 32];
+    let mut message = authenticator_data.to_vec();
+    message.extend_from_slice(&client_data_hash);
+    let signature: Signature = keypair.try_sign(&message)?;
+    Ok(Derivation {
+        secret: SecretBuffer::from_slice(&[1; 32])?,
+        authenticator_data: authenticator_data.to_vec(),
+        client_data_hash,
+        signature: signature.as_bytes().to_vec(),
+    })
+}
+
+#[test]
+fn an_answer_is_checked_against_the_credential_and_the_recipient_known() -> Result<()> {
+    let credential = Ed25519Keypair::from_seed(&[5; 32]);
+    let public_key = credential.public.0;
+    let answer = signed_answer(&credential, b"authenticator data with the answer")?;
+    let derived = recipient(1)?;
+
+    ensure!(check_answer(&answer, &derived, (Some(&public_key), Some(&derived))).is_ok());
+    // Nothing known: nothing to check against.
+    ensure!(check_answer(&answer, &derived, (None, None)).is_ok());
+
+    // The answer changed after it was signed, as a relay that read it
+    // would pass it on.
+    let mut changed = signed_answer(&credential, b"authenticator data with the answer")?;
+    if let Some(last) = changed.authenticator_data.last_mut() {
+        *last ^= 1;
+    }
+    ensure!(
+        check_answer(&changed, &derived, (Some(&public_key), None))
+            == Err(AnswerMismatch::Signature)
+    );
+    // Signed for another request.
+    let mut replayed = signed_answer(&credential, b"authenticator data with the answer")?;
+    replayed.client_data_hash = [8; 32];
+    ensure!(
+        check_answer(&replayed, &derived, (Some(&public_key), None))
+            == Err(AnswerMismatch::Signature)
+    );
+    // Signed by another credential.
+    let other = Ed25519Keypair::from_seed(&[6; 32]).public.0;
+    ensure!(
+        check_answer(&answer, &derived, (Some(&other), None)) == Err(AnswerMismatch::Signature)
+    );
+    // A signature that isn't one.
+    let mut garbled = signed_answer(&credential, b"authenticator data with the answer")?;
+    garbled.signature.truncate(10);
+    ensure!(
+        check_answer(&garbled, &derived, (Some(&public_key), None))
+            == Err(AnswerMismatch::Signature)
+    );
+    // Another recipient than the one known, with or without a key to check.
+    let known = recipient(2)?;
+    ensure!(
+        check_answer(&answer, &derived, (None, Some(&known))) == Err(AnswerMismatch::Recipient)
+    );
+    ensure!(
+        check_answer(&answer, &derived, (Some(&public_key), Some(&known)))
+            == Err(AnswerMismatch::Recipient)
+    );
     Ok(())
 }
 
@@ -241,7 +400,7 @@ fn a_file_that_cant_be_used_is_ignored_and_replaced() -> Result<()> {
         std::fs::write(&file, content)?;
         let mut known = AgeIdentities::remembered_in(file.clone());
         ensure!(known.all().is_empty(), "{what} was used");
-        known.found(&[credential(5)?]);
+        known.found(&[listed(5)?]);
         let known = AgeIdentities::remembered_in(file);
         ensure!(known.all().len() == 1, "{what} wasn't replaced");
     }

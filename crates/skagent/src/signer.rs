@@ -1149,7 +1149,7 @@ impl Signer {
         let age_keys: Vec<CredentialKey> = loaded
             .age
             .iter()
-            .map(|credential| CredentialKey::new(skagent_fido::AGE_RP_ID, credential.id()))
+            .map(|(credential, _)| CredentialKey::new(skagent_fido::AGE_RP_ID, credential.id()))
             .collect();
         let mut pins = Vec::new();
         if state.caching == Caching::Available {
@@ -2473,7 +2473,13 @@ fn check_pin_on(routed: &mut RoutedDevice, pin: &SecretBuffer) -> Result<()> {
 
 /// What listing resident credentials yields: the SSH credentials, the age
 /// credentials and the retry counter right after.
-type Listing = Result<(Vec<ResidentCredential>, Vec<AgeCredential>, u32)>;
+/// The SSH credentials, the age credentials with their public keys, and the
+/// retry counter after listing them.
+type Listing = Result<(
+    Vec<ResidentCredential>,
+    Vec<(AgeCredential, [u8; skagent_fido::AGE_PUBLIC_KEY_BYTES])>,
+    u32,
+)>;
 
 /// Lists the resident SSH credentials and the age credentials of the routed
 /// device with `pin`, in the device thread. The device and the PIN come back

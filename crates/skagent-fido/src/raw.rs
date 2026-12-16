@@ -644,6 +644,26 @@ impl Assertion {
         unsafe { sys::fido_assert_count(self.raw.as_ptr()) }
     }
 
+    /// The authenticator data of statement `index` as the credential signed
+    /// it: without the CBOR wrapping, extensions and all.
+    pub(crate) fn authdata_raw(&self, index: usize) -> Option<Vec<u8>> {
+        if index >= self.count() {
+            return None;
+        }
+        let raw = self.raw.as_ptr();
+        // SAFETY: valid assertion and `index < count`; returns a pointer
+        // into the assertion, or null.
+        let pointer = unsafe { sys::fido_assert_authdata_raw_ptr(raw, index) };
+        // SAFETY: as above; only reads.
+        let length = unsafe { sys::fido_assert_authdata_raw_len(raw, index) };
+        if pointer.is_null() || length == 0 {
+            return None;
+        }
+        // SAFETY: libfido2's pointer and length for this statement, valid
+        // while the assertion is (it isn't changed meanwhile); copied out.
+        Some(unsafe { std::slice::from_raw_parts(pointer, length) }.to_vec())
+    }
+
     /// Signature, flags and signature counter of statement `index`.
     pub(crate) fn statement(&self, index: usize) -> Option<(Vec<u8>, u8, u32)> {
         if index >= self.count() {
