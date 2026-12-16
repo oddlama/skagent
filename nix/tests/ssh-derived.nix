@@ -31,6 +31,9 @@ let
   confirmFile = "${socketDir}/confirm";
   # While this exists, the test key is unplugged, keeping its credentials.
   unpluggedFile = "/run/testkey-unplugged";
+  # A session bus with a notification service that records what it shows.
+  notifications = common.notificationSetup socketDir;
+  notificationLog = "${socketDir}/notifications";
   # What alice's commands need to find the agent.
   environment = "SKAGENT_AGE_SOCKET=${ageSocket} SSH_AUTH_SOCK=${socket}";
 in
@@ -42,6 +45,7 @@ pkgs.testers.runNixOSTest {
     environment.systemPackages = [
       package
       testkey
+      common.fakeNotifications
       common.fakePopup
       common.testAskpass
       pkgs.libfido2
@@ -138,12 +142,18 @@ pkgs.testers.runNixOSTest {
         return alice("ssh-add -L")[1]
 
     def start_agent(
-        unit: str, *args: str, popup: bool = False, pairing: bool = False, socket: str = "${socket}"
+        unit: str,
+        *args: str,
+        popup: bool = False,
+        pairing: bool = False,
+        socket: str = "${socket}",
+        bus: bool = False,
     ) -> None:
         prompt = "--popup /run/current-system/sw/bin/fake-popup" if popup else "--askpass /run/current-system/sw/bin/test-askpass"
         no_pairing = "" if pairing else "--no-pairing"
+        session_bus = " --setenv DBUS_SESSION_BUS_ADDRESS=${notifications.address}" if bus else ""
         machine.succeed(
-            f"systemd-run --unit {unit} --uid alice"
+            f"systemd-run --unit {unit} --uid alice{session_bus}"
             " --setenv SKAGENT_TEST_ANSWER_FILE=${answerFile}"
             " --setenv SKAGENT_TEST_ASKPASS_LOG=${promptLog}"
             " --setenv SKAGENT_TEST_ASKPASS_GATE=${gateFile}"
@@ -602,6 +612,44 @@ pkgs.testers.runNixOSTest {
         assert counts() == (before[0], before[1] + 1), (before, counts())
         stop_agent("skagent-allow")
 
+    def notified() -> list[str]:
+        return machine.succeed("cat ${notificationLog} 2>/dev/null || true").splitlines()
+
+    def shown_last(ending: str) -> None:
+        """Waits until the notification shown last ends with `ending`."""
+        for _ in range(20):
+            lines = [line for line in notified() if line.startswith("notify ")]
+            if lines and lines[-1].endswith(ending):
+                return
+            machine.sleep(1)
+        raise AssertionError(f"never shown last: {ending!r} in {notified()}")
+
+    with subtest("an unlocked key is listed first and shows a notification with what it signed, whose Stop locks it"):
+        machine.succeed("${builtins.elemAt notifications.start 0}")
+        machine.wait_for_file("${socketDir}/bus")
+        machine.succeed("${builtins.elemAt notifications.start 1}")
+        machine.wait_until_succeeds("${notifications.ready}")
+        start_agent("skagent-notified", bus=True)
+        logged_in("unlocking.pub")
+        unlocked = "notify {} unlocking is unlocked | {} signed without a touch. Ends in 8 hours at most, when skagent forgets the PIN, or when the security key is unplugged."
+        retry(lambda _last_try: any(line.endswith(unlocked.format("", "Nothing")[len("notify "):]) for line in notified()), timeout_seconds=10)
+        quietly("unlocking.pub")
+        shown_last(" unlocking is unlocked | 1 login" + unlocked.split("| {}")[1])
+        # First in the list: ssh tries it before the keys that would ask.
+        assert listed().splitlines()[0] == unlocking, listed()
+        machine.succeed("echo stop > ${notificationLog}.press")
+        retry(lambda _last_try: "the unlock ended" in journal("skagent-notified"), timeout_seconds=10)
+        assert "reason=stopped by the user" in journal("skagent-notified")
+        shown_last(" unlocking is locked again | Ended: stopped by the user. 1 login signed without a touch; the next signature takes a touch.")
+        assert listed().splitlines()[0] != unlocking, listed()
+        # Stopped, not forgotten: the cached PIN, a confirmation of the
+        # unlock again, and a touch.
+        asked = len(confirmations())
+        before = counts()
+        logged_in("unlocking.pub")
+        assert counts() == (before[0], before[1] + 1) and len(confirmations()) == asked + 1, (before, counts())
+        stop_agent("skagent-notified")
+
     with subtest("with the popup, a key that unlocks takes a touch every time and isn't unlocked"):
         start_agent("skagent-popup-unlock", popup=True)
         touched_before = touches()
@@ -674,6 +722,7 @@ pkgs.testers.runNixOSTest {
             "skagent-unlock",
             "skagent-second",
             "skagent-allow",
+            "skagent-notified",
             "skagent-popup-unlock",
         ]:
             assert "${pin}" not in messages(unit), unit

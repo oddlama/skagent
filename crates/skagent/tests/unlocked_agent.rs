@@ -275,3 +275,45 @@ async fn an_unlock_is_refused_where_it_cant_be_shown_or_kept() -> Result<()> {
     ensure!(unlocked.is_none() && ends > std::time::Instant::now());
     Ok(())
 }
+
+/// Its watcher ends an unlock when its time is up, not at the next sweep:
+/// a key unlocked for a second signs nothing after it, though nothing
+/// asked in between.
+#[tokio::test]
+async fn an_unlock_ends_at_its_time_without_a_sweep() -> Result<()> {
+    use skagent::pin_cache::CachePolicy;
+    use std::time::Duration;
+
+    let signer = std::sync::Arc::new(
+        Signer::new(
+            None,
+            CachePolicy {
+                lifetime: Duration::from_secs(1),
+                idle_timeout: None,
+            },
+        )
+        .without_security_keys(),
+    );
+    signer.set_caching_available(true).await;
+    let unlocking = key(1, Policy::Unlocked)?;
+    let unlocked = signer
+        .keep_unlocked(
+            &unlocking,
+            (&seed(1)?, plugged_in()?),
+            (LOGIN, true),
+            &signer.ticket(),
+        )
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("not unlocked"))?;
+    let watching = {
+        let signer = std::sync::Arc::clone(&signer);
+        let key = unlocking.clone();
+        tokio::spawn(async move { signer.watch_unlock(unlocked, key).await })
+    };
+    ensure!(signer.unlocked_keys().await == 1);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    ensure!(signer.unlocked_keys().await == 0, "held past its time");
+    // The watcher is done with it.
+    tokio::time::timeout(Duration::from_secs(1), watching).await??;
+    Ok(())
+}

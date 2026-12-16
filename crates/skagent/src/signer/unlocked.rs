@@ -2,16 +2,44 @@
 //! that whatever evicts PINs ends them under the same lock. The rules are
 //! in [`crate::unlocked`].
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use tokio::sync::watch;
 
+use super::indicator::{Indicator, STOP, Showing, Words};
 use super::{Caching, Signer, SigningTicket, still_plugged_in};
 use crate::derived::{DerivedKey, Ed25519Seed};
 use crate::device::DeviceIdentity;
+use crate::display::{self, MAX_COMMENT_CHARS};
+use crate::notify::Answer;
 use crate::pin_cache::KeyId;
 use crate::touchless::Scope;
-use crate::unlocked::{Ended, Needs, Signed, Unlocked};
+use crate::unlocked::{Ended, Needs, Notice, Progress, Signed, Unlocked};
+
+impl Showing for Progress {
+    fn over(&self) -> bool {
+        self.ended.is_some()
+    }
+
+    fn worth(&self, shown: bool) -> bool {
+        // While it runs, always: nothing else reminds of a key that signs
+        // without a touch. Its end, if its running was shown.
+        self.ended.is_none() || shown
+    }
+}
+
+/// What the notification of the key `name` says of `now`.
+fn unlock_words(name: &str, detached: bool, now: Progress) -> Words {
+    let notice = match now.ended {
+        Some(reason) => Notice::ended(name, now, reason),
+        None => Notice::running(name, now, detached, Instant::now()),
+    };
+    Words {
+        summary: notice.summary,
+        body: notice.body,
+    }
+}
 
 impl Signer {
     /// Unlocks `key` with `seed`, which the request authorized by `ticket`
@@ -104,8 +132,113 @@ impl Signer {
             .is_held(key, Instant::now(), still_plugged_in)
     }
 
+    /// Which of `keys` are unlocked and may sign now.
+    pub async fn unlocked_among(&self, keys: &[DerivedKey]) -> std::collections::HashSet<KeyId> {
+        let state = self.state.lock().await;
+        let now = Instant::now();
+        keys.iter()
+            .map(DerivedKey::key_id)
+            .filter(|id| state.unlocks.is_held(id, now, still_plugged_in))
+            .collect()
+    }
+
     /// How many keys are unlocked.
     pub async fn unlocked_keys(&self) -> usize {
         self.state.lock().await.unlocks.len()
+    }
+
+    /// Follows the unlock `unlocked` of `key` until it ends: ends it when
+    /// its time or idle time is up (at that moment, not at the next sweep)
+    /// and when the user stops it in its notification, shows what it signed
+    /// there, and logs how it ended.
+    pub async fn watch_unlock(&self, unlocked: Unlocked, key: DerivedKey) {
+        let Unlocked {
+            key: id,
+            detached,
+            progress,
+        } = unlocked;
+        let name = display::plain(&self.derived_name(&key), MAX_COMMENT_CHARS);
+        // Side by side: the time limit doesn't wait for a notification
+        // service that is slow to answer.
+        tokio::join!(
+            self.limit_unlock(progress.clone()),
+            self.show_unlock(&id, (&name, detached), progress),
+        );
+    }
+
+    /// Ends the unlock `progress` tells of when its time or idle time is up.
+    async fn limit_unlock(&self, mut progress: watch::Receiver<Progress>) {
+        loop {
+            let now = *progress.borrow_and_update();
+            let (None, Some(ends_at)) = (now.ended, now.ends_at) else {
+                return;
+            };
+            tokio::select! {
+                () = tokio::time::sleep_until(tokio::time::Instant::from_std(ends_at)) => {
+                    let ended = self
+                        .state
+                        .lock()
+                        .await
+                        .unlocks
+                        .sweep(Instant::now(), still_plugged_in);
+                    if ended.is_empty() {
+                        // Not quite up by the other clock: soon.
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                }
+                changed = progress.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Shows the unlock `progress` tells of in a standing notification
+    /// until it ends, stops it when the user says so, and logs its end.
+    async fn show_unlock(
+        &self,
+        id: &KeyId,
+        (name, detached): (&str, bool),
+        mut progress: watch::Receiver<Progress>,
+    ) {
+        let mut indicator = Indicator::new(self.standing_notifier.clone());
+        loop {
+            let now = *progress.borrow_and_update();
+            indicator
+                .update(now, |now| unlock_words(name, detached, now))
+                .await;
+            if let Some(reason) = now.ended {
+                tracing::info!(
+                    key = name,
+                    logins = now.logins,
+                    data = now.data,
+                    %reason,
+                    "the unlock ended; the key's next signature takes a touch"
+                );
+                indicator.close().await;
+                return;
+            }
+            let (held_back, refresh_at) = (indicator.held_back(now), indicator.refresh_at());
+            tokio::select! {
+                changed = progress.changed() => {
+                    if changed.is_err() {
+                        // Gone without a word: the agent ends.
+                        indicator.close().await;
+                        return;
+                    }
+                }
+                answer = indicator.answer() => match answer {
+                    Answer::Action(key) if key == STOP => {
+                        self.end_unlock(id, Ended::Stopped).await;
+                    }
+                    // Not a button of this notification's.
+                    Answer::Action(_) => indicator.shown_again(),
+                    Answer::Gone => {}
+                },
+                () = tokio::time::sleep_until(refresh_at), if held_back => {}
+            }
+        }
     }
 }

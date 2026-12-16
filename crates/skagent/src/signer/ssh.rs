@@ -272,7 +272,7 @@ impl Signer {
     }
 
     /// `key`'s name: its label, else its comment, else what it is.
-    fn derived_name(&self, key: &DerivedKey) -> String {
+    pub(super) fn derived_name(&self, key: &DerivedKey) -> String {
         self.config
             .label(&key.fingerprint())
             .or_else(|| key.user_comment())

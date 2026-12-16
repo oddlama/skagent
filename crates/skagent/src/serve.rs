@@ -325,7 +325,7 @@ pub async fn run(args: ServeArgs, activated: Activated) -> Result<()> {
     }
     let notifier = Arc::new(Notifier::default());
     // Whatever shows the prompts: a batch runs long after them.
-    signer = signer.with_batch_notifier(Arc::clone(&notifier));
+    signer = signer.with_standing_notifier(Arc::clone(&notifier));
     if let Some(popup) = popup {
         // The popup shows the touch itself.
         signer = signer.with_popup(popup);

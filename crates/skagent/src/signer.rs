@@ -12,6 +12,7 @@
 mod age;
 mod batch;
 mod create;
+mod indicator;
 mod ssh;
 mod unlocked;
 
@@ -82,7 +83,7 @@ pub struct Signer {
     notifier: Option<Arc<Notifier>>,
     /// Shows the batches that decrypt without a touch, with a button to
     /// stop them.
-    batch_notifier: Option<Arc<Notifier>>,
+    standing_notifier: Option<Arc<Notifier>>,
     /// The cache policy of keys no rule in `pin_policies` matches.
     default_policy: CachePolicy,
     /// Per-key overrides (`--pin-policy`); the first match wins.
@@ -561,7 +562,7 @@ impl Signer {
             router: Router::default(),
             invalidation: watch::channel(()).0,
             notifier: None,
-            batch_notifier: None,
+            standing_notifier: None,
             default_policy: policy,
             pin_policies: Vec::new(),
             config: Arc::default(),

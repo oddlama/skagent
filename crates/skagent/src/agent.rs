@@ -70,7 +70,7 @@ use crate::signer::{
     decryption_purpose,
 };
 use crate::socket::PeerCheckedListener;
-use crate::unlocked::Ended as UnlockEnded;
+use crate::unlocked::{Ended as UnlockEnded, Unlocked};
 
 /// Agent protocol extension that drops all cached PINs and keeps the keys.
 /// `skagent forget` sends it; screen lockers can run that.
@@ -658,7 +658,10 @@ impl AgentSession {
             ),
         )
         .await?;
-        let (signature, _unlocked) = signature;
+        let (signature, unlocked) = signature;
+        if let Some(unlocked) = unlocked {
+            self.watch_unlock(unlocked, key.clone());
+        }
         tracing::info!(
             fingerprint = %key.fingerprint(),
             descriptor = %key.descriptor(),
@@ -741,6 +744,15 @@ impl AgentSession {
         })
     }
 
+    /// Follows the unlock of `key` that just began, until it ends: its time,
+    /// its notification ([`Signer::watch_unlock`]).
+    fn watch_unlock(&self, unlocked: Unlocked, key: DerivedKey) {
+        let shared = Arc::clone(&self.shared);
+        drop(tokio::spawn(async move {
+            shared.signer.watch_unlock(unlocked, key).await;
+        }));
+    }
+
     /// Answers `ssh-unlock@skagent`: unlocks a derived key ahead of its
     /// first use, with the PIN and a touch, on a prompt that says what the
     /// unlock grants.
@@ -761,11 +773,15 @@ impl AgentSession {
         )
         .await?;
         let seconds = ends.saturating_duration_since(Instant::now()).as_secs();
+        let now = unlocked.is_some();
+        if let Some(unlocked) = unlocked {
+            self.watch_unlock(unlocked, key);
+        }
         Ok(Extension {
             name: derived::UNLOCK_EXTENSION.to_owned(),
             details: Unparsed::from(derived::unlock_reply(derived::UnlockReply {
                 seconds,
-                now: unlocked.is_some(),
+                now,
             })?),
         })
     }
@@ -2062,7 +2078,7 @@ fn refusal_of(error: &anyhow::Error, ticket: &SigningTicket) -> Refusal {
 impl Session for AgentSession {
     async fn request_identities(&mut self) -> Result<Vec<Identity>, AgentError> {
         self.on_ssh_socket("listing keys")?;
-        let (visible, derived): (Vec<SkIdentity>, Vec<Identity>) = {
+        let (visible, derived): (Vec<SkIdentity>, Vec<DerivedKey>) = {
             let (mut state, now) = self.shared.state_now().await;
             if state.lock.is_some() {
                 return Ok(Vec::new());
@@ -2075,15 +2091,17 @@ impl Session for AgentSession {
                 .cloned()
                 .collect();
             // Derived keys carry no destination constraints (yet): every
-            // connection sees them, after the sk keys.
-            let derived = state
-                .derived
-                .all()
-                .iter()
-                .map(DerivedKey::identity)
-                .collect();
+            // connection sees them.
+            let derived = state.derived.all().to_vec();
             (visible, derived)
         };
+        // Unlocked ones first: of two keys a server accepts, ssh takes the
+        // first, and an unlocked key asks for nothing. The others after the
+        // sk keys.
+        let held = self.shared.signer.unlocked_among(&derived).await;
+        let (held, derived): (Vec<DerivedKey>, Vec<DerivedKey>) = derived
+            .into_iter()
+            .partition(|key| held.contains(&key.key_id()));
         // Not under the state lock: placing the keys may ask the devices.
         let started = Instant::now();
         let ordered = self.shared.signer.present_first(visible).await;
@@ -2092,10 +2110,11 @@ impl Session for AgentSession {
             duration_ms = crate::logging::millis(started.elapsed()),
             "listed the keys, those on a plugged-in security key first"
         );
-        Ok(ordered
+        Ok(held
             .iter()
-            .map(SkIdentity::identity)
-            .chain(derived)
+            .map(DerivedKey::identity)
+            .chain(ordered.iter().map(SkIdentity::identity))
+            .chain(derived.iter().map(DerivedKey::identity))
             .collect())
     }
 

@@ -10,15 +10,13 @@ use anyhow::Result;
 use skagent_age::{Identity, Recipient, Seed, Stanza};
 use tokio::sync::watch;
 
+use super::indicator::{Indicator, STOP, Showing, Words};
 use super::{Caching, Signer, SigningTicket, still_plugged_in};
 use crate::ancestry::Pinned;
 use crate::batch::{BatchId, Command, Ended, Membership, Notice, Opened, Progress, Served};
 use crate::device::DeviceIdentity;
-use crate::notify::{Answer, Notifier, Standing};
+use crate::notify::{Answer, Notifier};
 use crate::pin_cache::KeyId;
-
-/// The key of the button that stops a batch.
-const STOP: &str = "stop";
 
 /// What became of the request whose seed a batch is to keep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,116 +30,35 @@ pub struct BatchOutcome {
     pub granted: bool,
 }
 
-/// The least time between two updates of a batch's notification: a
-/// command can decrypt hundreds of files a second.
-const REFRESH: Duration = Duration::from_millis(500);
-
-/// The notification of one batch: there while the batch decrypts without
-/// a touch, counting, with a button to stop it. If the batch ends before
-/// its command is done, it says why, and stays for a while.
-struct Indicator {
-    notifier: Option<Arc<Notifier>>,
-    standing: Option<Standing>,
-    command: String,
-    deadline: Instant,
-    /// What it shows.
-    shows: Option<Progress>,
-    /// Nothing more is shown for this batch: the user closed the
-    /// notification, or there is no way to show one.
-    gone: bool,
-    /// When the count may be shown again.
-    refresh_at: tokio::time::Instant,
-}
-
-impl Indicator {
-    fn new(notifier: Option<Arc<Notifier>>, command: String, deadline: Instant) -> Self {
-        Self {
-            gone: notifier.is_none(),
-            notifier,
-            standing: None,
-            command,
-            deadline,
-            shows: None,
-            refresh_at: tokio::time::Instant::now(),
-        }
+impl Showing for Progress {
+    fn over(&self) -> bool {
+        self.ended.is_some()
     }
 
-    /// Whether `now` is something to show that isn't shown.
-    fn outdated(&self, now: Progress) -> bool {
+    fn worth(&self, shown: bool) -> bool {
         // A batch that keeps nothing yet has nothing to say, and one that
         // ended without ever keeping anything neither.
-        let worth = match now.ended {
-            Some(_) => self.shows.is_some(),
-            None => now.keeps,
-        };
-        !self.gone && worth && self.shows != Some(now)
-    }
-
-    /// Whether `now` waits to be shown until [`Indicator::refresh_at`].
-    fn held_back(&self, now: Progress) -> bool {
-        self.outdated(now) && now.ended.is_none() && tokio::time::Instant::now() < self.refresh_at
-    }
-
-    /// Shows `now`, unless that is shown, not worth showing, or the count
-    /// was updated a moment ago.
-    async fn update(&mut self, now: Progress) {
-        if !self.outdated(now) || self.held_back(now) {
-            return;
-        }
-        if self.standing.is_none()
-            && let Some(notifier) = &self.notifier
-        {
-            self.standing = notifier.standing(&[(STOP, "Stop")]).await;
-        }
-        let Some(standing) = &mut self.standing else {
-            self.gone = true;
-            return;
-        };
-        let notice = match now.ended {
-            Some(reason) => Notice::ended(&self.command, (now.files, now.allowed), reason),
-            None => Notice::running(
-                &self.command,
-                (now.files, now.allowed),
-                self.deadline.saturating_duration_since(Instant::now()),
-            ),
-        };
-        if standing
-            .show(&notice.summary, &notice.body, now.ended.is_none())
-            .await
-        {
-            self.shows = Some(now);
-            self.refresh_at = tokio::time::Instant::now()
-                .checked_add(REFRESH)
-                .unwrap_or(self.refresh_at);
-        } else {
-            self.gone = true;
+        match self.ended {
+            Some(_) => shown,
+            None => self.keeps,
         }
     }
+}
 
-    /// Waits for what the user does with the notification. Doesn't return
-    /// while there is none.
-    async fn answer(&mut self) -> Answer {
-        // Also after it is gone: some services say that a notification is
-        // closed before they say which of its buttons was pressed.
-        let Some(standing) = &mut self.standing else {
-            return std::future::pending().await;
-        };
-        let answer = standing.answer().await;
-        // Whoever pressed a button gets to see what came of it.
-        self.gone = answer == Answer::Gone;
-        answer
-    }
-
-    /// The batch is closed: its command is done. A running batch's
-    /// notification goes with it; what says why a batch ended stays for
-    /// its while.
-    async fn close(self) {
-        if let Some(standing) = self.standing
-            && self.shows.is_some_and(|shown| shown.ended.is_none())
-            && !self.gone
-        {
-            standing.close().await;
-        }
+/// What the notification of the batch for `command`, which runs until
+/// `deadline`, says of `now`.
+fn batch_words(command: &str, deadline: Instant, now: Progress) -> Words {
+    let notice = match now.ended {
+        Some(reason) => Notice::ended(command, (now.files, now.allowed), reason),
+        None => Notice::running(
+            command,
+            (now.files, now.allowed),
+            deadline.saturating_duration_since(Instant::now()),
+        ),
+    };
+    Words {
+        summary: notice.summary,
+        body: notice.body,
     }
 }
 
@@ -283,11 +200,11 @@ impl Signer {
         self.state.lock().await.batches.running()
     }
 
-    /// The same signer, showing running batches in notifications of
-    /// `notifier`.
+    /// The same signer, showing running batches and unlocked keys in
+    /// standing notifications of `notifier`.
     #[must_use]
-    pub fn with_batch_notifier(mut self, notifier: Arc<Notifier>) -> Self {
-        self.batch_notifier = Some(notifier);
+    pub fn with_standing_notifier(mut self, notifier: Arc<Notifier>) -> Self {
+        self.standing_notifier = Some(notifier);
         self
     }
 
@@ -335,7 +252,7 @@ impl Signer {
         command: String,
         mut progress: watch::Receiver<Progress>,
     ) {
-        let mut indicator = Indicator::new(self.batch_notifier.clone(), command.clone(), deadline);
+        let mut indicator = Indicator::new(self.standing_notifier.clone());
         let mut running = true;
         loop {
             let now = *progress.borrow_and_update();
@@ -351,8 +268,10 @@ impl Signer {
                     "the batch ended; its command's further decryptions take a touch each"
                 );
             }
-            indicator.update(now).await;
-            let (held_back, refresh_at) = (indicator.held_back(now), indicator.refresh_at);
+            indicator
+                .update(now, |now| batch_words(&command, deadline, now))
+                .await;
+            let (held_back, refresh_at) = (indicator.held_back(now), indicator.refresh_at());
             tokio::select! {
                 changed = progress.changed() => {
                     if changed.is_err() {
@@ -365,9 +284,8 @@ impl Signer {
                     Answer::Action(key) if key == STOP => {
                         self.end_batch(id, Ended::Stopped).await;
                     }
-                    // Not a button of this notification's. The press was
-                    // the end of it all the same: it is shown again.
-                    Answer::Action(_) => indicator.shows = None,
+                    // Not a button of this notification's.
+                    Answer::Action(_) => indicator.shown_again(),
                     Answer::Gone => {}
                 },
                 () = tokio::time::sleep_until(refresh_at), if held_back => {}
