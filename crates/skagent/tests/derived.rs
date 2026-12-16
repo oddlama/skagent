@@ -89,6 +89,24 @@ fn the_salt_and_the_seed_are_what_the_labels_say() -> Result<()> {
         "the salt of a counting id changed"
     );
     ensure!(DerivationId::from(counting).to_string() == "000102030405060708090a0b0c0d0e0f");
+    // Each policy its own key: the salts of the others, computed apart.
+    for (policy, expected) in [
+        (
+            Policy::Unlocked,
+            "aea86f971cf5c263d053d48a46d6681ed73c23770bfd6e365e0e1610924b351f",
+        ),
+        (
+            Policy::UnlockedDetached,
+            "e79bc7f1484b4b30f0f644dec3c0614c04bfb8e8a9d6769a91c17c64cc9ac8cb",
+        ),
+    ] {
+        ensure!(
+            salt(policy, &DerivationId::from(counting)).to_vec() == unhex(expected)?,
+            "the salt of {policy} changed"
+        );
+        ensure!(policy.label().parse::<Policy>()? == policy);
+    }
+    ensure!("unlocked-attached".parse::<Policy>().is_err());
     let answer: [u8; 32] = std::array::from_fn(|index| u8::try_from(index).unwrap_or(0));
     let seed = Ed25519Seed::from_device_output(&SecretBuffer::from_slice(&answer)?)?;
     let expected: [u8; 32] = unhex(SEED_FOR_ANSWER_COUNTING)?

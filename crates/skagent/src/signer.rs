@@ -13,6 +13,7 @@ mod age;
 mod batch;
 mod create;
 mod ssh;
+mod unlocked;
 
 pub use age::purpose as decryption_purpose;
 pub(crate) use age::{Derived, Offer};
@@ -61,6 +62,7 @@ use crate::routing::{
     DeviceSource, OnSelect, OnWait, Plugged, QUEUE_TIMEOUT, RoutedDevice, Router, SELECTION_TIMEOUT,
 };
 use crate::touchless::{self, Decision, Kind, Scope, Settings};
+use crate::unlocked::{Ended as UnlockEnded, UnlockedKeys};
 
 /// Length of an Ed25519 signature.
 const ED25519_SIGNATURE_BYTES: usize = 64;
@@ -176,6 +178,9 @@ struct State {
     /// The batches of decryptions, with the seeds they keep: here, so that
     /// whatever evicts PINs ends them under the same lock.
     batches: Batches<Proc>,
+    /// The derived keys that are unlocked, with the seeds they hold: here
+    /// too, so that whatever evicts PINs ends them under the same lock.
+    unlocks: UnlockedKeys,
 }
 
 impl State {
@@ -544,6 +549,7 @@ impl Signer {
                 caching: Caching::Pending,
                 revocations: HashMap::new(),
                 batches: Batches::new(Proc, DEFAULT_BATCH_LIFETIME),
+                unlocks: UnlockedKeys::default(),
             }),
             router: Router::default(),
             invalidation: watch::channel(()).0,
@@ -909,11 +915,12 @@ impl Signer {
     fn evict(&self, state: &mut State) -> usize {
         self.invalidation.send_replace(());
         state.batches.end_all(BatchEnded::PinsEvicted);
+        state.unlocks.end_all(UnlockEnded::PinsEvicted);
         state.cache.clear()
     }
 
-    /// Drops all cached PINs, ends all batches and invalidates outstanding
-    /// requests.
+    /// Drops all cached PINs, ends all batches and unlocks, and invalidates
+    /// outstanding requests.
     pub async fn forget_all(&self) -> usize {
         let mut state = self.state.lock().await;
         self.evict(&mut state)
@@ -1000,8 +1007,9 @@ impl Signer {
                 "dropped the cached PINs of unplugged security keys"
             );
         }
-        // Whoever watches a batch logs its end.
+        // Whoever watches a batch or an unlock logs its end.
         state.batches.sweep(now, still_plugged_in);
+        state.unlocks.sweep(now, still_plugged_in);
         expired
     }
 

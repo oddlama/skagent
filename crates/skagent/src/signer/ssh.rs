@@ -35,6 +35,7 @@ use crate::pin_cache::{CachePolicy, CredentialKey, policy_for};
 use crate::popup::PopupSession;
 use crate::routing::RoutedDevice;
 use crate::touchless::{self, Decision, Kind, Settings, Touch};
+use crate::unlocked::Ended as UnlockEnded;
 
 /// How a derived key is called where it has neither a label nor a comment.
 const KEY_NAME: &str = "derived SSH key";
@@ -276,6 +277,7 @@ impl Signer {
         // No awaits from here on: a cancelled caller can't stop halfway.
         // Dropping the sender closes the channel, which revokes.
         state.revocations.remove(&key.key_id());
+        state.unlocks.end(&key.key_id(), UnlockEnded::Removed);
         let credential = key.key();
         state.cache.limit(&credential, limit, Instant::now());
         if limit.is_some() {

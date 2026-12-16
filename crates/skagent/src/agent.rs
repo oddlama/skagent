@@ -70,6 +70,7 @@ use crate::signer::{
     decryption_purpose,
 };
 use crate::socket::PeerCheckedListener;
+use crate::unlocked::Ended as UnlockEnded;
 
 /// Agent protocol extension that drops all cached PINs and keeps the keys.
 /// `skagent forget` sends it; screen lockers can run that.
@@ -503,8 +504,18 @@ impl AgentSession {
             bail!("the agent is locked");
         }
         let Some(existing) = state.identities.find(key, now) else {
-            // A derived key: removed, and kept to recover it. Written down
-            // first: if that fails, it stays.
+            // A derived key: removed, and kept to recover it. What it holds
+            // goes first, whatever comes of the rest. Written down then: if
+            // that fails, it stays, locked.
+            let found = state
+                .derived
+                .find(key)
+                .cloned()
+                .ok_or_else(|| anyhow!("the key is not in the agent"))?;
+            self.shared
+                .signer
+                .end_unlock(&found.key_id(), UnlockEnded::Removed)
+                .await;
             let removed = state
                 .derived
                 .remove(key)?
@@ -2092,8 +2103,10 @@ impl Session for AgentSession {
         if state.lock.is_some() {
             return Err(refuse("removing all keys", &anyhow!("the agent is locked")));
         }
-        // The derived keys first: if their removal can't be written down,
-        // nothing is removed.
+        // What is held goes first, whatever comes of the rest: every PIN,
+        // batch and unlock. Then the derived keys: if their removal can't be
+        // written down, no key is removed.
+        let forgotten = self.shared.signer.forget_all().await;
         let derived = state
             .derived
             .remove_all()
@@ -2106,7 +2119,7 @@ impl Session for AgentSession {
             .chain(derived.iter().map(DerivedKey::key))
             .collect();
         let removed = state.identities.clear();
-        let forgotten = self.shared.signer.remove_all(&credentials).await;
+        self.shared.signer.remove_all(&credentials).await;
         drop(state);
         tracing::info!(
             removed,

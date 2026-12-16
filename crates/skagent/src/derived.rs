@@ -73,15 +73,46 @@ pub enum Policy {
     /// Every signature derives the key anew, with a touch, and keeps
     /// nothing.
     Touch,
+    /// The first use from this machine (or `skagent ssh unlock`) derives
+    /// the key and holds it, on a prompt that says so; then it signs what
+    /// the prompt named without a touch until the unlock ends
+    /// ([`crate::unlocked`]), unplugging its security key included.
+    Unlocked,
+    /// [`Policy::Unlocked`], but unplugging the security key doesn't end
+    /// the unlock. Never a default.
+    UnlockedDetached,
 }
 
 impl Policy {
+    /// Every policy, in the order they are offered.
+    pub const ALL: [Self; 3] = [Self::Touch, Self::Unlocked, Self::UnlockedDetached];
+
     /// Its name in salts and descriptors.
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {
             Self::Touch => "touch",
+            Self::Unlocked => "unlocked",
+            Self::UnlockedDetached => "unlocked-detached",
         }
+    }
+
+    /// Whether a key of this policy is held once unlocked.
+    #[must_use]
+    pub fn unlocks(self) -> bool {
+        matches!(self, Self::Unlocked | Self::UnlockedDetached)
+    }
+
+    /// Whether its unlock outlasts unplugging the security key.
+    #[must_use]
+    pub fn detached(self) -> bool {
+        self == Self::UnlockedDetached
+    }
+}
+
+impl fmt::Display for Policy {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.label())
     }
 }
 
@@ -89,10 +120,10 @@ impl FromStr for Policy {
     type Err = anyhow::Error;
 
     fn from_str(text: &str) -> Result<Self> {
-        match text {
-            "touch" => Ok(Self::Touch),
-            other => bail!("{other:?} is no policy of a derived key"),
-        }
+        Self::ALL
+            .into_iter()
+            .find(|policy| policy.label() == text)
+            .with_context(|| format!("{text:?} is no policy of a derived key"))
     }
 }
 
@@ -319,6 +350,18 @@ impl Ed25519Seed {
         Ok(Self(
             SecretBuffer::from_slice(&*seed).context("keeping the key in locked memory")?,
         ))
+    }
+
+    /// The same seed in a buffer of `backend`'s memory: for an unlock, which
+    /// keeps it ([`crate::unlocked`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if such memory can't be had.
+    pub fn copy_in(&self, backend: skagent_secret::Backend) -> Result<Self> {
+        SecretBuffer::from_slice_in(self.0.expose(), backend)
+            .map(Self)
+            .context("keeping the key in protected memory")
     }
 
     /// The key pair, for as long as it is used. Its private half is wiped
