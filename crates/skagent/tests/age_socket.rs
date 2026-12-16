@@ -903,3 +903,24 @@ async fn each_socket_names_its_own_extensions() -> Result<()> {
     );
     agent.stop().await
 }
+
+/// With as many identities as skagent keeps, a new one is refused before a
+/// security key is asked anything: no waiting for one, no PIN, no touch.
+#[tokio::test]
+async fn a_full_store_refuses_a_new_identity_before_asking_a_security_key() -> Result<()> {
+    let every: Vec<(u8, bool)> = (0..=u8::MAX).map(|byte| (byte, false)).collect();
+    ensure!(every.len() == skagent::age::MAX_IDENTITIES);
+    // A creation that got past the check would wait for a security key.
+    let waiting = Signer::default()
+        .without_security_keys()
+        .with_plug_in_timeout(std::time::Duration::from_secs(60));
+    let agent = Running::start_with(TakenFor::Agent, &every, waiting).await?;
+    let answered = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        Running::ask(&agent.age, NEW_EXTENSION, wire::new_request(false)),
+    )
+    .await
+    .context("the request waited for a security key")??;
+    ensure!(answered.is_none(), "a new identity past the store's room");
+    agent.stop().await
+}

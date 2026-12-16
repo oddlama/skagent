@@ -55,6 +55,18 @@ pub struct AgeIdentity {
 }
 
 impl AgeIdentity {
+    /// Whether `public_key` (if given) and `recipient` fit what is known:
+    /// nothing known is contradicted.
+    fn fits(&self, public_key: Option<[u8; AGE_PUBLIC_KEY_BYTES]>, recipient: &Recipient) -> bool {
+        self.recipient
+            .as_ref()
+            .is_none_or(|known| known == recipient)
+            && self
+                .credential_key
+                .zip(public_key)
+                .is_none_or(|(known, given)| known == given)
+    }
+
     /// The credential on the security key.
     #[must_use]
     pub fn credential(&self) -> &AgeCredential {
@@ -211,30 +223,93 @@ impl AgeIdentities {
         &self.known
     }
 
-    /// Whether `credentials` a security key listed fit what is known of
-    /// them: none known with another public key. A load checks this before
-    /// it caches the key's PIN or binds a credential to it.
+    /// Whether `credentials` a security key listed can be taken as they
+    /// are: none known with another public key, none listed twice with two,
+    /// and room for the ones that are new. A load checks this before it
+    /// caches the key's PIN or binds a credential to it, so
+    /// [`AgeIdentities::found`] then takes every one.
     ///
     /// # Errors
     ///
-    /// Returns an error if one is known with another public key: the key
-    /// isn't the one skagent knows, or what it knows is wrong, and nothing
-    /// is taken from it.
+    /// Returns an error naming what doesn't fit: the key isn't the one
+    /// skagent knows, what it knows is wrong, or there is no room, and
+    /// nothing is taken from it.
     pub fn check_found(
         &self,
         credentials: &[(AgeCredential, [u8; AGE_PUBLIC_KEY_BYTES])],
     ) -> Result<()> {
-        let conflicting = credentials.iter().any(|(credential, public_key)| {
-            self.position(credential)
-                .and_then(|position| self.known.get(position))
-                .and_then(|identity| identity.credential_key)
-                .is_some_and(|known| known != *public_key)
-        });
+        let mut new: Vec<&AgeCredential> = Vec::new();
+        for (index, (credential, public_key)) in credentials.iter().enumerate() {
+            let known = self
+                .position(credential)
+                .and_then(|position| self.known.get(position));
+            ensure!(
+                known
+                    .and_then(|identity| identity.credential_key)
+                    .is_none_or(|known| known == *public_key),
+                "the security key lists an age credential with another public key than the one \
+                 skagent knows; nothing is loaded from it"
+            );
+            let earlier = credentials.iter().take(index);
+            ensure!(
+                !earlier
+                    .clone()
+                    .any(|(other, key)| other == credential && key != public_key),
+                "the security key lists an age credential twice, with two public keys; nothing \
+                 is loaded from it"
+            );
+            if known.is_none() && !earlier.into_iter().any(|(other, _)| other == credential) {
+                new.push(credential);
+            }
+        }
         ensure!(
-            !conflicting,
-            "the security key lists an age credential with another public key than the one \
-             skagent knows; nothing is loaded from it"
+            self.known.len().saturating_add(new.len()) <= MAX_IDENTITIES,
+            "skagent knows {} age identities, and {} more don't fit next to them (at most \
+             {MAX_IDENTITIES}); nothing is loaded from the security key",
+            self.known.len(),
+            new.len()
         );
+        Ok(())
+    }
+
+    /// Whether another identity fits: for a request to check before a
+    /// security key is asked to create one.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if skagent knows as many identities as it can.
+    pub fn check_room(&self) -> Result<()> {
+        ensure!(
+            self.known.len() < MAX_IDENTITIES,
+            "skagent knows {MAX_IDENTITIES} age identities already"
+        );
+        Ok(())
+    }
+
+    /// Whether an identity just created can be noted
+    /// ([`AgeIdentities::created`]): its credential isn't known with
+    /// another recipient or public key, and a new one fits.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming which of the two it is.
+    pub fn check_created(
+        &self,
+        credential: &AgeCredential,
+        public_key: [u8; AGE_PUBLIC_KEY_BYTES],
+        recipient: &Recipient,
+    ) -> Result<()> {
+        match self
+            .position(credential)
+            .and_then(|position| self.known.get(position))
+        {
+            Some(identity) => ensure!(
+                identity.fits(Some(public_key), recipient),
+                "the new identity's credential is known with another recipient or public key; it \
+                 isn't used"
+            ),
+            None => self.check_room()?,
+        }
         Ok(())
     }
 
@@ -313,15 +388,7 @@ impl AgeIdentities {
                 let Some(identity) = self.known.get_mut(position) else {
                     return false;
                 };
-                let fits = identity
-                    .recipient
-                    .as_ref()
-                    .is_none_or(|known| known == recipient)
-                    && identity
-                        .credential_key
-                        .zip(public_key)
-                        .is_none_or(|(known, given)| known == given);
-                if !fits {
+                if !identity.fits(public_key, recipient) {
                     tracing::warn!(
                         derived = %recipient.abbreviated(),
                         "an age identity's recipient or credential key doesn't fit the one \

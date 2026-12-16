@@ -10,7 +10,8 @@ use std::path::Path;
 use anyhow::{Context as _, Result, ensure};
 use signature::Signer as _;
 use skagent::age::{
-    AgeIdentities, AgeIdentity, AnswerMismatch, NotChosen, check_answer, default_age_path,
+    AgeIdentities, AgeIdentity, AnswerMismatch, MAX_IDENTITIES, NotChosen, check_answer,
+    default_age_path,
 };
 use skagent_age::{Entry, Identity, Recipient, RecipientHash, Seed};
 use skagent_fido::{AgeCredential, Derivation};
@@ -439,5 +440,81 @@ fn a_listing_with_another_public_key_for_a_known_credential_is_refused() -> Resu
     let mut without = AgeIdentities::default();
     ensure!(without.derived(&credential(3)?, &recipient(3)?));
     ensure!(without.check_found(&[(credential(3)?, [9; 32])]).is_ok());
+    Ok(())
+}
+
+/// A load checks everything it would take before it takes anything: a
+/// credential listed twice with two public keys, and more new identities
+/// than fit, stop it, so that nothing is primed for an identity that is
+/// then dropped.
+#[test]
+fn a_listing_is_checked_whole_before_anything_of_it_is_taken() -> Result<()> {
+    let known = AgeIdentities::default();
+    ensure!(
+        known
+            .check_found(&[(credential(1)?, [1; 32]), (credential(1)?, [2; 32])])
+            .is_err(),
+        "one credential, two public keys"
+    );
+    // Listed twice alike: one identity.
+    ensure!(known.check_found(&[listed(1)?, listed(1)?]).is_ok());
+
+    let mut full = AgeIdentities::default();
+    let every: Vec<_> = (0..MAX_IDENTITIES)
+        .map(|index| {
+            let id = u16::try_from(index)?.to_be_bytes();
+            Ok((
+                AgeCredential::new([id.as_slice(), &[7; 30]].concat())?,
+                [9; 32],
+            ))
+        })
+        .collect::<Result<_>>()?;
+    ensure!(full.found(&every) == MAX_IDENTITIES);
+    // The known ones again fit; one more doesn't, and is said so.
+    ensure!(full.check_found(&every).is_ok());
+    let more = full
+        .check_found(&[listed(1)?])
+        .err()
+        .context("one too many")?;
+    ensure!(format!("{more:#}").contains("don't fit"), "{more:#}");
+    ensure!(full.check_room().is_err());
+    // A new identity is refused for the room, not for its metadata.
+    let refused = full
+        .check_created(&credential(1)?, [1; 32], &recipient(1)?)
+        .err()
+        .context("created past the room")?;
+    ensure!(format!("{refused:#}").contains("already"), "{refused:#}");
+    ensure!(AgeIdentities::default().check_room().is_ok());
+    Ok(())
+}
+
+/// What a new identity's credential is known with decides whether it can
+/// be noted.
+#[test]
+fn a_created_identity_is_checked_against_what_is_known() -> Result<()> {
+    let mut known = AgeIdentities::default();
+    ensure!(
+        known
+            .check_created(&credential(1)?, [1; 32], &recipient(1)?)
+            .is_ok()
+    );
+    known.found(&[listed(1)?]);
+    let (_, key) = listed(1)?;
+    ensure!(
+        known
+            .check_created(&credential(1)?, key, &recipient(1)?)
+            .is_ok()
+    );
+    ensure!(
+        known
+            .check_created(&credential(1)?, [3; 32], &recipient(1)?)
+            .is_err()
+    );
+    ensure!(known.derived(&credential(1)?, &recipient(1)?));
+    ensure!(
+        known
+            .check_created(&credential(1)?, key, &recipient(2)?)
+            .is_err()
+    );
     Ok(())
 }

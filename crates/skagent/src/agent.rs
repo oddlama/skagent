@@ -1609,6 +1609,8 @@ impl AgentSession {
         let ticket = {
             let (state, _now) = self.shared.state_now().await;
             ensure!(state.lock.is_none(), "the agent is locked");
+            // Before the security key is asked anything.
+            state.age.check_room()?;
             self.shared.signer.ticket()
         };
         let mut user_id = [0_u8; AGE_USER_ID_BYTES];
@@ -1638,10 +1640,10 @@ impl AgentSession {
         self.shared
             .signer
             .commit_created(&mut created, || {
+                age.check_created(&credential, credential_key, &recipient)?;
                 ensure!(
                     age.created(&credential, credential_key, &recipient),
-                    "the new identity's credential is known with another recipient or public \
-                     key; it isn't used"
+                    "the new identity couldn't be noted"
                 );
                 Ok(())
             })
