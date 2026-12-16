@@ -179,6 +179,18 @@ pub enum SshCommand {
         /// `skagent:v1:…`, or the key's public key line.
         key: String,
     },
+    /// Print the public key line of every derived key the agent knows, for
+    /// `authorized_keys`. `skagent list` shows them with their state.
+    List {
+        /// Where the agent listens for skagent's own programs.
+        #[command(flatten)]
+        socket: AgeSocketArgs,
+
+        /// The keys that were removed instead, which `skagent ssh recover`
+        /// brings back.
+        #[arg(long)]
+        removed: bool,
+    },
     /// Unlock a derived key of the policy `unlocked` or `unlocked-detached`
     /// ahead of its first use: the agent asks for the PIN (or, with the PIN
     /// cached, to confirm) on a prompt that says what the unlock grants,

@@ -1147,10 +1147,23 @@ pub fn new_reply(line: &str) -> Result<Vec<u8>> {
 /// Returns an error for anything but a reply [`new_reply`] makes.
 pub fn decode_new_reply(details: &[u8]) -> Result<String> {
     let line = decode_string(details)?;
-    let public = PublicKey::from_openssh(&line).context("the reply isn't a public key line")?;
+    check_line(&line)?;
+    Ok(line)
+}
+
+/// Checks that `line` is one derived key's public key line as the agent
+/// writes it: an `ssh-ed25519` key whose comment is a descriptor and a
+/// comment [`check_comment`] takes. What is printed as a key line, to be
+/// pasted somewhere, is this and nothing else.
+///
+/// # Errors
+///
+/// Returns an error for anything else.
+pub fn check_line(line: &str) -> Result<()> {
+    let public = PublicKey::from_openssh(line).context("not a public key line")?;
     ensure!(
         matches!(public.key_data(), KeyData::Ed25519(_)),
-        "the reply isn't an ssh-ed25519 key"
+        "not an ssh-ed25519 key"
     );
     let (_, user) = Descriptor::from_comment(public.comment())?;
     if let Some(user) = user {
@@ -1158,9 +1171,9 @@ pub fn decode_new_reply(details: &[u8]) -> Result<String> {
     }
     ensure!(
         public.to_openssh().context("encoding the key again")? == line,
-        "the reply isn't one public key line as skagent writes it"
+        "not one public key line as skagent writes it"
     );
-    Ok(line)
+    Ok(())
 }
 
 /// The extension `skagent ssh recover` asks the agent with, on the socket

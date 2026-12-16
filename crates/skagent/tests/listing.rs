@@ -331,3 +331,81 @@ fn times_read_in_few_words() {
     assert_eq!(lasting(NOW - 5, NOW), "0 s");
     assert_eq!(unix_at(UNIX_EPOCH, Duration::from_secs(90)), 90);
 }
+
+fn derived(label: &str, policy: &str, unlocked_until: Option<u64>) -> skagent::listing::DerivedKey {
+    skagent::listing::DerivedKey {
+        label: label.to_owned(),
+        emoji: None,
+        fingerprint: "SHA256:jalMVVy35yUdN30DuOLL10qVb2tKTuGQ3Wl2Jd9oQuc".to_owned(),
+        policy: policy.to_owned(),
+        descriptor: format!("skagent:v1:portable:{policy}:{}", "0a".repeat(16)),
+        line: "ssh-ed25519 AAAA… skagent:v1:…".to_owned(),
+        pin_kept_until: None,
+        unlocked_until,
+    }
+}
+
+/// Derived keys under their security key: what recovers them, and whether
+/// one that unlocks is unlocked; removed ones apart, with their
+/// descriptors.
+#[test]
+fn derived_keys_say_what_derives_them_and_whether_they_are_unlocked() -> Result<()> {
+    colored::control::set_override(false);
+    let desk = Holder {
+        serial: Some(41_183_222),
+        ..Holder::default()
+    };
+    let mut listing = group(
+        &config()?,
+        &[],
+        vec![
+            Held::Derived(desk, derived("work laptop", "touch", None)),
+            Held::Derived(desk, derived("ci runner", "unlocked", Some(NOW + 3600))),
+            Held::Derived(desk, derived("kiosk", "unlocked-detached", None)),
+        ],
+        |_| None,
+    );
+    listing.removed = vec![derived("old laptop", "touch", None)];
+    let [security_key] = listing.security_keys.as_slice() else {
+        anyhow::bail!("not one security key: {listing:?}");
+    };
+    ensure!(security_key.keys.derived_keys.len() == 3 && security_key.keys.ssh_keys.is_empty());
+    let text = render(&listing, NOW, false);
+    for expected in [
+        "🗝 work laptop:",
+        &format!("Derived: skagent:v1:portable:touch:{}", "0a".repeat(16)),
+        "Unlock: ✓ unlocked for 1 h",
+        "Unlock: locked: its next use asks",
+        "Removed:",
+        "old laptop:",
+        &format!("Descriptor: skagent:v1:portable:touch:{}", "0a".repeat(16)),
+    ] {
+        ensure!(text.contains(expected), "{expected:?} not in\n{text}");
+    }
+    // A touch key has no unlock to speak of.
+    let work = text
+        .split("work laptop:")
+        .nth(1)
+        .and_then(|after| after.split("ci runner:").next())
+        .context("no work laptop")?;
+    ensure!(!work.contains("Unlock"), "{work}");
+    // In JSON, and read back as it was.
+    let json = serde_json::to_value(&listing)?;
+    ensure!(
+        json.pointer("/security_keys/0/derived_keys/1/unlocked_until")
+            .and_then(serde_json::Value::as_u64)
+            == Some(NOW + 3600)
+    );
+    ensure!(
+        json.pointer("/removed/0/label")
+            .and_then(|label| label.as_str())
+            == Some("old laptop")
+    );
+    ensure!(serde_json::from_value::<Listing>(json)? == listing);
+    // A listing from before derived keys reads.
+    let old: Listing = serde_json::from_str(
+        r#"{"security_keys":[],"unbound":{"ssh_keys":[],"age_identities":[]}}"#,
+    )?;
+    ensure!(old.removed.is_empty() && old.unbound.derived_keys.is_empty());
+    Ok(())
+}

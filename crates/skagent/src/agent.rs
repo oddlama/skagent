@@ -1845,6 +1845,15 @@ impl AgentSession {
                     )
                 })
                 .collect();
+            let mut derived = Vec::new();
+            for key in state.derived.all() {
+                derived.push((key.clone(), self.derived_listed(key, wall).await?));
+            }
+            keys.extend(
+                derived
+                    .into_iter()
+                    .map(|(key, listed)| (key.key(), Held::Derived(Holder::default(), listed))),
+            );
             keys.extend(state.age.all().iter().map(|identity| {
                 let listed = listing::AgeIdentity {
                     recipient: identity.recipient().map(ToString::to_string),
@@ -1855,13 +1864,45 @@ impl AgentSession {
                 };
                 (identity.key(), Held::Age(Holder::default(), listed))
             }));
-            keys
+            let mut removed = Vec::new();
+            for key in state.derived.removed() {
+                removed.push(self.derived_listed(key, wall).await?);
+            }
+            (keys, removed)
         };
-        let listed = self.shared.signer.listing(keys).await;
+        let (keys, removed) = keys;
+        let mut listed = self.shared.signer.listing(keys).await;
+        listed.removed = removed;
         let details = serde_json::to_vec(&listed).context("encoding the listing")?;
         Ok(Extension {
             name: listing::EXTENSION.to_owned(),
             details: Unparsed::from(details),
+        })
+    }
+
+    /// The derived key `key` as `skagent list` shows it, at wall time
+    /// `wall`: unlocked until when, if it is.
+    async fn derived_listed(
+        &self,
+        key: &DerivedKey,
+        wall: SystemTime,
+    ) -> Result<listing::DerivedKey> {
+        let shown = self.shared.signer.derived_popup_key(key);
+        let unlocked_until = self
+            .shared
+            .signer
+            .unlock_ends(&key.key_id())
+            .await
+            .map(|ends| listing::unix_at(wall, ends.saturating_duration_since(Instant::now())));
+        Ok(listing::DerivedKey {
+            label: shown.label,
+            emoji: shown.emoji,
+            fingerprint: shown.fingerprint,
+            policy: key.descriptor().policy.label().to_owned(),
+            descriptor: key.descriptor().to_string(),
+            line: key.line()?,
+            pin_kept_until: None,
+            unlocked_until,
         })
     }
 

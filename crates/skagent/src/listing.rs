@@ -38,6 +38,10 @@ pub struct Listing {
     pub security_keys: Vec<SecurityKey>,
     /// Keys whose security key isn't known yet: found on their first use.
     pub unbound: Keys,
+    /// Derived SSH keys that were removed (`ssh-add -d`, `-D`), kept to
+    /// recover them with `skagent ssh recover`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<DerivedKey>,
 }
 
 /// A security key.
@@ -66,19 +70,46 @@ pub struct SecurityKey {
     pub keys: Keys,
 }
 
-/// SSH keys and age identities.
+/// SSH keys, derived SSH keys and age identities.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Keys {
     /// SSH keys, in the agent's order.
     pub ssh_keys: Vec<SshKey>,
+    /// SSH keys derived from the security key, in the order they were
+    /// made.
+    #[serde(default)]
+    pub derived_keys: Vec<DerivedKey>,
     /// age identities, in the agent's order.
     pub age_identities: Vec<AgeIdentity>,
 }
 
 impl Keys {
     fn is_empty(&self) -> bool {
-        self.ssh_keys.is_empty() && self.age_identities.is_empty()
+        self.ssh_keys.is_empty() && self.derived_keys.is_empty() && self.age_identities.is_empty()
     }
+}
+
+/// An SSH key derived from a security key.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DerivedKey {
+    /// Its configured label, else its comment, else what it is.
+    pub label: String,
+    /// Its configured emoji.
+    pub emoji: Option<String>,
+    /// `SHA256:…`.
+    pub fingerprint: String,
+    /// Its policy: `touch`, `unlocked`, `unlocked-detached`.
+    pub policy: String,
+    /// What recovers it: `skagent:v1:…`.
+    pub descriptor: String,
+    /// Its public key line, for `authorized_keys`.
+    pub line: String,
+    /// When its credential's cached PIN is dropped, if one is cached: Unix
+    /// seconds.
+    pub pin_kept_until: Option<u64>,
+    /// When its unlock ends at the latest, if it is unlocked: Unix seconds.
+    #[serde(default)]
+    pub unlocked_until: Option<u64>,
 }
 
 /// An SSH key.
@@ -144,6 +175,8 @@ pub struct Holder {
 pub enum Held {
     /// An SSH key.
     Ssh(Holder, SshKey),
+    /// A derived SSH key.
+    Derived(Holder, DerivedKey),
     /// An age identity.
     Age(Holder, AgeIdentity),
 }
@@ -154,6 +187,7 @@ impl Held {
     pub fn held_by(self, holder: Holder) -> Self {
         match self {
             Self::Ssh(_, key) => Self::Ssh(holder, key),
+            Self::Derived(_, key) => Self::Derived(holder, key),
             Self::Age(_, identity) => Self::Age(holder, identity),
         }
     }
@@ -165,6 +199,13 @@ impl Held {
             Self::Ssh(holder, key) => Self::Ssh(
                 holder,
                 SshKey {
+                    pin_kept_until: until,
+                    ..key
+                },
+            ),
+            Self::Derived(holder, key) => Self::Derived(
+                holder,
+                DerivedKey {
                     pin_kept_until: until,
                     ..key
                 },
@@ -236,7 +277,7 @@ pub fn group(
     let mut unbound = Keys::default();
     for held in held {
         let holder = match &held {
-            Held::Ssh(holder, _) | Held::Age(holder, _) => *holder,
+            Held::Ssh(holder, _) | Held::Derived(holder, _) | Held::Age(holder, _) => *holder,
         };
         let keys = if let Some(group) = groups.iter_mut().find(|group| group.holds(&holder)) {
             group.serial = group.serial.or(holder.serial);
@@ -259,6 +300,7 @@ pub fn group(
         };
         match held {
             Held::Ssh(_, key) => keys.ssh_keys.push(key),
+            Held::Derived(_, key) => keys.derived_keys.push(key),
             Held::Age(_, identity) => keys.age_identities.push(identity),
         }
     }
@@ -269,6 +311,7 @@ pub fn group(
     Listing {
         security_keys,
         unbound,
+        removed: Vec::new(),
     }
 }
 
@@ -331,6 +374,28 @@ pub fn render(listing: &Listing, now: u64, all: bool) -> String {
             "skagent learns which one when a key is first used".to_owned(),
         ));
         key_entries(&mut entries, &listing.unbound, now, all);
+    }
+    if !listing.removed.is_empty() {
+        if !entries.is_empty() {
+            entries.push(Entry::Gap);
+        }
+        entries.push(Entry::Section("Removed:".underline().to_string()));
+        entries.push(Entry::Note(
+            "`skagent ssh recover` with its descriptor brings a key back".to_owned(),
+        ));
+        for key in &listing.removed {
+            entries.push(Entry::Gap);
+            entries.push(Entry::Key(format!(
+                "{} {}",
+                "🗝".dimmed(),
+                format!("{}:", safe(&key.label)).bold()
+            )));
+            entries.push(Entry::Fact(
+                "Fingerprint",
+                vec![fingerprint(&key.fingerprint)],
+            ));
+            entries.push(Entry::Fact("Descriptor", vec![safe(&key.descriptor)]));
+        }
     }
     lay_out(&entries)
 }
@@ -478,6 +543,27 @@ fn key_entries(entries: &mut Vec<Entry>, keys: &Keys, now: u64, all: bool) {
                     .map(|destination| safe(destination))
                     .collect(),
             ));
+        }
+    }
+    for key in &keys.derived_keys {
+        let emoji = key.emoji.as_deref().map_or_else(|| "🗝".to_owned(), safe);
+        entries.push(Entry::Gap);
+        entries.push(Entry::Key(format!(
+            "{emoji} {}",
+            format!("{}:", safe(&key.label)).bold()
+        )));
+        entries.push(Entry::Fact(
+            "Fingerprint",
+            vec![fingerprint(&key.fingerprint)],
+        ));
+        entries.push(Entry::Fact("Derived", vec![safe(&key.descriptor)]));
+        entries.push(Entry::Fact("PIN", vec![pin_kept(key.pin_kept_until, now)]));
+        if key.policy != "touch" {
+            let unlocked = key.unlocked_until.map_or_else(
+                || "locked: its next use asks".dimmed().to_string(),
+                |until| format!("{} unlocked for {}", "✓".green(), lasting(until, now)),
+            );
+            entries.push(Entry::Fact("Unlock", vec![unlocked]));
         }
     }
     for identity in &keys.age_identities {

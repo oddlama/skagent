@@ -148,6 +148,7 @@ fn list(runtime: &tokio::runtime::Runtime, args: ListArgs) -> Result<()> {
     }
     if listed.security_keys.is_empty()
         && listed.unbound.ssh_keys.is_empty()
+        && listed.unbound.derived_keys.is_empty()
         && listed.unbound.age_identities.is_empty()
     {
         writeln!(
@@ -182,6 +183,7 @@ fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
             )
             .context("writing the hints")
         }
+        SshCommand::List { socket, removed } => ssh_list(runtime, socket, removed),
         SshCommand::Unlock { socket, key } => {
             let reply =
                 runtime.block_on(client::ssh_unlock(&age_socket(socket)?, key.as_deref()))?;
@@ -202,6 +204,47 @@ fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
                 .context("writing the hints")
         }
     }
+}
+
+/// `skagent ssh list`: the key lines on stdout, a hint on stderr.
+fn ssh_list(runtime: &tokio::runtime::Runtime, socket: AgeSocketArgs, removed: bool) -> Result<()> {
+    let listed = runtime.block_on(client::list(&age_socket(socket)?))?;
+    let known: Vec<&listing::DerivedKey> = listed
+        .security_keys
+        .iter()
+        .flat_map(|security_key| &security_key.keys.derived_keys)
+        .chain(&listed.unbound.derived_keys)
+        .collect();
+    let shown: Vec<&listing::DerivedKey> = if removed {
+        listed.removed.iter().collect()
+    } else {
+        known.clone()
+    };
+    let mut stdout = io::stdout().lock();
+    for key in shown {
+        // Printed whole, to be pasted: only what is one key line.
+        match skagent::derived::check_line(&key.line) {
+            Ok(()) => writeln!(stdout, "{}", key.line).context("writing a key line")?,
+            Err(error) => writeln!(
+                io::stderr(),
+                "skipping {}: {error:#}",
+                skagent::display::plain(&key.fingerprint, 80)
+            )
+            .context("writing the hints")?,
+        }
+    }
+    let hint = match (removed, known.is_empty(), listed.removed.len()) {
+        (false, true, 0) => Some("No derived SSH keys. `skagent ssh new` makes one.".to_owned()),
+        (false, _, 0) | (true, _, _) => None,
+        (false, _, count) => Some(format!(
+            "{count} removed: `skagent ssh list --removed` shows them, `skagent ssh recover` \
+             brings one back."
+        )),
+    };
+    if let Some(hint) = hint {
+        writeln!(io::stderr(), "{hint}").context("writing the hints")?;
+    }
+    Ok(())
 }
 
 /// `skagent age`: what the user needs on stdout, hints on stderr.
