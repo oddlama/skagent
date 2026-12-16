@@ -24,6 +24,8 @@ const STOP: &str = "stop";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BatchOutcome {
     /// It decrypted a file, which counts whether the seed is kept or not.
+    /// Without that, nothing is kept: the touch opened nothing, and the
+    /// popup says it failed.
     pub decrypted: bool,
     /// The user saw that its touch starts the batch before they touched.
     /// Without that, nothing is kept.
@@ -259,7 +261,11 @@ impl Signer {
         if outcome.decrypted {
             state.batches.count(id).map_err(anyhow::Error::new)?;
         }
-        if !outcome.granted || state.caching != Caching::Available || !still_plugged_in(&device) {
+        if !outcome.decrypted
+            || !outcome.granted
+            || state.caching != Caching::Available
+            || !still_plugged_in(&device)
+        {
             return Ok(false);
         }
         state

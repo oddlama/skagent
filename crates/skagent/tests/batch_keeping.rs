@@ -176,6 +176,31 @@ async fn a_touch_nobody_saw_was_for_a_batch_keeps_nothing() -> Result<()> {
     Ok(())
 }
 
+/// A touch that opened nothing (the file was for another identity) keeps
+/// nothing for the batch: its popup said it failed, and a grant has to come
+/// with a request that did what it asked.
+#[tokio::test]
+async fn a_touch_that_opened_nothing_keeps_nothing() -> Result<()> {
+    let signer = Signer::default().without_security_keys();
+    signer.set_caching_available(true).await;
+    let opened = open(&signer).await?;
+    let nothing = BatchOutcome {
+        decrypted: false,
+        granted: true,
+    };
+    ensure!(
+        !keep_after(&signer, &opened, plugged_in()?, nothing).await?,
+        "kept after a touch that opened nothing"
+    );
+    ensure!(signer.kept_seeds().await == 0);
+    ensure!(!served(&signer, &opened).await?);
+    // Nothing counted either.
+    ensure!(opened.progress.borrow().files == 0);
+    ensure!(keep(&signer, &opened, plugged_in()?).await?);
+    ensure!(served(&signer, &opened).await?);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_request_from_before_an_eviction_leaves_no_seed() -> Result<()> {
     let signer = Signer::default().without_security_keys();

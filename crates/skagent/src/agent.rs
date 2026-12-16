@@ -1498,6 +1498,12 @@ impl AgentSession {
                     "nothing showed that this touch starts the batch: further decryptions take a \
                      touch each"
                 );
+            } else if unwrapped.is_none() {
+                tracing::info!(
+                    batch = %member.id,
+                    "the file isn't for this identity: the batch keeps nothing of this touch, and \
+                     the next decryption takes one"
+                );
             } else {
                 tracing::info!(
                     batch = %member.id,
