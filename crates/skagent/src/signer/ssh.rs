@@ -419,6 +419,14 @@ impl Signer {
         self.ticket_for_key(key.key_id()).await
     }
 
+    /// The destinations the configuration names for derived keys, by their
+    /// fingerprints.
+    pub(crate) fn configured_destinations(
+        &self,
+    ) -> &std::collections::BTreeMap<String, Vec<crate::destination::ConfiguredDestination>> {
+        self.config.derived_destinations()
+    }
+
     /// The derived keys the configuration names.
     pub(crate) fn configured_derived(&self) -> Vec<crate::config::ConfiguredDerived> {
         self.config.derived_keys()

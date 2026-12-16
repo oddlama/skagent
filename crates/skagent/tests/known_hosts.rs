@@ -293,3 +293,54 @@ fn the_default_files_are_opensshs() {
     );
     assert_eq!(default_files(None).len(), 2);
 }
+
+/// A host's keys, as `ssh-add -h` looks them up for a destination: by
+/// pattern and by hashed name, each key once and in order, never a key a
+/// line revokes or a certificate authority's.
+#[test]
+fn a_hosts_keys_are_looked_up_like_ssh_add_h() -> Result<()> {
+    let keys = |text: &str, host: &str| -> Vec<String> {
+        KnownHosts::parse(text)
+            .keys_for(host)
+            .iter()
+            .map(|key| fingerprint(key))
+            .collect()
+    };
+    let text = format!(
+        "build01.example.com,10.0.0.1 {KEY}\n\
+         *.example.com,!build02.example.com {OTHER}\n\
+         {HASHED} {KEY}\n"
+    );
+    let both = [KEY_FINGERPRINT, OTHER_FINGERPRINT];
+    ensure!(keys(&text, "build01.example.com") == both);
+    ensure!(keys(&text, "Build01.Example.COM") == both);
+    ensure!(keys(&text, "10.0.0.1") == [KEY_FINGERPRINT]);
+    ensure!(keys(&text, "build03.example.com") == [OTHER_FINGERPRINT]);
+    ensure!(keys(&text, "build02.example.com").is_empty(), "negated");
+    ensure!(keys(&text, "example.com").is_empty());
+    // By its hashed name alone.
+    ensure!(keys(&format!("{HASHED} {KEY}\n"), "build01.example.com") == [KEY_FINGERPRINT]);
+    // A key revoked by any line is no host's.
+    ensure!(
+        keys(
+            &format!("{text}@revoked * {OTHER}\n"),
+            "build01.example.com"
+        ) == [KEY_FINGERPRINT]
+    );
+    ensure!(
+        keys(
+            &format!("@revoked other.example.com {KEY}\n{text}"),
+            "10.0.0.1"
+        )
+        .is_empty()
+    );
+    // A certificate authority's key is no host's.
+    ensure!(
+        keys(
+            &format!("@cert-authority *.example.com {KEY}\n"),
+            "build01.example.com"
+        )
+        .is_empty()
+    );
+    Ok(())
+}

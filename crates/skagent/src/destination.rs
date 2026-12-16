@@ -16,6 +16,11 @@
 //!   origin. It only signs SSH user authentication and SSHSIG data, never
 //!   something a website could accept as a login.
 //!
+//! - **Configured destinations.** A derived key never comes through
+//!   `ssh-add`, so its constraints come from the configuration, in
+//!   `ssh-add -h`'s syntax ([`ConfiguredDestination`]), with the host keys
+//!   the `known_hosts` files hold for each host when the agent starts.
+//!
 //! Unlike OpenSSH, skagent can't decode host certificates or host key types
 //! newer than its SSH library, such as OpenSSH 10's `ssh-mldsa44-ed25519`.
 //! Binding a session to such a host key fails, which keeps constrained keys
@@ -27,8 +32,9 @@
 //! not contain NUL, and nothing may follow the last field.
 
 use std::fmt;
+use std::str::FromStr;
 
-use anyhow::{Context as _, Result, anyhow, ensure};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use ssh_agent_lib::proto::extension::SessionBind;
 use ssh_agent_lib::ssh_encoding::{self, Decode as _, Reader};
 use ssh_agent_lib::ssh_key::public::KeyData;
@@ -51,6 +57,11 @@ const MAX_SESSION_ID_LEN: usize = 128;
 const MAX_CONSTRAINTS: usize = 1024;
 /// Longest user pattern (OpenSSH: `AGENT_USER_CONSTRAINT_MAX_LEN`).
 const MAX_USER_PATTERN_LEN: usize = 256;
+/// Longest host name of a configured destination: a DNS name's, or
+/// `[address]:port`.
+const MAX_HOST_LEN: usize = 255;
+/// Most destinations a key's configuration names.
+pub const MAX_CONFIGURED_DESTINATIONS: usize = 64;
 /// Longest user name a login request may carry to count as one. Far above
 /// any real login name; it bounds the pattern matching (quadratic in the
 /// worst case) that names from another machine can cause.
@@ -292,6 +303,152 @@ impl DestinationConstraint {
     pub fn skipped_host_keys(&self) -> usize {
         self.skipped_host_keys
     }
+
+    /// Whether it can allow anything: its destination has a host key
+    /// skagent knows, and so has the hop it starts from, unless that is
+    /// this machine. One that can't is kept, and allows nothing.
+    #[must_use]
+    pub fn can_match(&self) -> bool {
+        !self.to.keys.is_empty() && (self.from.hostname.is_none() || !self.from.keys.is_empty())
+    }
+}
+
+/// A destination of a derived key in the configuration, as `ssh-add -h`
+/// takes one: `host`, `user@host`, `jump>host` or `jump>user@host`. The
+/// user is a pattern (`*`, `?`); the hosts are looked up in the
+/// `known_hosts` files ([`ConfiguredDestination::resolve`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfiguredDestination {
+    /// The hop it is reached from; `None`: this machine.
+    from: Option<String>,
+    /// Pattern for the user to log in as; `None`: any.
+    user: Option<String>,
+    /// The host.
+    to: String,
+}
+
+impl FromStr for ConfiguredDestination {
+    type Err = anyhow::Error;
+
+    fn from_str(text: &str) -> Result<Self> {
+        let (from, to) = match text.split_once('>') {
+            Some((from, to)) => (Some(from), to),
+            None => (None, text),
+        };
+        ensure!(
+            !to.contains('>'),
+            "a destination is a host, or a host reached from another (jump>host)"
+        );
+        let (user, to) = match to.split_once('@') {
+            Some((user, to)) => (Some(user), to),
+            None => (None, to),
+        };
+        if let Some(from) = from {
+            ensure!(
+                !from.contains('@'),
+                "the host a destination is reached from names no user"
+            );
+            check_host(from)?;
+        }
+        check_host(to)?;
+        if let Some(user) = user {
+            ensure!(
+                !user.is_empty() && user.len() <= MAX_USER_PATTERN_LEN,
+                "a destination's user is 1 to {MAX_USER_PATTERN_LEN} bytes"
+            );
+            ensure!(
+                user.chars()
+                    .all(|char| char.is_ascii_graphic() && char != '@'),
+                "a destination's user is printable ASCII without spaces or @"
+            );
+        }
+        Ok(Self {
+            from: from.map(str::to_owned),
+            user: user.map(str::to_owned),
+            to: to.to_owned(),
+        })
+    }
+}
+
+/// A host name of a configured destination: a name or address as
+/// `known_hosts` has it, `[address]` or `[host]:port` included.
+fn check_host(host: &str) -> Result<()> {
+    ensure!(
+        !host.is_empty() && host.len() <= MAX_HOST_LEN,
+        "a destination's host is 1 to {MAX_HOST_LEN} bytes"
+    );
+    if !host
+        .chars()
+        .all(|char| char.is_ascii_alphanumeric() || ".-_:[]".contains(char))
+    {
+        bail!("a destination's host is a name or an address, [host]:port for a port");
+    }
+    Ok(())
+}
+
+impl fmt::Display for ConfiguredDestination {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(from) = &self.from {
+            write!(formatter, "{from}>")?;
+        }
+        if let Some(user) = &self.user {
+            write!(formatter, "{user}@")?;
+        }
+        formatter.write_str(&self.to)
+    }
+}
+
+impl ConfiguredDestination {
+    /// The constraint this destination is, with the host keys `hosts`
+    /// holds for its hosts. Keys of types skagent doesn't know are left
+    /// out, as from `ssh-add -h`'s. A host without a key skagent knows
+    /// makes a constraint that allows nothing
+    /// ([`DestinationConstraint::can_match`]), never one that allows more.
+    #[must_use]
+    pub fn resolve(&self, hosts: &KnownHosts) -> DestinationConstraint {
+        let (from_keys, from_skipped) = self
+            .from
+            .as_deref()
+            .map(|from| host_keys(hosts, from))
+            .unwrap_or_default();
+        let (to_keys, to_skipped) = host_keys(hosts, &self.to);
+        DestinationConstraint {
+            from: Hop {
+                user: None,
+                hostname: self.from.clone(),
+                keys: from_keys,
+            },
+            to: Hop {
+                user: self.user.clone(),
+                hostname: Some(self.to.clone()),
+                keys: to_keys,
+            },
+            skipped_host_keys: from_skipped.saturating_add(to_skipped),
+        }
+    }
+}
+
+/// The host keys `hosts` holds for `host` that skagent can decode, and how
+/// many it can't.
+fn host_keys(hosts: &KnownHosts, host: &str) -> (Vec<HopKey>, usize) {
+    let mut skipped: usize = 0;
+    let mut keys = Vec::new();
+    for blob in hosts.keys_for(host) {
+        match host_key(&blob) {
+            Some(key) => keys.push(HopKey { key, is_ca: false }),
+            None => skipped = skipped.saturating_add(1),
+        }
+    }
+    (keys, skipped)
+}
+
+/// An encoded host key of a type skagent knows, whole.
+fn host_key(blob: &[u8]) -> Option<KeyData> {
+    let mut peek = blob;
+    Algorithm::new(&String::decode(&mut peek).ok()?).ok()?;
+    let mut reader = blob;
+    let key = KeyData::decode(&mut reader).ok()?;
+    reader.is_empty().then_some(key)
 }
 
 impl DestinationConstraint {
@@ -587,8 +744,10 @@ fn matching_constraint<'a>(
             Some(key) => constraint.from.matches(key),
         };
         // The user pattern last, and only for matching hosts: it's the
-        // costly part.
-        from_matches
+        // costly part. A constraint that allows no host (no key skagent
+        // knows) allows nothing beyond it either.
+        constraint.can_match()
+            && from_matches
             && to.is_none_or(|key| constraint.to.matches(key))
             && match (constraint.to.user.as_deref(), user) {
                 (Some(pattern), Some(user)) => glob_matches(pattern, user),

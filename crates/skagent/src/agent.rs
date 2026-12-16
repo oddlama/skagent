@@ -20,6 +20,7 @@
 //! then whatever asks there counts as another machine, gets one file key
 //! per touch, and nothing from a batch.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError};
@@ -53,7 +54,9 @@ use crate::batch::{BatchId, Command, Member, Membership, Served, UsedUp};
 use crate::bindings::{NotPluggedIn, Presence};
 use crate::cancel::Hangup;
 use crate::derived::{self, DerivationId, DerivedKey, DerivedKeys, Descriptor};
-use crate::destination::{self, Bound, Purpose, Remote, SESSION_BIND_EXTENSION, SessionBindings};
+use crate::destination::{
+    self, Bound, DestinationConstraint, Purpose, Remote, SESSION_BIND_EXTENSION, SessionBindings,
+};
 use crate::display::{self, MAX_COMMAND_CHARS};
 use crate::frames::BoundedStream;
 use crate::identities::{
@@ -156,8 +159,11 @@ impl SkAgent {
         // A credential the keys share keeps its PIN under the strictest of
         // their policies from the start.
         let signer = signer.with_derived(&derived);
+        // Without host keys until the agent is told its files.
+        let destinations = resolve_destinations(&signer, &KnownHosts::default());
         Self {
             shared: Arc::new(Shared {
+                derived_destinations: std::sync::Mutex::new(Arc::new(destinations)),
                 signer,
                 own,
                 state: Mutex::new(State {
@@ -194,7 +200,38 @@ impl SkAgent {
     /// (`--known-hosts`, [`known_hosts::default_files`]). Without files, as
     /// the agent starts, a host without a destination constraint is shown
     /// by its key's fingerprint.
+    ///
+    /// The destinations the configuration names for derived keys take
+    /// their host keys from these files, read now, as `ssh-add -h` reads
+    /// them when it adds a key. Before, they have none, and a derived key
+    /// with destinations is used on no connection bound to a session.
     pub fn name_hosts_from(&self, files: Vec<PathBuf>) {
+        let hosts = KnownHosts::read(&files);
+        let destinations = resolve_destinations(&self.shared.signer, &hosts);
+        for (fingerprint, constraints) in &destinations {
+            for constraint in constraints
+                .iter()
+                .filter(|constraint| !constraint.can_match())
+            {
+                tracing::warn!(
+                    %fingerprint,
+                    destination = %constraint.described(),
+                    "the known_hosts files hold no host key skagent knows for this destination \
+                     of a derived key: it allows nothing until the agent restarts with one"
+                );
+            }
+        }
+        if !destinations.is_empty() {
+            tracing::info!(
+                keys = destinations.len(),
+                "derived keys keep to the destinations the configuration names"
+            );
+        }
+        *self
+            .shared
+            .derived_destinations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Arc::new(destinations);
         *self
             .shared
             .host_files
@@ -258,9 +295,23 @@ struct Shared {
     /// The `known_hosts` files hosts are named from, read for each request
     /// that has a host to name: ssh adds to them as it goes.
     host_files: std::sync::Mutex<Arc<Vec<PathBuf>>>,
+    /// The destination constraints of derived keys, by their fingerprints:
+    /// the configuration's destinations with the host keys of the
+    /// `known_hosts` files ([`SkAgent::name_hosts_from`]).
+    derived_destinations: std::sync::Mutex<Arc<DerivedDestinations>>,
 }
 
 impl Shared {
+    /// The destination constraints of derived keys, as they are now.
+    fn derived_destinations(&self) -> Arc<DerivedDestinations> {
+        Arc::clone(
+            &self
+                .derived_destinations
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
+    }
+
     /// Locks the agent state and removes identities whose lifetime ended at
     /// the returned `now`, dropping their PINs and bindings like `ssh-add -d`.
     /// Callers use the same `now` for every lookup under this lock.
@@ -393,6 +444,37 @@ pub struct AgentSession {
     batch: Option<OpenBatch>,
 }
 
+/// The destination constraints of derived keys, by their fingerprints. A
+/// key that isn't here goes anywhere.
+type DerivedDestinations = BTreeMap<String, Vec<DestinationConstraint>>;
+
+/// The destinations the configuration of `signer` names for derived keys,
+/// with the host keys `hosts` holds.
+fn resolve_destinations(signer: &Signer, hosts: &KnownHosts) -> DerivedDestinations {
+    signer
+        .configured_destinations()
+        .iter()
+        .map(|(fingerprint, destinations)| {
+            let constraints = destinations
+                .iter()
+                .map(|destination| destination.resolve(hosts))
+                .collect();
+            (fingerprint.clone(), constraints)
+        })
+        .collect()
+}
+
+/// The destination constraints of `key` in `destinations`: none for a key
+/// that goes anywhere.
+fn constraints_of<'a>(
+    destinations: &'a DerivedDestinations,
+    key: &DerivedKey,
+) -> &'a [DestinationConstraint] {
+    destinations
+        .get(&key.fingerprint())
+        .map_or(&[], Vec::as_slice)
+}
+
 /// What a load does for derived keys (`AgentSession::derived_on_load`).
 #[derive(Default)]
 struct DerivedOnLoad {
@@ -500,6 +582,16 @@ impl AgentSession {
         Ok(())
     }
 
+    /// Whether the derived key `key` exists for this connection: the
+    /// destinations its configuration names allow the hops the connection
+    /// is bound to.
+    fn derived_visible(&self, key: &DerivedKey) -> Result<()> {
+        let destinations = self.shared.derived_destinations();
+        destination::permitted(constraints_of(&destinations, key), &self.bindings, None)
+            .map(|_| ())
+            .context("the key is not in the agent (as seen from this connection)")
+    }
+
     /// Whether `identity` exists for this connection: its destination
     /// constraints allow the hops the connection is bound to.
     fn visible(&self, identity: &SkIdentity) -> Result<()> {
@@ -525,6 +617,7 @@ impl AgentSession {
                 .find(key)
                 .cloned()
                 .ok_or_else(|| anyhow!("the key is not in the agent"))?;
+            self.derived_visible(&found)?;
             self.shared
                 .signer
                 .end_unlock(&found.key_id(), UnlockEnded::Removed)
@@ -641,11 +734,13 @@ impl AgentSession {
         (ticket, may_hold): (SigningTicket, bool),
     ) -> Result<Signature> {
         // Its credential isn't `ssh:`: like a FIDO key of another relying
-        // party, it signs SSH logins and SSHSIG data, and nothing else.
+        // party, it signs SSH logins and SSHSIG data, and nothing else. Its
+        // destinations are the configuration's.
+        let destinations = self.shared.derived_destinations();
         let purpose = destination::authorize_signature(
             &key.key_data(),
             skagent_fido::SSH_DERIVED_RP_ID,
-            &[],
+            constraints_of(&destinations, key),
             &self.bindings,
             &request.data,
         )?;
@@ -2089,6 +2184,10 @@ impl AgentSession {
             pin_kept_until: None,
             unlocked_until,
             unchecked: !key.verified(),
+            destinations: constraints_of(&self.shared.derived_destinations(), key)
+                .iter()
+                .map(DestinationConstraint::described)
+                .collect(),
         })
     }
 
@@ -2317,9 +2416,13 @@ impl Session for AgentSession {
                 .filter(|identity| self.visible(identity).is_ok())
                 .cloned()
                 .collect();
-            // Derived keys carry no destination constraints (yet): every
-            // connection sees them.
-            let derived = state.derived.all().to_vec();
+            let derived = state
+                .derived
+                .all()
+                .iter()
+                .filter(|key| self.derived_visible(key).is_ok())
+                .cloned()
+                .collect();
             (visible, derived)
         };
         // Unlocked ones first: of two keys a server accepts, ssh takes the

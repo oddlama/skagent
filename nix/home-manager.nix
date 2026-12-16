@@ -148,6 +148,7 @@ let
             touch
             forwarded
             derived
+            destinations
             ;
           touch-data = key.touchData;
           security-key = key.securityKey;
@@ -503,6 +504,22 @@ in
                 `securityKeys` names them. `skagent load` adds the key from
                 that one only. Unset: from any security key that holds
                 skagent's credential for derived keys.
+              '';
+            };
+            destinations = mkOption {
+              type = types.nullOr (types.listOf types.str);
+              default = null;
+              example = [
+                "github.com"
+                "jump>alice@build.internal"
+              ];
+              description = ''
+                For a derived key: where it may be used, as `ssh-add -h`
+                takes them (`host`, `user@host`, `jump>host`). The host keys
+                come from the `known_hosts` files when the agent starts. A
+                key with destinations signs only logins into a session ssh
+                bound to one of them: no signed data, as with `ssh-add -h`.
+                Unset: anywhere.
               '';
             };
           };

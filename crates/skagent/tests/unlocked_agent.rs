@@ -8,9 +8,11 @@ mod support;
 use anyhow::{Result, ensure};
 use skagent::age::AgeIdentities;
 use skagent::agent::SkAgent;
+use skagent::config::Config;
 use skagent::derived::{
     DerivationId, DerivedKey, DerivedKeys, Descriptor, Ed25519Seed, Mode, Policy,
 };
+use skagent::destination::SESSION_BIND_EXTENSION;
 use skagent::device::DeviceIdentity;
 use skagent::identities::IdentityStore;
 use skagent::signer::{Signer, SigningTicket};
@@ -19,7 +21,10 @@ use skagent::unlocked::Signed;
 use skagent_fido::SshCredential;
 use skagent_secret::SecretBuffer;
 use ssh_agent_lib::agent::Session as _;
-use ssh_agent_lib::proto::RemoveIdentity;
+use ssh_agent_lib::proto::extension::SessionBind;
+use ssh_agent_lib::proto::{Extension, PublicCredential, RemoveIdentity, SignRequest, Unparsed};
+use ssh_agent_lib::ssh_encoding::Encode as _;
+use ssh_agent_lib::ssh_key::public::KeyData;
 use support::RunningAgent;
 
 const LOGIN: Scope = Scope {
@@ -316,4 +321,144 @@ async fn an_unlock_ends_at_its_time_without_a_sweep() -> Result<()> {
     // The watcher is done with it.
     tokio::time::timeout(Duration::from_secs(1), watching).await??;
     Ok(())
+}
+
+/// A host key of `seed`, and what ssh-agent's `session-bind` says for the
+/// session `id` with it.
+fn bound_to(seed: u8, id: &[u8]) -> Result<(KeyData, Extension)> {
+    use signature::Signer as _;
+    let keypair = ssh_agent_lib::ssh_key::private::Ed25519Keypair::from_seed(&[seed; 32]);
+    let host_key = KeyData::Ed25519(keypair.public);
+    let mut details = Vec::new();
+    SessionBind {
+        host_key: host_key.clone(),
+        session_id: id.to_vec(),
+        signature: keypair.try_sign(id)?,
+        is_forwarding: false,
+    }
+    .encode(&mut details)?;
+    Ok((
+        host_key,
+        Extension {
+            name: SESSION_BIND_EXTENSION.to_owned(),
+            details: Unparsed::from(details),
+        },
+    ))
+}
+
+/// What ssh asks to sign to log in as alice with `key` in the session `id`
+/// with `host_key`.
+fn login(id: &[u8], key: &KeyData, host_key: &KeyData) -> Result<SignRequest> {
+    let mut data = Vec::new();
+    id.to_vec().encode(&mut data)?;
+    50_u8.encode(&mut data)?;
+    "alice".encode(&mut data)?;
+    "ssh-connection".encode(&mut data)?;
+    "publickey-hostbound-v00@openssh.com".encode(&mut data)?;
+    1_u8.encode(&mut data)?;
+    key.algorithm().as_str().encode(&mut data)?;
+    key.encode_prefixed(&mut data)?;
+    host_key.encode_prefixed(&mut data)?;
+    Ok(SignRequest {
+        credential: key.clone().into(),
+        data,
+        flags: 0,
+    })
+}
+
+/// A derived key keeps to the destinations its configuration names: it is
+/// listed, signs and is removed only where they allow, with the host keys
+/// of the `known_hosts` files the agent is told, and nowhere before it is
+/// told. A key without destinations goes anywhere. The constrained key is
+/// unlocked, so nothing but its destinations keeps it from signing.
+#[tokio::test]
+async fn a_derived_key_keeps_to_the_destinations_its_configuration_names() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let constrained = key(1, Policy::Unlocked)?;
+    let anywhere = key(2, Policy::Touch)?;
+    let config = Config::parse(&format!(
+        "[keys.\"{}\"]\nderived = \"{}\"\ndestinations = [\"jump\"]\n",
+        constrained.fingerprint(),
+        constrained.line()?
+    ))?;
+    let mut derived = DerivedKeys::default();
+    derived.add(constrained.clone())?;
+    derived.add(anywhere.clone())?;
+    let agent = SkAgent::with_stores(
+        Signer::default()
+            .without_security_keys()
+            .with_config(std::sync::Arc::new(config)),
+        IdentityStore::default(),
+        (AgeIdentities::default(), derived),
+        None,
+    );
+    let running = RunningAgent::start_with(&dir.path().join("agent.sock"), agent.clone()).await?;
+    // Serving starts with caching pending, which evicts.
+    agent.signer().set_caching_available(true).await;
+    let signer = agent.signer();
+    ensure!(unlock(signer, &constrained, 1, plugged_in()?, &signer.ticket()).await?);
+    let listed = |keys: Vec<ssh_agent_lib::proto::Identity>| -> Vec<PublicCredential> {
+        keys.into_iter()
+            .map(|identity| identity.credential)
+            .collect()
+    };
+    let only_anywhere = [PublicCredential::Key(anywhere.key_data())];
+
+    // This machine, unbound: both, and the constrained one signs.
+    let mut local = running.client().await?;
+    ensure!(listed(local.request_identities().await?).len() == 2);
+    let (jump_key, on_jump) = bound_to(1, b"s1")?;
+
+    // Before the agent is told its known_hosts files: no host key for
+    // jump, so not even there.
+    let mut early = running.client().await?;
+    early.extension(on_jump.clone()).await?;
+    ensure!(listed(early.request_identities().await?) == only_anywhere);
+    ensure!(
+        early
+            .sign(login(b"s1", &constrained.key_data(), &jump_key)?)
+            .await
+            .is_err(),
+        "signed before its destination had a host key"
+    );
+
+    // Told: jump is jump.
+    let known_hosts = dir.path().join("known_hosts");
+    std::fs::write(
+        &known_hosts,
+        format!(
+            "jump {}\n",
+            ssh_agent_lib::ssh_key::PublicKey::from(jump_key.clone()).to_openssh()?
+        ),
+    )?;
+    agent.name_hosts_from(vec![known_hosts]);
+    let mut jump = running.client().await?;
+    jump.extension(on_jump).await?;
+    ensure!(listed(jump.request_identities().await?).len() == 2);
+    jump.sign(login(b"s1", &constrained.key_data(), &jump_key)?)
+        .await?;
+
+    // Elsewhere: only the key without destinations.
+    let (elsewhere_key, on_elsewhere) = bound_to(2, b"s2")?;
+    let mut elsewhere = running.client().await?;
+    elsewhere.extension(on_elsewhere).await?;
+    ensure!(listed(elsewhere.request_identities().await?) == only_anywhere);
+    ensure!(
+        elsewhere
+            .sign(login(b"s2", &constrained.key_data(), &elsewhere_key)?)
+            .await
+            .is_err(),
+        "signed for a host its destinations don't name"
+    );
+    ensure!(
+        elsewhere
+            .remove_identity(RemoveIdentity {
+                credential: PublicCredential::Key(constrained.key_data()),
+            })
+            .await
+            .is_err(),
+        "removed a key it can't see"
+    );
+    ensure!(listed(local.request_identities().await?).len() == 2);
+    running.stop().await
 }

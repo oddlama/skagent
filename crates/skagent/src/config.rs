@@ -48,6 +48,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use serde::Deserialize;
 use skagent_popup::style::Style;
 
+use crate::destination::{ConfiguredDestination, MAX_CONFIGURED_DESTINATIONS};
 use crate::touchless::{Forwarded, Touch};
 
 /// File name below `$XDG_CONFIG_HOME/skagent`.
@@ -76,6 +77,8 @@ pub struct Config {
     security_keys: BTreeMap<u32, SecurityKeyConfig>,
     /// By the name of their pairing (`pairing-…`).
     paired: BTreeMap<String, SecurityKeyConfig>,
+    /// The destinations of derived keys, read: by the key's fingerprint.
+    destinations: BTreeMap<String, Vec<ConfiguredDestination>>,
     style: Style,
     warnings: Vec<String>,
 }
@@ -118,6 +121,9 @@ pub struct KeyConfig {
     /// or skagent's pairing with it (`pairing-…`), as `[security-keys]`
     /// names security keys. `skagent load` adds it only from that one.
     pub security_key: Option<String>,
+    /// For a derived key: where it may be used, as `ssh-add -h` takes it
+    /// (`host`, `jump>user@host`). Unset: anywhere.
+    pub destinations: Option<Vec<String>>,
 }
 
 /// How a security key is shown.
@@ -188,6 +194,7 @@ impl Config {
     pub fn parse(text: &str) -> Result<Self> {
         let raw: RawConfig = toml::from_str(text).context("parsing the configuration")?;
         let mut descriptors = Vec::new();
+        let mut destinations = BTreeMap::new();
         for (fingerprint, key) in &raw.keys {
             check_fingerprint(fingerprint)?;
             if let Some(emoji) = &key.emoji {
@@ -212,6 +219,26 @@ impl Config {
                     named.descriptor
                 );
                 descriptors.push(named.descriptor);
+            }
+            if let Some(named) = &key.destinations {
+                ensure!(
+                    key.derived.is_some(),
+                    "key {fingerprint} names destinations, which only a derived key does \
+                     (ssh-add -h constrains other keys)"
+                );
+                ensure!(
+                    (1..=MAX_CONFIGURED_DESTINATIONS).contains(&named.len()),
+                    "key {fingerprint} names 1 to {MAX_CONFIGURED_DESTINATIONS} destinations"
+                );
+                let read = named
+                    .iter()
+                    .map(|destination| {
+                        destination
+                            .parse::<ConfiguredDestination>()
+                            .with_context(|| format!("a destination of key {fingerprint}"))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                destinations.insert(fingerprint.clone(), read);
             }
             if let Some(security_key) = &key.security_key {
                 ensure!(
@@ -255,6 +282,7 @@ impl Config {
             keys: raw.keys,
             security_keys,
             paired,
+            destinations,
             style,
             warnings,
         })
@@ -310,6 +338,13 @@ impl Config {
                 configured_derived(key.derived.as_deref()?, key.security_key.as_deref()).ok()
             })
             .collect()
+    }
+
+    /// The destinations of the derived keys the configuration constrains,
+    /// by their fingerprints: at least one for each.
+    #[must_use]
+    pub fn derived_destinations(&self) -> &BTreeMap<String, Vec<ConfiguredDestination>> {
+        &self.destinations
     }
 
     /// The derived key the configuration names with `descriptor`, if any.

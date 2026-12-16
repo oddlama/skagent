@@ -13,8 +13,11 @@
 //! picks among the names the files hold for the key, or is found to be one
 //! of them.
 //!
-//! What a file says only ever names a host. Nothing here decides whether a
-//! key may be used, and a line this code can't read names nothing.
+//! What a file says only ever names a host, with one exception the user
+//! asks for: the destinations of a derived key in the configuration are
+//! looked up here ([`KnownHosts::keys_for`]) when the agent starts, as
+//! `ssh-add -h` looks them up when it adds a key. A line this code can't
+//! read names nothing and holds no key for anyone.
 
 use std::fs;
 use std::io::{self, Read as _};
@@ -84,6 +87,8 @@ pub struct KnownHosts {
 struct Line {
     /// Of the line's key, as OpenSSH prints it: `SHA256:…`.
     fingerprint: String,
+    /// The line's key, encoded.
+    key: Vec<u8>,
     hosts: Hosts,
     revoked: bool,
 }
@@ -133,6 +138,30 @@ impl KnownHosts {
         self.lines.is_empty()
     }
 
+    /// The host keys the files hold for `host`, as `ssh-add -h` looks them
+    /// up (`hostfile.c`, `load_hostkeys`): of every line whose patterns hold
+    /// for `host` or whose hashed name is `host`, in the files' order, each
+    /// key once. Never a key that any line revokes: ssh takes it for no
+    /// host. Certificate authorities aren't read, and could only ever
+    /// match host certificates, which skagent can't bind.
+    #[must_use]
+    pub fn keys_for(&self, host: &str) -> Vec<Vec<u8>> {
+        let host = host.to_ascii_lowercase();
+        let mut keys: Vec<Vec<u8>> = Vec::new();
+        for line in &self.lines {
+            if !line.revoked && line.hosts.holds(&host) && !keys.contains(&line.key) {
+                keys.push(line.key.clone());
+            }
+        }
+        keys.retain(|key| {
+            !self
+                .lines
+                .iter()
+                .any(|line| line.revoked && line.key == *key)
+        });
+        keys
+    }
+
     /// What the host key with `fingerprint` (`SHA256:…`) is called. `asked`:
     /// the host ssh was told to connect to, if anything tells; the name if
     /// the files hold the key for it.
@@ -172,6 +201,15 @@ impl KnownHosts {
 }
 
 impl Hosts {
+    /// Whether the line is for `host` (in lower case) itself, as OpenSSH
+    /// matches a host against a line: a pattern, or the hashed name.
+    fn holds(&self, host: &str) -> bool {
+        match self {
+            Self::Hashed { salt, hash } => hashed(salt, host).as_deref() == Some(hash.as_slice()),
+            Self::Patterns(patterns) => matches(patterns, host),
+        }
+    }
+
     /// `asked` as this line knows it, if it does: `asked` itself, or with
     /// the port the line holds it for.
     fn called(&self, asked: &str) -> Option<String> {
@@ -280,6 +318,7 @@ fn line(text: &str) -> Option<Line> {
     };
     Some(Line {
         fingerprint: fingerprint(&key),
+        key,
         hosts,
         revoked,
     })

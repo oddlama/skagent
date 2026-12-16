@@ -114,6 +114,10 @@ pub struct DerivedKey {
     /// its first use shows that its security key holds it.
     #[serde(default)]
     pub unchecked: bool,
+    /// Where it may be used, if the configuration names destinations for
+    /// it, as `ssh-add -h` takes them (`jump`, `jump>alice@target`).
+    #[serde(default)]
+    pub destinations: Vec<String>,
 }
 
 /// An SSH key.
@@ -568,6 +572,15 @@ fn key_entries(entries: &mut Vec<Entry>, keys: &Keys, now: u64, all: bool) {
             ));
         }
         entries.push(Entry::Fact("PIN", vec![pin_kept(key.pin_kept_until, now)]));
+        if !key.destinations.is_empty() {
+            entries.push(Entry::Fact(
+                "Only for",
+                key.destinations
+                    .iter()
+                    .map(|destination| safe(destination))
+                    .collect(),
+            ));
+        }
         if key.policy != "touch" {
             let unlocked = key.unlocked_until.map_or_else(
                 || "locked: its next use asks".dimmed().to_string(),

@@ -638,6 +638,41 @@ pkgs.testers.runNixOSTest {
         stop_agent("skagent-configured-again")
         alice_ok(f"mv ~/ssh.toml.known {state}")
 
+    with subtest("a derived key keeps to the destinations its configuration names, looked up in known_hosts"):
+        configuration = (
+            f'[keys."{fingerprint("derived.pub")}"]\nderived = "{line}"\ndestinations = ["localhost"]\n'
+            f'[keys."{fingerprint("second.pub")}"]\nderived = "{second}"\ndestinations = ["nowhere.example"]\n'
+        )
+        alice_ok(f"printf %s {shlex.quote(configuration)} > ${socketDir}/destinations.toml")
+        start_agent("skagent-destinations", "--config ${socketDir}/destinations.toml")
+        assert "hold no host key skagent knows for this destination" in journal("skagent-destinations")
+        # Unbound, on this machine: both.
+        keys = listed()
+        assert line in keys and second in keys, keys
+        listing = json.loads(alice_ok("skagent list --json 2>/dev/null"))
+        destinations = {key["fingerprint"]: key["destinations"] for security_key in listing["security_keys"] + [listing["unbound"]] for key in security_key["derived_keys"]}
+        assert destinations[fingerprint("derived.pub")] == ["localhost"], destinations
+        assert "Only for: localhost" in alice_ok("skagent list")
+        # A login to localhost, which known_hosts holds.
+        before = counts()
+        logged_in("derived.pub")
+        assert counts() == (before[0] + 1, before[1] + 1), (before, counts())
+        # The other key goes nowhere known: ssh doesn't see it, and the
+        # security key isn't asked.
+        before = counts()
+        status, out = alice(login_command("second.pub"))
+        assert status != 0 and "logged-in" not in out, out
+        assert counts() == before, (before, counts())
+        # Signed data, bound to no session: a key with destinations signs
+        # only logins into the session it is bound to, as with OpenSSH's
+        # ssh-add -h. Refused before the security key is asked.
+        before = counts()
+        status, out = alice("ssh-keygen -Y sign -f ~/derived.pub -n test < ~/msg")
+        assert status != 0, out
+        assert counts() == before, (before, counts())
+        assert "a destination-constrained key only signs on connections bound to an SSH session" in journal("skagent-destinations")
+        stop_agent("skagent-destinations")
+
     unlocks = "for up to 8 hours it signs logins from this machine without a touch, until skagent forgets the PIN"
 
     with subtest("a key of the policy unlocked is another key, and its first use unlocks it on a prompt that says so"):
@@ -990,6 +1025,7 @@ pkgs.testers.runNixOSTest {
             "skagent-fresh-popup",
             "skagent-configured",
             "skagent-configured-again",
+            "skagent-destinations",
             "skagent-ends",
             "skagent-short",
             "skagent-popup-unlock",

@@ -8,9 +8,9 @@ mod support;
 use anyhow::{Context as _, Result, ensure};
 use signature::Signer as _;
 use skagent::destination::{
-    Bound, Destination, MAX_USER_LEN, Purpose, Reach, Remote, SessionBindings, authorize_signature,
-    glob_matches, parse_destination_constraints, parse_sshsig_request, parse_userauth_request,
-    permitted,
+    Bound, ConfiguredDestination, Destination, DestinationConstraint, MAX_USER_LEN, Purpose, Reach,
+    Remote, SessionBindings, authorize_signature, glob_matches, parse_destination_constraints,
+    parse_sshsig_request, parse_userauth_request, permitted,
 };
 use skagent::known_hosts::KnownHosts;
 use ssh_agent_lib::proto::extension::{
@@ -1147,5 +1147,147 @@ fn every_purpose_names_the_hosts_a_request_came_through() -> Result<()> {
         &sshsig("git")?,
     )?;
     ensure!(purpose.remote().is_none() && purpose.to_string() == "sign \"git\" data");
+    Ok(())
+}
+
+/// A derived key's destinations in the configuration read as `ssh-add -h`
+/// takes them, and nothing else does.
+#[test]
+fn configured_destinations_read_like_ssh_add_h() -> Result<()> {
+    for text in [
+        "jump",
+        "alice@target",
+        "jump>target",
+        "jump.example.com>deploy*@build-01.internal",
+        "[10.0.0.1]:2222",
+        "fe80::1",
+    ] {
+        let read: ConfiguredDestination = text.parse()?;
+        ensure!(read.to_string() == text, "{text} read as {read}");
+    }
+    for text in [
+        "",
+        "jump>",
+        ">target",
+        "a>b>c",
+        "alice@jump>target",
+        "@target",
+        "alice@",
+        "two words",
+        "jump>al ice@target",
+        "a@b@c",
+        "tab\there",
+        "jump>target\n",
+        &"x".repeat(256),
+        &format!("{}@target", "x".repeat(257)),
+    ] {
+        ensure!(
+            text.parse::<ConfiguredDestination>().is_err(),
+            "{text:?} accepted"
+        );
+    }
+    Ok(())
+}
+
+/// Configured destinations with the host keys `known_hosts` holds for
+/// them: the same path rules as `ssh-add -h`'s constraints.
+#[test]
+fn configured_destinations_take_their_host_keys_from_known_hosts() -> Result<()> {
+    let (jump, target, elsewhere) = (
+        Host::new("jump", 1),
+        Host::new("target", 2),
+        Host::new("elsewhere", 3),
+    );
+    let hosts = KnownHosts::parse(&format!(
+        "{}{}{}",
+        known_as(&jump, "jump,10.0.0.1")?,
+        known_as(&target, "*.internal")?,
+        known_as(&elsewhere, "elsewhere")?
+    ));
+    let through_jump = ["jump", "jump>alice@build.internal"]
+        .iter()
+        .map(|text| Ok(text.parse::<ConfiguredDestination>()?.resolve(&hosts)))
+        .collect::<Result<Vec<DestinationConstraint>>>()?;
+    ensure!(through_jump.iter().all(DestinationConstraint::can_match));
+    ensure!(
+        through_jump
+            .iter()
+            .map(DestinationConstraint::described)
+            .collect::<Vec<_>>()
+            == ["jump", "jump>alice@build.internal"]
+    );
+
+    // This machine, unbound: anything.
+    ensure!(permitted(&through_jump, &SessionBindings::default(), Some("bob")).is_ok());
+    // Directly to jump, as anyone.
+    let mut direct = SessionBindings::default();
+    direct.bind(&jump.bind(b"s1", false)?)?;
+    ensure!(permitted(&through_jump, &direct, Some("bob"))?.destination == Some("jump"));
+    // Through jump to the target, as alice only.
+    let mut forwarded = SessionBindings::default();
+    forwarded.bind(&jump.bind(b"s1", true)?)?;
+    ensure!(permitted(&through_jump, &forwarded, None).is_ok());
+    forwarded.bind(&target.bind(b"s2", false)?)?;
+    let allowed = permitted(&through_jump, &forwarded, Some("alice"))?;
+    ensure!(allowed.forwarded_to == Some("jump") && allowed.destination == Some("build.internal"));
+    ensure!(permitted(&through_jump, &forwarded, Some("bob")).is_err());
+    // Not to the target directly, and not elsewhere.
+    for (host, id) in [(&target, b"s3"), (&elsewhere, b"s4")] {
+        let mut astray = SessionBindings::default();
+        astray.bind(&host.bind(id, false)?)?;
+        ensure!(
+            permitted(&through_jump, &astray, Some("alice")).is_err(),
+            "{}",
+            host.name
+        );
+    }
+    Ok(())
+}
+
+/// A destination whose host `known_hosts` holds no key for (or only a
+/// revoked one) stays a constraint, and allows nothing: not a host, not a
+/// hop beyond one, never more than the others allow.
+#[test]
+fn a_destination_without_host_keys_allows_nothing() -> Result<()> {
+    let (jump, target) = (Host::new("jump", 1), Host::new("target", 2));
+    let resolve = |texts: &[&str], hosts: &KnownHosts| {
+        texts
+            .iter()
+            .map(|text| Ok(text.parse::<ConfiguredDestination>()?.resolve(hosts)))
+            .collect::<Result<Vec<DestinationConstraint>>>()
+    };
+    let unknown = resolve(&["target"], &KnownHosts::default())?;
+    ensure!(unknown.iter().all(|constraint| !constraint.can_match()));
+    ensure!(permitted(&unknown, &SessionBindings::default(), Some("alice")).is_ok());
+    let mut direct = SessionBindings::default();
+    direct.bind(&target.bind(b"s1", false)?)?;
+    ensure!(permitted(&unknown, &direct, Some("alice")).is_err());
+
+    // Beyond a host it knows, to one it doesn't: not even listed there.
+    let only_jump = KnownHosts::parse(&known_as(&jump, "jump")?);
+    let beyond = resolve(&["jump", "jump>target"], &only_jump)?;
+    let mut forwarded = SessionBindings::default();
+    forwarded.bind(&jump.bind(b"s2", true)?)?;
+    ensure!(
+        permitted(&beyond, &forwarded, None).is_err(),
+        "listed beyond jump, where nothing may be signed"
+    );
+    // From a host it doesn't know.
+    let from_unknown = resolve(&["nowhere>jump"], &only_jump)?;
+    ensure!(
+        from_unknown
+            .iter()
+            .all(|constraint| !constraint.can_match())
+    );
+
+    // A revoked key.
+    let revoked = KnownHosts::parse(&format!(
+        "{}@revoked {}",
+        known_as(&target, "target")?,
+        known_as(&target, "*")?
+    ));
+    let to_revoked = resolve(&["target"], &revoked)?;
+    ensure!(to_revoked.iter().all(|constraint| !constraint.can_match()));
+    ensure!(permitted(&to_revoked, &direct, Some("alice")).is_err());
     Ok(())
 }

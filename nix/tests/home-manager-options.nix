@@ -59,6 +59,10 @@ let
     keys."SHA256:m8goYKGdUIe3lhgGzUX2JuwTkqu07D4W+EUzkpaLOZk" = {
       derived = derivedLine;
       securityKey = "12345678";
+      destinations = [
+        "github.com"
+        "jump>alice@build.internal"
+      ];
     };
     securityKeys = {
       "12345678" = {
@@ -257,6 +261,7 @@ pkgs.runCommand "home-manager-options" { } (
       grep -qx 'forwarded = "refuse"' ${styledConfig}
       grep -qxF 'derived = "${derivedLine}"' ${styledConfig}
       grep -qx 'security-key = "12345678"' ${styledConfig}
+      grep -qxF 'destinations = ["github.com", "jump>alice@build.internal"]' ${styledConfig}
       grep -qE '^\[security-keys\."?pairing-9f86d081884c7d65"?\]$' ${styledConfig}
       echo "${toString (lib.length (lib.attrNames checks))} checks passed"
       touch $out

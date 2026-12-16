@@ -419,3 +419,45 @@ fn a_derived_key_that_isnt_one_is_refused() -> Result<()> {
     ))?;
     Ok(())
 }
+
+/// A derived key's destinations: one to 64, each as `ssh-add -h` takes it,
+/// and only for a derived key.
+#[test]
+fn a_derived_key_names_its_destinations() -> Result<()> {
+    let (fingerprint, line) = derived_line(1, 1)?;
+    let config = Config::parse(&format!(
+        "[keys.\"{fingerprint}\"]\nderived = \"{line}\"\n\
+         destinations = [\"jump\", \"jump>alice@build.internal\"]\n"
+    ))?;
+    let named = config
+        .derived_destinations()
+        .get(&fingerprint)
+        .context("no destinations")?;
+    ensure!(
+        named.iter().map(ToString::to_string).collect::<Vec<_>>()
+            == ["jump", "jump>alice@build.internal"]
+    );
+    ensure!(Config::parse("")?.derived_destinations().is_empty());
+    let many = vec!["\"jump\""; 65].join(", ");
+    for (text, what) in [
+        (
+            format!("[keys.\"{fingerprint}\"]\ndestinations = [\"jump\"]\n"),
+            "destinations for a key that isn't derived",
+        ),
+        (
+            format!("[keys.\"{fingerprint}\"]\nderived = \"{line}\"\ndestinations = []\n"),
+            "no destinations",
+        ),
+        (
+            format!("[keys.\"{fingerprint}\"]\nderived = \"{line}\"\ndestinations = [{many}]\n"),
+            "65 destinations",
+        ),
+        (
+            format!("[keys.\"{fingerprint}\"]\nderived = \"{line}\"\ndestinations = [\"a>b>c\"]\n"),
+            "a destination ssh-add -h wouldn't take",
+        ),
+    ] {
+        ensure!(Config::parse(&text).is_err(), "{what} accepted:\n{text}");
+    }
+    Ok(())
+}

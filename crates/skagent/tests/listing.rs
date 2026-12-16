@@ -343,6 +343,7 @@ fn derived(label: &str, policy: &str, unlocked_until: Option<u64>) -> skagent::l
         pin_kept_until: None,
         unlocked_until,
         unchecked: false,
+        destinations: Vec::new(),
     }
 }
 
@@ -366,6 +367,7 @@ fn derived_keys_say_what_derives_them_and_whether_they_are_unlocked() -> Result<
                 desk,
                 skagent::listing::DerivedKey {
                     unchecked: true,
+                    destinations: vec!["jump".to_owned(), "jump>alice@build".to_owned()],
                     ..derived("kiosk", "unlocked-detached", None)
                 },
             ),
@@ -384,6 +386,8 @@ fn derived_keys_say_what_derives_them_and_whether_they_are_unlocked() -> Result<
         "Unlock: ✓ unlocked for 1 h",
         "Unlock: locked: its next use asks",
         "Checked: not yet: from the configuration, its first use checks it",
+        "Only for: ├─ jump",
+        "└─ jump>alice@build",
         "Removed:",
         "old laptop:",
         &format!("Descriptor: skagent:v1:portable:touch:{}", "0a".repeat(16)),
