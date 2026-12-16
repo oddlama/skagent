@@ -166,11 +166,11 @@ pub enum SshCommand {
         #[arg(long, default_value = "touch", value_parser = parse_policy)]
         policy: crate::derived::Policy,
     },
-    /// Bring back a derived key that was removed (`ssh-add -d`, `-D`) and
-    /// print its public key line. Takes the key's recovery descriptor, or
-    /// its public key line, whose key is then checked too. The agent
-    /// remembers removed keys; one this machine never knew can't be
-    /// recovered yet.
+    /// Bring back a derived key and print its public key line: one that was
+    /// removed (`ssh-add -d`, `-D`), which the agent remembers, or one this
+    /// machine never knew, derived again from its security key with the
+    /// PIN and a touch. Takes the key's recovery descriptor, or its public
+    /// key line, whose key then has to be the one derived.
     Recover {
         /// Where the agent listens for skagent's own programs.
         #[command(flatten)]

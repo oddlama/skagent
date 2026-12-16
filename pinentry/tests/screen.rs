@@ -638,6 +638,15 @@ fn creating_an_identity_and_loading_keys_say_so() -> Result<()> {
     ensure!(headline(&ssh) == "Create a new SSH key");
     ensure!(command(&ssh)?.text() == "skagent ssh new");
     ensure!(ssh.identity.is_none());
+    let recover = Screen::of(&State::Pin {
+        key: key(None, "SSH key"),
+        request: Request::RecoverSshKey,
+        security_key: Some(desk()),
+        mistake: None,
+    });
+    ensure!(headline(&recover) == "Recover an SSH key");
+    ensure!(command(&recover)?.text() == "skagent ssh recover");
+    ensure!(recover.identity.is_none());
     let load = Screen::of(&State::LoadPin {
         security_key: Some(desk()),
         mistake: None,
@@ -1084,6 +1093,7 @@ fn outcomes_keep_the_target_and_close_by_themselves() -> Result<()> {
         (agenix(), "Decrypted wifi.age"),
         (Request::Create, "Created a new age identity"),
         (Request::CreateSshKey, "Created a new SSH key"),
+        (Request::RecoverSshKey, "Recovered an SSH key"),
     ] {
         let screen = Screen::of(&State::Signed {
             key: octopus(),
@@ -1195,6 +1205,7 @@ fn failures_say_what_couldnt_be_done_and_why_in_red() -> Result<()> {
         (agenix(), "Couldn’t decrypt wifi.age"),
         (Request::Create, "Couldn’t create the identity"),
         (Request::CreateSshKey, "Couldn’t create the key"),
+        (Request::RecoverSshKey, "Couldn’t recover the key"),
     ] {
         ensure!(headline(&failed(Failure::Other, Some(request), Some(desk()))) == said);
     }

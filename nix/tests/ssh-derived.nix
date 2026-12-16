@@ -500,6 +500,66 @@ pkgs.testers.runNixOSTest {
         stop_agent("skagent-broken")
         alice_ok(f"cp ~/ssh.toml.saved {state}")
 
+    with subtest("skagent ssh list prints the keys' lines, skagent list shows them under their security key"):
+        start_agent("skagent-listing")
+        lines = alice_ok("skagent ssh list 2>/dev/null").splitlines()
+        assert line in lines and second in lines, lines
+        alice_ok("ssh-add -d ~/second.pub")
+        assert second not in alice_ok("skagent ssh list 2>/dev/null")
+        assert second in alice_ok("skagent ssh list --removed 2>/dev/null").splitlines()
+        hint = alice_ok("skagent ssh list 2>&1 >/dev/null")
+        assert re.search(r"^\d+ removed: `skagent ssh list --removed` shows them", hint), hint
+        listing = json.loads(alice_ok("skagent list --json 2>/dev/null"))
+        assert fingerprint("second.pub") in [key["fingerprint"] for key in listing["removed"]], listing
+        alice_ok(f"skagent ssh recover {second.split()[2]}")
+        logged_in("derived.pub")
+        listing = json.loads(alice_ok("skagent list --json 2>/dev/null"))
+        held = [key for security_key in listing["security_keys"] for key in security_key["derived_keys"]]
+        derived_key = next(key for key in held if key["fingerprint"] == fingerprint("derived.pub"))
+        assert derived_key["line"] == line and derived_key["policy"] == "touch", derived_key
+        assert derived_key["pin_kept_until"] is not None and derived_key["unlocked_until"] is None, derived_key
+        text = alice_ok("skagent list")
+        assert "Derived: skagent:v1:portable:touch:" in text and "work laptop:" in text, text
+        stop_agent("skagent-listing")
+
+    with subtest("a key this machine never knew is recovered from its security key, and has to be the line's"):
+        alice_ok(f"mv {state} ~/ssh.toml.known")
+        start_agent("skagent-fresh")
+        assert "ssh-ed25519" not in listed()
+        # A line whose key isn't its descriptor's: derived, compared, refused.
+        before = counts()
+        mixed = " ".join(second.split()[:2] + line.split()[2:])
+        status, out = touching(f"skagent ssh recover {shlex.quote(mixed)}", 1)
+        assert status != 0, out
+        assert counts() == (before[0] + 1, before[1] + 1), (before, counts())
+        prompted = latest_prompt()
+        assert f"Enter PIN for the SSH key {line.split()[2]} on " in prompted and "to recover it" in prompted, prompted
+        assert "derives another key than the line's" in journal("skagent-fresh")
+        assert "ssh-ed25519" not in listed()
+        # Its own line: the same key, its comment with it.
+        before = counts()
+        status, out = touching(f"skagent ssh recover {shlex.quote(line)}", 1)
+        assert status == 0 and line in out.splitlines(), out
+        assert counts() == (before[0] + 1, before[1] + 1), (before, counts())
+        assert listed().strip() == line
+        # Its PIN is cached, as after making a key.
+        before = counts()
+        logged_in("derived.pub")
+        assert counts() == (before[0], before[1] + 1), (before, counts())
+        stop_agent("skagent-fresh")
+        # By its descriptor alone, in the popup: nothing to check it
+        # against but the credential's signature.
+        mark = len(machine.succeed("cat ${popupLog} 2>/dev/null || true").splitlines())
+        start_agent("skagent-fresh-popup", popup=True)
+        status, out = touching(f"skagent ssh recover {second.split()[2]}", 1)
+        assert status == 0 and second.split()[1] in out, out
+        shown = [json.loads(entry) for entry in machine.succeed("cat ${popupLog}").splitlines()[mark:] if entry.startswith("{")]
+        states = [message["state"] for message in shown if message["type"] == "show"]
+        assert [state["name"] for state in states] == ["finding", "pin", "touch", "signed"], states
+        assert all(state["request"] == {"kind": "recover-ssh-key"} for state in states), states
+        stop_agent("skagent-fresh-popup")
+        alice_ok(f"mv ~/ssh.toml.known {state}")
+
     unlocks = "for up to 8 hours it signs logins from this machine without a touch, until skagent forgets the PIN"
 
     with subtest("a key of the policy unlocked is another key, and its first use unlocks it on a prompt that says so"):
@@ -847,6 +907,9 @@ pkgs.testers.runNixOSTest {
             "skagent-second",
             "skagent-allow",
             "skagent-notified",
+            "skagent-listing",
+            "skagent-fresh",
+            "skagent-fresh-popup",
             "skagent-ends",
             "skagent-short",
             "skagent-popup-unlock",

@@ -1188,6 +1188,9 @@ pub struct Recovery {
     pub descriptor: Descriptor,
     /// Its public key, if a line was given.
     pub public: Option<Ed25519PublicKey>,
+    /// The user's comment after the descriptor, if a line with one was
+    /// given.
+    pub comment: Option<String>,
 }
 
 impl FromStr for Recovery {
@@ -1199,6 +1202,7 @@ impl FromStr for Recovery {
             return Ok(Self {
                 descriptor,
                 public: None,
+                comment: None,
             });
         }
         let public = PublicKey::from_openssh(text)
@@ -1206,10 +1210,14 @@ impl FromStr for Recovery {
         let KeyData::Ed25519(key) = public.key_data() else {
             bail!("a derived key is an ssh-ed25519 key");
         };
-        let (descriptor, _) = Descriptor::from_comment(public.comment())?;
+        let (descriptor, comment) = Descriptor::from_comment(public.comment())?;
+        if let Some(comment) = comment {
+            check_comment(comment)?;
+        }
         Ok(Self {
             descriptor,
             public: Some(*key),
+            comment: comment.map(str::to_owned),
         })
     }
 }

@@ -62,6 +62,7 @@ IDENTITY = {"emoji": None, "label": "age identity", "fingerprint": "age1pq1x34nz
 OTHER_IDENTITY = {"emoji": None, "label": "age identity", "fingerprint": "age1pq1m3qr47…pgcsy20p3"}
 NEW_IDENTITY = {"emoji": None, "label": "New age identity", "fingerprint": ""}
 NEW_SSH_KEY = {"emoji": None, "label": "New SSH key", "fingerprint": ""}
+RECOVERED_SSH_KEY = {"emoji": None, "label": "SSH key", "fingerprint": ""}
 
 
 def own(name: str, emoji: str, serial: int) -> dict:
@@ -208,6 +209,7 @@ GITHUB = login(named("github.com"))
 GIT = sign("git")
 CREATE = {"kind": "create"}
 CREATE_SSH_KEY = {"kind": "create-ssh-key"}
+RECOVER_SSH_KEY = {"kind": "recover-ssh-key"}
 AGENIX = decrypt("agenix", command=ran("agenix -e secrets/wifi.age"))
 REKEY = batch("agenix rekey")
 LONG_COMMAND = "nix run .#agenix-rekey.x86_64-linux.rekey"
@@ -379,6 +381,9 @@ VARIANTS: list[tuple[str, dict, list[dict], str]] = [
     ("create-ssh-key-pin", pin(NEW_SSH_KEY, CREATE_SSH_KEY), [], ""),
     ("create-ssh-key-touch", touch(NEW_SSH_KEY, CREATE_SSH_KEY), [], ""),
     ("created-ssh-key", signed(NEW_SSH_KEY, CREATE_SSH_KEY), [], ""),
+    ("recover-ssh-key-pin", pin(RECOVERED_SSH_KEY, RECOVER_SSH_KEY), [], ""),
+    ("recover-ssh-key-touch", touch(RECOVERED_SSH_KEY, RECOVER_SSH_KEY), [], ""),
+    ("recovered-ssh-key", signed(RECOVERED_SSH_KEY, RECOVER_SSH_KEY), [], ""),
     # Loading keys, and pairing.
     ("load-pin", load_pin(), [], ""),
     ("load-pin-wrong", load_pin(tries=7), [], ""),

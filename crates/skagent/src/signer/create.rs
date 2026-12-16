@@ -24,12 +24,17 @@ use crate::prompt::PinRequest;
 use crate::routing::RoutedDevice;
 use skagent_fido::ErrorKind;
 
-/// What is created, for the PIN prompt and the popup.
+/// What is created, or recovered, for the PIN prompt and the popup.
 pub(super) struct Creating<'a> {
     /// As the popup shows it.
     pub(super) request: Request,
     /// For the configured prompt and errors: "a new age identity".
     pub(super) what: &'a str,
+    /// What is done with it, for errors: "creating".
+    pub(super) doing: &'a str,
+    /// Which security key is wanted, after "The one": "to create a new age
+    /// identity on".
+    pub(super) wanted: &'a str,
     /// What the PIN is for, there: "create it (the key blinks twice)".
     pub(super) purpose: &'a str,
 }
@@ -82,16 +87,16 @@ impl Signer {
             session.as_deref(),
             WaitingFor::Create {
                 key: key.clone(),
-                what: creating.what.to_owned(),
+                what: creating.wanted.to_owned(),
                 request: creating.request.clone(),
             },
             None,
         )?;
         let mut routed = tokio::select! {
             biased;
-            () = ticket.revoked() => bail!("creating {} cancelled by PIN eviction", creating.what),
+            () = ticket.revoked() => bail!("{} {} cancelled by PIN eviction", creating.doing, creating.what),
             () = popup_cancelled(session.as_deref_mut()) => return Err(anyhow::Error::new(CancelledInPopup)),
-            routed = self.router.for_creating(creating.what, ticket.clone(), on_select, on_wait) => {
+            routed = self.router.for_creating(creating.wanted, ticket.clone(), on_select, on_wait) => {
                 self.waited_for(routed, None, security_key)?
             }
         };
@@ -141,11 +146,11 @@ impl Signer {
                     if !wrong_pin {
                         let context = if rejected {
                             format!(
-                                "creating {}; the PIN is never retried automatically",
-                                creating.what
+                                "{} {}; the PIN is never retried automatically",
+                                creating.doing, creating.what
                             )
                         } else {
-                            format!("creating {}", creating.what)
+                            format!("{} {}", creating.doing, creating.what)
                         };
                         return Err(error.context(context));
                     }
@@ -155,7 +160,7 @@ impl Signer {
         routed
             .identity
             .ensure_present()
-            .with_context(|| format!("creating {}", creating.what))?;
+            .with_context(|| format!("{} {}", creating.doing, creating.what))?;
         // The PIN worked on the key, and something of ours goes on it: pair
         // with it, once.
         let (routed, pairing) = self.pair(None, ticket, session, routed, &pin).await?;
@@ -195,8 +200,8 @@ impl Signer {
         }
         let prompt = self.prompt.as_ref().with_context(|| {
             format!(
-                "creating {} needs a PIN prompt (--pinentry, --askpass or --popup)",
-                creating.what
+                "{} {} needs a PIN prompt (--pinentry, --askpass or --popup)",
+                creating.doing, creating.what
             )
         })?;
         let request = PinRequest {
@@ -284,7 +289,7 @@ impl Touches<'_> {
             // The security key blinks once the user was told what for.
             tokio::select! {
                 biased;
-                () = self.ticket.revoked() => bail!("creating {} cancelled by PIN eviction", self.creating.what),
+                () = self.ticket.revoked() => bail!("{} {} cancelled by PIN eviction", self.creating.doing, self.creating.what),
                 shown = session.show_visibly(touch) => shown?,
             };
         }

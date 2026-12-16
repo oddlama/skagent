@@ -468,6 +468,7 @@ fn a_recovery_names_its_key_by_descriptor_or_line() -> Result<()> {
             == Recovery {
                 descriptor: descriptor(1),
                 public: None,
+                comment: None,
             }
     );
     ensure!(
@@ -475,6 +476,7 @@ fn a_recovery_names_its_key_by_descriptor_or_line() -> Result<()> {
             == Recovery {
                 descriptor: descriptor(1),
                 public: Some(*known.public()),
+                comment: Some("work laptop".to_owned()),
             }
     );
     for wrong in [

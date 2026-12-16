@@ -480,6 +480,10 @@ pub enum Request {
     /// yet, and one more to derive the key. The [`Key`] of the state stands
     /// for the key to be.
     CreateSshKey,
+    /// Recovering an SSH key derived from a security key, by its
+    /// descriptor (`skagent ssh recover`): the PIN and a touch, which derive
+    /// it again. The [`Key`] of the state stands for the key to be.
+    RecoverSshKey,
     /// Data of no known kind.
     Unknown {
         /// Another machine, through a forwarded agent.

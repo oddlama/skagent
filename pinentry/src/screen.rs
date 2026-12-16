@@ -611,6 +611,7 @@ enum Doing<'state> {
     },
     Create,
     CreateSshKey,
+    RecoverSshKey,
     Load,
 }
 
@@ -636,6 +637,7 @@ impl<'state> Doing<'state> {
             },
             Some(Request::Create) => Self::Create,
             Some(Request::CreateSshKey) => Self::CreateSshKey,
+            Some(Request::RecoverSshKey) => Self::RecoverSshKey,
             None => Self::Load,
         }
     }
@@ -667,6 +669,10 @@ impl<'state> Doing<'state> {
             Self::CreateSshKey => vec![
                 Words::plain("Create "),
                 Words::target("a new SSH key", Breaks::Spaces),
+            ],
+            Self::RecoverSshKey => vec![
+                Words::plain("Recover "),
+                Words::target("an SSH key", Breaks::Spaces),
             ],
             Self::Load => match security_key {
                 Some(security_key) => vec![
@@ -711,6 +717,10 @@ impl<'state> Doing<'state> {
                 Words::plain("Created "),
                 Words::target("a new SSH key", Breaks::Spaces),
             ],
+            Self::RecoverSshKey => vec![
+                Words::plain("Recovered "),
+                Words::target("an SSH key", Breaks::Spaces),
+            ],
             Self::Load => vec![
                 Words::plain("Loaded "),
                 Words::target(counted(loaded, "key", "keys"), Breaks::Spaces),
@@ -746,6 +756,7 @@ impl<'state> Doing<'state> {
             Self::Batch { .. } => vec![Words::plain("Couldn’t start decrypting")],
             Self::Create => vec![Words::plain("Couldn’t create the identity")],
             Self::CreateSshKey => vec![Words::plain("Couldn’t create the key")],
+            Self::RecoverSshKey => vec![Words::plain("Couldn’t recover the key")],
             Self::Load => vec![Words::plain("Couldn’t load keys")],
         }
     }
@@ -1146,6 +1157,12 @@ impl<'state> Context<'state> {
                 &["skagent".to_owned(), "ssh".to_owned(), "new".to_owned()],
             )
             .map(Line::Command),
+            Request::RecoverSshKey => Command::of(
+                None,
+                &[],
+                &["skagent".to_owned(), "ssh".to_owned(), "recover".to_owned()],
+            )
+            .map(Line::Command),
         }
     }
 
@@ -1190,7 +1207,7 @@ impl<'state> Context<'state> {
     /// The SSH key, for the footer: an age identity has no name of its own,
     /// and a key being created none yet.
     fn identity(&self) -> Option<Identity> {
-        if self.doing.age() || self.doing == Doing::CreateSshKey {
+        if self.doing.age() || matches!(self.doing, Doing::CreateSshKey | Doing::RecoverSshKey) {
             return None;
         }
         self.key.map(identity)
@@ -1500,7 +1517,7 @@ fn request_details(request: &Request, row: &mut impl FnMut(&'static str, Value))
                 )),
             );
         }
-        Request::Create | Request::CreateSshKey => {}
+        Request::Create | Request::CreateSshKey | Request::RecoverSshKey => {}
     }
 }
 

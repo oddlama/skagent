@@ -493,6 +493,8 @@ impl Signer {
         let creating = Creating {
             request: Request::Create,
             what: "a new age identity",
+            doing: "creating",
+            wanted: "to create a new age identity on",
             purpose: "create it (the key blinks twice)",
         };
         // Listing takes the PIN and no touch, so a wrong PIN or an identity

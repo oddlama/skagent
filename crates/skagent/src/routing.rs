@@ -341,8 +341,9 @@ impl Router {
         self.route_key(None, ticket, "", on_select, on_wait).await
     }
 
-    /// The device to create `what` on ("a new SSH key"), picked like the
-    /// one to load from: see [`Router::for_load`].
+    /// The device to create or recover something on, picked like the one to
+    /// load from (see [`Router::for_load`]); `what` says which, after "The
+    /// one": "to create a new SSH key on".
     pub async fn for_creating(
         &self,
         what: &str,
@@ -1001,7 +1002,7 @@ fn selection_said(for_key: bool, label: &str) -> String {
         tracing::info!("touch the security key whose resident SSH credentials you want to load");
         "The one to load resident SSH keys from.".to_owned()
     } else {
-        tracing::info!(what = label, "touch the security key to create it on");
-        format!("The one to create {label} on.")
+        tracing::info!(which = label, "touch the security key to select it");
+        format!("The one {label}.")
     }
 }

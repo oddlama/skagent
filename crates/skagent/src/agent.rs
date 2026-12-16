@@ -66,7 +66,7 @@ use crate::pin_cache::CredentialKey;
 use crate::popup::cancelled_in_popup;
 use crate::prompt::declined;
 use crate::signer::{
-    self, BatchOutcome, Candidate, Derived, LastWord, Offer, Signer, SigningTicket,
+    self, BatchOutcome, Candidate, Derived, LastWord, Making, Offer, Signer, SigningTicket,
     decryption_purpose,
 };
 use crate::socket::PeerCheckedListener;
@@ -677,6 +677,29 @@ impl AgentSession {
     async fn ssh_new(&self, details: &[u8]) -> Result<Extension> {
         self.age_peer(Program::Agent)?;
         let (policy, comment) = derived::decode_new_request(details)?;
+        let mut user_id = [0_u8; skagent_fido::AGE_USER_ID_BYTES];
+        rustix::rand::getrandom(&mut user_id, rustix::rand::GetRandomFlags::empty())
+            .ok()
+            .filter(|&written| written == user_id.len())
+            .context("getting random bytes for the credential's user id")?;
+        let descriptor = Descriptor::portable(policy, DerivationId::random()?);
+        let line =
+            Box::pin(self.derive_and_note(Making::New(user_id), descriptor, comment)).await?;
+        Ok(Extension {
+            name: derived::NEW_EXTENSION.to_owned(),
+            details: Unparsed::from(derived::new_reply(&line)?),
+        })
+    }
+
+    /// Makes the key `descriptor` names on a security key, new or recovered
+    /// (`making`, [`Signer::create_ssh_key`]), and notes it with `comment`.
+    /// Returns its public key line.
+    async fn derive_and_note(
+        &self,
+        making: Making,
+        descriptor: Descriptor,
+        comment: Option<String>,
+    ) -> Result<String> {
         // What could refuse the key once it is made, before the security
         // key is asked anything.
         let (ticket, known) = {
@@ -685,26 +708,18 @@ impl AgentSession {
             state.derived.check_room()?;
             (self.shared.signer.ticket(), state.derived.credentials())
         };
-        let mut user_id = [0_u8; skagent_fido::AGE_USER_ID_BYTES];
-        rustix::rand::getrandom(&mut user_id, rustix::rand::GetRandomFlags::empty())
-            .ok()
-            .filter(|&written| written == user_id.len())
-            .context("getting random bytes for the credential's user id")?;
-        let id = DerivationId::random()?;
         // Selection, the prompt and the touches end when the client leaves.
         // The commit below always runs to the end once it started.
         let mut created = Hangup::unless_closed(
             self.hangup.as_ref(),
-            self.shared.signer.create_ssh_key(
-                (user_id, Descriptor::portable(policy, id)),
-                &known,
-                ticket,
-            ),
+            self.shared
+                .signer
+                .create_ssh_key((making, descriptor), &known, ticket),
         )
         .await?;
         let key = DerivedKey::new(
             (created.credential.clone(), created.credential_key),
-            Descriptor::portable(policy, id),
+            descriptor,
             created.public,
             comment,
         )?;
@@ -712,15 +727,15 @@ impl AgentSession {
         // The line as the client reads it: if it wouldn't take it, nothing
         // is committed.
         derived::decode_new_reply(&derived::new_reply(&line)?)
-            .context("the new key's line wouldn't read back")?;
+            .context("the key's line wouldn't read back")?;
         let (mut state, _now) = self.shared.state_now().await;
         ensure!(
             state.lock.is_none(),
-            "the agent was locked while the key was made; its descriptor is {}",
+            "the agent was locked while the key was derived; its descriptor is {}",
             key.descriptor()
         );
         // The PIN its credential's keys share, under the strictest policy
-        // of theirs, the new one's included.
+        // of theirs, this one's included.
         let limit = self
             .shared
             .signer
@@ -737,11 +752,16 @@ impl AgentSession {
             .await?;
         drop(state);
         created.show_created();
-        tracing::info!(%fingerprint, %descriptor, "derived a new SSH key");
-        Ok(Extension {
-            name: derived::NEW_EXTENSION.to_owned(),
-            details: Unparsed::from(derived::new_reply(&line)?),
-        })
+        match making {
+            Making::New(_) => tracing::info!(%fingerprint, %descriptor, "derived a new SSH key"),
+            Making::Recover(expected) => tracing::info!(
+                %fingerprint,
+                %descriptor,
+                checked = expected.is_some(),
+                "recovered an SSH key from its security key"
+            ),
+        }
+        Ok(line)
     }
 
     /// Follows the unlock of `key` that just began, until it ends: its time,
@@ -786,10 +806,12 @@ impl AgentSession {
         })
     }
 
-    /// Answers `ssh-recover@skagent`: brings back a derived key that was
-    /// removed, and returns its public key line. The security key isn't
-    /// asked: `ssh.toml` holds what the key was checked against when it was
-    /// made. A key this machine never knew can't be recovered yet.
+    /// Answers `ssh-recover@skagent`: brings back a derived key, and
+    /// returns its public key line. One that was removed without asking the
+    /// security key: `ssh.toml` holds what the key was checked against when
+    /// it was made. One this machine never knew is derived again from its
+    /// security key ([`Making::Recover`]), and has to be the key the line
+    /// names, if a line was given.
     async fn ssh_recover(&self, details: &[u8]) -> Result<Extension> {
         self.age_peer(Program::Agent)?;
         let recovery = derived::decode_recover_request(details)?;
@@ -823,13 +845,20 @@ impl AgentSession {
                 "the line's key isn't the one this descriptor gives"
             );
         }
-        let recovered = state.derived.recover(&recovery.descriptor)?.with_context(|| {
-            format!(
-                "skagent knows no removed key with the descriptor {}; recovering a key from its \
-                 security key alone comes later",
-                recovery.descriptor
-            )
-        })?;
+        let Some(recovered) = state.derived.recover(&recovery.descriptor)? else {
+            // Never known here: derived again, from its security key.
+            drop(state);
+            let line = Box::pin(self.derive_and_note(
+                Making::Recover(recovery.public),
+                recovery.descriptor,
+                recovery.comment,
+            ))
+            .await?;
+            return Ok(Extension {
+                name: derived::RECOVER_EXTENSION.to_owned(),
+                details: Unparsed::from(derived::new_reply(&line)?),
+            });
+        };
         let limit = self
             .shared
             .signer

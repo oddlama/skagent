@@ -220,6 +220,47 @@ impl Job for DerivedJob<'_> {
     }
 }
 
+/// What `skagent ssh new` or `skagent ssh recover` asks of a security key.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Making {
+    /// A new key: the credential is created if the security key holds
+    /// none, with this random user id.
+    New([u8; AGE_USER_ID_BYTES]),
+    /// A key made before, derived again: the credential has to be there.
+    /// Its public key, if the user named it: the key has to be that one.
+    Recover(Option<Ed25519PublicKey>),
+}
+
+impl Making {
+    fn request(self) -> Request {
+        match self {
+            Self::New(_) => Request::CreateSshKey,
+            Self::Recover(_) => Request::RecoverSshKey,
+        }
+    }
+
+    /// What is made, as its prompt and errors say it; `recovered`: the key
+    /// a recovery is of, in words.
+    fn creating(self, recovered: &str) -> Creating<'_> {
+        match self {
+            Self::New(_) => Creating {
+                request: self.request(),
+                what: "a new SSH key",
+                doing: "creating",
+                wanted: "to create a new SSH key on",
+                purpose: "create it (the key blinks once, or twice the first time)",
+            },
+            Self::Recover(_) => Creating {
+                request: self.request(),
+                what: recovered,
+                doing: "recovering",
+                wanted: "to recover an SSH key from",
+                purpose: "recover it (the key blinks once)",
+            },
+        }
+    }
+}
+
 /// A new derived key, not yet known to the agent: what its security key
 /// answered, and what the agent remembers about the security key once it
 /// commits.
@@ -240,6 +281,8 @@ pub(crate) struct CreatedSshKey {
     pairing: Option<PairingCredential>,
     popup: Option<PopupSession>,
     popup_key: Key,
+    /// Made or recovered, as the popup shows it.
+    request: Request,
     security_key: Option<skagent_popup::SecurityKey>,
 }
 
@@ -251,7 +294,7 @@ impl CreatedSshKey {
                 session,
                 Shown::Signed {
                     key: self.popup_key.clone(),
-                    request: Request::CreateSshKey,
+                    request: self.request.clone(),
                     security_key: self.security_key.clone(),
                 },
             );
@@ -606,30 +649,37 @@ impl Signer {
         Ok((ends, Some(unlocked)))
     }
 
-    /// Creates the derived key `descriptor` names (its policy, its id) on a
-    /// security key, picked like a load picks it: asks for its PIN,
-    /// creates the credential SSH keys are derived from if the key holds
-    /// none (a touch, `user_id` its random user id) and derives the key (a
-    /// touch). A credential the security key lists has to have the public
-    /// key `known` holds for it, if `known` holds it. Nothing is remembered
+    /// Makes the derived key `descriptor` names (its policy, its id) on a
+    /// security key, picked like a load picks it: asks for its PIN, for a
+    /// new key creates the credential SSH keys are derived from if the
+    /// security key holds none (a touch), and derives the key (a touch). A
+    /// credential the security key lists has to have the public key `known`
+    /// holds for it, if `known` holds it; a recovered key has to be the one
+    /// the user named, if they named its public key. Nothing is remembered
     /// before [`Signer::commit_created_ssh`].
     ///
     /// # Errors
     ///
     /// Returns an error if selection, the PIN prompt or the security key
     /// fails, the security key lists several credentials SSH keys are
-    /// derived from or one with another public key than the one known, the
-    /// answer isn't signed by the credential, or the request is revoked or
-    /// cancelled.
+    /// derived from or one with another public key than the one known, or
+    /// none to recover a key from, the answer isn't signed by the
+    /// credential, a recovered key isn't the one named, or the request is
+    /// revoked or cancelled.
     pub(crate) async fn create_ssh_key(
         &self,
-        (user_id, descriptor): ([u8; AGE_USER_ID_BYTES], Descriptor),
+        (making, descriptor): (Making, Descriptor),
         known: &[(SshCredential, [u8; AGE_PUBLIC_KEY_BYTES])],
         ticket: SigningTicket,
     ) -> Result<CreatedSshKey> {
+        let request = making.request();
         let key = Key {
             emoji: None,
-            label: "New SSH key".to_owned(),
+            label: match making {
+                Making::New(_) => "New SSH key",
+                Making::Recover(_) => "SSH key",
+            }
+            .to_owned(),
             fingerprint: String::new(),
         };
         let queued = Queued {
@@ -641,7 +691,7 @@ impl Signer {
                 session,
                 Shown::Finding {
                     key: key.clone(),
-                    request: Request::CreateSshKey,
+                    request: request.clone(),
                     // Whichever security key is plugged in.
                     security_key: None,
                 },
@@ -650,7 +700,7 @@ impl Signer {
         let mut security_key = None;
         let created = self
             .create_ssh_on_device(
-                (user_id, descriptor),
+                (making, descriptor),
                 known,
                 &ticket,
                 &key,
@@ -666,13 +716,8 @@ impl Signer {
             }
             Err(error) => {
                 if let Some(session) = session.as_mut()
-                    && let Some(state) = final_state(
-                        &error,
-                        &ticket,
-                        Some(key),
-                        security_key,
-                        Some(Request::CreateSshKey),
-                    )
+                    && let Some(state) =
+                        final_state(&error, &ticket, Some(key), security_key, Some(request))
                 {
                     show_best_effort(session, state);
                 }
@@ -683,18 +728,15 @@ impl Signer {
 
     async fn create_ssh_on_device(
         &self,
-        (user_id, descriptor): ([u8; AGE_USER_ID_BYTES], Descriptor),
+        (making, descriptor): (Making, Descriptor),
         known: &[(SshCredential, [u8; AGE_PUBLIC_KEY_BYTES])],
         ticket: &SigningTicket,
         key: &Key,
         mut session: Option<&mut PopupSession>,
         security_key: &mut Option<skagent_popup::SecurityKey>,
     ) -> Result<CreatedSshKey> {
-        let creating = Creating {
-            request: Request::CreateSshKey,
-            what: "a new SSH key",
-            purpose: "create it (the key blinks once, or twice the first time)",
-        };
+        let recovered = format!("the SSH key {descriptor}");
+        let creating = making.creating(&recovered);
         // Looking takes the PIN and no touch: a wrong PIN, or a credential
         // that isn't the one known, never asks for one.
         let known = known.to_vec();
@@ -721,24 +763,29 @@ impl Signer {
             creating: &creating,
             security_key: security_key.clone(),
         };
-        let (routed, pin, (credential, credential_key), again) = if let Some(found) = listed {
-            (routed, pin, found, false)
-        } else {
-            let (routed, pin, made) = shown
-                .run(
-                    session.as_deref_mut(),
-                    false,
-                    routed,
-                    pin,
-                    move |device, pin| device.create_ssh_credential(&user_id, pin),
-                )
-                .await
-                .context("creating the credential SSH keys are derived from")?;
-            tracing::info!(
-                "created the credential SSH keys are derived from; touch the security key once \
+        let (routed, pin, (credential, credential_key), again) = match (listed, making) {
+            (Some(found), _) => (routed, pin, found, false),
+            (None, Making::Recover(_)) => bail!(
+                "the security key holds no credential SSH keys are derived from, so no key of it \
+                 is recovered from it"
+            ),
+            (None, Making::New(user_id)) => {
+                let (routed, pin, made) = shown
+                    .run(
+                        session.as_deref_mut(),
+                        false,
+                        routed,
+                        pin,
+                        move |device, pin| device.create_ssh_credential(&user_id, pin),
+                    )
+                    .await
+                    .context("creating the credential SSH keys are derived from")?;
+                tracing::info!(
+                    "created the credential SSH keys are derived from; touch the security key once \
                  more for the key"
-            );
-            (routed, pin, made, true)
+                );
+                (routed, pin, made, true)
+            }
         };
 
         let salt = derived::salt(descriptor.policy, &descriptor.id);
@@ -750,17 +797,26 @@ impl Signer {
                 Ok((answer, retries))
             })
             .await
-            .context("deriving the new SSH key")?;
+            .context("deriving the SSH key")?;
         routed
             .identity
             .ensure_present()
-            .context("after creating an SSH key")?;
+            .context("after deriving an SSH key")?;
         if !signed_by(&answer, &credential_key) {
             return Err(anyhow::Error::new(AnswerMismatch::Signature))
-                .context("deriving the new SSH key");
+                .context("deriving the SSH key");
         }
         let public = Ed25519Seed::from_device_output(&answer.secret)?.public_key()?;
         drop(answer);
+        // A recovery mismatch recovers nothing: another security key, or
+        // another descriptor than the line's.
+        if let Making::Recover(Some(expected)) = making {
+            ensure!(
+                public == expected,
+                "this security key derives another key than the line's for {descriptor}: \
+                 nothing is recovered"
+            );
+        }
         Ok(CreatedSshKey {
             credential,
             credential_key,
@@ -773,6 +829,7 @@ impl Signer {
             pairing,
             popup: None,
             popup_key: key.clone(),
+            request: creating.request.clone(),
             security_key: None,
         })
     }

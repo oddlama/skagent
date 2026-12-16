@@ -19,6 +19,7 @@ mod unlocked;
 pub use age::purpose as decryption_purpose;
 pub(crate) use age::{Derived, Offer};
 pub use batch::BatchOutcome;
+pub(crate) use ssh::Making;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -219,7 +220,9 @@ pub(crate) enum WaitingFor {
         label: String,
         request: Request,
     },
-    /// Creating `what` (shown as `key` in the popup): any security key.
+    /// Creating or recovering something (shown as `key` in the popup) on
+    /// any security key, `what` saying which one after "The one": "to
+    /// create a new SSH key on".
     Create {
         key: Key,
         what: String,
@@ -2717,7 +2720,7 @@ fn wait_notified(
             }
             (_, WaitingFor::Key { label, .. }) => format!("The one holding {label}."),
             (_, WaitingFor::Load) => "To load its SSH keys into skagent.".to_owned(),
-            (_, WaitingFor::Create { what, .. }) => format!("To create {what} on it."),
+            (_, WaitingFor::Create { what, .. }) => format!("The one {what}."),
         };
         // Replacing the guard closes the previous notification.
         drop(shown.replace(notifier.show(&summary, &body)));
