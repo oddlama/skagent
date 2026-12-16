@@ -507,15 +507,22 @@ other data its touch.
   under their security key.
 - **A fresh machine:** `skagent load` finds `skagent:ssh` with the PIN and no
   touch, but which keys exist isn't on the security key. The configuration
-  names them (id, policy, algorithm, under the fingerprint they should
-  have), and the first derivation is checked against it. Per-host keys are
-  new on a new machine anyway.
+  names them by their public key line (id, policy, algorithm and public
+  key), under the fingerprint they should have, and optionally the
+  security key that holds them. A load adds those `ssh.toml` doesn't hold
+  (and never one the user removed), unverified, and the first derivation
+  is checked against the line: a credential that derives another key lets
+  go of it. Per-host keys are new on a new machine anyway.
 - **Removal** (`ssh-add -d`, `-D`): the key leaves the list, its seed and
   grants are wiped and its tickets revoked. `ssh.toml` keeps its id and
   public key as recovery data, so `skagent ssh recover` brings it back.
 - **Destinations** for derived keys come from the configuration, since
   `ssh-add -h` can't reach a key that wasn't added with `ssh-add`. They come
-  with unlocked keys, before unattended signing is recommended.
+  with unlocked keys, before unattended signing is recommended. They are
+  written as `ssh-add -h` takes them, and their host keys come from the
+  `known_hosts` files when the agent starts, as `ssh-add -h` reads them
+  when it adds a key. A destination whose host has no key there stays, and
+  allows nothing.
 - **`ssh-mldsa44-ed25519` on the wire:** `ssh-key` 0.6.7 only takes unknown
   algorithms as `name@domain` (`algorithm/name.rs`), so ssh-agent-lib can
   neither list such a key nor decode a sign request for it. Either `ssh-key`
@@ -684,10 +691,31 @@ watch the test fail, restore.
      Open: the popup's screens for an unlock
      ([`briefs/touchless.md`](briefs/touchless.md)), forwarded requests of
      unlocked keys (step 7).
-   - **5c.** `skagent ssh recover` for a key this machine never knew (from
-     its security key, checking the key line), `skagent ssh list` and
-     `skagent list`, `skagent load` on a fresh machine (keys named in the
-     configuration), destinations from the configuration.
+   - ~~**5c.**~~ Done, in four parts:
+     - `skagent list` shows derived keys under their security key, with the
+       descriptor, the cached PIN and the unlock, and removed keys apart;
+       `skagent ssh list` prints the lines (`--removed`: the removed ones).
+     - `skagent ssh recover` for a key this machine never knew: derived
+       again from its security key like a new one (the one credential, never
+       created here), and with a line, it has to be the line's key. The popup
+       has `recover-ssh-key`.
+     - A fresh machine: `derived` and `security-key` in a key's
+       configuration, added by `skagent load` unverified and checked by
+       their first use; the load caches the credential's PIN, also for keys
+       already known. A recovery by descriptor alone is checked against the
+       configured line.
+     - `destinations` in a derived key's configuration, as `ssh-add -h`
+       takes them, with the host keys of the `known_hosts` files read at the
+       agent's start (`KnownHosts::keys_for`). Derived keys follow OpenSSH's
+       rules for constrained keys like sk keys: listed, signed with and
+       removed only where they allow, logins only. A constraint whose
+       destination has no usable key now allows nothing beyond its first
+       hop either, for `ssh-add -h`'s constraints too.
+     - Tested in `vm-ssh-derived`: the listings, a key recovered on a fresh
+       machine by its line and by its descriptor in the popup, a line
+       whose key isn't its descriptor's refused, the configured keys of one
+       security key added and checked, a stranger's let go of, and a login
+       kept to its destination.
 6. **Batches for SSH,** derived `touch` keys and sk keys with
    `touch = "batch"`, one grant per key, `--signatures`.
 7. **Forwarded requests,** the three settings, the confirming touch, the

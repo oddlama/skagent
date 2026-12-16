@@ -585,6 +585,48 @@ brings one back:
 $ skagent ssh recover "$(cat work-laptop.pub)"
 ```
 
+On a machine that never knew the key, the same command derives it again
+from its security key (the PIN and a touch), and with a line, it has to be
+that line's key. `skagent ssh list` prints the lines of the keys skagent
+knows, for `authorized_keys`; `skagent list` shows them under their
+security key.
+
+#### On a new machine
+
+Name a key in the configuration by its line, and `skagent load` adds it
+from the security key that holds it, with the PIN and no touch:
+
+```nix
+services.skagent.keys."SHA256:jSwJaTiklUj9JDnFzK8xaMOv46T0JMjXk0xTEeBC/0I" = {
+  derived = "ssh-ed25519 AAAAC3Nz… skagent:v1:portable:touch:3f9c… work laptop";
+  securityKey = "12345678"; # optional: only from this one (serial or pairing-…)
+};
+```
+
+In `config.toml` these are `derived` and `security-key`. A key added this
+way is checked by its first use: `skagent list` says "Checked: not yet"
+until then. If its security key derives another key, the key is dropped,
+and a load of the right security key adds it again. A key you removed
+isn't added again.
+
+#### Where a key may be used
+
+`ssh-add -h` can't reach a derived key, so its destinations come from the
+configuration, written the way `ssh-add -h` takes them:
+
+```nix
+services.skagent.keys."SHA256:jSwJaTiklUj9JDnFzK8xaMOv46T0JMjXk0xTEeBC/0I" = {
+  derived = "ssh-ed25519 AAAAC3Nz… skagent:v1:portable:touch:3f9c… work laptop";
+  destinations = [ "github.com" "jump>alice@build.internal" ];
+};
+```
+
+skagent looks the hosts up in your `known_hosts` files when it starts, as
+`ssh-add -h` does when it adds a key: restart it after adding a host. A
+host the files hold no key for allows nothing, and the log says so. Like a
+key added with `ssh-add -h`, such a key signs only logins into those hosts:
+no git commits, no `ssh-keygen -Y sign`.
+
 #### Keys that unlock
 
 A key made with `--policy unlocked` is unlocked once, with the PIN and a
@@ -615,8 +657,7 @@ an unlock yet. Only the agent that keeps `ssh.toml` unlocks keys. While a key
 is unlocked, its private key is in skagent's memory, and anything running as
 you can log in with it without you doing anything.
 
-Recovering a key on a machine that never knew it and post-quantum keys are
-planned ([`docs/ssh-derived.md`](docs/ssh-derived.md)).
+Post-quantum keys are planned ([`docs/ssh-derived.md`](docs/ssh-derived.md)).
 
 ### age
 
