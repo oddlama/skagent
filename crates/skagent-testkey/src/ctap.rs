@@ -26,6 +26,9 @@ const GET_ASSERTION: u8 = 0x02;
 /// `authenticatorGetInfo`.
 const GET_INFO: u8 = 0x04;
 
+/// `authData` in an `authenticatorGetAssertion` response.
+const GET_ASSERTION_AUTH_DATA: i128 = 0x02;
+
 /// Map keys of the parameters we look at.
 const MAKE_CREDENTIAL_RP: i128 = 0x02;
 const MAKE_CREDENTIAL_OPTIONS: i128 = 0x07;
@@ -171,6 +174,53 @@ pub fn list_hmac_secret(request: &[u8], response: Vec<u8>) -> Result<Vec<u8>> {
     ciborium::into_writer(&Value::Map(info), &mut patched)
         .context("encoding authenticatorGetInfo with hmac-secret")?;
     Ok(patched)
+}
+
+/// Changes the answer of a successful `authenticatorGetAssertion` that
+/// derived a secret (hmac-secret), after the credential signed it, as a
+/// relay between the computer and the key would that read the answer and
+/// passed it on encrypted again: the last byte of the authenticator data,
+/// which is in the encrypted answer, is flipped. The signature no longer
+/// fits, and the answer decrypts to something else. Other requests and
+/// failed ones are left alone. Returns the response, and whether it was
+/// changed.
+///
+/// # Errors
+///
+/// Returns an error if a request or response we must change isn't the CBOR
+/// it must be.
+pub fn tamper_with_derivation(request: &[u8], response: Vec<u8>) -> Result<(Vec<u8>, bool)> {
+    let Some((&GET_ASSERTION, parameters)) = request.split_first() else {
+        return Ok((response, false));
+    };
+    let derives = lookup(&parse_map(parameters)?, GET_ASSERTION_EXTENSIONS)
+        .and_then(Value::as_map)
+        .is_some_and(|extensions| {
+            extensions
+                .iter()
+                .any(|(name, _)| name.as_text() == Some(HMAC_SECRET))
+        });
+    let Some((&STATUS_OK, payload)) = response.split_first() else {
+        return Ok((response, false));
+    };
+    if !derives {
+        return Ok((response, false));
+    }
+    let mut assertion = parse_map(payload)?;
+    let Some((_, Value::Bytes(auth_data))) = assertion.iter_mut().find(|(key, _)| {
+        key.as_integer()
+            .is_some_and(|key| i128::from(key) == GET_ASSERTION_AUTH_DATA)
+    }) else {
+        bail!("authenticatorGetAssertion's response has no authenticator data");
+    };
+    let Some(last) = auth_data.last_mut() else {
+        bail!("authenticatorGetAssertion's authenticator data is empty");
+    };
+    *last ^= 0x01;
+    let mut changed = vec![STATUS_OK];
+    ciborium::into_writer(&Value::Map(assertion), &mut changed)
+        .context("encoding the changed authenticatorGetAssertion response")?;
+    Ok((changed, true))
 }
 
 fn parse_map(parameters: &[u8]) -> Result<Vec<(Value, Value)>> {

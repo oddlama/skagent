@@ -16,7 +16,7 @@ use skagent_testkey::catalog::Catalog;
 use skagent_testkey::ctap::{
     STATUS_INVALID_CBOR, STATUS_KEEPALIVE_CANCEL, STATUS_OK, STATUS_OPERATION_DENIED,
     STATUS_PIN_AUTH_INVALID, STATUS_UP_REQUIRED, TouchRequirement, list_hmac_secret,
-    touch_requirement,
+    tamper_with_derivation, touch_requirement,
 };
 use skagent_testkey::touch::{DEFAULT_TOUCH_TIMEOUT, Touch, TouchOutcome};
 use skagent_testkey::vendor;
@@ -72,6 +72,12 @@ struct Cli {
     /// same credentials, PIN and serial, like replugging a real key.
     #[arg(long)]
     unplugged_file: Option<PathBuf>,
+
+    /// While this file exists, the answer of a derivation (hmac-secret) is
+    /// changed after the credential signed it, as a relay between the
+    /// computer and the key would that read it.
+    #[arg(long)]
+    tamper_file: Option<PathBuf>,
 }
 
 /// The uhid device, shared with the handler; empty while unplugged.
@@ -163,6 +169,7 @@ fn run(cli: Cli) -> Result<()> {
         undo,
         catalog: Catalog::default(),
         device: Rc::clone(&port),
+        tamper_file: cli.tamper_file.clone(),
     });
     tracing::info!(name = %cli.name, touch = ?cli.touch, serial = ?cli.serial, "test key ready");
 
@@ -236,6 +243,8 @@ struct CborHandler {
     catalog: Catalog,
     /// Read while waiting for a touch, to notice `CTAPHID_CANCEL`.
     device: Rc<Port>,
+    /// `--tamper-file`.
+    tamper_file: Option<PathBuf>,
 }
 
 impl CborHandler {
@@ -256,9 +265,19 @@ impl CborHandler {
         let response = self.catalog.repair(request, response).map_err(|error| {
             soft_fido2_transport::Error::Other(format!("completing credential listing: {error}"))
         })?;
-        list_hmac_secret(request, response).map_err(|error| {
+        let response = list_hmac_secret(request, response).map_err(|error| {
             soft_fido2_transport::Error::Other(format!("listing hmac-secret: {error}"))
-        })
+        })?;
+        if !self.tamper_file.as_deref().is_some_and(Path::exists) {
+            return Ok(response);
+        }
+        let (response, changed) = tamper_with_derivation(request, response).map_err(|error| {
+            soft_fido2_transport::Error::Other(format!("changing a derivation's answer: {error}"))
+        })?;
+        if changed {
+            tracing::info!("changed a derivation's answer after it was signed (--tamper-file)");
+        }
+        Ok(response)
     }
 }
 

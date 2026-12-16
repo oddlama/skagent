@@ -4,7 +4,9 @@
 
 use anyhow::{Context as _, Result, ensure};
 use ciborium::Value;
-use skagent_testkey::ctap::{TouchRequirement, list_hmac_secret, touch_requirement};
+use skagent_testkey::ctap::{
+    TouchRequirement, list_hmac_secret, tamper_with_derivation, touch_requirement,
+};
 
 fn request(command: u8, parameters: Vec<(Value, Value)>) -> Result<Vec<u8>> {
     let mut bytes = vec![command];
@@ -223,4 +225,56 @@ fn malformed_requests_are_rejected() {
         touch_requirement(&[0x02, 0x01]).is_err(),
         "non-map accepted"
     );
+}
+
+/// A successful `authenticatorGetAssertion` response with `auth_data`.
+fn assertion_response(auth_data: Vec<u8>) -> Result<Vec<u8>> {
+    let mut bytes = vec![0];
+    ciborium::into_writer(
+        &Value::Map(vec![
+            (Value::Integer(2.into()), Value::Bytes(auth_data)),
+            (Value::Integer(3.into()), Value::Bytes(vec![9; 64])),
+        ]),
+        &mut bytes,
+    )
+    .context("encoding test response")?;
+    Ok(bytes)
+}
+
+fn auth_data_of(response: &[u8]) -> Result<Vec<u8>> {
+    let (status, payload) = response.split_first().context("empty response")?;
+    ensure!(*status == 0, "status {status}");
+    let value: Value = ciborium::from_reader(payload).context("decoding the response")?;
+    value
+        .as_map()
+        .context("not a map")?
+        .iter()
+        .find(|(key, _)| key.as_integer() == Some(2.into()))
+        .and_then(|(_, value)| value.as_bytes())
+        .cloned()
+        .context("no authenticator data")
+}
+
+#[test]
+fn a_tampered_derivation_has_its_answer_changed_and_nothing_else() -> Result<()> {
+    let auth_data = vec![1, 2, 3, 4, 5];
+    let (changed, tampered) = tamper_with_derivation(
+        &derivation(Some(true))?,
+        assertion_response(auth_data.clone())?,
+    )?;
+    ensure!(tampered);
+    ensure!(
+        auth_data_of(&changed)? == [1, 2, 3, 4, 4],
+        "the last byte is flipped"
+    );
+
+    // A plain signature, another command and a failure stay as they are.
+    let response = assertion_response(auth_data.clone())?;
+    let (same, tampered) = tamper_with_derivation(&get_assertion(Some(true))?, response.clone())?;
+    ensure!(!tampered && same == response);
+    let (same, tampered) = tamper_with_derivation(&[0x04], response.clone())?;
+    ensure!(!tampered && same == response);
+    let (same, tampered) = tamper_with_derivation(&derivation(Some(true))?, vec![0x27])?;
+    ensure!(!tampered && same == [0x27]);
+    Ok(())
 }
