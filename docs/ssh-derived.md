@@ -581,9 +581,19 @@ watch the test fail, restore.
    one never replaced, and the virtual key's `--tamper-file` changing the
    encrypted answer after signing, as a relay would. Derived SSH keys take
    the same check with them in step 5.
-4. **A credential and a key.** Seeds, grants, tickets and lifetimes by key;
-   the PIN's deadline the strictest of its keys', shortened at once by a
-   stricter sibling and never lengthened by a removal.
+4. ~~**A credential and a key.**~~ Done as far as it goes without derived
+   keys. `KeyId` names a key apart from its credential (`CredentialKey`):
+   tickets and a batch's seeds go by key, so removing one key revokes its
+   requests only; the PIN, bindings, routing and the device's lock stay the
+   credential's. Every key today is its credential's own, so nothing behaves
+   differently; step 5 adds the derivation's id to `KeyId`. The PIN's
+   deadline only ever moves earlier (`CachePolicy::stricter`,
+   `PinCache::tighten`): a stricter policy shortens a cached PIN at once, or
+   ends it with what was granted on it, and nothing lengthens it. What calls
+   it comes with step 5: a key added to a credential that holds others
+   tightens the PIN they share, and a key removed leaves it as it is; the
+   PIN and the binding go with the credential's last key. Touchless grants
+   stay on the PIN: they are a native key's, whose key is its credential.
 5. **`skagent:ssh` and `ssh-ed25519`.** The credential, the derivation, the
    three policies, `ssh.toml`, the recovery descriptor (recovery checks the
    key line), `skagent ssh new|recover|list|unlock`,
