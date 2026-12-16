@@ -53,6 +53,11 @@ pkgs.testers.runNixOSTest {
     ];
     services.openssh.enable = true;
     security.polkit.enable = true;
+    # Real logind PrepareForSleep, without suspending the test driver.
+    systemd.services.systemd-suspend.serviceConfig.ExecStart = [
+      ""
+      "${pkgs.coreutils}/bin/sleep 1"
+    ];
     # A logind session for alice: PINs are only cached while lock and sleep
     # can be watched.
     services.getty.autologinUser = "alice";
@@ -650,13 +655,132 @@ pkgs.testers.runNixOSTest {
         assert counts() == (before[0], before[1] + 1) and len(confirmations()) == asked + 1, (before, counts())
         stop_agent("skagent-notified")
 
+    def ended(unit: str, reason: str, count: int) -> None:
+        """Waits until the unit logged `count` unlocks ended for `reason`."""
+        retry(
+            lambda _last_try: journal(unit).count(f"reason={reason}") >= count,
+            timeout_seconds=15,
+        )
+
+    def touched_again(key: str) -> None:
+        """A login with `key` that takes a touch: the key was locked. It unlocks it again."""
+        touched_before = touches()
+        logged_in(key)
+        assert touches() == touched_before + 1, "no touch"
+
+    with subtest("whatever ends PINs ends an unlock: the agent's lock, the session's lock, suspend, forget"):
+        start_agent("skagent-ends")
+        status, out = touching("skagent ssh new --policy unlocked-detached --comment detached", 1)
+        assert status == 0, out
+        detached = out.splitlines()[0]
+        assert ":unlocked-detached:" in detached, detached
+        alice_ok(f"echo {shlex.quote(detached)} > ~/detached.pub && cat ~/detached.pub >> ~/.ssh/authorized_keys")
+        dropped = "PINs were dropped (lock, sleep or a request to forget them)"
+        logged_in("unlocking.pub")
+        quietly("unlocking.pub")
+        lock = "SSH_ASKPASS=test-askpass SSH_ASKPASS_REQUIRE=force SKAGENT_TEST_ANSWER=lock-passphrase"
+        alice_ok(f"{lock} ssh-add -x && {lock} ssh-add -X")
+        ended("skagent-ends", dropped, 1)
+        touched_again("unlocking.pub")
+        quietly("unlocking.pub")
+        session = machine.succeed("loginctl show-user alice -p Display --value").strip()
+        machine.succeed(f"loginctl lock-session {session}")
+        ended("skagent-ends", dropped, 2)
+        touched_again("unlocking.pub")
+        quietly("unlocking.pub")
+        machine.succeed("systemctl suspend")
+        ended("skagent-ends", dropped, 3)
+        machine.wait_until_succeeds("systemd-inhibit --list --no-pager | grep skagent >/dev/null")
+        touched_again("unlocking.pub")
+        # A detached key as well: nothing but the security key's absence spares it.
+        # The PIN is cached: the confirmation says what a detached unlock is.
+        asked = len(confirmations())
+        logged_in("detached.pub")
+        said = confirmations()
+        assert len(said) == asked + 1, said
+        assert ", also while the security key is unplugged, until skagent forgets the PIN?" in said[-1], said[-1]
+        quietly("detached.pub")
+        alice_ok("skagent forget --socket ${socket}")
+        ended("skagent-ends", dropped, 5)
+        touched_again("detached.pub")
+        touched_again("unlocking.pub")
+
+    with subtest("unplugging the security key ends an unlock, not a detached one, which signs on without it"):
+        quietly("unlocking.pub")
+        quietly("detached.pub")
+        machine.succeed("touch ${unpluggedFile}")
+        machine.wait_until_fails("fido2-token -L | grep -F 'test key one' >/dev/null", timeout=10)
+        ended("skagent-ends", "the security key was unplugged", 1)
+        quietly("detached.pub")
+        quietly("detached.pub")
+        machine.succeed("rm ${unpluggedFile}")
+        machine.wait_until_succeeds("fido2-token -L | grep -F 'test key one' >/dev/null", timeout=10)
+        # Replugged: still the same unlock.
+        quietly("detached.pub")
+        assert journal("skagent-ends").count("the security key was unplugged") == 1
+        # The other key: a new plug-in that nothing proves to be the bound
+        # one (no pairing here) is selected by a touch, then the derivation.
+        touched_before = touches()
+        status, out = touching(login_command("unlocking.pub"), 2)
+        assert status == 0 and "logged-in" in out and touches() == touched_before + 2, out
+        quietly("unlocking.pub")
+
+    with subtest("removing a key ends its unlock, and ssh-add -D every unlock"):
+        quietly("unlocking.pub")
+        quietly("detached.pub")
+        alice_ok("ssh-add -d ~/unlocking.pub")
+        ended("skagent-ends", "the key was removed", 1)
+        quietly("detached.pub")
+        alice_ok(f"skagent ssh recover {shlex.quote(unlocking.split()[2])}")
+        touched_again("unlocking.pub")
+        alice_ok("ssh-add -D")
+        ended("skagent-ends", "PINs were dropped (lock, sleep or a request to forget them)", 7)
+        alice_ok(f"skagent ssh recover {shlex.quote(unlocking.split()[2])}")
+        alice_ok(f"skagent ssh recover {shlex.quote(detached.split()[2])}")
+        for key in ["derived.pub", "second.pub"]:
+            name = alice_ok(f"cat ~/{key}").split()[2]
+            alice(f"skagent ssh recover {shlex.quote(name)}")
+        touched_again("unlocking.pub")
+        touched_again("detached.pub")
+
+    with subtest("forget while the unlock's touch is awaited: nothing is held"):
+        alice_ok("skagent forget --socket ${socket}")
+        background(f"skagent ssh unlock {fingerprint('unlocking.pub')}")
+        derivations = journal("testkey").count(derivation)
+        retry(lambda _last_try: journal("testkey").count(derivation) > derivations, timeout_seconds=15)
+        alice_ok("skagent forget --socket ${socket}")
+        status, out = finished()
+        assert status != 0, out
+        touched_again("unlocking.pub")
+        stop_agent("skagent-ends")
+
+    with subtest("an unlock ends with its key's lifetime, and when it isn't used for its idle time"):
+        start_agent(
+            "skagent-short",
+            f"--pin-policy fingerprint={fingerprint('unlocking.pub')},lifetime=4s",
+            f"--pin-policy fingerprint={fingerprint('detached.pub')},idle=3s",
+        )
+        logged_in("unlocking.pub")
+        quietly("unlocking.pub")
+        ended("skagent-short", "its time is up", 1)
+        touched_again("unlocking.pub")
+        logged_in("detached.pub")
+        # Each use starts its idle time again.
+        machine.sleep(2)
+        quietly("detached.pub")
+        machine.sleep(2)
+        quietly("detached.pub")
+        ended("skagent-short", "it wasn't used for a while", 1)
+        touched_again("detached.pub")
+        stop_agent("skagent-short")
+
     with subtest("with the popup, a key that unlocks takes a touch every time and isn't unlocked"):
         start_agent("skagent-popup-unlock", popup=True)
         touched_before = touches()
         logged_in("unlocking.pub")
         logged_in("unlocking.pub")
         assert touches() == touched_before + 2
-        status, out = alice("skagent ssh unlock")
+        status, out = alice(f"skagent ssh unlock {fingerprint('unlocking.pub')}")
         assert status != 0, out
         assert "popup can't show what an unlock grants" in journal("skagent-popup-unlock")
         stop_agent("skagent-popup-unlock")
@@ -723,6 +847,8 @@ pkgs.testers.runNixOSTest {
             "skagent-second",
             "skagent-allow",
             "skagent-notified",
+            "skagent-ends",
+            "skagent-short",
             "skagent-popup-unlock",
         ]:
             assert "${pin}" not in messages(unit), unit
