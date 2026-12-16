@@ -138,6 +138,9 @@ pkgs.testers.runNixOSTest {
         assert result == "success", (result, journal("skagent-load"), journal("skagent"))
 
     machine.wait_for_unit("home-manager-alice.service")
+    # Autologin starts her user manager: until her session is there, the
+    # unit is inactive with nothing queued, and waiting for it fails.
+    machine.wait_until_succeeds("loginctl show-user alice -p Sessions --value | grep . >/dev/null")
     machine.wait_for_unit("user@${toString uid}.service")
     machine.succeed(
         "systemd-run --unit testkey --setenv SKAGENT_TESTKEY_PIN=${pin}"
