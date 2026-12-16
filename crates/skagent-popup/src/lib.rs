@@ -471,6 +471,11 @@ pub enum Request {
     /// credential and one more to read its recipient. The [`Key`] of the
     /// state stands for the identity to be.
     Create,
+    /// Creating an SSH key derived from a security key: the PIN, a touch for
+    /// the credential it is derived from if the security key holds none
+    /// yet, and one more to derive the key. The [`Key`] of the state stands
+    /// for the key to be.
+    CreateSshKey,
     /// Data of no known kind.
     Unknown,
 }

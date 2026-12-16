@@ -624,6 +624,17 @@ fn creating_an_identity_and_loading_keys_say_so() -> Result<()> {
     let screen = Screen::of(&state);
     ensure!(headline(&screen) == "Create a new age identity");
     ensure!(command(&screen)?.text() == "skagent age new");
+    // A key that doesn't exist yet has no name in the footer either.
+    let ssh = Screen::of(&State::Touch {
+        key: key(None, "New SSH key"),
+        request: Request::CreateSshKey,
+        security_key: Some(desk()),
+        timeout_ms: 28_000,
+        again: false,
+    });
+    ensure!(headline(&ssh) == "Create a new SSH key");
+    ensure!(command(&ssh)?.text() == "skagent ssh new");
+    ensure!(ssh.identity.is_none());
     let load = Screen::of(&State::LoadPin {
         security_key: Some(desk()),
         mistake: None,
@@ -1069,6 +1080,7 @@ fn outcomes_keep_the_target_and_close_by_themselves() -> Result<()> {
         (git_commit(), "Signed the git commit"),
         (agenix(), "Decrypted wifi.age"),
         (Request::Create, "Created a new age identity"),
+        (Request::CreateSshKey, "Created a new SSH key"),
     ] {
         let screen = Screen::of(&State::Signed {
             key: octopus(),
@@ -1179,6 +1191,7 @@ fn failures_say_what_couldnt_be_done_and_why_in_red() -> Result<()> {
         (git_commit(), "Couldn’t sign the git commit"),
         (agenix(), "Couldn’t decrypt wifi.age"),
         (Request::Create, "Couldn’t create the identity"),
+        (Request::CreateSshKey, "Couldn’t create the key"),
     ] {
         ensure!(headline(&failed(Failure::Other, Some(request), Some(desk()))) == said);
     }
