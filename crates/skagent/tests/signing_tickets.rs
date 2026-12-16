@@ -151,7 +151,7 @@ async fn remove_all_revokes_every_request() -> Result<()> {
     let signer = Signer::default().without_security_keys();
     let work = signer.ticket_for(&identity(1, "work")?).await;
     let loading = signer.ticket();
-    signer.remove_all().await;
+    signer.remove_all(&[]).await;
     ensure!(work.check().is_err());
     ensure!(loading.check().is_err());
     Ok(())

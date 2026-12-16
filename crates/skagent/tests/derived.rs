@@ -9,8 +9,9 @@ use std::os::unix::fs::PermissionsExt as _;
 use anyhow::{Context as _, Result, ensure};
 use signature::Verifier as _;
 use skagent::derived::{
-    DerivationId, DerivedKey, DerivedKeys, Descriptor, Ed25519Seed, Mode, Policy, decode_new_reply,
-    decode_new_request, new_reply, new_request, salt,
+    DerivationId, DerivedKey, DerivedKeys, Descriptor, Ed25519Seed, Mode, Policy, Recovery,
+    decode_new_reply, decode_new_request, decode_recover_request, listed_credential, new_reply,
+    new_request, recover_request, salt,
 };
 use skagent::pin_cache::{CredentialKey, KeyId};
 use skagent_fido::SshCredential;
@@ -223,8 +224,24 @@ fn the_messages_of_ssh_new_are_read_strictly() -> Result<()> {
     );
     ensure!(decode_new_request(&new_request(None)?)?.is_none());
     ensure!(new_request(Some("line\nbreak")).is_err());
-    let line = "ssh-ed25519 AAAA skagent:v1:portable:touch:00";
-    ensure!(decode_new_reply(&new_reply(line)?)? == line);
+    // A reply is one key line as the agent writes it, with a descriptor.
+    let line = key(1, Some("work laptop"))?.line()?;
+    ensure!(decode_new_reply(&new_reply(&line)?)? == line);
+    let bare = key(1, None)?.line()?;
+    for wrong in [
+        "ssh-ed25519 AAAA skagent:v1:portable:touch:00".to_owned(),
+        format!("{line}\nssh-ed25519 AAAA another line"),
+        format!("{line}\n"),
+        bare.replace("skagent:v1", "skagent:v9"),
+        format!("{bare} a\u{202e}reversed comment"),
+        line.replacen("ssh-ed25519", "ssh-rsa", 1),
+        String::new(),
+    ] {
+        ensure!(
+            decode_new_reply(&new_reply(&wrong)?).is_err(),
+            "accepted the reply {wrong:?}"
+        );
+    }
 
     let mut trailing = new_request(Some("x"))?;
     trailing.push(0);
@@ -245,5 +262,228 @@ fn the_messages_of_ssh_new_are_read_strictly() -> Result<()> {
     ] {
         ensure!(decode_new_request(&wrong).is_err(), "accepted {wrong:?}");
     }
+    Ok(())
+}
+
+/// `key(byte)`, derived from the same credential with another public key
+/// for it.
+fn key_with_credential_key(byte: u8, credential_key: u8) -> Result<DerivedKey> {
+    let mine = key(byte, None)?;
+    DerivedKey::new(
+        (mine.credential().clone(), [credential_key; 32]),
+        descriptor(byte),
+        *mine.public(),
+        None,
+    )
+}
+
+/// A credential has one public key: every key derived from it is checked
+/// against it, in memory and in the file.
+#[test]
+fn a_credential_has_one_public_key() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let file = directory.path().join("ssh.toml");
+    let mut known = DerivedKeys::remembered_in(file.clone());
+    known.add(key(1, None)?)?;
+    ensure!(known.credential_key_of(key(1, None)?.credential()) == Some([8; 32]));
+    ensure!(
+        known.add(key_with_credential_key(2, 7)?).is_err(),
+        "a second public key for the credential"
+    );
+    ensure!(known.all().len() == 1);
+    ensure!(known.credentials().len() == 1);
+    known.add(key(2, None)?)?;
+    ensure!(known.credentials().len() == 1, "a credential twice");
+
+    // A file that says otherwise isn't one skagent wrote: it is kept as it
+    // is, and nothing is added until it is fixed.
+    let text = std::fs::read_to_string(&file)?;
+    let tampered = text.replacen(&"08".repeat(32), &"07".repeat(32), 1);
+    ensure!(tampered != text);
+    std::fs::write(&file, &tampered)?;
+    let mut reread = DerivedKeys::remembered_in(file.clone());
+    ensure!(reread.all().is_empty());
+    ensure!(reread.check_room().is_err());
+    ensure!(reread.add(key(3, None)?).is_err());
+    ensure!(
+        std::fs::read_to_string(&file)? == tampered,
+        "the file changed"
+    );
+    Ok(())
+}
+
+/// The file recovers keys nothing else can: one that can't be read is
+/// never replaced, and a key that can't be written down isn't made.
+#[test]
+fn the_file_is_never_replaced_and_a_key_not_written_down_is_not_made() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let file = directory.path().join("ssh.toml");
+    std::fs::write(&file, "[[key]]\nnot = \"what skagent writes\"\n")?;
+    let mut unreadable = DerivedKeys::remembered_in(file.clone());
+    let refused = unreadable
+        .check_room()
+        .err()
+        .context("room in an unreadable store")?;
+    ensure!(
+        format!("{refused:#}").contains("ssh.toml can't be read"),
+        "{refused:#}"
+    );
+    ensure!(unreadable.add(key(1, None)?).is_err());
+    ensure!(std::fs::read_to_string(&file)? == "[[key]]\nnot = \"what skagent writes\"\n");
+
+    // The directory the file goes to turned into a file: nothing is known
+    // that isn't written down.
+    let parent = directory.path().join("state");
+    let mut known = DerivedKeys::remembered_in(parent.join("ssh.toml"));
+    std::fs::write(&parent, "")?;
+    let failed = known.add(key(1, None)?).err().context("added unwritten")?;
+    ensure!(
+        format!("{failed:#}").contains("it isn't made"),
+        "{failed:#}"
+    );
+    ensure!(known.all().is_empty());
+    Ok(())
+}
+
+/// There is room for so many keys, and a request knows before it asks a
+/// security key anything.
+#[test]
+fn a_full_store_says_so_before_a_key_is_made() -> Result<()> {
+    let mut known = DerivedKeys::default();
+    for index in 0..skagent::derived::MAX_KEYS {
+        let [low, high, ..] = u32::try_from(index)?.to_le_bytes();
+        let mut seed = [0; 32];
+        seed[..2].copy_from_slice(&[low, high.saturating_add(1)]);
+        let mut id = [0; 16];
+        id[..2].copy_from_slice(&[low, high]);
+        known.add(DerivedKey::new(
+            (SshCredential::new(vec![9; 32])?, [8; 32]),
+            Descriptor {
+                id: DerivationId::from(id),
+                ..descriptor(0)
+            },
+            Ed25519Keypair::from_seed(&seed).public,
+            None,
+        )?)?;
+    }
+    ensure!(known.check_room().is_err());
+    ensure!(known.add(key(1, None)?).is_err());
+    Ok(())
+}
+
+/// Of what a security key lists, the credential a new key is derived from:
+/// none of several, and one known only with the public key known for it.
+#[test]
+fn a_new_key_takes_the_one_credential_listed_with_the_key_known() -> Result<()> {
+    let one = (SshCredential::new(vec![9; 32])?, [8; 32]);
+    let other = (SshCredential::new(vec![10; 32])?, [8; 32]);
+    ensure!(listed_credential(Vec::new(), &[])?.is_none());
+    ensure!(listed_credential(vec![one.clone()], &[])? == Some(one.clone()));
+    ensure!(listed_credential(vec![one.clone()], std::slice::from_ref(&one))? == Some(one.clone()));
+    ensure!(
+        listed_credential(vec![one.clone()], std::slice::from_ref(&other))? == Some(one.clone())
+    );
+    ensure!(
+        listed_credential(vec![one.clone(), other.clone()], &[]).is_err(),
+        "one of several taken"
+    );
+    let changed = (one.0.clone(), [7; 32]);
+    ensure!(
+        listed_credential(vec![changed], &[one]).is_err(),
+        "a known credential with another public key"
+    );
+    Ok(())
+}
+
+/// A comment is shown as it is: nothing in it may hide or reorder text.
+#[test]
+fn a_comment_hides_nothing() -> Result<()> {
+    for hidden in [
+        "a\u{202e}b",
+        "a\u{2066}b",
+        "a\u{200b}b",
+        "a\u{2028}b",
+        "a\u{00ad}b",
+        "a\tb",
+    ] {
+        ensure!(
+            new_request(Some(hidden)).is_err(),
+            "a comment with {hidden:?}"
+        );
+    }
+    ensure!(new_request(Some("Ünïcødé ✓ laptop")).is_ok());
+    Ok(())
+}
+
+/// `skagent ssh recover` takes a descriptor, or a public key line with one
+/// whose key is checked too.
+#[test]
+fn a_recovery_names_its_key_by_descriptor_or_line() -> Result<()> {
+    let known = key(1, Some("work laptop"))?;
+    let by_descriptor = format!("skagent:v1:portable:touch:{}", "01".repeat(16));
+    ensure!(
+        decode_recover_request(&recover_request(&by_descriptor)?)?
+            == Recovery {
+                descriptor: descriptor(1),
+                public: None,
+            }
+    );
+    ensure!(
+        decode_recover_request(&recover_request(&known.line()?)?)?
+            == Recovery {
+                descriptor: descriptor(1),
+                public: Some(*known.public()),
+            }
+    );
+    for wrong in [
+        "skagent:v1:portable:touch:01".to_owned(),
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA no-descriptor".to_owned(),
+        String::new(),
+        format!("{by_descriptor} {}", "x".repeat(2000)),
+    ] {
+        ensure!(recover_request(&wrong).is_err(), "took {wrong:?}");
+    }
+    Ok(())
+}
+
+/// A removed key stays in the file, marked, until it is recovered; it
+/// still counts for its credential's public key.
+#[test]
+fn a_removed_key_is_kept_until_it_is_recovered() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let file = directory.path().join("ssh.toml");
+    let mut known = DerivedKeys::remembered_in(file.clone());
+    known.add(key(1, Some("one"))?)?;
+    known.add(key(2, None)?)?;
+    let one = key(1, Some("one"))?;
+    ensure!(known.remove(&one.key_data())? == Some(one.clone()));
+    ensure!(known.remove(&one.key_data())?.is_none(), "removed twice");
+    ensure!(known.all() == [key(2, None)?] && known.removed() == [one.clone()]);
+    ensure!(std::fs::read_to_string(&file)?.contains("removed = true"));
+    // Across a restart.
+    let mut known = DerivedKeys::remembered_in(file.clone());
+    ensure!(known.all() == [key(2, None)?] && known.removed() == [one.clone()]);
+    // Not added again as new, and its credential keeps its public key.
+    ensure!(known.add(one.clone()).is_err());
+    ensure!(known.add(key_with_credential_key(3, 7)?).is_err());
+    // Back, once.
+    ensure!(known.recover(&descriptor(1))? == Some(one.clone()));
+    ensure!(known.recover(&descriptor(1))?.is_none());
+    ensure!(known.all() == [key(2, None)?, one.clone()] && known.removed().is_empty());
+    // All of them.
+    ensure!(known.remove_all()?.len() == 2);
+    ensure!(known.all().is_empty() && known.removed().len() == 2);
+    let restarted = DerivedKeys::remembered_in(file.clone());
+    ensure!(restarted.all().is_empty() && restarted.removed().len() == 2);
+
+    // A removal that can't be written down doesn't happen.
+    let parent = directory.path().join("state");
+    let mut known = DerivedKeys::remembered_in(parent.join("ssh.toml"));
+    known.add(key(1, None)?)?;
+    std::fs::remove_dir_all(&parent)?;
+    std::fs::write(&parent, "")?;
+    ensure!(known.remove(&key(1, None)?.key_data()).is_err());
+    ensure!(known.remove_all().is_err());
+    ensure!(known.all() == [key(1, None)?] && known.removed().is_empty());
     Ok(())
 }

@@ -13,6 +13,10 @@
 //! - What the user granted to sign without a touch (`crate::touchless`)
 //!   lives on the entry: whatever ends the PIN ends it, and a new PIN starts
 //!   without it.
+//! - A credential several keys share (keys derived from one) keeps its PIN
+//!   under the strictest of their policies: [`PinCache::limit`], applied to
+//!   the PIN cached when it is set and to every PIN stored after, whatever
+//!   policy the request that stores it came with.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -313,6 +317,9 @@ impl Entry {
 pub struct PinCache {
     policy: CachePolicy,
     entries: HashMap<CredentialKey, Entry>,
+    /// Policies a credential's PINs are kept under besides the one each
+    /// comes with ([`PinCache::limit`]).
+    limits: HashMap<CredentialKey, CachePolicy>,
 }
 
 impl PinCache {
@@ -322,6 +329,7 @@ impl PinCache {
         Self {
             policy,
             entries: HashMap::new(),
+            limits: HashMap::new(),
         }
     }
 
@@ -400,10 +408,35 @@ impl PinCache {
         Some(end.saturating_duration_since(now))
     }
 
+    /// The policy a PIN of `key` that comes with `policy` is kept under:
+    /// the stricter of it and the limit set for `key`, if any.
+    #[must_use]
+    pub fn effective(&self, key: &CredentialKey, policy: CachePolicy) -> CachePolicy {
+        self.limits
+            .get(key)
+            .map_or(policy, |limit| policy.stricter(*limit))
+    }
+
+    /// Keeps every PIN of `key` under `limit` too, from `now` until it is
+    /// set again: the PIN cached now is tightened ([`PinCache::tighten`]),
+    /// every one stored later is kept under the stricter of its own policy
+    /// and `limit`. `None` lifts the limit for PINs stored later. Returns
+    /// whether a PIN is still cached for `key`.
+    pub fn limit(&mut self, key: &CredentialKey, limit: Option<CachePolicy>, now: Instant) -> bool {
+        if let Some(limit) = limit {
+            self.limits.insert(key.clone(), limit);
+            self.tighten(key, limit, now)
+        } else {
+            self.limits.remove(key);
+            self.entries.contains_key(key)
+        }
+    }
+
     /// Stores `pin` for `key` after `device` accepted it at `now` and its
     /// retry counter read `retries` afterwards. Replaces an existing entry and
-    /// restarts its lifetime, which with idle timeout comes from `policy`.
-    /// Does nothing if `policy` disables caching.
+    /// restarts its lifetime, which with idle timeout comes from `policy`
+    /// under the limit set for `key` ([`PinCache::effective`]). Does nothing
+    /// but drop an existing entry if that disables caching.
     pub fn store(
         &mut self,
         key: CredentialKey,
@@ -413,7 +446,9 @@ impl PinCache {
         now: Instant,
         policy: CachePolicy,
     ) {
+        let policy = self.effective(&key, policy);
         if !policy.caches() {
+            self.entries.remove(&key);
             return;
         }
         self.entries.insert(
@@ -431,11 +466,12 @@ impl PinCache {
     }
 
     /// What the user granted to sign without a touch for `key`: nothing
-    /// unless a PIN is cached for it.
+    /// unless a PIN is cached for it and still usable at `now`.
     #[must_use]
-    pub fn granted(&self, key: &CredentialKey) -> Scope {
+    pub fn granted(&self, key: &CredentialKey, now: Instant) -> Scope {
         self.entries
             .get(key)
+            .filter(|entry| entry.ended(now).is_none())
             .map(|entry| entry.granted)
             .unwrap_or_default()
     }
@@ -479,10 +515,16 @@ impl PinCache {
     }
 
     /// Records that the cached PIN for `key` was used successfully at `now`.
-    /// The lifetime is not extended.
+    /// The lifetime is not extended. A PIN that ended by `now` stays ended,
+    /// whether or not [`PinCache::expire`] came by since: it is dropped, and
+    /// what was granted on it with it.
     pub fn mark_used(&mut self, key: &CredentialKey, now: Instant) {
-        if let Some(entry) = self.entries.get_mut(key) {
-            entry.last_used = now;
+        match self.entries.get_mut(key) {
+            Some(entry) if entry.ended(now).is_none() => entry.last_used = now,
+            Some(_) => {
+                self.entries.remove(key);
+            }
+            None => {}
         }
     }
 

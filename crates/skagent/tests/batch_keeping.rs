@@ -235,7 +235,7 @@ async fn every_eviction_of_pins_wipes_the_seeds() -> Result<()> {
         ensure!(signer.kept_seeds().await == 1, "eviction {eviction}");
         match eviction {
             0 => drop(signer.forget_all().await),
-            1 => drop(signer.remove_all().await),
+            1 => drop(signer.remove_all(&[]).await),
             2 => signer.caching_pending().await,
             _ => signer.set_caching_available(false).await,
         }

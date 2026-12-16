@@ -420,3 +420,24 @@ fn the_file_lives_in_the_state_directory() -> Result<()> {
     ensure!(default_age_path(None, None).is_err());
     Ok(())
 }
+
+/// A load checks what a security key lists before it takes anything from
+/// it: a credential known with another public key stops it.
+#[test]
+fn a_listing_with_another_public_key_for_a_known_credential_is_refused() -> Result<()> {
+    let mut known = AgeIdentities::default();
+    known.found(&[listed(1)?]);
+    ensure!(known.check_found(&[listed(1)?, listed(2)?]).is_ok());
+    ensure!(known.check_found(&[]).is_ok());
+    ensure!(
+        known
+            .check_found(&[listed(2)?, (credential(1)?, [9; 32])])
+            .is_err()
+    );
+    // Known without its public key: learned on first use, nothing to
+    // contradict.
+    let mut without = AgeIdentities::default();
+    ensure!(without.derived(&credential(3)?, &recipient(3)?));
+    ensure!(without.check_found(&[(credential(3)?, [9; 32])]).is_ok());
+    Ok(())
+}

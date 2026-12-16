@@ -292,6 +292,16 @@ async fn the_plugin_may_ask_for_file_keys_and_nothing_else() -> Result<()> {
         .is_none(),
         "the plugin derived an SSH key"
     );
+    ensure!(
+        Running::ask(
+            &agent.age,
+            derived::RECOVER_EXTENSION,
+            derived::recover_request(&format!("skagent:v1:portable:touch:{}", "00".repeat(16)))?
+        )
+        .await?
+        .is_none(),
+        "the plugin recovered an SSH key"
+    );
     // Its own request is answered: here, that there is no identity.
     ensure!(refused(agent.unwrap(&agent.age, Identity::AtHand).await?)? == Refusal::NoIdentity);
     ensure!(
@@ -500,6 +510,10 @@ async fn the_ssh_agent_socket_answers_no_age_request() -> Result<()> {
         (BATCH_EXTENSION, batch_request(0, None)?),
         (listing::EXTENSION, wire::simple_request()),
         (derived::NEW_EXTENSION, derived::new_request(None)?),
+        (
+            derived::RECOVER_EXTENSION,
+            derived::recover_request(&format!("skagent:v1:portable:touch:{}", "00".repeat(16)))?,
+        ),
     ] {
         ensure!(
             Running::ask(&agent.ssh, name, details).await?.is_none(),
@@ -545,6 +559,10 @@ async fn with_age_forwarding_the_ssh_agent_socket_decrypts_and_nothing_more() ->
         (BATCH_EXTENSION, batch_request(0, None)?),
         (listing::EXTENSION, wire::simple_request()),
         (derived::NEW_EXTENSION, derived::new_request(None)?),
+        (
+            derived::RECOVER_EXTENSION,
+            derived::recover_request(&format!("skagent:v1:portable:touch:{}", "00".repeat(16)))?,
+        ),
     ] {
         ensure!(
             Running::ask(&agent.ssh, name, details).await?.is_none(),
@@ -866,13 +884,18 @@ async fn each_socket_names_its_own_extensions() -> Result<()> {
             LIST_EXTENSION,
             BATCH_EXTENSION,
             listing::EXTENSION,
-            derived::NEW_EXTENSION
+            derived::NEW_EXTENSION,
+            derived::RECOVER_EXTENSION
         ],
         "{age:?}"
     );
     let ssh = query(agent.ssh.clone()).await?;
     ensure!(ssh.iter().all(|name| !name.starts_with("age-")), "{ssh:?}");
     ensure!(!ssh.contains(&derived::NEW_EXTENSION.to_owned()), "{ssh:?}");
+    ensure!(
+        !ssh.contains(&derived::RECOVER_EXTENSION.to_owned()),
+        "{ssh:?}"
+    );
     ensure!(!ssh.contains(&listing::EXTENSION.to_owned()), "{ssh:?}");
     ensure!(
         ssh.contains(&"session-bind@openssh.com".to_owned()),

@@ -158,6 +158,19 @@ pub enum SshCommand {
         #[arg(long)]
         comment: Option<String>,
     },
+    /// Bring back a derived key that was removed (`ssh-add -d`, `-D`) and
+    /// print its public key line. Takes the key's recovery descriptor, or
+    /// its public key line, whose key is then checked too. The agent
+    /// remembers removed keys; one this machine never knew can't be
+    /// recovered yet.
+    Recover {
+        /// Where the agent listens for skagent's own programs.
+        #[command(flatten)]
+        socket: AgeSocketArgs,
+
+        /// `skagent:v1:…`, or the key's public key line.
+        key: String,
+    },
 }
 
 /// `skagent age` subcommands.

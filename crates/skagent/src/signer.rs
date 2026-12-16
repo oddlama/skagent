@@ -11,6 +11,7 @@
 
 mod age;
 mod batch;
+mod create;
 mod ssh;
 
 pub use age::purpose as decryption_purpose;
@@ -177,6 +178,20 @@ struct State {
     batches: Batches<Proc>,
 }
 
+impl State {
+    /// Whether a grant for `job` can be kept: PINs are cached at all (lock
+    /// and sleep are watched), and its credential's PIN under the policy it
+    /// would be stored with. A grant lives on the PIN; where none is kept,
+    /// the request is an ordinary one, with a touch.
+    fn grantable<J: Job>(&self, job: &J) -> bool {
+        self.caching == Caching::Available
+            && self
+                .cache
+                .effective(job.credential(), job.policy())
+                .caches()
+    }
+}
+
 /// Whether PINs may be cached, which depends on watching logind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Caching {
@@ -188,19 +203,39 @@ enum Caching {
     Unavailable,
 }
 
+/// What a request waits for a security key for, as the wait shows it.
+pub(crate) enum WaitingFor {
+    /// Loading keys: any security key.
+    Load,
+    /// A request for `key`, named `label` in notifications.
+    Key {
+        key: Key,
+        label: String,
+        request: Request,
+    },
+    /// Creating `what` (shown as `key` in the popup): any security key.
+    Create {
+        key: Key,
+        what: String,
+        request: Request,
+    },
+}
+
 /// Where the PIN for one signature came from.
 enum PinSource {
     None,
     /// Cached, with what the user granted on it to sign without a touch.
     Cache(SecretBuffer, Scope),
-    User(SecretBuffer),
+    /// Typed, into a prompt that said it grants what it names, if it did
+    /// ([`State::grantable`]).
+    User(SecretBuffer, Option<Scope>),
 }
 
 impl PinSource {
     fn pin(&self) -> Option<&SecretBuffer> {
         match self {
             Self::None => None,
-            Self::Cache(pin, _) | Self::User(pin) => Some(pin),
+            Self::Cache(pin, _) | Self::User(pin, _) => Some(pin),
         }
     }
 }
@@ -710,14 +745,19 @@ impl Signer {
     fn on_wait(
         &self,
         session: Option<&PopupSession>,
-        key: Option<(Key, String, Request)>,
+        waiting: WaitingFor,
         wanted: Option<SecurityKey>,
     ) -> Result<Option<OnWait>> {
         if let Some(session) = session {
+            let shown = match &waiting {
+                WaitingFor::Load => None,
+                WaitingFor::Key { key, request, .. } | WaitingFor::Create { key, request, .. } => {
+                    Some((key.clone(), request.clone()))
+                }
+            };
             return Ok(Some(wait_in_popup(
                 session,
-                key.as_ref()
-                    .map(|(key, _, request)| (key.clone(), request.clone())),
+                shown,
                 wanted,
                 (Arc::clone(&self.config), self.router.models()),
                 self.router.plug_in_timeout,
@@ -726,7 +766,7 @@ impl Signer {
         Ok(self.notifier.as_ref().map(|notifier| {
             wait_notified(
                 Arc::clone(notifier),
-                key.map(|(_, label, _)| label),
+                waiting,
                 wanted.map(|wanted| wanted.name),
                 Arc::clone(&self.config),
             )
@@ -879,12 +919,19 @@ impl Signer {
         self.evict(&mut state)
     }
 
-    /// Unloads all identity-specific state as well as the cached PINs.
-    pub async fn remove_all(&self) -> usize {
+    /// After every SSH key was removed: forgets the bindings and limits of
+    /// their `credentials` (the age identities stay, and keep theirs),
+    /// every last failure, and drops every PIN, revoking every request.
+    /// Returns how many PINs were cached.
+    pub async fn remove_all(&self, credentials: &[CredentialKey]) -> usize {
         let mut state = self.state.lock().await;
         let mut bindings = self.router.bindings().await;
         // No awaits from here on: a cancelled caller can't stop halfway.
-        bindings.clear();
+        let now = Instant::now();
+        for credential in credentials {
+            bindings.forget(credential);
+            state.cache.limit(credential, None, now);
+        }
         state.last_failure.clear();
         state.revocations.clear();
         self.evict(&mut state)
@@ -999,7 +1046,7 @@ impl Signer {
             Some(session) => Some(select_in_popup(session, None, Arc::clone(&self.config))?),
             None => None,
         };
-        let on_wait = self.on_wait(session.as_deref(), None, None)?;
+        let on_wait = self.on_wait(session.as_deref(), WaitingFor::Load, None)?;
         let mut routed = tokio::select! {
             biased;
             () = ticket.revoked() => bail!("resident loading cancelled by PIN eviction"),
@@ -1402,7 +1449,11 @@ impl Signer {
         let wanted = self.bound(&key).await;
         let on_wait = self.on_wait(
             session.as_deref(),
-            Some((job.popup_key(), job.name().to_owned(), job.popup_request())),
+            WaitingFor::Key {
+                key: job.popup_key(),
+                label: job.name().to_owned(),
+                request: job.popup_request(),
+            },
             wanted.clone(),
         )?;
         let mut routed = tokio::select! {
@@ -1599,7 +1650,7 @@ impl Signer {
         // The key just proved it holds the credential with a PIN the user
         // typed: the moment to pair with it, once.
         let pairing = match &source {
-            PinSource::User(pin) => {
+            PinSource::User(pin, _) => {
                 self.pair(Some(&running.key), running.ticket, session, routed, pin)
                     .await?
                     .1
@@ -1634,7 +1685,7 @@ impl Signer {
         if in_popup {
             match error_kind(&error) {
                 // The user just types it again.
-                Some(ErrorKind::PinInvalid) if matches!(source, PinSource::User(_)) => {
+                Some(ErrorKind::PinInvalid) if matches!(source, PinSource::User(..)) => {
                     return Ok(Attempt::WrongPin(routed));
                 }
                 Some(ErrorKind::TouchTimeout) => {
@@ -1668,7 +1719,7 @@ impl Signer {
         in_popup: bool,
         source: &PinSource,
     ) -> Result<bool> {
-        if in_popup || matches!(source, PinSource::User(_)) {
+        if in_popup || matches!(source, PinSource::User(..)) {
             return Ok(true);
         }
         let job = running.job;
@@ -1756,13 +1807,19 @@ impl Signer {
         match source {
             PinSource::Cache(_, granted) if granted.covers(needs) => Ok((false, None)),
             _ if in_popup => Ok((true, None)),
-            // The prompt it was typed into said what it grants.
-            PinSource::User(_) => Ok((false, Some(offers))),
-            PinSource::None => Ok((true, None)),
+            // The prompt it was typed into said what it grants: decided
+            // there, not again, so what the user agreed to is what happens.
+            PinSource::User(_, Some(offered)) => Ok((false, Some(*offered))),
+            PinSource::User(_, None) | PinSource::None => Ok((true, None)),
             PinSource::Cache(..) => {
                 let Some(prompt) = &self.prompt else {
                     return Ok((true, None));
                 };
+                // Nothing to confirm for a grant that can't be kept.
+                let grantable = self.state.lock().await.grantable(job);
+                if !grantable {
+                    return Ok((true, None));
+                }
                 let purpose = with_grant(&job.purpose(), offers);
                 let request = ConfirmRequest {
                     key: job.described(),
@@ -2180,7 +2237,7 @@ impl Signer {
         popup: Option<PopupPin<'_>>,
     ) -> Result<PinSource> {
         let key = job.credential();
-        let (lookup, last_failure) = {
+        let (lookup, last_failure, offers) = {
             let mut state = self.state.lock().await;
             if retries == 0 {
                 state.cache.evict(key);
@@ -2189,13 +2246,19 @@ impl Signer {
                     device.path()
                 )));
             }
-            let lookup = state.cache.lookup(key, device, retries, Instant::now())?;
+            let now = Instant::now();
+            let lookup = state.cache.lookup(key, device, retries, now)?;
             // What is granted on that PIN, read with it.
             let lookup = match lookup {
-                Lookup::Hit(pin) => Ok((pin, state.cache.granted(key))),
+                Lookup::Hit(pin) => Ok((pin, state.cache.granted(key, now))),
                 Lookup::Miss(miss) => Err(miss),
             };
-            (lookup, state.last_failure.get(key).cloned())
+            // A grant offered with a typed PIN: only one that can be kept.
+            let offers = job
+                .touchless()
+                .map(|touchless| touchless.offers)
+                .filter(|_| state.grantable(job));
+            (lookup, state.last_failure.get(key).cloned(), offers)
         };
         let miss = match lookup {
             Ok((pin, granted)) => {
@@ -2222,7 +2285,8 @@ impl Signer {
                     mistake,
                 })
                 .await?;
-            return Ok(PinSource::User(pin));
+            // The popup doesn't say what a grant is yet: none.
+            return Ok(PinSource::User(pin, None));
         }
         let prompt = self.prompt.as_ref().ok_or_else(|| {
             anyhow!(
@@ -2231,7 +2295,6 @@ impl Signer {
             )
         })?;
         // What typing the PIN grants, it has to say.
-        let offers = job.touchless().map(|touchless| touchless.offers);
         let purpose = match offers {
             Some(offers) => with_grant(&job.purpose(), offers),
             None => job.purpose(),
@@ -2245,7 +2308,7 @@ impl Signer {
                 purpose: Some(&purpose),
             })
             .await?;
-        Ok(PinSource::User(pin))
+        Ok(PinSource::User(pin, offers))
     }
 
     /// After a successful signature: cache a typed PIN, or note the use of a
@@ -2274,7 +2337,7 @@ impl Signer {
         match source {
             PinSource::None => {}
             PinSource::Cache(..) if still_same_device => state.cache.mark_used(key, Instant::now()),
-            PinSource::User(pin) if still_same_device => {
+            PinSource::User(pin, _) if still_same_device => {
                 if let Some(retries) = retries_after {
                     state.cache.store(
                         key.clone(),
@@ -2290,7 +2353,7 @@ impl Signer {
                     );
                 }
             }
-            PinSource::Cache(..) | PinSource::User(_) => {
+            PinSource::Cache(..) | PinSource::User(..) => {
                 state.cache.evict(key);
                 tracing::warn!(
                     device = device.path(),
@@ -2437,7 +2500,7 @@ async fn check_typed_pin(
 ) -> Result<(RoutedDevice, PinSource, Result<()>)> {
     tokio::task::spawn_blocking(move || {
         let checked = match &source {
-            PinSource::User(pin) => check_pin_on(&mut routed, pin),
+            PinSource::User(pin, _) => check_pin_on(&mut routed, pin),
             PinSource::None | PinSource::Cache(..) => Ok(()),
         };
         (routed, source, checked)
@@ -2608,7 +2671,7 @@ fn wait_in_popup(
 /// loading.
 fn wait_notified(
     notifier: Arc<Notifier>,
-    label: Option<String>,
+    waiting: WaitingFor,
     wanted: Option<String>,
     config: Arc<Config>,
 ) -> OnWait {
@@ -2621,17 +2684,20 @@ fn wait_notified(
                 || "Plug in your security key".to_owned(),
                 |name| format!("Plug in {name}"),
             );
-        let body = match (missing, &label) {
-            (Missing::Elsewhere { other, .. }, Some(label)) => format!(
+        let body = match (missing, &waiting) {
+            (Missing::Elsewhere { other, .. }, WaitingFor::Key { label, .. }) => format!(
                 "{} doesn't hold {label}.",
                 other.map_or_else(
                     || "The security key plugged in".to_owned(),
                     |other| config.yubikey_name(other)
                 )
             ),
-            (Missing::Nothing { serial: Some(_) }, Some(label)) => format!("It holds {label}."),
-            (_, Some(label)) => format!("The one holding {label}."),
-            (_, None) => "To load its SSH keys into skagent.".to_owned(),
+            (Missing::Nothing { serial: Some(_) }, WaitingFor::Key { label, .. }) => {
+                format!("It holds {label}.")
+            }
+            (_, WaitingFor::Key { label, .. }) => format!("The one holding {label}."),
+            (_, WaitingFor::Load) => "To load its SSH keys into skagent.".to_owned(),
+            (_, WaitingFor::Create { what, .. }) => format!("To create {what} on it."),
         };
         // Replacing the guard closes the previous notification.
         drop(shown.replace(notifier.show(&summary, &body)));

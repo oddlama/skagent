@@ -198,6 +198,23 @@ pub async fn ssh_new(socket: &Path, comment: Option<&str>) -> Result<String> {
     crate::derived::decode_new_reply(&details)
 }
 
+/// Brings back the removed derived key `text` names (a descriptor, or a
+/// public key line with one) and returns its public key line.
+///
+/// # Errors
+///
+/// Returns an error if `text` names no key, the agent can't be reached or
+/// refuses, or answers something else than a key line.
+pub async fn ssh_recover(socket: &Path, text: &str) -> Result<String> {
+    let details = age_request(
+        socket,
+        crate::derived::RECOVER_EXTENSION,
+        crate::derived::recover_request(text)?,
+    )
+    .await?;
+    crate::derived::decode_new_reply(&details)
+}
+
 /// The age identities the agent knows: the recipient of each, where the
 /// agent derived it on this machine already.
 ///

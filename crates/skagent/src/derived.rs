@@ -492,49 +492,147 @@ impl DerivedKey {
     }
 }
 
-/// Checks a comment a user gave a derived key.
+/// Checks a comment a user gave a derived key: it is shown as it is, so
+/// nothing in it may be hidden or change the layout around it
+/// ([`crate::display::is_hidden`]).
 ///
 /// # Errors
 ///
-/// Returns an error if it is too long or has control characters.
+/// Returns an error if it is too long or has such characters.
 pub fn check_comment(comment: &str) -> Result<()> {
     ensure!(
         comment.len() <= MAX_COMMENT_BYTES,
         "a comment has at most {MAX_COMMENT_BYTES} bytes"
     );
     ensure!(
-        !comment.chars().any(char::is_control),
-        "a comment has no control characters"
+        !comment.chars().any(crate::display::is_hidden),
+        "a comment has no control, format or separator characters"
     );
     Ok(())
 }
 
 /// The derived keys the agent knows.
+///
+/// Their file is what recovers them: a key's derivation id is random, and
+/// no security key can tell it. It is never replaced by anything the agent
+/// didn't read from it: a file that can't be read is left as it is, and
+/// nothing changes until it can be ([`DerivedKeys::remembered_in`]). A
+/// change is written down before the agent makes it ([`DerivedKeys::add`],
+/// [`DerivedKeys::remove`]). A removed key stays in the file, marked, so
+/// that `skagent ssh recover` brings it back.
 #[derive(Debug, Default)]
 pub struct DerivedKeys {
     known: Vec<DerivedKey>,
+    /// Keys removed (`ssh-add -d`, `-D`), kept to recover them.
+    removed: Vec<DerivedKey>,
     /// Where they are remembered, if anywhere.
     file: Option<PathBuf>,
+    /// Why the file couldn't be read, if it couldn't.
+    unreadable: Option<String>,
 }
 
 impl DerivedKeys {
     /// The keys remembered in `file`, and remembered there from now on. A
-    /// file that can't be read is ignored, with a warning, and replaced by
-    /// the next change.
+    /// file that can't be read, or holds what skagent wouldn't have written
+    /// (two public keys for one credential), is kept as it is: the agent
+    /// starts without derived keys and makes none until the file is fixed
+    /// or moved away and the agent restarted.
     #[must_use]
     pub fn remembered_in(file: PathBuf) -> Self {
-        let known = read_remembered(&file).unwrap_or_else(|error| {
-            tracing::warn!(
-                file = %file.display(),
-                error = %format!("{error:#}"),
-                "ignoring the remembered derived SSH keys"
-            );
-            Vec::new()
-        });
-        Self {
-            known,
-            file: Some(file),
+        match read_remembered(&file) {
+            Ok(Self { known, removed, .. }) => Self {
+                known,
+                removed,
+                file: Some(file),
+                unreadable: None,
+            },
+            Err(error) => {
+                let error = format!("{error:#}");
+                tracing::error!(
+                    file = %file.display(),
+                    %error,
+                    "can't read the derived SSH keys; their file is kept as it is, and no derived \
+                     key is made until it is fixed or moved away"
+                );
+                Self {
+                    known: Vec::new(),
+                    removed: Vec::new(),
+                    file: Some(file),
+                    unreadable: Some(error),
+                }
+            }
         }
+    }
+
+    /// Whether a key can be added at all: the file was read, and there is
+    /// room. For a request to check before anything is asked of a security
+    /// key.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming why not.
+    pub fn check_room(&self) -> Result<()> {
+        if let (Some(file), Some(error)) = (&self.file, &self.unreadable) {
+            bail!(
+                "{} can't be read ({error}); skagent keeps it as it is and makes no derived key \
+                 until it is fixed or moved away, and the agent restarted",
+                file.display()
+            );
+        }
+        ensure!(
+            self.known.len().saturating_add(self.removed.len()) < MAX_KEYS,
+            "skagent knows {MAX_KEYS} derived keys already, removed ones included"
+        );
+        Ok(())
+    }
+
+    /// Every key in the file: the known ones, then the removed ones.
+    fn every(&self) -> impl Iterator<Item = &DerivedKey> {
+        self.known.iter().chain(&self.removed)
+    }
+
+    /// Writes `known` and `removed` down, if there is a file: before the
+    /// agent's own lists change.
+    fn write(&self, known: &[DerivedKey], removed: &[DerivedKey]) -> Result<()> {
+        if let (Some(file), Some(error)) = (&self.file, &self.unreadable) {
+            bail!(
+                "{} can't be read ({error}); skagent changes nothing in it",
+                file.display()
+            );
+        }
+        match &self.file {
+            Some(file) => write_remembered(file, known, removed)
+                .with_context(|| format!("writing {}", file.display())),
+            None => Ok(()),
+        }
+    }
+
+    /// The public key known for the credential `credential`, if a key
+    /// derived from it is known. A credential has one: every key derived
+    /// from it is checked against it ([`DerivedKeys::add`]).
+    #[must_use]
+    pub fn credential_key_of(
+        &self,
+        credential: &SshCredential,
+    ) -> Option<[u8; AGE_PUBLIC_KEY_BYTES]> {
+        self.every()
+            .find(|known| known.credential == *credential)
+            .map(|known| known.credential_key)
+    }
+
+    /// The credentials known, each once with its public key.
+    #[must_use]
+    pub fn credentials(&self) -> Vec<(SshCredential, [u8; AGE_PUBLIC_KEY_BYTES])> {
+        let mut credentials: Vec<(SshCredential, [u8; AGE_PUBLIC_KEY_BYTES])> = Vec::new();
+        for known in self.every() {
+            if !credentials
+                .iter()
+                .any(|(credential, _)| *credential == known.credential)
+            {
+                credentials.push((known.credential.clone(), known.credential_key));
+            }
+        }
+        credentials
     }
 
     /// The known keys, in the order they were made.
@@ -557,41 +655,153 @@ impl DerivedKeys {
         self.known.iter().filter(move |known| known.key() == *key)
     }
 
-    /// Adds `key`, and remembers it.
+    /// Whether `key` can be added: see [`DerivedKeys::add`].
     ///
     /// # Errors
     ///
-    /// Returns an error if a key with its public key or its descriptor is
-    /// known, or there are too many.
-    pub fn add(&mut self, key: DerivedKey) -> Result<()> {
+    /// Returns an error naming why not.
+    pub fn check(&self, key: &DerivedKey) -> Result<()> {
+        self.check_room()?;
         ensure!(
-            !self.known.iter().any(|known| known.public == key.public
+            !self.every().any(|known| known.public == key.public
                 || (known.credential == key.credential && known.descriptor == key.descriptor)),
-            "a derived key with this public key or descriptor is known"
+            "a derived key with this public key or descriptor is known, or was removed; \
+             `skagent ssh recover` brings a removed one back"
         );
-        ensure!(
-            self.known.len() < MAX_KEYS,
-            "skagent knows {MAX_KEYS} derived keys already"
-        );
-        self.known.push(key);
-        self.save();
+        if let Some(known) = self.credential_key_of(&key.credential) {
+            ensure!(
+                known == key.credential_key,
+                "the credential the key is derived from is known with another public key"
+            );
+        }
         Ok(())
     }
 
-    /// Writes the keys down, if there is a file. A failure only costs the
-    /// memory across restarts, with a warning.
-    fn save(&self) {
-        let Some(file) = &self.file else {
-            return;
-        };
-        if let Err(error) = write_remembered(file, &self.known) {
-            tracing::warn!(
-                file = %file.display(),
-                error = %format!("{error:#}"),
-                "can't remember the derived SSH keys"
-            );
-        }
+    /// Adds `key`: written down first, then known. Nothing changes if it
+    /// can't be written.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file couldn't be read, there are too many
+    /// keys, a key with its public key or its descriptor is known, its
+    /// credential is known with another public key, or the file can't be
+    /// written.
+    pub fn add(&mut self, key: DerivedKey) -> Result<()> {
+        self.check(&key)?;
+        let mut staged = self.known.clone();
+        staged.push(key);
+        self.write(&staged, &self.removed)
+            .context("remembering the new derived key; it isn't made")?;
+        self.known = staged;
+        Ok(())
     }
+
+    /// Removes the key whose public key is `key`: written down as removed,
+    /// then no longer known. Returns it, or `None` if it isn't known.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file can't be written: the key stays.
+    pub fn remove(&mut self, key: &KeyData) -> Result<Option<DerivedKey>> {
+        let Some(position) = self.known.iter().position(|known| known.matches(key)) else {
+            return Ok(None);
+        };
+        let mut known = self.known.clone();
+        let removed = known.remove(position);
+        let mut staged = self.removed.clone();
+        staged.push(removed.clone());
+        self.write(&known, &staged)
+            .context("remembering that the derived key was removed; it stays")?;
+        self.known = known;
+        self.removed = staged;
+        Ok(Some(removed))
+    }
+
+    /// Removes every key, see [`DerivedKeys::remove`]. Returns them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file can't be written: every key stays.
+    pub fn remove_all(&mut self) -> Result<Vec<DerivedKey>> {
+        if self.known.is_empty() {
+            return Ok(Vec::new());
+        }
+        let staged: Vec<DerivedKey> = self.removed.iter().chain(&self.known).cloned().collect();
+        self.write(&[], &staged)
+            .context("remembering that the derived keys were removed; they stay")?;
+        self.removed = staged;
+        Ok(std::mem::take(&mut self.known))
+    }
+
+    /// The removed keys, kept to recover them.
+    #[must_use]
+    pub fn removed(&self) -> &[DerivedKey] {
+        &self.removed
+    }
+
+    /// Brings back the removed key `descriptor` describes: written down as
+    /// known, then known. Returns it, or `None` if no removed key has it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if two removed keys have it, or the file can't be
+    /// written: the key stays removed.
+    pub fn recover(&mut self, descriptor: &Descriptor) -> Result<Option<DerivedKey>> {
+        let matching: Vec<usize> = self
+            .removed
+            .iter()
+            .enumerate()
+            .filter(|(_, removed)| removed.descriptor == *descriptor)
+            .map(|(position, _)| position)
+            .collect();
+        let position = match matching.as_slice() {
+            [] => return Ok(None),
+            [only] => *only,
+            _ => bail!("removed keys on different credentials have the descriptor {descriptor}"),
+        };
+        let mut removed = self.removed.clone();
+        let recovered = removed.remove(position);
+        let mut known = self.known.clone();
+        known.push(recovered.clone());
+        self.write(&known, &removed)
+            .context("remembering the recovered derived key; it stays removed")?;
+        self.known = known;
+        self.removed = removed;
+        Ok(Some(recovered))
+    }
+}
+
+/// The credential SSH keys are derived from, of those a security key
+/// `listed`, if it holds one: skagent makes one, and of several takes none,
+/// since nothing tells which one the keys known on this machine are derived
+/// from. One `known` holds has to have the public key it holds for it.
+///
+/// # Errors
+///
+/// Returns an error for several credentials, or one known with another
+/// public key.
+pub fn listed_credential(
+    mut listed: Vec<(SshCredential, [u8; AGE_PUBLIC_KEY_BYTES])>,
+    known: &[(SshCredential, [u8; AGE_PUBLIC_KEY_BYTES])],
+) -> Result<Option<(SshCredential, [u8; AGE_PUBLIC_KEY_BYTES])>> {
+    ensure!(
+        listed.len() <= 1,
+        "the security key holds {} credentials SSH keys are derived from (relying party {}); \
+         skagent makes one, and takes none of several",
+        listed.len(),
+        SSH_DERIVED_RP_ID
+    );
+    let found = listed.pop();
+    if let Some((credential, credential_key)) = &found
+        && let Some((_, remembered)) = known.iter().find(|(known, _)| known == credential)
+        && remembered != credential_key
+    {
+        bail!(
+            "the security key lists the credential SSH keys are derived from with another public \
+             key than the one skagent knows for it; no key is made"
+        );
+    }
+    Ok(found)
 }
 
 /// Where derived keys are remembered: `$XDG_STATE_HOME/skagent/ssh.toml`,
@@ -618,11 +828,16 @@ struct Remembered {
     credential_key: String,
     public_key: String,
     comment: String,
+    /// Removed, and kept to recover it.
+    #[serde(default)]
+    removed: bool,
 }
 
-fn read_remembered(file: &Path) -> Result<Vec<DerivedKey>> {
+/// The keys in `file`, known and removed, checked like keys added one by
+/// one.
+fn read_remembered(file: &Path) -> Result<DerivedKeys> {
     let Some(text) = state_files::read(file)? else {
-        return Ok(Vec::new());
+        return Ok(DerivedKeys::default());
     };
     let parsed: RememberedFile =
         toml::from_str(&text).with_context(|| format!("parsing {}", file.display()))?;
@@ -645,20 +860,30 @@ fn read_remembered(file: &Path) -> Result<Vec<DerivedKey>> {
             bail!("{} holds a derived key that isn't Ed25519", file.display());
         };
         let (descriptor, user) = Descriptor::from_comment(&remembered.comment)?;
-        known.add(DerivedKey::new(
+        let key = DerivedKey::new(
             (credential, credential_key),
             descriptor,
             *public,
             user.map(str::to_owned),
-        )?)?;
+        )?;
+        known.check(&key)?;
+        if remembered.removed {
+            known.removed.push(key);
+        } else {
+            known.known.push(key);
+        }
     }
-    Ok(known.known)
+    Ok(known)
 }
 
-/// Replaces `file` with `known`.
-fn write_remembered(file: &Path, known: &[DerivedKey]) -> Result<()> {
+/// Replaces `file` with `known` and `removed`.
+fn write_remembered(file: &Path, known: &[DerivedKey], removed: &[DerivedKey]) -> Result<()> {
     let mut text = HEADER.to_owned();
-    for key in known {
+    for (key, removed) in known
+        .iter()
+        .map(|key| (key, false))
+        .chain(removed.iter().map(|key| (key, true)))
+    {
         let public = PublicKey::new(key.key_data(), "")
             .to_openssh()
             .context("encoding a derived key's public key")?;
@@ -671,6 +896,9 @@ fn write_remembered(file: &Path, known: &[DerivedKey]) -> Result<()> {
             toml_string(&key.comment())
         )
         .context("formatting the remembered derived keys")?;
+        if removed {
+            text.push_str("removed = true\n");
+        }
     }
     state_files::write(file, &text)
 }
@@ -713,14 +941,101 @@ pub fn new_reply(line: &str) -> Result<Vec<u8>> {
     encode_string(line)
 }
 
-/// The public key line a reply to a request for a new derived key carries.
+/// The public key line a reply to a request for a new derived key (or a
+/// recovered one) carries: one `ssh-ed25519` line whose comment is a
+/// descriptor and a comment [`check_comment`] takes, as the agent writes
+/// it, and nothing else.
 ///
 /// # Errors
 ///
 /// Returns an error for anything but a reply [`new_reply`] makes.
 pub fn decode_new_reply(details: &[u8]) -> Result<String> {
-    decode_string(details)
+    let line = decode_string(details)?;
+    let public = PublicKey::from_openssh(&line).context("the reply isn't a public key line")?;
+    ensure!(
+        matches!(public.key_data(), KeyData::Ed25519(_)),
+        "the reply isn't an ssh-ed25519 key"
+    );
+    let (_, user) = Descriptor::from_comment(public.comment())?;
+    if let Some(user) = user {
+        check_comment(user)?;
+    }
+    ensure!(
+        public.to_openssh().context("encoding the key again")? == line,
+        "the reply isn't one public key line as skagent writes it"
+    );
+    Ok(line)
 }
+
+/// The extension `skagent ssh recover` asks the agent with, on the socket
+/// for skagent's own programs.
+pub const RECOVER_EXTENSION: &str = "ssh-recover@skagent";
+
+/// What `skagent ssh recover` is given: a descriptor, or a public key line
+/// with one, whose key is then checked too.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recovery {
+    /// The key's descriptor.
+    pub descriptor: Descriptor,
+    /// Its public key, if a line was given.
+    pub public: Option<Ed25519PublicKey>,
+}
+
+impl FromStr for Recovery {
+    type Err = anyhow::Error;
+
+    fn from_str(text: &str) -> Result<Self> {
+        let text = text.trim();
+        if let Ok(descriptor) = text.parse() {
+            return Ok(Self {
+                descriptor,
+                public: None,
+            });
+        }
+        let public = PublicKey::from_openssh(text)
+            .context("neither a descriptor (skagent:v1:…) nor a public key line with one")?;
+        let KeyData::Ed25519(key) = public.key_data() else {
+            bail!("a derived key is an ssh-ed25519 key");
+        };
+        let (descriptor, _) = Descriptor::from_comment(public.comment())?;
+        Ok(Self {
+            descriptor,
+            public: Some(*key),
+        })
+    }
+}
+
+/// A request to recover a key: a descriptor or a public key line with one.
+///
+/// # Errors
+///
+/// Returns an error for text [`Recovery`] doesn't take.
+pub fn recover_request(text: &str) -> Result<Vec<u8>> {
+    let _checked: Recovery = text.parse()?;
+    ensure!(
+        text.len() <= MAX_RECOVERY_BYTES,
+        "at most {MAX_RECOVERY_BYTES} bytes"
+    );
+    encode_string(text.trim())
+}
+
+/// What a request to recover a key asks for.
+///
+/// # Errors
+///
+/// Returns an error for anything but a request [`recover_request`] makes.
+pub fn decode_recover_request(details: &[u8]) -> Result<Recovery> {
+    let text = decode_string(details)?;
+    ensure!(
+        text.len() <= MAX_RECOVERY_BYTES,
+        "at most {MAX_RECOVERY_BYTES} bytes"
+    );
+    text.parse()
+}
+
+/// The longest a recovery request's text is: a public key line with the
+/// longest comment.
+const MAX_RECOVERY_BYTES: usize = 1024;
 
 /// A version byte and one string with its length, as a big-endian u32.
 fn encode_string(text: &str) -> Result<Vec<u8>> {

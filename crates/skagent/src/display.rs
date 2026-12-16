@@ -67,8 +67,10 @@ fn sanitized(text: &str, max_chars: usize, escape_quotes: bool) -> String {
 
 /// Characters that aren't shown as themselves, or that change how the text
 /// around them is laid out: controls (Cc), line and paragraph separators
-/// (Zl, Zp) and format characters (Cf, Unicode 15.1).
-fn is_hidden(character: char) -> bool {
+/// (Zl, Zp) and format characters (Cf, Unicode 15.1), bidirectional
+/// overrides among them.
+#[must_use]
+pub fn is_hidden(character: char) -> bool {
     character.is_control()
         || matches!(
             character,

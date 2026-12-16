@@ -175,6 +175,12 @@ fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
             )
             .context("writing the hints")
         }
+        SshCommand::Recover { socket, key } => {
+            let line = runtime.block_on(client::ssh_recover(&age_socket(socket)?, &key))?;
+            writeln!(io::stdout(), "{line}").context("writing the key's public key line")?;
+            writeln!(io::stderr(), "The key is back; ssh finds it in the agent.")
+                .context("writing the hints")
+        }
     }
 }
 

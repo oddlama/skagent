@@ -20,7 +20,7 @@ use std::ffi::OsStr;
 use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, ensure};
 use serde::Deserialize;
 use signature::Verifier as _;
 use skagent_age::{Identity, Recipient};
@@ -209,6 +209,33 @@ impl AgeIdentities {
     #[must_use]
     pub fn all(&self) -> &[AgeIdentity] {
         &self.known
+    }
+
+    /// Whether `credentials` a security key listed fit what is known of
+    /// them: none known with another public key. A load checks this before
+    /// it caches the key's PIN or binds a credential to it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if one is known with another public key: the key
+    /// isn't the one skagent knows, or what it knows is wrong, and nothing
+    /// is taken from it.
+    pub fn check_found(
+        &self,
+        credentials: &[(AgeCredential, [u8; AGE_PUBLIC_KEY_BYTES])],
+    ) -> Result<()> {
+        let conflicting = credentials.iter().any(|(credential, public_key)| {
+            self.position(credential)
+                .and_then(|position| self.known.get(position))
+                .and_then(|identity| identity.credential_key)
+                .is_some_and(|known| known != *public_key)
+        });
+        ensure!(
+            !conflicting,
+            "the security key lists an age credential with another public key than the one \
+             skagent knows; nothing is loaded from it"
+        );
+        Ok(())
     }
 
     /// Takes note of `credentials` found on a security key, each with its

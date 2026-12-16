@@ -8,30 +8,31 @@
 //! key signs ([`crate::age::check_answer`]'s rules), and the private key
 //! lives for that one signature.
 
+use std::sync::Arc;
 use std::time::Instant;
 
-use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use skagent_fido::{
-    AGE_PUBLIC_KEY_BYTES, AGE_USER_ID_BYTES, Derivation, SSH_DERIVED_RP_ID, SshCredential,
+    AGE_PUBLIC_KEY_BYTES, AGE_USER_ID_BYTES, Derivation, PairingCredential, SSH_DERIVED_RP_ID,
+    SshCredential,
 };
 use skagent_popup::{Caller, Key, Queued, Request, State as Shown};
 use skagent_secret::SecretBuffer;
 use ssh_agent_lib::ssh_key::Signature;
 use ssh_agent_lib::ssh_key::public::Ed25519PublicKey;
 
-use super::age::{Creating, Touches};
+use super::create::{Creating, Touches, Unlocked};
 use super::{
-    Asked, Caching, Job, Signer, SigningTicket, Work, final_state, popup_cancelled, popup_request,
-    read_retries, select_in_popup, show_best_effort, with_tries_left,
+    Asked, Caching, Job, Signer, SigningTicket, Work, final_state, popup_request, show_best_effort,
 };
 use crate::age::{AnswerMismatch, signed_by};
-use crate::derived::{self, DerivationId, DerivedKey, Ed25519Seed, Policy};
+use crate::derived::{self, DerivationId, DerivedKey, DerivedKeys, Ed25519Seed, Policy};
 use crate::destination::{Purpose, Reach};
 use crate::device::DeviceIdentity;
 use crate::display::{self, MAX_COMMENT_CHARS};
 use crate::peer;
 use crate::pin_cache::{CachePolicy, CredentialKey, policy_for};
-use crate::popup::{CancelledInPopup, PopupSession};
+use crate::popup::PopupSession;
 use crate::routing::RoutedDevice;
 use crate::touchless::{self, Decision, Kind, Settings, Touch};
 
@@ -150,6 +151,9 @@ pub(crate) struct CreatedSshKey {
     retries: u32,
     accepted_at: Instant,
     ticket: SigningTicket,
+    /// skagent's pairing with its security key, if unlocking found or made
+    /// one.
+    pairing: Option<PairingCredential>,
     popup: Option<PopupSession>,
     popup_key: Key,
     security_key: Option<skagent_popup::SecurityKey>,
@@ -203,7 +207,8 @@ impl Signer {
 
     /// How long the PIN of `key`'s credential is cached by `key`'s own
     /// `--pin-policy` rule (or the default). A PIN its credential's keys
-    /// share is kept under the strictest of theirs.
+    /// share is kept under the strictest of theirs
+    /// ([`Signer::derived_limit`]).
     #[must_use]
     pub fn policy_for_derived(&self, key: &DerivedKey) -> CachePolicy {
         policy_for(
@@ -214,6 +219,73 @@ impl Signer {
         )
     }
 
+    /// The policy a credential the derived keys `keys` share keeps its PIN
+    /// under: the strictest of theirs. `None` without keys.
+    #[must_use]
+    pub fn derived_limit<'a>(
+        &self,
+        keys: impl IntoIterator<Item = &'a DerivedKey>,
+    ) -> Option<CachePolicy> {
+        keys.into_iter()
+            .map(|key| self.policy_for_derived(key))
+            .reduce(CachePolicy::stricter)
+    }
+
+    /// The same signer, keeping the PIN of each credential `keys` are
+    /// derived from under the strictest of their policies
+    /// ([`crate::pin_cache::PinCache::limit`]): for an agent that starts
+    /// with them.
+    #[must_use]
+    pub fn with_derived(mut self, keys: &DerivedKeys) -> Self {
+        let limits: Vec<(CredentialKey, Option<CachePolicy>)> = keys
+            .credentials()
+            .iter()
+            .map(|(credential, _)| {
+                let key = CredentialKey::new(SSH_DERIVED_RP_ID, credential.id());
+                let limit = self.derived_limit(keys.of_credential(&key));
+                (key, limit)
+            })
+            .collect();
+        let now = Instant::now();
+        let state = self.state.get_mut();
+        for (key, limit) in limits {
+            state.cache.limit(&key, limit, now);
+        }
+        self
+    }
+
+    /// Keeps the PIN of the credential `key` under `limit` from now on: the
+    /// strictest policy of the keys derived from it, `None` without keys
+    /// ([`crate::pin_cache::PinCache::limit`]).
+    pub async fn limit_derived(&self, key: &CredentialKey, limit: Option<CachePolicy>) {
+        self.state
+            .lock()
+            .await
+            .cache
+            .limit(key, limit, Instant::now());
+    }
+
+    /// Forgets what goes with the derived key `key` after its removal: its
+    /// requests are revoked, and its credential's PIN is kept under
+    /// `limit`, the strictest policy of the keys left on it. With none
+    /// left (`None`), the credential's PIN, binding and last failure go
+    /// too, as with an sk key's removal. Returns whether a PIN was dropped.
+    pub async fn forget_derived(&self, key: &DerivedKey, limit: Option<CachePolicy>) -> bool {
+        let mut state = self.state.lock().await;
+        let mut bindings = self.router.bindings().await;
+        // No awaits from here on: a cancelled caller can't stop halfway.
+        // Dropping the sender closes the channel, which revokes.
+        state.revocations.remove(&key.key_id());
+        let credential = key.key();
+        state.cache.limit(&credential, limit, Instant::now());
+        if limit.is_some() {
+            return false;
+        }
+        bindings.forget(&credential);
+        state.last_failure.remove(&credential);
+        state.cache.evict(&credential)
+    }
+
     /// Authorizes a request for `key`, see [`Signer::ticket_for`].
     pub async fn ticket_for_derived(&self, key: &DerivedKey) -> SigningTicket {
         self.ticket_for_key(key.key_id()).await
@@ -221,8 +293,8 @@ impl Signer {
 
     /// Signs `data` with `key` for `purpose`: the security key derives its
     /// secret (the PIN, a touch), the key is derived from it, checked, signs
-    /// and is wiped. `policy`: how long the PIN of its credential is cached,
-    /// the strictest of its keys'.
+    /// and is wiped. The PIN of its credential is cached under the
+    /// strictest of its keys' policies, whatever this one's is.
     ///
     /// # Errors
     ///
@@ -235,7 +307,6 @@ impl Signer {
         data: &[u8],
         ticket: SigningTicket,
         (purpose, caller, reach): (&Purpose, Option<&Caller>, Reach),
-        policy: CachePolicy,
     ) -> Result<Signature> {
         // A touch, always: what `forwarded` can say is whether to refuse.
         let settings = Settings {
@@ -263,8 +334,9 @@ impl Signer {
             credential: key.key(),
             popup_key: self.derived_popup_key(key),
             described: self.describe_derived(key),
-            name: self.derived_name(key),
-            policy,
+            // Notifications show it: as safe as an sk key's name.
+            name: display::shown(&self.derived_name(key), MAX_COMMENT_CHARS),
+            policy: self.policy_for_derived(key),
         };
         self.run(&job, ticket).await
     }
@@ -273,16 +345,21 @@ impl Signer {
     /// `id` on a security key, picked like a load picks it: asks for its PIN,
     /// creates the credential SSH keys are derived from if the key holds
     /// none (a touch, `user_id` its random user id) and derives the key (a
-    /// touch). Nothing is remembered before [`Signer::commit_created_ssh`].
+    /// touch). A credential the security key lists has to have the public
+    /// key `known` holds for it, if `known` holds it. Nothing is remembered
+    /// before [`Signer::commit_created_ssh`].
     ///
     /// # Errors
     ///
     /// Returns an error if selection, the PIN prompt or the security key
-    /// fails, the answer isn't signed by the credential, or the request is
-    /// revoked or cancelled.
+    /// fails, the security key lists several credentials SSH keys are
+    /// derived from or one with another public key than the one known, the
+    /// answer isn't signed by the credential, or the request is revoked or
+    /// cancelled.
     pub(crate) async fn create_ssh_key(
         &self,
         (user_id, id): ([u8; AGE_USER_ID_BYTES], DerivationId),
+        known: &[(SshCredential, [u8; AGE_PUBLIC_KEY_BYTES])],
         ticket: SigningTicket,
     ) -> Result<CreatedSshKey> {
         let key = Key {
@@ -309,6 +386,7 @@ impl Signer {
         let created = self
             .create_ssh_on_device(
                 (user_id, id),
+                known,
                 &ticket,
                 &key,
                 session.as_mut(),
@@ -341,60 +419,44 @@ impl Signer {
     async fn create_ssh_on_device(
         &self,
         (user_id, id): ([u8; AGE_USER_ID_BYTES], DerivationId),
+        known: &[(SshCredential, [u8; AGE_PUBLIC_KEY_BYTES])],
         ticket: &SigningTicket,
         key: &Key,
         mut session: Option<&mut PopupSession>,
         security_key: &mut Option<skagent_popup::SecurityKey>,
     ) -> Result<CreatedSshKey> {
-        let on_select = match session.as_deref() {
-            Some(session) => Some(select_in_popup(
-                session,
-                Some((key.clone(), Request::CreateSshKey)),
-                std::sync::Arc::clone(&self.config),
-            )?),
-            None => None,
-        };
-        let on_wait = self.on_wait(session.as_deref(), None, None)?;
-        let routed = tokio::select! {
-            biased;
-            () = ticket.revoked() => bail!("creating an SSH key cancelled by PIN eviction"),
-            () = popup_cancelled(session.as_deref_mut()) => return Err(anyhow::Error::new(CancelledInPopup)),
-            routed = self.router.for_load(ticket.clone(), on_select, on_wait) => {
-                self.waited_for(routed, None, security_key)?
-            }
-        };
-        *security_key = self.security_key(&routed);
-        let (routed, retries) = read_retries(routed, true).await?;
-        let retries = retries.context("missing PIN retry counter")?;
-        ensure!(retries > 0, "the selected security key's PIN is blocked");
-
-        let label = format!("a new SSH key on {}", self.device_name(&routed));
         let creating = Creating {
             request: Request::CreateSshKey,
-            label: &label,
+            what: "a new SSH key",
             purpose: "create it (the key blinks once, or twice the first time)",
         };
-        let pin = self
-            .pin_to_create(
+        // Looking takes the PIN and no touch: a wrong PIN, or a credential
+        // that isn't the one known, never asks for one.
+        let known = known.to_vec();
+        let Unlocked {
+            routed,
+            pin,
+            listed,
+            pairing,
+        } = self
+            .unlock_to_create(
                 ticket,
                 session.as_deref_mut(),
-                (key, security_key.clone()),
-                &creating,
-                retries,
+                (key, &creating),
+                security_key,
+                Arc::new(move |device, pin| {
+                    let listed = device.ssh_credentials(pin)?;
+                    derived::listed_credential(listed, &known)
+                }),
             )
             .await?;
-        ticket.check()?;
-
-        // Looking takes the PIN and no touch, so a wrong PIN never asks
-        // for one.
-        let (routed, pin, found) = list_ssh_credentials(routed, pin).await?;
         let shown = Touches {
             ticket,
             key,
-            request: Request::CreateSshKey,
+            creating: &creating,
             security_key: security_key.clone(),
         };
-        let (routed, pin, (credential, credential_key), again) = if let Some(found) = found {
+        let (routed, pin, (credential, credential_key), again) = if let Some(found) = listed {
             (routed, pin, found, false)
         } else {
             let (routed, pin, made) = shown
@@ -443,6 +505,7 @@ impl Signer {
             retries,
             accepted_at: Instant::now(),
             ticket: ticket.clone(),
+            pairing,
             popup: None,
             popup_key: key.clone(),
             security_key: None,
@@ -450,18 +513,23 @@ impl Signer {
     }
 
     /// Remembers what creating `created` showed: which security key holds
-    /// its credential, and the PIN it accepted, cached under `policy`. The
-    /// caller holds the agent's state lock and notes the key right after,
-    /// without awaiting.
+    /// its credential, and the PIN it accepted. `limit`: the strictest
+    /// policy of the keys derived from the credential, the new one's
+    /// included, which the credential's PIN is kept under from now on.
+    /// `note`: the caller's own step, which makes the key known; it runs
+    /// once everything here that can fail passed, and nothing here changes
+    /// unless it succeeds. The caller holds the agent's state lock.
     ///
     /// # Errors
     ///
     /// Returns an error if the request was revoked meanwhile, the security
-    /// key is gone, or locked memory for the PIN can't be had.
+    /// key is gone, locked memory for the PIN can't be had, or `note`
+    /// fails.
     pub(crate) async fn commit_created_ssh(
         &self,
         created: &mut CreatedSshKey,
-        policy: CachePolicy,
+        limit: CachePolicy,
+        note: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         let key = CredentialKey::new(SSH_DERIVED_RP_ID, created.credential.id());
         let mut state = self.state.lock().await;
@@ -472,15 +540,25 @@ impl Signer {
         device
             .ensure_present()
             .context("before remembering the new SSH key")?;
-        let cached = if state.caching == Caching::Available && policy.caches() {
-            Some(
-                SecretBuffer::from_slice(created.pin.expose())
-                    .context("allocating the new key's cached PIN")?,
-            )
-        } else {
-            None
-        };
-        bindings.bind(&key, device.clone(), created.routed.serial, None);
+        let cached =
+            if state.caching == Caching::Available && state.cache.effective(&key, limit).caches() {
+                Some(
+                    SecretBuffer::from_slice(created.pin.expose())
+                        .context("allocating the new key's cached PIN")?,
+                )
+            } else {
+                None
+            };
+        note()?;
+        // Nothing fails from here on.
+        let now = Instant::now();
+        state.cache.limit(&key, Some(limit), now);
+        bindings.bind(
+            &key,
+            device.clone(),
+            created.routed.serial,
+            created.pairing.take(),
+        );
         created.pin.clear();
         if let Some(pin) = cached {
             state.cache.store(
@@ -489,36 +567,9 @@ impl Signer {
                 device.clone(),
                 created.retries,
                 created.accepted_at,
-                policy,
+                limit,
             );
         }
         Ok(())
     }
-}
-
-/// The credential SSH keys are derived from on the routed device, if it
-/// holds one, listed with `pin` in the device thread. The device and the PIN
-/// come back with it.
-async fn list_ssh_credentials(
-    mut routed: RoutedDevice,
-    pin: SecretBuffer,
-) -> Result<(
-    RoutedDevice,
-    SecretBuffer,
-    Option<(SshCredential, [u8; AGE_PUBLIC_KEY_BYTES])>,
-)> {
-    let (routed, pin, listed) = tokio::task::spawn_blocking(move || {
-        let listed = routed
-            .identity
-            .ensure_present()
-            .context("before listing")
-            .and_then(|()| {
-                with_tries_left(&mut routed.device, |device| device.ssh_credentials(&pin))
-            });
-        (routed, pin, listed)
-    })
-    .await
-    .map_err(|error| anyhow!("listing in the device thread: {error}"))?;
-    // There is one; should a key hold several, the first by id.
-    Ok((routed, pin, listed?.into_iter().next()))
 }

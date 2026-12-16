@@ -418,7 +418,7 @@ fn a_grant_lives_and_ends_with_its_pin() -> Result<()> {
     let mut cache = PinCache::new(policy(3600, None));
     // Nothing to grant on without a PIN.
     ensure!(!cache.grant(&work(), &device(), LOGINS, start));
-    ensure!(cache.granted(&work()) == Scope::default());
+    ensure!(cache.granted(&work(), start) == Scope::default());
 
     cache.store(
         work(),
@@ -429,14 +429,17 @@ fn a_grant_lives_and_ends_with_its_pin() -> Result<()> {
         policy(3600, None),
     );
     ensure!(
-        cache.granted(&work()) == Scope::default(),
+        cache.granted(&work(), start) == Scope::default(),
         "a new PIN grants nothing"
     );
     ensure!(cache.grant(&work(), &device(), LOGINS, start));
     ensure!(cache.grant(&work(), &device(), DATA, start));
-    ensure!(cache.granted(&work()) == LOGINS.and(DATA), "grants add up");
     ensure!(
-        cache.granted(&personal()) == Scope::default(),
+        cache.granted(&work(), start) == LOGINS.and(DATA),
+        "grants add up"
+    );
+    ensure!(
+        cache.granted(&personal(), start) == Scope::default(),
         "one key's grant only"
     );
 
@@ -453,12 +456,12 @@ fn a_grant_lives_and_ends_with_its_pin() -> Result<()> {
         start,
         policy(3600, None),
     );
-    ensure!(cache.granted(&work()) == Scope::default());
+    ensure!(cache.granted(&work(), start) == Scope::default());
 
     // Whatever ends the PIN ends the grant.
     ensure!(cache.grant(&work(), &device(), LOGINS, start));
     ensure!(cache.evict(&work()));
-    ensure!(cache.granted(&work()) == Scope::default());
+    ensure!(cache.granted(&work(), start) == Scope::default());
     cache.store(
         work(),
         SecretBuffer::from_slice(PIN)?,
@@ -471,7 +474,7 @@ fn a_grant_lives_and_ends_with_its_pin() -> Result<()> {
     let Lookup::Miss(_) = cache.lookup(&work(), &replugged(), 8, start)? else {
         bail!("a replugged device got the PIN");
     };
-    ensure!(cache.granted(&work()) == Scope::default());
+    ensure!(cache.granted(&work(), start) == Scope::default());
     cache.store(
         work(),
         SecretBuffer::from_slice(PIN)?,
@@ -482,7 +485,7 @@ fn a_grant_lives_and_ends_with_its_pin() -> Result<()> {
     );
     ensure!(cache.grant(&work(), &device(), LOGINS, start));
     ensure!(cache.expire(at(start, 3600)?) == 1);
-    ensure!(cache.granted(&work()) == Scope::default());
+    ensure!(cache.granted(&work(), start) == Scope::default());
     Ok(())
 }
 
@@ -516,7 +519,7 @@ fn a_stricter_policy_shortens_a_cached_pin_at_once_and_nothing_lengthens_it() ->
     let mut cache = cache_with_work_pin(policy(8 * 3600, None), start)?;
     ensure!(cache.grant(&work(), &device(), LOGINS, start));
     ensure!(!cache.tighten(&work(), policy(3600, None), at(start, 3 * 3600)?));
-    ensure!(cache.is_empty() && cache.granted(&work()) == Scope::default());
+    ensure!(cache.is_empty() && cache.granted(&work(), start) == Scope::default());
 
     // A looser policy changes nothing: a deadline never moves later.
     let mut cache = cache_with_work_pin(policy(3600, None), start)?;
@@ -539,5 +542,102 @@ fn a_stricter_policy_shortens_a_cached_pin_at_once_and_nothing_lengthens_it() ->
     let mut cache = cache_with_work_pin(policy(8 * 3600, None), start)?;
     ensure!(!cache.tighten(&personal(), policy(1, None), at(start, 10)?));
     expect_hit(cache.lookup(&work(), &device(), 8, at(start, 10)?)?)?;
+    Ok(())
+}
+
+/// A use noted after the PIN's idle time was up doesn't bring it back,
+/// whether or not a sweep came by in between: a signature that started on
+/// it and ended after.
+#[test]
+fn a_use_noted_after_the_idle_time_ends_the_pin_instead_of_reviving_it() -> Result<()> {
+    let start = Instant::now();
+    let mut cache = cache_with_work_pin(policy(3600, Some(3)), start)?;
+    ensure!(cache.grant(&work(), &device(), LOGINS, start));
+    expect_hit(cache.lookup(&work(), &device(), 8, at(start, 2)?)?)?;
+    // Used at 2 s: kept until 5 s.
+    cache.mark_used(&work(), at(start, 2)?);
+    ensure!(cache.kept(&work(), at(start, 4)?).is_some());
+    ensure!(cache.granted(&work(), at(start, 4)?) == LOGINS);
+    // Idle from 5 s on: gone, and its grant with it.
+    ensure!(cache.kept(&work(), at(start, 6)?).is_none());
+    ensure!(cache.granted(&work(), at(start, 6)?) == Scope::default());
+    // A signature that started before ends now: nothing comes back.
+    cache.mark_used(&work(), at(start, 6)?);
+    ensure!(cache.is_empty(), "the ended PIN was kept");
+    expect_miss(
+        &cache.lookup(&work(), &device(), 8, at(start, 7)?)?,
+        Miss::NotCached,
+    )?;
+    ensure!(cache.granted(&work(), at(start, 7)?) == Scope::default());
+    Ok(())
+}
+
+/// A credential several keys share keeps its PIN under the strictest of
+/// their policies: the PIN cached when a stricter key joins, and every PIN
+/// stored after, whatever the request that stores it came with.
+#[test]
+fn a_limit_holds_for_the_cached_pin_and_every_later_one() -> Result<()> {
+    let start = Instant::now();
+    // An hour's PIN, then a key that caches nothing joins.
+    let mut cache = cache_with_work_pin(policy(3600, None), start)?;
+    ensure!(!cache.limit(&work(), Some(policy(0, None)), at(start, 10)?));
+    ensure!(cache.is_empty());
+    // A request that came with the hour's policy before the key joined
+    // stores nothing.
+    cache.store(
+        work(),
+        SecretBuffer::from_slice(PIN)?,
+        device(),
+        8,
+        at(start, 20)?,
+        policy(3600, None),
+    );
+    ensure!(cache.is_empty(), "stored past the limit");
+    ensure!(!cache.effective(&work(), policy(3600, None)).caches());
+    // Another credential is free.
+    cache.store(
+        personal(),
+        SecretBuffer::from_slice(PIN)?,
+        device(),
+        8,
+        start,
+        policy(3600, None),
+    );
+    ensure!(cache.kept(&personal(), start).is_some());
+
+    // A limit with an idle time: later PINs get it too.
+    ensure!(!cache.limit(&work(), Some(policy(7200, Some(60))), start));
+    cache.store(
+        work(),
+        SecretBuffer::from_slice(PIN)?,
+        device(),
+        8,
+        start,
+        policy(3600, None),
+    );
+    ensure!(cache.kept(&work(), start) == Some(Duration::from_secs(60)));
+
+    // Lifted, for PINs stored later; the one cached keeps its deadlines.
+    ensure!(cache.limit(&work(), None, start));
+    ensure!(cache.kept(&work(), start) == Some(Duration::from_secs(60)));
+    ensure!(cache.effective(&work(), policy(3600, None)) == policy(3600, None));
+    Ok(())
+}
+
+/// Storing a PIN that its policy doesn't cache drops the one cached
+/// before: the credential's PIN isn't kept, by either.
+#[test]
+fn a_pin_stored_under_no_caching_drops_the_one_before() -> Result<()> {
+    let start = Instant::now();
+    let mut cache = cache_with_work_pin(policy(3600, None), start)?;
+    cache.store(
+        work(),
+        SecretBuffer::from_slice(PIN)?,
+        device(),
+        8,
+        start,
+        policy(0, None),
+    );
+    ensure!(cache.is_empty());
     Ok(())
 }

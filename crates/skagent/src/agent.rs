@@ -62,7 +62,7 @@ use crate::identities::{
 use crate::known_hosts::{self, KnownHosts};
 use crate::listing::{self, Held, Holder};
 use crate::peer::{self, Client, OwnPrograms, Peer, Program};
-use crate::pin_cache::{CachePolicy, CredentialKey};
+use crate::pin_cache::CredentialKey;
 use crate::popup::cancelled_in_popup;
 use crate::prompt::declined;
 use crate::signer::{
@@ -92,7 +92,7 @@ const SUPPORTED_EXTENSIONS: [&str; 5] = [
 ];
 
 /// What `query` answers on the socket for age requests.
-const AGE_EXTENSIONS: [&str; 7] = [
+const AGE_EXTENSIONS: [&str; 8] = [
     QUERY_EXTENSION,
     UNWRAP_EXTENSION,
     NEW_EXTENSION,
@@ -100,6 +100,7 @@ const AGE_EXTENSIONS: [&str; 7] = [
     BATCH_EXTENSION,
     listing::EXTENSION,
     derived::NEW_EXTENSION,
+    derived::RECOVER_EXTENSION,
 ];
 
 /// How long reading the `known_hosts` files may take. A request then goes
@@ -148,6 +149,9 @@ impl SkAgent {
         (age, derived): (AgeIdentities, DerivedKeys),
         own: Option<OwnPrograms>,
     ) -> Self {
+        // A credential the keys share keeps its PIN under the strictest of
+        // their policies from the start.
+        let signer = signer.with_derived(&derived);
         Self {
             shared: Arc::new(Shared {
                 signer,
@@ -498,10 +502,27 @@ impl AgentSession {
         if state.lock.is_some() {
             bail!("the agent is locked");
         }
-        let existing = state
-            .identities
-            .find(key, now)
-            .ok_or_else(|| anyhow!("the key is not in the agent"))?;
+        let Some(existing) = state.identities.find(key, now) else {
+            // A derived key: removed, and kept to recover it. Written down
+            // first: if that fails, it stays.
+            let removed = state
+                .derived
+                .remove(key)?
+                .ok_or_else(|| anyhow!("the key is not in the agent"))?;
+            let limit = self
+                .shared
+                .signer
+                .derived_limit(state.derived.of_credential(&removed.key()));
+            let pin_dropped = self.shared.signer.forget_derived(&removed, limit).await;
+            drop(state);
+            tracing::info!(
+                fingerprint = %removed.fingerprint(),
+                descriptor = %removed.descriptor(),
+                pin_dropped,
+                "removed derived key; `skagent ssh recover` with its descriptor brings it back"
+            );
+            return Ok(());
+        };
         self.visible(existing)?;
         let removed = state
             .identities
@@ -535,19 +556,9 @@ impl AgentSession {
                     .find(key)
                     .cloned()
                     .ok_or_else(|| anyhow!("the key is not in the agent"))?;
-                // The PIN of its credential, under the strictest policy of
-                // the keys derived from it.
-                let policy = state
-                    .derived
-                    .of_credential(&derived.key())
-                    .map(|sibling| self.shared.signer.policy_for_derived(sibling))
-                    .fold(
-                        self.shared.signer.policy_for_derived(&derived),
-                        CachePolicy::stricter,
-                    );
                 let ticket = self.shared.signer.ticket_for_derived(&derived).await;
                 drop(state);
-                return Box::pin(self.sign_with_derived(&derived, request, ticket, policy)).await;
+                return Box::pin(self.sign_with_derived(&derived, request, ticket)).await;
             };
             let ticket = self.shared.signer.ticket_for(&identity).await;
             (identity, ticket)
@@ -594,14 +605,12 @@ impl AgentSession {
         Ok(signature)
     }
 
-    /// Signs `request` with the derived key `key`, authorized by `ticket`;
-    /// `policy`: how long its credential's PIN is cached.
+    /// Signs `request` with the derived key `key`, authorized by `ticket`.
     async fn sign_with_derived(
         &self,
         key: &DerivedKey,
         request: &SignRequest,
         ticket: SigningTicket,
-        policy: CachePolicy,
     ) -> Result<Signature> {
         // Its credential isn't `ssh:`: like a FIDO key of another relying
         // party, it signs SSH logins and SSHSIG data, and nothing else.
@@ -629,7 +638,6 @@ impl AgentSession {
                 &request.data,
                 ticket,
                 (&purpose, caller.as_ref(), self.bindings.reach()),
-                policy,
             ),
         )
         .await?;
@@ -648,10 +656,13 @@ impl AgentSession {
     async fn ssh_new(&self, details: &[u8]) -> Result<Extension> {
         self.age_peer(Program::Agent)?;
         let comment = derived::decode_new_request(details)?;
-        let ticket = {
+        // What could refuse the key once it is made, before the security
+        // key is asked anything.
+        let (ticket, known) = {
             let (state, _now) = self.shared.state_now().await;
             ensure!(state.lock.is_none(), "the agent is locked");
-            self.shared.signer.ticket()
+            state.derived.check_room()?;
+            (self.shared.signer.ticket(), state.derived.credentials())
         };
         let mut user_id = [0_u8; skagent_fido::AGE_USER_ID_BYTES];
         rustix::rand::getrandom(&mut user_id, rustix::rand::GetRandomFlags::empty())
@@ -663,7 +674,9 @@ impl AgentSession {
         // The commit below always runs to the end once it started.
         let mut created = Hangup::unless_closed(
             self.hangup.as_ref(),
-            self.shared.signer.create_ssh_key((user_id, id), ticket),
+            self.shared
+                .signer
+                .create_ssh_key((user_id, id), &known, ticket),
         )
         .await?;
         let key = DerivedKey::new(
@@ -685,28 +698,90 @@ impl AgentSession {
         );
         // The PIN its credential's keys share, under the strictest policy
         // of theirs, the new one's included.
-        let policy = state
-            .derived
-            .of_credential(&key.key())
-            .map(|sibling| self.shared.signer.policy_for_derived(sibling))
-            .fold(
-                self.shared.signer.policy_for_derived(&key),
-                CachePolicy::stricter,
-            );
-        self.shared
+        let limit = self
+            .shared
             .signer
-            .commit_created_ssh(&mut created, policy)
-            .await?;
-        // No awaits from the commit through noting the key.
+            .derived_limit(state.derived.of_credential(&key.key()).chain([&key]))
+            .unwrap_or_else(|| self.shared.signer.policy_for_derived(&key));
         let fingerprint = key.fingerprint();
         let descriptor = key.descriptor().to_string();
-        state.derived.add(key)?;
+        // Written down and known once nothing else can fail; if it can't
+        // be written, nothing of it is kept.
+        let derived = &mut state.derived;
+        self.shared
+            .signer
+            .commit_created_ssh(&mut created, limit, || derived.add(key))
+            .await?;
         drop(state);
         created.show_created();
         tracing::info!(%fingerprint, %descriptor, "derived a new SSH key");
         Ok(Extension {
             name: derived::NEW_EXTENSION.to_owned(),
             details: Unparsed::from(derived::new_reply(&line)?),
+        })
+    }
+
+    /// Answers `ssh-recover@skagent`: brings back a derived key that was
+    /// removed, and returns its public key line. The security key isn't
+    /// asked: `ssh.toml` holds what the key was checked against when it was
+    /// made. A key this machine never knew can't be recovered yet.
+    async fn ssh_recover(&self, details: &[u8]) -> Result<Extension> {
+        self.age_peer(Program::Agent)?;
+        let recovery = derived::decode_recover_request(details)?;
+        let (mut state, _now) = self.shared.state_now().await;
+        ensure!(state.lock.is_none(), "the agent is locked");
+        if let Some(known) = state
+            .derived
+            .all()
+            .iter()
+            .find(|known| *known.descriptor() == recovery.descriptor)
+        {
+            ensure!(
+                recovery
+                    .public
+                    .is_none_or(|public| public == *known.public()),
+                "the line's key isn't the one this descriptor gives"
+            );
+            return Ok(Extension {
+                name: derived::RECOVER_EXTENSION.to_owned(),
+                details: Unparsed::from(derived::new_reply(&known.line()?)?),
+            });
+        }
+        if let Some(public) = recovery.public {
+            let removed = state
+                .derived
+                .removed()
+                .iter()
+                .find(|removed| *removed.descriptor() == recovery.descriptor);
+            ensure!(
+                removed.is_none_or(|removed| *removed.public() == public),
+                "the line's key isn't the one this descriptor gives"
+            );
+        }
+        let recovered = state.derived.recover(&recovery.descriptor)?.with_context(|| {
+            format!(
+                "skagent knows no removed key with the descriptor {}; recovering a key from its \
+                 security key alone comes later",
+                recovery.descriptor
+            )
+        })?;
+        let limit = self
+            .shared
+            .signer
+            .derived_limit(state.derived.of_credential(&recovered.key()));
+        self.shared
+            .signer
+            .limit_derived(&recovered.key(), limit)
+            .await;
+        drop(state);
+        tracing::info!(
+            fingerprint = %recovered.fingerprint(),
+            descriptor = %recovered.descriptor(),
+            "recovered a removed derived key"
+        );
+        Ok(Extension {
+            name: derived::RECOVER_EXTENSION.to_owned(),
+            details: Unparsed::from(derived::new_reply(&recovered.line()?)?),
         })
     }
 
@@ -826,6 +901,8 @@ impl AgentSession {
         );
         loaded.ticket.check()?;
         let imports = state.identities.resident_imports(&loaded.identities, now)?;
+        // Before the key's PIN is cached or a credential bound to it.
+        state.age.check_found(&loaded.age)?;
         let count = u32::try_from(imports.len())
             .context("too many resident identities for the loading reply")?;
         let age_count = u32::try_from(loaded.age.len())
@@ -1554,16 +1631,22 @@ impl AgentSession {
             state.lock.is_none(),
             "the agent was locked while the identity was created; `skagent load` finds it"
         );
-        self.shared.signer.commit_created(&mut created).await?;
-        // No awaits from the commit through noting the identity.
-        let noted = state
-            .age
-            .created(&created.credential, created.credential_key, &recipient);
+        // Known once nothing else can fail; if its credential is known
+        // with another recipient or public key, nothing of it is kept.
+        let (credential, credential_key) = (created.credential.clone(), created.credential_key);
+        let age = &mut state.age;
+        self.shared
+            .signer
+            .commit_created(&mut created, || {
+                ensure!(
+                    age.created(&credential, credential_key, &recipient),
+                    "the new identity's credential is known with another recipient or public \
+                     key; it isn't used"
+                );
+                Ok(())
+            })
+            .await?;
         drop(state);
-        ensure!(
-            noted,
-            "the new identity's credential is known with another recipient; it isn't used"
-        );
         created.show_created();
         tracing::info!(recipient = %recipient.abbreviated(), "created an age identity");
         Ok(Extension {
@@ -1790,6 +1873,7 @@ impl AgentSession {
             LIST_EXTENSION => self.age_list(details).await,
             BATCH_EXTENSION => self.age_batch(details).await,
             derived::NEW_EXTENSION => self.ssh_new(details).await,
+            derived::RECOVER_EXTENSION => self.ssh_recover(details).await,
             listing::EXTENSION => self.list(details).await,
             SESSION_BIND_EXTENSION => {
                 // ssh binds the connections it forwards. None of skagent's
@@ -1998,14 +2082,32 @@ impl Session for AgentSession {
 
     async fn remove_all_identities(&mut self) -> Result<(), AgentError> {
         self.on_ssh_socket("removing all keys")?;
-        let (mut state, _now) = self.shared.state_now().await;
+        let (mut state, now) = self.shared.state_now().await;
         if state.lock.is_some() {
             return Err(refuse("removing all keys", &anyhow!("the agent is locked")));
         }
+        // The derived keys first: if their removal can't be written down,
+        // nothing is removed.
+        let derived = state
+            .derived
+            .remove_all()
+            .map_err(|reason| refuse("removing all keys", &reason))?;
+        let credentials: Vec<CredentialKey> = state
+            .identities
+            .identities(now)
+            .iter()
+            .map(signer::credential_key)
+            .chain(derived.iter().map(DerivedKey::key))
+            .collect();
         let removed = state.identities.clear();
-        let forgotten = self.shared.signer.remove_all().await;
+        let forgotten = self.shared.signer.remove_all(&credentials).await;
         drop(state);
-        tracing::info!(removed, forgotten_pins = forgotten, "removed all keys");
+        tracing::info!(
+            removed,
+            derived = derived.len(),
+            forgotten_pins = forgotten,
+            "removed all keys; `skagent ssh recover` brings back a derived one"
+        );
         Ok(())
     }
 

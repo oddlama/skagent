@@ -5,29 +5,29 @@
 //! the security key applies to it unchanged. Creating has no credential to
 //! route by yet, so it picks the security key like a load does.
 
+use std::sync::Arc;
 use std::time::Instant;
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, ensure};
 use skagent_age::{Recipient, Seed, batch_salt};
 use skagent_fido::{
     AGE_PUBLIC_KEY_BYTES, AGE_RP_ID, AGE_USER_ID_BYTES, AgeCredential, DERIVED_SECRET_BYTES,
-    Derivation,
+    Derivation, PairingCredential,
 };
-use skagent_popup::{Host, Key, Mistake, Queued, Request, Requester, State as Shown};
+use skagent_popup::{Host, Key, Queued, Request, Requester, State as Shown};
 use skagent_secret::SecretBuffer;
 
+use super::create::{Creating, Touches, Unlocked};
 use super::{
-    Asked, Caching, Candidate, Job, LastWord, Signer, SigningTicket, TOUCH_TIMEOUT_HINT, Work,
-    final_state, popup_cancelled, read_retries, select_in_popup, show_best_effort, with_tries_left,
+    Asked, Caching, Candidate, Job, LastWord, Signer, SigningTicket, Work, final_state,
+    show_best_effort,
 };
 use crate::age::{AgeIdentity, check_answer};
 use crate::batch::Member;
-use crate::cancel::{DeviceInterrupt, Ended};
 use crate::device::DeviceIdentity;
 use crate::display::{self, MAX_COMMAND_CHARS, MAX_NAME_CHARS};
 use crate::pin_cache::{CachePolicy, CredentialKey, policy_for};
-use crate::popup::{CancelledInPopup, PopupSession};
-use crate::prompt::PinRequest;
+use crate::popup::PopupSession;
 use crate::routing::RoutedDevice;
 
 /// How an age identity is called where it has no name of its own.
@@ -286,75 +286,6 @@ impl Job for DeriveJob {
     }
 }
 
-/// What is created, for the PIN prompt.
-pub(super) struct Creating<'a> {
-    /// As the popup shows it.
-    pub(super) request: Request,
-    /// For the configured prompt: "a new age identity on Desk 5C NFC".
-    pub(super) label: &'a str,
-    /// What the PIN is for, there: "create it (the key blinks twice)".
-    pub(super) purpose: &'a str,
-}
-
-/// What the touches of creating an identity or a derived SSH key have in
-/// common.
-pub(super) struct Touches<'a> {
-    pub(super) ticket: &'a SigningTicket,
-    pub(super) key: &'a Key,
-    /// What is created, as the popup shows it.
-    pub(super) request: Request,
-    pub(super) security_key: Option<skagent_popup::SecurityKey>,
-}
-
-impl Touches<'_> {
-    /// Asks for a touch in the popup (without one, the prompt said that the
-    /// key blinks twice) and runs `work` on the device while it waits for
-    /// it. Revocation, a cancel in the popup or a dropped request end the
-    /// wait. The device and the PIN come back with the result.
-    pub(super) async fn run<T: Send + 'static>(
-        &self,
-        mut session: Option<&mut PopupSession>,
-        again: bool,
-        mut routed: RoutedDevice,
-        pin: SecretBuffer,
-        work: impl FnOnce(&mut skagent_fido::Device, &SecretBuffer) -> Result<T> + Send + 'static,
-    ) -> Result<(RoutedDevice, SecretBuffer, T)> {
-        if let Some(session) = session.as_deref_mut() {
-            let touch = Shown::Touch {
-                key: self.key.clone(),
-                request: self.request.clone(),
-                security_key: self.security_key.clone(),
-                timeout_ms: u64::try_from(TOUCH_TIMEOUT_HINT.as_millis()).unwrap_or(u64::MAX),
-                again,
-            };
-            // The security key blinks once the user was told what for.
-            tokio::select! {
-                biased;
-                () = self.ticket.revoked() => bail!("creating an age identity cancelled by PIN eviction"),
-                shown = session.show_visibly(touch) => shown?,
-            };
-        }
-        let (interrupt, finished) = DeviceInterrupt::new(routed.device.canceller());
-        let worker = tokio::task::spawn_blocking(move || {
-            let _finished = finished;
-            let outcome = routed
-                .identity
-                .ensure_present()
-                .context("before using the security key")
-                .and_then(|()| work(&mut routed.device, &pin));
-            (routed, pin, outcome)
-        });
-        let ((routed, pin, outcome), ended) = interrupt
-            .run(worker, self.ticket, popup_cancelled(session))
-            .await?;
-        if ended == Ended::Stopped {
-            return Err(anyhow::Error::new(CancelledInPopup));
-        }
-        self.ticket.check()?;
-        Ok((routed, pin, outcome?))
-    }
-}
-
 /// A new age identity on a security key, not yet known to the agent: its
 /// credential, the security key's answer for it, and what the agent
 /// remembers about the security key once it commits.
@@ -370,6 +301,9 @@ pub(crate) struct CreatedIdentity {
     retries: u32,
     accepted_at: Instant,
     ticket: SigningTicket,
+    /// skagent's pairing with its security key, if unlocking found or made
+    /// one.
+    pairing: Option<PairingCredential>,
     popup: Option<PopupSession>,
     popup_key: Key,
     security_key: Option<skagent_popup::SecurityKey>,
@@ -556,45 +490,40 @@ impl Signer {
         mut session: Option<&mut PopupSession>,
         security_key: &mut Option<skagent_popup::SecurityKey>,
     ) -> Result<CreatedIdentity> {
-        let on_select = match session.as_deref() {
-            Some(session) => Some(select_in_popup(
-                session,
-                Some((key.clone(), Request::Create)),
-                std::sync::Arc::clone(&self.config),
-            )?),
-            None => None,
+        let creating = Creating {
+            request: Request::Create,
+            what: "a new age identity",
+            purpose: "create it (the key blinks twice)",
         };
-        let on_wait = self.on_wait(session.as_deref(), None, None)?;
-        let routed = tokio::select! {
-            biased;
-            () = ticket.revoked() => bail!("creating an age identity cancelled by PIN eviction"),
-            () = popup_cancelled(session.as_deref_mut()) => return Err(anyhow::Error::new(CancelledInPopup)),
-            routed = self.router.for_load(ticket.clone(), on_select, on_wait) => {
-                self.waited_for(routed, None, security_key)?
-            }
-        };
-        *security_key = self.security_key(&routed);
-        let (routed, retries) = read_retries(routed, true).await?;
-        let retries = retries.context("missing PIN retry counter")?;
-        ensure!(retries > 0, "the selected security key's PIN is blocked");
-
-        let device_name = self.device_name(&routed);
-        let pin = self
-            .create_pin(
+        // Listing takes the PIN and no touch, so a wrong PIN or an identity
+        // that exists already never asks for one.
+        let Unlocked {
+            routed,
+            pin,
+            listed: (),
+            pairing,
+        } = self
+            .unlock_to_create(
                 ticket,
                 session.as_deref_mut(),
-                key,
-                security_key.clone(),
-                &device_name,
-                retries,
+                (key, &creating),
+                security_key,
+                Arc::new(move |device, pin| {
+                    let existing = device.age_credentials(pin)?;
+                    ensure!(
+                        another || existing.is_empty(),
+                        "this security key holds an age identity already; `skagent load` finds \
+                         it, and `skagent age new --another` adds one more"
+                    );
+                    Ok(())
+                }),
             )
             .await?;
-        ticket.check()?;
-
+        let device_name = self.device_name(&routed);
         let shown = Touches {
             ticket,
             key,
-            request: Request::Create,
+            creating: &creating,
             security_key: security_key.clone(),
         };
         // The first touch creates the credential.
@@ -604,17 +533,7 @@ impl Signer {
                 false,
                 routed,
                 pin,
-                move |device, pin| {
-                    // Listing takes the PIN and no touch, so a wrong PIN or an
-                    // identity that exists already never asks for one.
-                    let existing = with_tries_left(device, |device| device.age_credentials(pin))?;
-                    ensure!(
-                        another || existing.is_empty(),
-                        "this security key holds an age identity already; `skagent load` finds it, \
-                     and `skagent age new --another` adds one more"
-                    );
-                    device.create_age_credential(&user_id, pin)
-                },
+                move |device, pin| device.create_age_credential(&user_id, pin),
             )
             .await
             .context("creating an age identity")?;
@@ -656,85 +575,29 @@ impl Signer {
             retries,
             accepted_at: Instant::now(),
             ticket: ticket.clone(),
+            pairing,
             popup: None,
             popup_key: key.clone(),
             security_key: None,
         })
     }
 
-    /// Asks for the PIN to create an identity: in the popup, or with the
-    /// configured prompt.
-    async fn create_pin(
-        &self,
-        ticket: &SigningTicket,
-        session: Option<&mut PopupSession>,
-        key: &Key,
-        security_key: Option<skagent_popup::SecurityKey>,
-        device_name: &str,
-        retries: u32,
-    ) -> Result<SecretBuffer> {
-        let label = format!("a new age identity on {device_name}");
-        let creating = Creating {
-            request: Request::Create,
-            label: &label,
-            purpose: "create it (the key blinks twice)",
-        };
-        self.pin_to_create(ticket, session, (key, security_key), &creating, retries)
-            .await
-    }
-
-    /// Asks for the PIN to create what `creating` says: in the popup, or with
-    /// the configured prompt.
-    pub(super) async fn pin_to_create(
-        &self,
-        ticket: &SigningTicket,
-        session: Option<&mut PopupSession>,
-        (key, security_key): (&Key, Option<skagent_popup::SecurityKey>),
-        creating: &Creating<'_>,
-        retries: u32,
-    ) -> Result<SecretBuffer> {
-        if let Some(session) = session {
-            let state = Shown::Pin {
-                key: key.clone(),
-                request: creating.request.clone(),
-                security_key,
-                mistake: None::<Mistake>,
-            };
-            return tokio::select! {
-                biased;
-                () = ticket.revoked() => bail!("PIN prompt cancelled by PIN eviction"),
-                pin = session.ask_pin(state) => pin,
-            };
-        }
-        let prompt = self.prompt.as_ref().with_context(|| {
-            format!(
-                "creating {} needs a PIN prompt (--pinentry, --askpass or --popup)",
-                creating.label
-            )
-        })?;
-        let request = PinRequest {
-            key: creating.label,
-            retries: Some(retries),
-            error: None,
-            then_touch: true,
-            purpose: Some(creating.purpose),
-        };
-        tokio::select! {
-            biased;
-            () = ticket.revoked() => bail!("PIN prompt cancelled by PIN eviction"),
-            pin = prompt.ask(&request) => pin,
-        }
-    }
-
     /// Remembers what creating `created` showed: which security key holds
-    /// the credential, and the PIN it accepted. The caller holds the agent's
-    /// state lock and notes the identity right after, without awaiting.
+    /// the credential, and the PIN it accepted. `note`: the caller's own
+    /// step, which makes the identity known; it runs once everything here
+    /// that can fail passed, and nothing here changes unless it succeeds.
+    /// The caller holds the agent's state lock.
     ///
     /// # Errors
     ///
     /// Returns an error if the request was revoked meanwhile, the security
-    /// key is gone, or locked memory for the PIN can't be had.
-    pub(crate) async fn commit_created(&self, created: &mut CreatedIdentity) -> Result<()> {
+    /// key is gone, locked memory for the PIN can't be had, or `note`
+    /// fails.
+    pub(crate) async fn commit_created(
+        &self,
+        created: &mut CreatedIdentity,
+        note: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         let key = CredentialKey::new(AGE_RP_ID, created.credential.id());
         let mut state = self.state.lock().await;
         let mut bindings = self.router.bindings().await;
@@ -753,7 +616,14 @@ impl Signer {
         } else {
             None
         };
-        bindings.bind(&key, device.clone(), created.routed.serial, None);
+        note()?;
+        // Nothing fails from here on.
+        bindings.bind(
+            &key,
+            device.clone(),
+            created.routed.serial,
+            created.pairing.take(),
+        );
         created.pin.clear();
         if let Some(pin) = cached {
             state.cache.store(
