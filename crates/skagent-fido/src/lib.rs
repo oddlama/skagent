@@ -30,6 +30,11 @@ pub use pairing::{PAIRING_RP_ID, PairingCredential};
 pub use resident::ResidentCredential;
 pub use ssh_derived::{SSH_DERIVED_RP_ID, SshCredential};
 
+/// What the relying parties of skagent's own credentials start with
+/// ([`AGE_RP_ID`], [`SSH_DERIVED_RP_ID`], [`PAIRING_RP_ID`]): no SSH key the
+/// agent is given may be of one.
+pub const SKAGENT_RP_PREFIX: &str = "skagent:";
+
 use std::ffi::{CStr, CString};
 use std::sync::Arc;
 use std::time::Duration;

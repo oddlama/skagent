@@ -191,7 +191,9 @@ impl SkIdentity {
     ///
     /// # Errors
     ///
-    /// Returns an error for every other key type and for certificates.
+    /// Returns an error for every other key type, for certificates, and
+    /// for a key of one of skagent's own relying parties
+    /// ([`check_application`]).
     pub fn from_credential(
         credential: PrivateCredential,
         expires_at: Option<Instant>,
@@ -200,14 +202,17 @@ impl SkIdentity {
             PrivateCredential::Key {
                 privkey: KeypairData::SkEd25519(keypair),
                 comment,
-            } => Ok(Self {
-                public: keypair.public().clone(),
-                flags: keypair.flags(),
-                key_handle: keypair.key_handle().to_vec(),
-                comment,
-                expires_at,
-                destinations: Vec::new(),
-            }),
+            } => {
+                check_application(keypair.public().application())?;
+                Ok(Self {
+                    public: keypair.public().clone(),
+                    flags: keypair.flags(),
+                    key_handle: keypair.key_handle().to_vec(),
+                    comment,
+                    expires_at,
+                    destinations: Vec::new(),
+                })
+            }
             PrivateCredential::Key { privkey, .. } => {
                 let algorithm = privkey.algorithm().map_or_else(
                     |_| "an unknown key type".to_owned(),
@@ -325,6 +330,24 @@ impl fmt::Debug for SkIdentity {
             // public key and key handle are represented by fingerprint and length
             .finish_non_exhaustive()
     }
+}
+
+/// Refuses an SSH key of one of skagent's own relying parties
+/// ([`skagent_fido::SKAGENT_RP_PREFIX`]). Their credentials are the age
+/// identities, the derived SSH keys and the pairing, whose PINs and
+/// bindings the agent keeps by credential: a key added as an SSH key of one
+/// would share them, outside the rules of what the credential is for.
+///
+/// # Errors
+///
+/// Returns an error for such a key.
+pub fn check_application(application: &str) -> Result<()> {
+    ensure!(
+        !application.starts_with(skagent_fido::SKAGENT_RP_PREFIX),
+        "{} is skagent's own relying party; no SSH key of it is taken",
+        crate::display::shown(application, crate::display::MAX_NAME_CHARS)
+    );
+    Ok(())
 }
 
 /// The agent's identities, in the order they were added.
@@ -594,6 +617,7 @@ fn read_keys(file: &Path) -> Result<Vec<SkIdentity>> {
                 remembered.public_key
             );
         };
+        check_application(public.application())?;
         ensure!(
             remembered.comment.len() <= MAX_COMMENT_BYTES,
             "a comment longer than {MAX_COMMENT_BYTES} bytes"

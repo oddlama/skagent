@@ -12,6 +12,8 @@ use skagent::identities::{
     SkIdentity, evaluate_constraints,
 };
 use ssh_agent_lib::proto::{Extension, KeyConstraint, Unparsed};
+use ssh_agent_lib::ssh_key::PublicKey;
+use ssh_agent_lib::ssh_key::public::{Ed25519PublicKey, KeyData, SkEd25519};
 use support::{
     SK_FLAGS_UP_UV, ed25519_credential, sk_credential, sk_credential_with, sk_key_data, sk_public,
 };
@@ -407,5 +409,60 @@ fn remembered_keys_sharing_a_credential_are_refused() -> Result<()> {
         + &std::fs::read_to_string(&other).context("reading")?;
     std::fs::write(&file, text).context("writing")?;
     ensure!(offered_after_restart(&file).is_empty());
+    Ok(())
+}
+
+/// `file` with a remembered key of `application` added to it.
+fn planted_in(file: &std::path::Path, application: &str) -> Result<()> {
+    let public = SkEd25519::new(Ed25519PublicKey([7; 32]), application);
+    let line = PublicKey::new(KeyData::SkEd25519(public), "").to_openssh()?;
+    let text = std::fs::read_to_string(file)?;
+    std::fs::write(
+        file,
+        format!(
+            "{text}\n[[key]]\npublic-key = \"{line}\"\nflags = 5\nkey-handle = \"{}\"\ncomment = \"planted\"\n",
+            "07".repeat(64)
+        ),
+    )?;
+    Ok(())
+}
+
+/// skagent's own credentials (age identities, derived SSH keys, the
+/// pairing) are never SSH keys of the agent: their PINs and bindings go by
+/// credential, and a key of one would share them.
+#[test]
+fn keys_of_skagents_own_relying_parties_are_refused() -> Result<()> {
+    // The file a key of another relying party is planted in is read.
+    let dir = tempfile::tempdir().context("creating a temporary directory")?;
+    let file = dir.path().join("keys.toml");
+    IdentityStore::remembered_in(file.clone()).add(identity(1, "work", None)?, Origin::Local);
+    planted_in(&file, "ssh:planted")?;
+    ensure!(offered_after_restart(&file) == ["work", "planted"]);
+
+    for rp_id in [
+        skagent_fido::AGE_RP_ID,
+        skagent_fido::SSH_DERIVED_RP_ID,
+        skagent_fido::PAIRING_RP_ID,
+    ] {
+        ensure!(
+            rp_id.starts_with(skagent_fido::SKAGENT_RP_PREFIX),
+            "{rp_id}"
+        );
+        let public = SkEd25519::new(Ed25519PublicKey([7; 32]), rp_id);
+        let credential = sk_credential_with(public, 7, "planted")?;
+        ensure!(
+            SkIdentity::from_credential(credential, None).is_err(),
+            "a key of {rp_id} was taken"
+        );
+        // Nor from a file that names one.
+        let dir = tempfile::tempdir().context("creating a temporary directory")?;
+        let file = dir.path().join("keys.toml");
+        IdentityStore::remembered_in(file.clone()).add(identity(1, "work", None)?, Origin::Local);
+        planted_in(&file, rp_id)?;
+        ensure!(
+            offered_after_restart(&file).is_empty(),
+            "a key of {rp_id} was taken from the file"
+        );
+    }
     Ok(())
 }
