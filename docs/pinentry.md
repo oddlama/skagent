@@ -64,8 +64,9 @@ protocol is the `skagent-popup` crate, shared with the popup.
   `loaded`, `replug`, `locked`, `new-pin`, `timeout`, `failed`, with the key
   (emoji, label, fingerprint), the request (login with host, `via` and the
   hosts the agent was forwarded to after it, `further`; SSHSIG
-  namespace, unknown), the YubiKey's name and, after a wrong PIN, the tries
-  left. Text is sanitized by the agent. Never a secret.
+  namespace, unknown; for a signature through a forwarded agent, `from`:
+  the host it comes from, `via`, `further`), the YubiKey's name and, after a
+  wrong PIN, the tries left. Text is sanitized by the agent. Never a secret.
 - **Popup → agent:** `SHOWN <seq>`, `PIN <seq> <data>` (percent-escaped like
   Assuan data), `CANCEL <seq>`, `RETRY <seq>`. `seq` names the state acted
   on; answers to replaced states are ignored. Lines are read one byte at a
@@ -391,6 +392,7 @@ be done ("Couldn't log in to **github.com**").
 | SSH login, session not bound to a host key | Log in as git to *an unverified host* | the command |
 | SSHSIG, namespace `git` | Sign a **git commit** (**git tag**, **git push** where git says so) | the command, its directory in front |
 | SSHSIG, other namespace | Sign a **file** | the command, its directory in front |
+| SSHSIG or unknown data through a forwarded agent | as above | the command; "via build01" under it, the host it comes from last ("via jump and 2 more" forwarded on), amber for a host nobody named or verified. A stopgap that reuses the login's line until the design says more |
 | decryption here | Decrypt **wifi.age** (**a file**) | the command, its directory in front; without one, the file's directory |
 | decryption through a forwarded agent | Decrypt a file for **build01.prod.example.com** | "via bastion" if there's a hop, "via bastion and 2 more" with more |
 | batch | Decrypt **up to 30 files** for 10 min, Decrypt files for **10 min** | the command `skagent batch` runs |

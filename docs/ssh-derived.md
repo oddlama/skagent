@@ -1,6 +1,8 @@
 # derived SSH keys: plan
 
-Not built. SSH keys derived from a security key's hmac-secret, the way age
+Partly built: steps 1 to 4, step 5a, and the parts of 5c a review asked for
+before 5b (removal, recovering removed keys, pairing when a key is made). The
+rest is a plan. SSH keys derived from a security key's hmac-secret, the way age
 identities are ([`age.md`](age.md)): `ssh-ed25519`, and OpenSSH's
 post-quantum `ssh-mldsa44-ed25519`. Depending on the key, the agent holds one
 for a single signature, for a batch, or while it is unlocked; a key can also
@@ -170,10 +172,12 @@ messages (`destination.rs`):
 
 ## sk keys without a touch
 
-**Today** `SignJob::work` (`signer.rs`) always asks with `up=true`, and
-`accept` refuses a statement without the user-present flag.
-`SK_USER_PRESENCE_REQUIRED` is never consulted, so a key made with
-`ssh-keygen -O no-touch-required` blinks anyway.
+**Before this,** `SignJob::work` (`signer.rs`) always asked with `up=true`,
+and `accept` refused a statement without the user-present flag.
+`SK_USER_PRESENCE_REQUIRED` was never consulted, so a key made with
+`ssh-keygen -O no-touch-required` blinked anyway. Now `work` asks with
+`up=false` where a grant covers the request, and `check_statement_flags`
+wants the flags of what was asked.
 
 In FIDO, presence is asked for per assertion; a credential doesn't carry it.
 YubiKeys answer a plain `getAssertion` with `up=false` and a PIN token, with
@@ -203,7 +207,11 @@ plain assertions and refuses it only with hmac-secret.
   installed once that signature verified. From then on the key signs what
   the grant names with `up=false`.
 - `accept` requires the present flag where the request asked for it, and the
-  verified flag where it sent a PIN, as now.
+  verified flag where it sent a PIN (`check_statement_flags`).
+- **Only a grant that can be kept is offered.** It lives on the cached PIN:
+  where none is cached (a lifetime of zero, lock and sleep not watched), the
+  prompt doesn't offer it, and the request is an ordinary one with a touch.
+  Decided once, before the prompt, and kept to when the key is asked.
 - **Who checks the flag afterwards:** sshd refuses a login signature without
   it unless `authorized_keys` says `no-touch-required`; other servers may not
   check. `ssh-keygen -Y verify` doesn't check it at all, and
@@ -304,7 +312,11 @@ cache entry takes the strictest lifetime and idle time of the rules that
 match any key the agent offers on the credential, so a permissive sibling
 can't stretch it. It is kept as a deadline that only ever moves earlier: a
 stricter sibling added shortens a cached entry at once, or ends it if its
-time is up already; a sibling removed never lengthens it. A seed or a grant takes the rule of its own key, and ends
+time is up already; a sibling removed never lengthens it. Built as
+`PinCache::limit`: set as the agent starts and whenever a key joins or
+leaves a credential, and applied to every PIN stored, so a request that
+started before a stricter key joined stores its PIN under that key's rule
+too. `KeyId` names a derived key by a digest of its whole descriptor. A seed or a grant takes the rule of its own key, and ends
 with every event that clears PINs; a stricter sibling shortens the PIN, not
 the unlock.
 
@@ -610,16 +622,31 @@ watch the test fail, restore.
      verify`; no touch, no signature; the keys remembered across a restart;
      a changed answer refused, its PIN not cached; a forwarded login touched
      for and refused by the configuration; the popup's states.
+   - **After a review of 5a,** before 5b: a connection whose bind failed
+     names no verified host and hides constrained keys, and every prompt
+     says where a request comes from; SSHSIG only as OpenSSH verifies it;
+     a grant only where it can be kept; a PIN's idle time ends it for good;
+     the shared PIN under the strictest policy (`PinCache::limit`); one
+     public key per credential, in memory, in `ssh.toml` and when a key is
+     made; `ssh.toml` as recovery data (a file that can't be read is kept
+     and nothing is made; a key is written down before it is known);
+     creating like loading (`signer/create.rs`: the PIN asked again in the
+     popup, a rejected PIN dropping the key's cached PINs, a listing that
+     can be cancelled, pairing); skagent's relying parties never SSH keys of
+     the agent; a load checks age credentials before it caches anything; a
+     batch keeps a seed only after it opened a file. From 5c: removal
+     (`ssh-add -d`, `-D`; a removed key stays in `ssh.toml`, marked) and
+     `skagent ssh recover` for a key that file holds. `vm-ssh-derived` has
+     each, with sshd.
    - **5b.** The `unlocked` and `unlocked-detached` policies, `skagent ssh
      unlock`, the ends of an unlock, the standing notification. A VM test:
      an unlock ended by lock, sleep, forget, its lifetime and an unplug, and
      not by an unplug for `unlocked-detached`; nothing kept without a
      confirmation.
-   - **5c.** `skagent ssh recover` (checking the key line), `skagent ssh
-     list` and `skagent list`, `skagent load` on a fresh machine (keys named
-     in the configuration), removal (`ssh-add -d`, `-D`), destinations from
-     the configuration, and the shared PIN tightened when a key joins a
-     credential that holds others.
+   - **5c.** `skagent ssh recover` for a key this machine never knew (from
+     its security key, checking the key line), `skagent ssh list` and
+     `skagent list`, `skagent load` on a fresh machine (keys named in the
+     configuration), destinations from the configuration.
 6. **Batches for SSH,** derived `touch` keys and sk keys with
    `touch = "batch"`, one grant per key, `--signatures`.
 7. **Forwarded requests,** the three settings, the confirming touch, the

@@ -236,7 +236,18 @@ without a touch once you agreed to it:
 From then on its logins from this machine go through without a touch or a
 prompt, until skagent [forgets the PIN](#when-skagent-forgets-your-pin). The
 private key stays on the security key, and sshd only accepts such a signature
-with `no-touch-required` in `authorized_keys`.
+with `no-touch-required` in `authorized_keys`. Meanwhile, anything running as
+you can log in with that key without you doing anything: agree to it only
+where that is what you want.
+
+The agreement lives with the cached PIN, so it needs PIN caching: with
+`--pin-lifetime 0`, or while skagent can't watch for lock and sleep, every
+signature takes a touch, and no prompt offers anything else.
+
+`ssh-add` with the key's stub file tells skagent about `no-touch-required`.
+`skagent load` finds the key on the security key, which doesn't know the
+flag: a loaded key wants a touch unless its configuration says
+`touch = "local"`.
 
 Still touched for: signed data (git commits, `ssh-keygen -Y sign`, whose
 verification doesn't check for a touch), requests through a forwarded agent,
@@ -528,8 +539,17 @@ touch on your machine. Destination constraints work too: a key added with
 signatures ssh sends (`session-bind@openssh.com`).
 
 Through a forwarded agent, remote hosts can't load keys or make skagent forget
-PINs. Keys of a web origin (any application other than `ssh:...`) only sign SSH
-logins and `ssh-keygen -Y sign` data, nothing a website would accept.
+PINs. Every prompt says where a request comes from, git signatures included:
+"through your agent forwarded to jump, then to build01". Keys of a web origin
+(any application other than `ssh:...`) only sign SSH logins and
+`ssh-keygen -Y sign` data, nothing a website would accept.
+
+When a session's binding fails (a host key skagent can't read, say), ssh
+forwards the agent anyway. skagent then treats every request on that
+connection as coming from an unverified host: `ssh-add -h` keys stay hidden,
+and no prompt names a verified host. A client that never binds its sessions
+(OpenSSH before 8.9, some other ssh clients) can't be told apart from one on
+this machine: its forwarded requests get the rules of local ones.
 
 ### SSH keys derived from a security key
 
@@ -547,8 +567,24 @@ The comment starts with the key's recovery descriptor: keep it with the line.
 The first key on a security key takes two touches (the credential all such
 keys are derived from, then the key); every further one takes one. Unlike an
 `sk-ssh-ed25519` key, the private key exists in skagent's memory while it
-signs, and the server can't tell whether you touched the key. Post-quantum
-keys and keys unlocked once are planned ([`docs/ssh-derived.md`](docs/ssh-derived.md)).
+signs, and the server can't tell whether you touched the key.
+
+The keys of one security key share its PIN, cached under the strictest
+`--pin-policy` that applies to any of them.
+
+skagent remembers the keys in `~/.local/state/skagent/ssh.toml`. Keep that
+file: a key's descriptor is random, and the security key can't tell it. If
+skagent can't read the file, it leaves it alone and makes no new key until
+you fix it. `ssh-add -d` and `ssh-add -D` remove derived keys, which stay in
+the file, marked; `skagent ssh recover` with the key's line or descriptor
+brings one back:
+
+```sh
+$ skagent ssh recover "$(cat work-laptop.pub)"
+```
+
+Recovering a key on a machine that never knew it, post-quantum keys and keys
+unlocked once are planned ([`docs/ssh-derived.md`](docs/ssh-derived.md)).
 
 ### age
 
@@ -696,7 +732,7 @@ Protected:
 
 Not protected:
 
-- **Malware running as you** in an unlocked session can get signatures whenever you touch the key, like with any agent. It could also log your PIN while you type it.
+- **Malware running as you** in an unlocked session can get signatures whenever you touch the key, like with any agent. It could also log your PIN while you type it. While a key may sign [without a touch](#keys-that-sign-without-a-touch), it gets that key's signatures without you doing anything at all.
 - **root** can do anything anyway. That includes reading an age key from skagent's memory during the moment it decrypts a file, or while a batch runs, which opens every file for that key, old and new.
 - **A program you run in a batch** decrypts what it likes while the batch lasts, and so does anything that can change what the batch runs.
 - **A malicious USB device** you use before skagent paired with your real key, or one that sits between your key and the computer and passes its messages on, receives the PIN, same as with OpenSSH.
