@@ -94,6 +94,7 @@ Secrets (cached PINs, the `LOCK` passphrase) live in `skagent-secret` buffers:
 | `EXTENSION load-resident-keys@skagent` | empty request; agent selects one device, prompts and loads its resident SSH keys; reply is a big-endian u32 count, never a PIN |
 | `EXTENSION session-bind@openssh.com` | verify the host key's signature over the session ID and record the hop for this connection; also while locked, like OpenSSH. Failures answer `EXTENSION_FAILURE` |
 | `EXTENSION query` | lists the supported extensions |
+| `EXTENSION ssh-new@skagent` | on the socket for skagent's own programs, from `skagent ssh new` only: derives a new SSH key from a security key ([`ssh-derived.md`](ssh-derived.md)) and answers with its public key line. Derived keys are listed by `REQUEST_IDENTITIES` after the sk keys and sign with a derivation per signature |
 | anything else | `FAILURE` |
 
 Key loading: `ssh-add -K` with stock tooling asks for the PIN itself, so the user types it again when signing. `skagent load` instead asks inside the running agent, enumerates one selected device's resident credentials and primes their PIN caches and bindings. It skips non-SSH RPs and non-Ed25519 algorithms. credProtect 3 maps to `verify-required`; other policies retain OpenSSH's presence-only behavior. No stub files are written.

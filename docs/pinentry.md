@@ -395,6 +395,7 @@ be done ("Couldn't log in to **github.com**").
 | decryption through a forwarded agent | Decrypt a file for **build01.prod.example.com** | "via bastion" if there's a hop, "via bastion and 2 more" with more |
 | batch | Decrypt **up to 30 files** for 10 min, Decrypt files for **10 min** | the command `skagent batch` runs |
 | new identity | Create **a new age identity** | `[skagent] age new` |
+| new derived SSH key (`create-ssh-key`) | Create **a new SSH key** | `[skagent] ssh new` |
 | loading keys | Load keys from **Desk 5C NFC** | "into skagent" |
 | anything else | Sign *an unknown request* | "skagent can't tell what this signature is for" |
 

@@ -594,13 +594,32 @@ watch the test fail, restore.
    tightens the PIN they share, and a key removed leaves it as it is; the
    PIN and the binding go with the credential's last key. Touchless grants
    stay on the PIN: they are a native key's, whose key is its credential.
-5. **`skagent:ssh` and `ssh-ed25519`.** The credential, the derivation, the
-   three policies, `ssh.toml`, the recovery descriptor (recovery checks the
-   key line), `skagent ssh new|recover|list|unlock`,
-   `skagent load`, removal, destinations from the configuration, the standing
-   notification. A VM test with sshd: touches counted per policy; an unlock
-   ended by lock, sleep, forget, its lifetime and an unplug, and not by an
-   unplug for `unlocked-detached`; nothing kept without a confirmation.
+5. **`skagent:ssh` and `ssh-ed25519`,** in three parts:
+   - ~~**5a.**~~ Done. The credential (`skagent_fido::SshCredential`, the
+     age credential's code made generic over its relying party), the
+     derivation and the recovery descriptor (`derived.rs`, the salt and the
+     HKDF step pinned in `tests/derived.rs` by values computed apart),
+     `ssh.toml`, `skagent ssh new` (`ssh-new@skagent` on the socket for
+     skagent's own programs, the popup's `create-ssh-key`), and signing with
+     the `touch` policy (`signer/ssh.rs`): a derivation per signature,
+     checked against the credential's public key and the key's own before it
+     signs. Derived keys sign SSH logins and SSHSIG data only, like a FIDO
+     key that isn't `ssh:`, and are listed after the sk keys.
+     `forwarded = "refuse"` applies to them. `vm-ssh-derived`: a new key for
+     the PIN and two touches, the second for one; logins and `ssh-keygen -Y
+     verify`; no touch, no signature; the keys remembered across a restart;
+     a changed answer refused, its PIN not cached; a forwarded login touched
+     for and refused by the configuration; the popup's states.
+   - **5b.** The `unlocked` and `unlocked-detached` policies, `skagent ssh
+     unlock`, the ends of an unlock, the standing notification. A VM test:
+     an unlock ended by lock, sleep, forget, its lifetime and an unplug, and
+     not by an unplug for `unlocked-detached`; nothing kept without a
+     confirmation.
+   - **5c.** `skagent ssh recover` (checking the key line), `skagent ssh
+     list` and `skagent list`, `skagent load` on a fresh machine (keys named
+     in the configuration), removal (`ssh-add -d`, `-D`), destinations from
+     the configuration, and the shared PIN tightened when a key joins a
+     credential that holds others.
 6. **Batches for SSH,** derived `touch` keys and sk keys with
    `touch = "batch"`, one grant per key, `--signatures`.
 7. **Forwarded requests,** the three settings, the confirming touch, the

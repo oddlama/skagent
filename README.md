@@ -531,6 +531,25 @@ Through a forwarded agent, remote hosts can't load keys or make skagent forget
 PINs. Keys of a web origin (any application other than `ssh:...`) only sign SSH
 logins and `ssh-keygen -Y sign` data, nothing a website would accept.
 
+### SSH keys derived from a security key
+
+`skagent ssh new` makes a plain `ssh-ed25519` key whose private key skagent
+derives from your security key for every signature, with the PIN and a
+touch: for servers that don't take `sk-ssh-ed25519` keys. It prints the key's
+public key line for `authorized_keys`; ssh finds the key in the agent.
+
+```sh
+$ skagent ssh new --comment "work laptop"
+ssh-ed25519 AAAAC3Nz… skagent:v1:portable:touch:3f9c… work laptop
+```
+
+The comment starts with the key's recovery descriptor: keep it with the line.
+The first key on a security key takes two touches (the credential all such
+keys are derived from, then the key); every further one takes one. Unlike an
+`sk-ssh-ed25519` key, the private key exists in skagent's memory while it
+signs, and the server can't tell whether you touched the key. Post-quantum
+keys and keys unlocked once are planned ([`docs/ssh-derived.md`](docs/ssh-derived.md)).
+
 ### age
 
 skagent decrypts [age](https://age-encryption.org) files with a key that comes
