@@ -9,9 +9,9 @@ or one touch for all the files one command decrypts.
 Findings this is based on: [`research/hmac-secret.md`](research/hmac-secret.md)
 and [`research/age.md`](research/age.md). Steps 1 to 6 below are done:
 identities, decrypting, batches, forwarding and the home-manager module.
-Steps 7 and 8 came out of the review of [`ssh-derived.md`](ssh-derived.md):
-a batch's consent always shown (done), and a derivation checked against what
-is trusted (still plan).
+Steps 7 and 8 came out of the review of [`ssh-derived.md`](ssh-derived.md),
+and are done too: a batch's consent always shown, and a derivation checked
+against what is trusted.
 
 ## what it is for
 
@@ -335,9 +335,12 @@ one request still yield one key.
 ## identities
 
 - **State:** `$XDG_STATE_HOME/skagent/age.toml` (private, atomic, like the
-  other state files): per identity its credential's id and its recipient once
+  other state files): per identity its credential's id, the credential's
+  public key as its creation or a listing gave it, and its recipient once
   known. Nothing secret: with the id alone the security key still denies that
-  the credential exists. An unreadable file is ignored and rebuilt.
+  the credential exists. An unreadable file is ignored and rebuilt. The
+  public key and the recipient are what every answer of the security key is
+  checked against (step 8), and neither is replaced once known.
 - **Found by `skagent load`:** the credential management listing that finds
   SSH keys also lists `skagent:age`, with the same PIN and no touch. PIN cache
   and binding are primed as for SSH keys. The recipient is known after the
@@ -834,14 +837,23 @@ break it, watch the test fail, restore.
    and `--no-touch-notification`, a confirmation said no to, and one
    answered like a PIN prompt, end the request before the touch and keep
    nothing; a yes starts the batch.
-8. **A derivation checked against what is trusted**
-   ([`ssh-derived.md`](ssh-derived.md), USB): the credential's public key in
-   `age.toml`, a random client data hash, the assertion's signature checked
-   and the derived recipient compared before anything is noted. A known
-   recipient is never replaced: `AgeIdentities::derived` replaces one today,
-   and `AgentSession` notes it before anything checked it. Identities known
-   without their credential's public key get it from a listing, trusted on
-   first use like a pairing.
+8. ~~**A derivation checked against what is trusted**~~ Done
+   ([`ssh-derived.md`](ssh-derived.md), USB). The derivation sends a random
+   client data hash and returns what the credential signed
+   (`skagent_fido::Derivation`); `DeriveJob::accept` checks the signature
+   with the credential's public key from `age.toml`, and the recipient the
+   answer gives against the known one (`age::check_answer`), before the PIN
+   is cached, a binding made or anything noted. A known recipient or public
+   key is never replaced. Identities known without their credential's
+   public key get it from the next `skagent load`, trusted on first use like
+   a pairing; until then the recipient is all there is to check. Creating an
+   identity checks its first answer with the key it was just created with.
+   The Rust tests check the signature, the recipient and what `age.toml`
+   keeps; `vm-age` changes the answer in the virtual key after it was signed
+   (`--tamper-file`), as a relay would, and is refused by the signature and,
+   with the key gone from `age.toml`, by the recipient, with no PIN cached
+   either time. The standalone plugin checks nothing but whether the answer
+   opens the file: it has no state to check against.
 
 ## checking with a real key
 

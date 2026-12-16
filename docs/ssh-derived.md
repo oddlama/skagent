@@ -426,19 +426,18 @@ already trusts, not a way to notice relays in general.
 - **What it needs:** both public keys from before, from making the key on a
   machine that trusted the security key then, remembered or named in the
   configuration. On first use there is nothing to check against; one listed
-  through a relay may be the relay's. Existing age identities have their
-  recipients but not their credentials' public keys yet. The standalone
-  plugin has the recipient from the identity line and nothing else.
+  through a relay may be the relay's. Age identities known from before the
+  public keys were remembered get theirs from the next `skagent load`; until
+  then their recipient is checked alone. The standalone plugin has the
+  recipient from the identity line and nothing else.
 - **What it doesn't say:** anything about the PIN. A typed PIN is first
   checked through credential management, under a key agreed separately,
   where nothing is signed: a relay can read the PIN there and let the
   derivation pass untouched.
 - **Before anything is noted.** The signature and the public key are checked
   before the PIN is cached, a binding made, a recipient or public key
-  written. A known one that doesn't match fails the request and stays as it
-  was. Today `AgentSession` notes a derived age recipient before anything
-  checks it (`agent.rs`), and `AgeIdentities::derived` replaces a known one
-  (`age.rs`).
+  written (`DeriveJob::accept`, `age::check_answer`). A known one that
+  doesn't match fails the request and stays as it was.
 
 ## batches
 
@@ -576,11 +575,12 @@ watch the test fail, restore.
    `forwarded = "refuse"`. The virtual key sets the present flag without a
    touch (`research/test-key.md`), so sshd refusing a signature without it
    is for a real key to show.
-3. **Checking a derivation,** for age first ([`age.md`](age.md), step 8):
-   the credential's public key remembered, a random client data hash, the
-   signature and the public key checked before anything is noted, a known
-   recipient never replaced. The virtual key gets a switch that changes the
-   encrypted answer after signing, as a relay would.
+3. ~~**Checking a derivation,**~~ Done for age ([`age.md`](age.md), step
+   8): the credential's public key remembered, a random client data hash,
+   the signature and the recipient checked before anything is noted, a known
+   one never replaced, and the virtual key's `--tamper-file` changing the
+   encrypted answer after signing, as a relay would. Derived SSH keys take
+   the same check with them in step 5.
 4. **A credential and a key.** Seeds, grants, tickets and lifetimes by key;
    the PIN's deadline the strictest of its keys', shortened at once by a
    stricter sibling and never lengthened by a removal.
