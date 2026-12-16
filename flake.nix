@@ -137,7 +137,11 @@
               # flags and inputs so cargo can reuse the prebuilt dependencies.
               # libfido2-sys runs bindgen against the system libfido2 headers.
               drvConfig = {
-                env.RUSTFLAGS = "-D warnings";
+                env = {
+                  RUSTFLAGS = "-D warnings";
+                  # A real pinentry for tests/pinentry_tty.rs.
+                  SKAGENT_TEST_PINENTRY_TTY = lib.getExe' pkgs.pinentry-tty "pinentry-tty";
+                };
                 mkDerivation = fidoBuildInputs;
               };
               depsDrvConfig = {
@@ -361,6 +365,11 @@
                 # For running skagent-pinentry from pinentry/target.
                 name = "SKAGENT_PINENTRY_LIBRARY_PATH";
                 value = lib.makeLibraryPath (pinentryLibraries ++ pinentryRuntimeLibraries);
+              }
+              {
+                # A real pinentry for tests/pinentry_tty.rs, as in the nix builds.
+                name = "SKAGENT_TEST_PINENTRY_TTY";
+                value = lib.getExe' pkgs.pinentry-tty "pinentry-tty";
               }
               # What rustPlatform.bindgenHook sets up inside nix builds, for
               # cargo builds of libfido2-sys in the shell.

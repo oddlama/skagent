@@ -309,6 +309,7 @@ async fn a_confirmation_is_asked_with_confirm() -> Result<()> {
         "SETDESC Use the security key holding%0Awork key%0A%0ARequest: start a batch.%0A%0A\
          Then touch the key when it blinks.",
         "SETOK Allow",
+        "SETCANCEL Cancel",
         "CONFIRM",
         "BYE",
     ];

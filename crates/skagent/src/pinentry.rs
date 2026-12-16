@@ -140,6 +140,9 @@ impl Session {
     async fn confirm(&mut self, title: &str, description: &str) -> Result<()> {
         self.set_up(title, description).await?;
         self.command("SETOK", "Allow").await?;
+        // Named, or a pinentry may offer no way to say no: pinentry-tty
+        // shows a button only for what it was given a label.
+        self.command("SETCANCEL", "Cancel").await?;
         self.send("CONFIRM", None).await?;
         loop {
             match self.read_response().await? {

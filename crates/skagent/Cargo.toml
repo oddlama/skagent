@@ -56,6 +56,8 @@ zeroize.workspace = true
 ed25519-dalek = "2"
 # Paused time for the logind retry loop.
 tokio = { workspace = true, features = ["test-util"] }
+# A pseudo-terminal for a real pinentry (tests/pinentry_tty.rs).
+rustix = { workspace = true, features = ["pty"] }
 
 [lints]
 workspace = true
