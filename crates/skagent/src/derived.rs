@@ -423,6 +423,10 @@ pub struct DerivedKey {
     public: Ed25519PublicKey,
     /// The user's comment, after the descriptor.
     comment: Option<String>,
+    /// Whether a derivation showed that its credential derives it: not yet
+    /// for a key a load added from the configuration, whose credential is
+    /// only the one the security key listed.
+    verified: bool,
 }
 
 impl DerivedKey {
@@ -449,7 +453,24 @@ impl DerivedKey {
             descriptor,
             public,
             comment: comment.filter(|comment| !comment.is_empty()),
+            verified: true,
         })
+    }
+
+    /// The same key, not yet shown to be derived from its credential: one a
+    /// load adds from the configuration.
+    #[must_use]
+    pub fn unverified(self) -> Self {
+        Self {
+            verified: false,
+            ..self
+        }
+    }
+
+    /// Whether a derivation showed that its credential derives it.
+    #[must_use]
+    pub fn verified(&self) -> bool {
+        self.verified
     }
 
     /// The credential it is derived from.
@@ -883,6 +904,130 @@ impl DerivedKeys {
         Ok(())
     }
 
+    /// Adds `keys` at once, see [`DerivedKeys::add`]: written down in one
+    /// go, then known, or none of them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error where [`DerivedKeys::add`] does for any of them.
+    pub fn add_all(&mut self, keys: Vec<DerivedKey>) -> Result<()> {
+        if keys.is_empty() {
+            return Ok(());
+        }
+        self.check_room()?;
+        let mut staged = Self {
+            known: self.known.clone(),
+            removed: self.removed.clone(),
+            store: Store::Memory,
+        };
+        for key in keys {
+            staged.check(&key)?;
+            staged.known.push(key);
+        }
+        self.store
+            .write(&staged.known, &self.removed)
+            .context("remembering the derived keys; none is added")?;
+        self.known = staged.known;
+        Ok(())
+    }
+
+    /// Notes that a derivation of the known key `key` gave it: its
+    /// credential is its. Returns whether it wasn't noted before.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file can't be written; the key stays
+    /// unverified.
+    pub fn verified(&mut self, key: &KeyData) -> Result<bool> {
+        let Some(position) = self
+            .known
+            .iter()
+            .position(|known| known.matches(key) && !known.verified)
+        else {
+            return Ok(false);
+        };
+        let mut known = self.known.clone();
+        if let Some(verified) = known.get_mut(position) {
+            verified.verified = true;
+        }
+        self.store
+            .write(&known, &self.removed)
+            .context("remembering that the derived key is its credential's")?;
+        self.known = known;
+        Ok(true)
+    }
+
+    /// Lets go of the unverified key `key` whose credential derived another
+    /// key: it isn't that credential's, and a load of the security key that
+    /// holds it adds it again. Not kept as removed: the configuration names
+    /// it still. Returns it, if it was such a key.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file can't be written; the key stays.
+    pub fn let_go(&mut self, key: &KeyData) -> Result<Option<DerivedKey>> {
+        let Some(position) = self
+            .known
+            .iter()
+            .position(|known| known.matches(key) && !known.verified)
+        else {
+            return Ok(None);
+        };
+        let mut known = self.known.clone();
+        let gone = known.remove(position);
+        self.store
+            .write(&known, &self.removed)
+            .context("letting go of a derived key that isn't its credential's")?;
+        self.known = known;
+        Ok(Some(gone))
+    }
+
+    /// The keys `configured` names that a load of a security key may add:
+    /// those the file doesn't hold (also not as removed: the user removed
+    /// those), each derived from `credential`, the one the security key
+    /// holds ([`listed_credential`]), unverified. Only the ones that name no
+    /// security key, or this one (`holds` says whether a name is this
+    /// security key's), and none whose descriptor is known on this
+    /// credential with another key: the security key derives that one, and
+    /// the configured key isn't on it. As many as there is room for, and
+    /// none where [`DerivedKeys::check_room`] says no key can be added.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a key can't be made of what the configuration
+    /// says.
+    pub fn configured_additions(
+        &self,
+        configured: &[crate::config::ConfiguredDerived],
+        (credential, credential_key): (&SshCredential, [u8; AGE_PUBLIC_KEY_BYTES]),
+        holds: impl Fn(&str) -> bool,
+    ) -> Result<Vec<DerivedKey>> {
+        if self.check_room().is_err() {
+            return Ok(Vec::new());
+        }
+        let room = MAX_KEYS.saturating_sub(self.every().count());
+        configured
+            .iter()
+            .filter(|named| named.security_key.as_deref().is_none_or(&holds))
+            .filter(|named| {
+                !self.every().any(|known| {
+                    known.public == named.public
+                        || (known.credential == *credential && known.descriptor == named.descriptor)
+                })
+            })
+            .map(|named| {
+                DerivedKey::new(
+                    (credential.clone(), credential_key),
+                    named.descriptor,
+                    named.public,
+                    named.comment.clone(),
+                )
+                .map(DerivedKey::unverified)
+            })
+            .take(room)
+            .collect()
+    }
+
     /// Removes the key whose public key is `key`: written down as removed,
     /// then no longer known. Returns it, or `None` if it isn't known.
     ///
@@ -1021,6 +1166,9 @@ struct Remembered {
     /// Removed, and kept to recover it.
     #[serde(default)]
     removed: bool,
+    /// Added from the configuration, and not yet derived.
+    #[serde(default)]
+    unverified: bool,
 }
 
 /// The keys in `file`, known and removed, checked like keys added one by
@@ -1056,6 +1204,11 @@ fn read_remembered(file: &Path) -> Result<(Vec<DerivedKey>, Vec<DerivedKey>, Opt
             *public,
             user.map(str::to_owned),
         )?;
+        let key = if remembered.unverified {
+            key.unverified()
+        } else {
+            key
+        };
         known.check(&key)?;
         if remembered.removed {
             known.removed.push(key);
@@ -1088,6 +1241,9 @@ fn remembered_text(known: &[DerivedKey], removed: &[DerivedKey]) -> Result<Strin
         .context("formatting the remembered derived keys")?;
         if removed {
             text.push_str("removed = true\n");
+        }
+        if !key.verified {
+            text.push_str("unverified = true\n");
         }
     }
     Ok(text)

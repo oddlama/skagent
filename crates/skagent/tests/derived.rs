@@ -9,10 +9,10 @@ use std::os::unix::fs::PermissionsExt as _;
 use anyhow::{Context as _, Result, ensure};
 use signature::Verifier as _;
 use skagent::derived::{
-    DerivationId, DerivedKey, DerivedKeys, Descriptor, Ed25519Seed, Mode, Policy, Recovery,
-    UnlockReply, decode_new_reply, decode_new_request, decode_recover_request, decode_unlock_reply,
-    decode_unlock_request, listed_credential, new_reply, new_request, recover_request, salt,
-    unlock_reply, unlock_request,
+    DerivationId, DerivedKey, DerivedKeys, Descriptor, Ed25519Seed, MAX_KEYS, Mode, Policy,
+    Recovery, UnlockReply, decode_new_reply, decode_new_request, decode_recover_request,
+    decode_unlock_reply, decode_unlock_request, listed_credential, new_reply, new_request,
+    recover_request, salt, unlock_reply, unlock_request,
 };
 use skagent::pin_cache::{CredentialKey, KeyId};
 use skagent_fido::SshCredential;
@@ -674,5 +674,204 @@ fn the_messages_of_ssh_unlock_are_read_strictly() -> Result<()> {
         decode_unlock_reply(&new_reply("12")?).is_err(),
         "one string for two"
     );
+    Ok(())
+}
+
+/// The key of seed `byte`, as the configuration names it.
+fn configured(byte: u8, security_key: Option<&str>) -> Result<skagent::config::ConfiguredDerived> {
+    let key = key(byte, Some("from the configuration"))?;
+    Ok(skagent::config::ConfiguredDerived {
+        fingerprint: key.fingerprint(),
+        descriptor: *key.descriptor(),
+        public: *key.public(),
+        comment: key.user_comment().map(str::to_owned),
+        security_key: security_key.map(str::to_owned),
+    })
+}
+
+/// Which keys of the configuration a load adds: unverified, derived from
+/// the credential the security key holds, never one the file holds or
+/// held, only on the security key it names, and no more than fit.
+#[test]
+fn a_load_adds_the_configured_keys_this_machine_doesnt_know() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut known = DerivedKeys::remembered_in(directory.path().join("ssh.toml"));
+    known.add(key(1, None)?)?;
+    known.add(key(2, None)?)?;
+    ensure!(known.remove(&key(2, None)?.key_data())?.is_some());
+    let credential = (SshCredential::new(vec![9; 32])?, [8; 32]);
+    let on_desk = |named: &str| named == "12345678";
+    let names = [
+        configured(1, None)?,               // known
+        configured(2, None)?,               // removed
+        configured(3, None)?,               // added
+        configured(4, Some("12345678"))?,   // on this one: added
+        configured(5, Some("23456789"))?,   // on another one
+        configured(6, Some("pairing-00"))?, // on another one
+    ];
+    let adding = known.configured_additions(&names, (&credential.0, credential.1), on_desk)?;
+    let fingerprints: Vec<String> = adding.iter().map(DerivedKey::fingerprint).collect();
+    ensure!(
+        fingerprints == [key(3, None)?.fingerprint(), key(4, None)?.fingerprint()],
+        "{fingerprints:?}"
+    );
+    ensure!(adding.iter().all(|key| !key.verified()));
+    ensure!(adding.iter().all(|key| key.credential() == &credential.0));
+    ensure!(
+        adding
+            .iter()
+            .all(|key| key.user_comment() == Some("from the configuration"))
+    );
+
+    // A known key by another descriptor: still known.
+    let known_public = skagent::config::ConfiguredDerived {
+        descriptor: descriptor(8),
+        ..configured(1, None)?
+    };
+    ensure!(
+        known
+            .configured_additions(&[known_public], (&credential.0, credential.1), on_desk)?
+            .is_empty()
+    );
+    // A descriptor this credential derives another key for: the configured
+    // key isn't on this security key.
+    let mut other_public = configured(7, None)?;
+    other_public.descriptor = descriptor(1);
+    ensure!(
+        known
+            .configured_additions(
+                &[other_public.clone()],
+                (&credential.0, credential.1),
+                on_desk
+            )?
+            .is_empty()
+    );
+    // On another credential, the same descriptor is another key.
+    let elsewhere = (SshCredential::new(vec![10; 32])?, [11; 32]);
+    ensure!(
+        known
+            .configured_additions(&[other_public], (&elsewhere.0, elsewhere.1), on_desk)?
+            .len()
+            == 1
+    );
+
+    // No more than fit.
+    let mut almost_full = DerivedKeys::remembered_in(directory.path().join("full.toml"));
+    for byte in 0..u8::try_from(MAX_KEYS - 1)? {
+        almost_full.add(key_on_its_own(byte)?)?;
+    }
+    ensure!(
+        almost_full
+            .configured_additions(
+                &[configured(255, None)?, configured(254, None)?],
+                (&credential.0, credential.1),
+                on_desk
+            )?
+            .len()
+            == 1
+    );
+    // None where nothing can be added: an agent that doesn't change the
+    // file, or a full one.
+    let nowhere = DerivedKeys::unavailable("no state directory".to_owned());
+    ensure!(
+        nowhere
+            .configured_additions(&names, (&credential.0, credential.1), on_desk)?
+            .is_empty()
+    );
+    almost_full.add(key_on_its_own(255)?)?;
+    ensure!(
+        almost_full
+            .configured_additions(
+                &[configured(254, None)?],
+                (&credential.0, credential.1),
+                on_desk
+            )?
+            .is_empty()
+    );
+    Ok(())
+}
+
+/// A key derived by a descriptor of `byte`, with a public key unlike any
+/// of `key`'s.
+fn key_on_its_own(byte: u8) -> Result<DerivedKey> {
+    let mut seed = [0x5a; 32];
+    if let Some(first) = seed.first_mut() {
+        *first = byte;
+    }
+    let public = Ed25519Keypair::from_seed(&seed).public;
+    DerivedKey::new(
+        (SshCredential::new(vec![9; 32])?, [8; 32]),
+        Descriptor {
+            id: DerivationId::from([byte, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+            ..descriptor(byte)
+        },
+        public,
+        None,
+    )
+}
+
+/// Keys a load adds are written down at once, or none is; unverified
+/// until a derivation gives them, across a restart; one whose credential
+/// derives another key is let go of, not kept as removed.
+#[test]
+fn a_configured_key_is_checked_by_its_first_derivation() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let file = directory.path().join("ssh.toml");
+    let mut known = DerivedKeys::remembered_in(file.clone());
+    known.add(key(1, None)?)?;
+    let written = std::fs::read_to_string(&file)?;
+    // One of them can't be added: none is.
+    ensure!(
+        known
+            .add_all(vec![key(2, None)?.unverified(), key(1, None)?.unverified()])
+            .is_err()
+    );
+    ensure!(known.all() == [key(1, None)?]);
+    ensure!(
+        std::fs::read_to_string(&file)? == written,
+        "the file changed"
+    );
+    ensure!(
+        known
+            .add_all(vec![
+                key(2, None)?.unverified(),
+                key_with_credential_key(3, 7)?.unverified()
+            ])
+            .is_err(),
+        "another public key for the credential"
+    );
+    known.add_all(vec![key(2, None)?.unverified(), key(3, None)?.unverified()])?;
+    ensure!(
+        std::fs::read_to_string(&file)?
+            .matches("unverified = true")
+            .count()
+            == 2
+    );
+
+    // Across a restart, still unverified.
+    drop(known);
+    let mut known = DerivedKeys::remembered_in(file.clone());
+    ensure!(
+        known.all()
+            == [
+                key(1, None)?,
+                key(2, None)?.unverified(),
+                key(3, None)?.unverified()
+            ]
+    );
+    // A verified key stays as it is.
+    ensure!(!known.verified(&key(1, None)?.key_data())?);
+    ensure!(known.let_go(&key(1, None)?.key_data())?.is_none());
+    // Its derivation gave it: verified, once.
+    ensure!(known.verified(&key(2, None)?.key_data())?);
+    ensure!(!known.verified(&key(2, None)?.key_data())?);
+    ensure!(known.let_go(&key(2, None)?.key_data())?.is_none());
+    // Its credential derived another key: gone, and not kept as removed.
+    ensure!(known.let_go(&key(3, None)?.key_data())? == Some(key(3, None)?.unverified()));
+    ensure!(known.all() == [key(1, None)?, key(2, None)?] && known.removed().is_empty());
+    drop(known);
+    let known = DerivedKeys::remembered_in(file.clone());
+    ensure!(known.all() == [key(1, None)?, key(2, None)?] && known.removed().is_empty());
+    ensure!(!std::fs::read_to_string(&file)?.contains("unverified"));
     Ok(())
 }

@@ -61,7 +61,9 @@ use crate::identities::{
 };
 use crate::known_hosts::{self, KnownHosts};
 use crate::listing::{self, Held, Holder};
+use crate::loading::PreparedLoad;
 use crate::peer::{self, Client, OwnPrograms, Peer, Program};
+use crate::pin_cache::CachePolicy;
 use crate::pin_cache::CredentialKey;
 use crate::popup::cancelled_in_popup;
 use crate::prompt::declined;
@@ -391,6 +393,16 @@ pub struct AgentSession {
     batch: Option<OpenBatch>,
 }
 
+/// What a load does for derived keys (`AgentSession::derived_on_load`).
+#[derive(Default)]
+struct DerivedOnLoad {
+    /// The keys the configuration names that it adds.
+    adding: Vec<DerivedKey>,
+    /// The credential they are derived from, with the limit of its cached
+    /// PIN, if keys derived from it are known or added.
+    credential: Option<(CredentialKey, CachePolicy)>,
+}
+
 /// A connection's batch. Dropped with the connection, which closes the
 /// batch and wipes what it kept.
 #[derive(Debug)]
@@ -657,8 +669,9 @@ impl AgentSession {
                 may_hold,
             ),
         )
-        .await?;
-        let (signature, unlocked) = signature;
+        .await;
+        self.derived_by(key, signature.as_ref().map(|_| ())).await;
+        let (signature, unlocked) = signature?;
         if let Some(unlocked) = unlocked {
             self.watch_unlock(unlocked, key.clone());
         }
@@ -764,6 +777,113 @@ impl AgentSession {
         Ok(line)
     }
 
+    /// What a load from the security key in `loaded` does for derived keys:
+    /// the ones the configuration names that it adds, and the credential
+    /// they are derived from with the limit of its cached PIN, if keys
+    /// derived from it are known or added. Of several such credentials it
+    /// takes none, like creating a key.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the security key lists the credential with
+    /// another public key than the one known for it (before its PIN is
+    /// cached or it is bound), or a configured key can't be made.
+    fn derived_on_load(&self, known: &DerivedKeys, loaded: &PreparedLoad) -> Result<DerivedOnLoad> {
+        if loaded.ssh.len() > 1 {
+            tracing::warn!(
+                credentials = loaded.ssh.len(),
+                "the security key holds several credentials SSH keys are derived from; \
+                 skagent makes one, and uses none of several"
+            );
+            return Ok(DerivedOnLoad::default());
+        }
+        let Some((credential, credential_key)) =
+            derived::listed_credential(loaded.ssh.clone(), &known.credentials())?
+        else {
+            return Ok(DerivedOnLoad::default());
+        };
+        let configured = self.shared.signer.configured_derived();
+        if !configured.is_empty()
+            && let Err(error) = known.check_room()
+        {
+            tracing::warn!(
+                error = %format!("{error:#}"),
+                "derived keys the configuration names can't be added"
+            );
+        }
+        let pairing = loaded
+            .pairing
+            .as_ref()
+            .map(|pairing| pairing.public_key)
+            .or(loaded.routed.pairing);
+        let serial = loaded.routed.serial.map(|serial| serial.to_string());
+        let paired = pairing.as_ref().map(crate::config::pairing_name);
+        let holds =
+            |named: &str| Some(named) == serial.as_deref() || Some(named) == paired.as_deref();
+        let adding =
+            known.configured_additions(&configured, (&credential, credential_key), holds)?;
+        let key = CredentialKey::new(skagent_fido::SSH_DERIVED_RP_ID, credential.id());
+        let limit = self
+            .shared
+            .signer
+            .derived_limit(known.of_credential(&key).chain(&adding));
+        Ok(DerivedOnLoad {
+            adding,
+            credential: limit.map(|limit| (key, limit)),
+        })
+    }
+
+    /// After a request derived `key` (`outcome`), for a key a load added
+    /// from the configuration and no derivation showed to be its
+    /// credential's yet: one that signed or unlocked is its credential's
+    /// now; one whose credential gave another key isn't, and is let go of,
+    /// for a load of the security key that holds it to add it again.
+    async fn derived_by(&self, key: &DerivedKey, outcome: Result<(), &anyhow::Error>) {
+        if key.verified() {
+            return;
+        }
+        let another_key = outcome.err().is_some_and(|error| {
+            error
+                .chain()
+                .any(|cause| cause.downcast_ref::<AnswerMismatch>() == Some(&AnswerMismatch::Key))
+        });
+        let (mut state, _now) = self.shared.state_now().await;
+        if another_key {
+            match state.derived.let_go(&key.key_data()) {
+                Ok(Some(gone)) => {
+                    let limit = self
+                        .shared
+                        .signer
+                        .derived_limit(state.derived.of_credential(&gone.key()));
+                    self.shared.signer.forget_derived(&gone, limit).await;
+                    tracing::warn!(
+                        fingerprint = %gone.fingerprint(),
+                        descriptor = %gone.descriptor(),
+                        "the security key derives another key for this one: it isn't on it. \
+                         `skagent load` with the security key that holds it adds it again"
+                    );
+                }
+                Ok(None) => {}
+                Err(error) => tracing::warn!(
+                    error = %format!("{error:#}"),
+                    "can't let go of a derived key that isn't its credential's"
+                ),
+            }
+        } else if outcome.is_ok() {
+            match state.derived.verified(&key.key_data()) {
+                Ok(true) => tracing::info!(
+                    fingerprint = %key.fingerprint(),
+                    "a derived key the configuration names is its credential's"
+                ),
+                Ok(false) => {}
+                Err(error) => tracing::warn!(
+                    error = %format!("{error:#}"),
+                    "can't remember that a derived key is its credential's"
+                ),
+            }
+        }
+    }
+
     /// Follows the unlock of `key` that just began, until it ends: its time,
     /// its notification ([`Signer::watch_unlock`]).
     fn watch_unlock(&self, unlocked: Unlocked, key: DerivedKey) {
@@ -787,11 +907,13 @@ impl AgentSession {
             (key, ticket, state.derived.owns_file())
         };
         // The prompt and the touch end when the client leaves.
-        let (ends, unlocked) = Hangup::unless_closed(
+        let unlocking = Hangup::unless_closed(
             self.hangup.as_ref(),
             self.shared.signer.unlock_derived(&key, ticket, may_hold),
         )
-        .await?;
+        .await;
+        self.derived_by(&key, unlocking.as_ref().map(|_| ())).await;
+        let (ends, unlocked) = unlocking?;
         let seconds = ends.saturating_duration_since(Instant::now()).as_secs();
         let now = unlocked.is_some();
         if let Some(unlocked) = unlocked {
@@ -846,12 +968,23 @@ impl AgentSession {
             );
         }
         let Some(recovered) = state.derived.recover(&recovery.descriptor)? else {
-            // Never known here: derived again, from its security key.
+            // Never known here: derived again, from its security key, and
+            // checked against the line, or the one the configuration names.
             drop(state);
+            let configured = self
+                .shared
+                .signer
+                .configured_derived_key(&recovery.descriptor);
+            let expected = recovery
+                .public
+                .or_else(|| configured.as_ref().map(|named| named.public));
+            let comment = recovery
+                .comment
+                .or_else(|| configured.and_then(|named| named.comment));
             let line = Box::pin(self.derive_and_note(
-                Making::Recover(recovery.public),
+                Making::Recover(expected),
                 recovery.descriptor,
-                recovery.comment,
+                comment,
             ))
             .await?;
             return Ok(Extension {
@@ -1001,10 +1134,31 @@ impl AgentSession {
             .context("too many resident identities for the loading reply")?;
         let age_count = u32::try_from(loaded.age.len())
             .context("too many age identities for the loading reply")?;
+        // Derived keys the configuration names, on this security key, that
+        // this machine doesn't know: added unverified, written down inside
+        // the commit.
+        let DerivedOnLoad {
+            adding,
+            credential: derived_key,
+        } = self.derived_on_load(&state.derived, &loaded)?;
+        let derived_count =
+            u32::try_from(adding.len()).context("too many derived keys for the loading reply")?;
+        let added: Vec<String> = adding.iter().map(DerivedKey::fingerprint).collect();
+        let derived = &mut state.derived;
         self.shared
             .signer
-            .prime_loaded(&mut loaded, &imports)
+            .prime_loaded(
+                &mut loaded,
+                &imports,
+                (derived_key, || derived.add_all(adding)),
+            )
             .await?;
+        for fingerprint in added {
+            tracing::info!(
+                %fingerprint,
+                "added a derived SSH key the configuration names; its first use checks it"
+            );
+        }
         let shown = imports
             .iter()
             .map(|identity| self.shared.signer.popup_key(identity))
@@ -1024,9 +1178,11 @@ impl AgentSession {
             );
         }
         loaded.show_loaded(shown);
-        // Two counts: the SSH keys, and the age identities on the key.
+        // Three counts: the SSH keys, the age identities on the key, and
+        // the derived keys added.
         let mut reply = count.to_be_bytes().to_vec();
         reply.extend_from_slice(&age_count.to_be_bytes());
+        reply.extend_from_slice(&derived_count.to_be_bytes());
         Ok(Extension {
             name: LOAD_KEYS_EXTENSION.to_owned(),
             details: Unparsed::from(reply),
@@ -1932,6 +2088,7 @@ impl AgentSession {
             line: key.line()?,
             pin_kept_until: None,
             unlocked_until,
+            unchecked: !key.verified(),
         })
     }
 

@@ -39,6 +39,9 @@ pub struct Loaded {
     pub keys: u32,
     /// Age identities.
     pub age_identities: u32,
+    /// Derived SSH keys the configuration names, added from the security
+    /// key.
+    pub derived_keys: u32,
 }
 
 /// Asks the agent to select a device, prompt and load its resident SSH keys
@@ -67,8 +70,9 @@ pub async fn load_keys(socket: &Path) -> Result<Loaded> {
     decode_loaded_count(&reply)
 }
 
-/// Validates the loading extension's reply before reporting success: two
-/// big-endian counts, the SSH keys and the age identities.
+/// Validates the loading extension's reply before reporting success: three
+/// big-endian counts, the SSH keys, the age identities and the derived keys
+/// added.
 ///
 /// # Errors
 /// Refuses an unexpected extension name or payload length.
@@ -77,15 +81,17 @@ pub fn decode_loaded_count(reply: &Extension) -> Result<Loaded> {
         reply.name == LOAD_KEYS_EXTENSION,
         "unexpected resident-loading reply name"
     );
-    let (keys, age_identities) = reply
-        .details
-        .as_ref()
-        .split_first_chunk::<4>()
-        .and_then(|(keys, rest)| Some((*keys, <[u8; 4]>::try_from(rest).ok()?)))
-        .context("resident-loading reply must contain two u32 counts")?;
+    let details = reply.details.as_ref();
+    let (chunks, rest) = details.as_chunks::<4>();
+    let counts: Vec<u32> = chunks.iter().copied().map(u32::from_be_bytes).collect();
+    let ([keys, age_identities, derived_keys], []) = (counts.as_slice(), rest) else {
+        bail!("resident-loading reply must contain three u32 counts");
+    };
+    let (keys, age_identities, derived_keys) = (*keys, *age_identities, *derived_keys);
     Ok(Loaded {
-        keys: u32::from_be_bytes(keys),
-        age_identities: u32::from_be_bytes(age_identities),
+        keys,
+        age_identities,
+        derived_keys,
     })
 }
 

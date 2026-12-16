@@ -17,6 +17,9 @@ pub(crate) struct PreparedLoad {
     pub identities: Vec<SkIdentity>,
     /// The age credentials on the security key, with their public keys.
     pub age: Vec<(AgeCredential, [u8; AGE_PUBLIC_KEY_BYTES])>,
+    /// The credentials SSH keys are derived from on the security key, with
+    /// their public keys: one, or none.
+    pub ssh: Vec<(skagent_fido::SshCredential, [u8; AGE_PUBLIC_KEY_BYTES])>,
     pub pin: SecretBuffer,
     /// skagent's pairing on the key loaded from, if paired.
     pub pairing: Option<PairingCredential>,

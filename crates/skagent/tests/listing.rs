@@ -342,12 +342,13 @@ fn derived(label: &str, policy: &str, unlocked_until: Option<u64>) -> skagent::l
         line: "ssh-ed25519 AAAA… skagent:v1:…".to_owned(),
         pin_kept_until: None,
         unlocked_until,
+        unchecked: false,
     }
 }
 
-/// Derived keys under their security key: what recovers them, and whether
-/// one that unlocks is unlocked; removed ones apart, with their
-/// descriptors.
+/// Derived keys under their security key: what recovers them, whether one
+/// that unlocks is unlocked, and whether one from the configuration was
+/// checked; removed ones apart, with their descriptors.
 #[test]
 fn derived_keys_say_what_derives_them_and_whether_they_are_unlocked() -> Result<()> {
     colored::control::set_override(false);
@@ -361,7 +362,13 @@ fn derived_keys_say_what_derives_them_and_whether_they_are_unlocked() -> Result<
         vec![
             Held::Derived(desk, derived("work laptop", "touch", None)),
             Held::Derived(desk, derived("ci runner", "unlocked", Some(NOW + 3600))),
-            Held::Derived(desk, derived("kiosk", "unlocked-detached", None)),
+            Held::Derived(
+                desk,
+                skagent::listing::DerivedKey {
+                    unchecked: true,
+                    ..derived("kiosk", "unlocked-detached", None)
+                },
+            ),
         ],
         |_| None,
     );
@@ -376,6 +383,7 @@ fn derived_keys_say_what_derives_them_and_whether_they_are_unlocked() -> Result<
         &format!("Derived: skagent:v1:portable:touch:{}", "0a".repeat(16)),
         "Unlock: ✓ unlocked for 1 h",
         "Unlock: locked: its next use asks",
+        "Checked: not yet: from the configuration, its first use checks it",
         "Removed:",
         "old laptop:",
         &format!("Descriptor: skagent:v1:portable:touch:{}", "0a".repeat(16)),
@@ -389,6 +397,10 @@ fn derived_keys_say_what_derives_them_and_whether_they_are_unlocked() -> Result<
         .and_then(|after| after.split("ci runner:").next())
         .context("no work laptop")?;
     ensure!(!work.contains("Unlock"), "{work}");
+    ensure!(
+        text.matches("Checked:").count() == 1,
+        "only the unchecked key says so\n{text}"
+    );
     // In JSON, and read back as it was.
     let json = serde_json::to_value(&listing)?;
     ensure!(

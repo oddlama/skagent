@@ -110,6 +110,10 @@ pub struct DerivedKey {
     /// When its unlock ends at the latest, if it is unlocked: Unix seconds.
     #[serde(default)]
     pub unlocked_until: Option<u64>,
+    /// Added from the configuration by a load, and not derived yet: only
+    /// its first use shows that its security key holds it.
+    #[serde(default)]
+    pub unchecked: bool,
 }
 
 /// An SSH key.
@@ -557,6 +561,12 @@ fn key_entries(entries: &mut Vec<Entry>, keys: &Keys, now: u64, all: bool) {
             vec![fingerprint(&key.fingerprint)],
         ));
         entries.push(Entry::Fact("Derived", vec![safe(&key.descriptor)]));
+        if key.unchecked {
+            entries.push(Entry::Fact(
+                "Checked",
+                vec!["not yet: from the configuration, its first use checks it".to_owned()],
+            ));
+        }
         entries.push(Entry::Fact("PIN", vec![pin_kept(key.pin_kept_until, now)]));
         if key.policy != "touch" {
             let unlocked = key.unlocked_until.map_or_else(

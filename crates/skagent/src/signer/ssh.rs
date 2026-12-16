@@ -419,6 +419,19 @@ impl Signer {
         self.ticket_for_key(key.key_id()).await
     }
 
+    /// The derived keys the configuration names.
+    pub(crate) fn configured_derived(&self) -> Vec<crate::config::ConfiguredDerived> {
+        self.config.derived_keys()
+    }
+
+    /// The derived key the configuration names with `descriptor`, if any.
+    pub(crate) fn configured_derived_key(
+        &self,
+        descriptor: &derived::Descriptor,
+    ) -> Option<crate::config::ConfiguredDerived> {
+        self.config.derived_key(descriptor)
+    }
+
     /// What `key` may do without a touch, as its policy and its
     /// configuration offer it: nothing for a key of the policy `touch`; for
     /// one that unlocks, logins from this machine and signed data where

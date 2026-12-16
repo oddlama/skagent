@@ -96,6 +96,14 @@ fn run(cli: Cli, color: bool) -> Result<ExitCode> {
                 writeln!(stdout, "Found {} age identity(ies).", loaded.age_identities)
                     .context("writing the resident-loading result")?;
             }
+            if loaded.derived_keys > 0 {
+                writeln!(
+                    stdout,
+                    "Added {} derived SSH key(s) the configuration names.",
+                    loaded.derived_keys
+                )
+                .context("writing the resident-loading result")?;
+            }
             Ok(())
         }
         Command::CheckConfig(args) => check_config(&args),

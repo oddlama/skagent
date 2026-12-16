@@ -560,6 +560,84 @@ pkgs.testers.runNixOSTest {
         stop_agent("skagent-fresh-popup")
         alice_ok(f"mv ~/ssh.toml.known {state}")
 
+    with subtest("a fresh machine adds the derived keys its configuration names with skagent load, and their first use checks them"):
+        alice_ok(f"mv {state} ~/ssh.toml.known")
+        # A key of another credential, named under a descriptor of its own.
+        alice_ok("rm -f ~/stranger ~/stranger.pub && ssh-keygen -q -t ed25519 -N ''' -f ~/stranger")
+        stranger = " ".join(alice_ok("cat ~/stranger.pub").split()[:2] + ["skagent:v1:portable:touch:" + "ab" * 16, "stranger"])
+        alice_ok(f"echo {shlex.quote(stranger)} > ~/stranger.line")
+        configuration = (
+            f'[keys."{fingerprint("derived.pub")}"]\nderived = "{line}"\n'
+            # On another security key: not added from this one.
+            f'[keys."{fingerprint("second.pub")}"]\nderived = "{second}"\nsecurity-key = "11111111"\n'
+            f'[keys."{fingerprint("stranger.line")}"]\nderived = "{stranger}"\n'
+        )
+        alice_ok(f"printf %s {shlex.quote(configuration)} > ${socketDir}/derived.toml")
+        start_agent("skagent-configured", "--config ${socketDir}/derived.toml")
+        assert "ssh-ed25519" not in listed()
+        # A recovery by descriptor alone is checked against the line the
+        # configuration names for it.
+        before = counts()
+        status, out = touching(f"skagent ssh recover {stranger.split()[2]}", 1)
+        assert status != 0, out
+        assert counts() == (before[0] + 1, before[1] + 1), (before, counts())
+        assert "derives another key than the line's" in journal("skagent-configured")
+        assert "ssh-ed25519" not in listed()
+        # The load: the PIN, no touch; the keys of no other security key.
+        before = counts()
+        out = alice_ok("skagent load --socket ${socket}")
+        assert "Added 2 derived SSH key(s) the configuration names." in out, out
+        assert counts() == (before[0] + 1, before[1]), (before, counts())
+        keys = listed()
+        assert line in keys and stranger in keys and second.split()[1] not in keys, keys
+        assert machine.succeed(f"cat {state}").count("unverified = true") == 2
+        def configured_keys() -> dict[str, dict]:
+            listing = json.loads(alice_ok("skagent list --json 2>/dev/null"))
+            return {key["fingerprint"]: key for security_key in listing["security_keys"] for key in security_key["derived_keys"]}
+        shown = configured_keys()
+        assert shown[fingerprint("derived.pub")]["unchecked"] and shown[fingerprint("stranger.line")]["unchecked"], shown
+        assert shown[fingerprint("derived.pub")]["pin_kept_until"] is not None, shown
+        assert "Checked: not yet" in alice_ok("skagent list")
+        # Its first use: the PIN the load cached, a touch, and it is the
+        # key the configuration says.
+        before = counts()
+        logged_in("derived.pub")
+        assert counts() == (before[0], before[1] + 1), (before, counts())
+        assert "a derived key the configuration names is its credential's" in journal("skagent-configured")
+        assert not configured_keys()[fingerprint("derived.pub")]["unchecked"]
+        assert machine.succeed(f"cat {state}").count("unverified = true") == 1
+        # The stranger: this security key derives another key for its
+        # descriptor. Nothing is signed, and it is let go of, not removed.
+        before = counts()
+        touch()
+        status, out = alice("ssh-keygen -Y sign -f ~/stranger.line -n test < ~/msg")
+        assert status != 0, out
+        machine.wait_until_fails("test -e ${touchFile}", timeout=30)
+        assert counts() == (before[0], before[1] + 1), (before, counts())
+        assert "the security key derives another key for this one: it isn't on it" in journal("skagent-configured")
+        assert stranger.split()[1] not in listed()
+        listing = json.loads(alice_ok("skagent list --json 2>/dev/null"))
+        assert fingerprint("stranger.line") not in json.dumps(listing), listing
+        assert stranger.split()[1] not in machine.succeed(f"cat {state}")
+        stop_agent("skagent-configured")
+        # After a restart the key is known and checked. A load caches its
+        # PIN, and adds the stranger again, as the log said it would.
+        start_agent("skagent-configured-again", "--config ${socketDir}/derived.toml")
+        assert line in listed() and stranger.split()[1] not in listed()
+        before = counts()
+        out = alice_ok("skagent load --socket ${socket}")
+        assert "Added 1 derived SSH key(s) the configuration names." in out, out
+        assert stranger in listed()
+        logged_in("derived.pub")
+        assert counts() == (before[0] + 1, before[1] + 1), (before, counts())
+        # A configured key the user removed stays removed.
+        alice_ok("ssh-add -d ~/derived.pub")
+        out = alice_ok("skagent load --socket ${socket}")
+        assert "derived SSH key" not in out, out
+        assert line not in listed()
+        stop_agent("skagent-configured-again")
+        alice_ok(f"mv ~/ssh.toml.known {state}")
+
     unlocks = "for up to 8 hours it signs logins from this machine without a touch, until skagent forgets the PIN"
 
     with subtest("a key of the policy unlocked is another key, and its first use unlocks it on a prompt that says so"):
@@ -910,6 +988,8 @@ pkgs.testers.runNixOSTest {
             "skagent-listing",
             "skagent-fresh",
             "skagent-fresh-popup",
+            "skagent-configured",
+            "skagent-configured-again",
             "skagent-ends",
             "skagent-short",
             "skagent-popup-unlock",

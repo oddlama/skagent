@@ -1109,7 +1109,7 @@ impl Signer {
             {
                 self.state.lock().await.cache.evict_device(&routed.identity);
             }
-            let (credentials, age, retries) = match outcome {
+            let (credentials, age, ssh, retries) = match outcome {
                 Ok(listed) => listed,
                 Err(error) => {
                     // In the popup the user just types it again.
@@ -1130,7 +1130,7 @@ impl Signer {
                 .context("during resident loading")?;
             // The PIN worked and the key holds keys of ours: pair with it,
             // once.
-            let (routed, pairing) = if credentials.is_empty() && age.is_empty() {
+            let (routed, pairing) = if credentials.is_empty() && age.is_empty() && ssh.is_empty() {
                 (routed, None)
             } else {
                 self.pair(None, ticket, session.as_deref_mut(), routed, &pin)
@@ -1140,6 +1140,7 @@ impl Signer {
             return Ok(PreparedLoad {
                 identities: credentials.iter().map(SkIdentity::from_resident).collect(),
                 age,
+                ssh,
                 pin,
                 pairing,
                 routed,
@@ -1193,12 +1194,21 @@ impl Signer {
         }
     }
 
-    /// Commits bindings and verified PINs. Caller holds the agent state lock
-    /// and inserts the identities immediately afterwards, without awaiting.
+    /// Commits bindings and verified PINs. `derived_key`: the credential SSH
+    /// keys are derived from on the security key with its limit, if keys
+    /// derived from it are known, which binds it and caches its PIN too.
+    /// `note`: the caller's own step, which runs once everything here that
+    /// can fail passed; nothing here changes unless it succeeds. The caller
+    /// holds the agent state lock and inserts the identities right
+    /// afterwards, without awaiting.
     pub(crate) async fn prime_loaded(
         &self,
         loaded: &mut PreparedLoad,
         identities: &[SkIdentity],
+        (derived_key, note): (
+            Option<(CredentialKey, CachePolicy)>,
+            impl FnOnce() -> Result<()>,
+        ),
     ) -> Result<()> {
         let mut state = self.state.lock().await;
         let mut bindings = self.router.bindings().await;
@@ -1241,8 +1251,28 @@ impl Signer {
                     policy,
                 ));
             }
+            if let Some((key, limit)) = &derived_key
+                && state.cache.effective(key, *limit).caches()
+            {
+                pins.push((
+                    key.clone(),
+                    SecretBuffer::from_slice(loaded.pin.expose())
+                        .context("allocating the derived keys' cached PIN")?,
+                    *limit,
+                ));
+            }
         }
-        for key in identities.iter().map(credential_key).chain(age_keys) {
+        note()?;
+        // Nothing fails from here on.
+        if let Some((key, limit)) = &derived_key {
+            state.cache.limit(key, Some(*limit), Instant::now());
+        }
+        for key in identities
+            .iter()
+            .map(credential_key)
+            .chain(age_keys)
+            .chain(derived_key.map(|(key, _)| key))
+        {
             bindings.bind(
                 &key,
                 device.clone(),
@@ -2557,13 +2587,17 @@ fn check_pin_on(routed: &mut RoutedDevice, pin: &SecretBuffer) -> Result<()> {
     }
 }
 
-/// What listing resident credentials yields: the SSH credentials, the age
-/// credentials and the retry counter right after.
-/// The SSH credentials, the age credentials with their public keys, and the
-/// retry counter after listing them.
+/// What listing a security key's credentials yields: the resident SSH
+/// credentials, the age credentials and the credentials SSH keys are
+/// derived from with their public keys, and the retry counter after listing
+/// them.
 type Listing = Result<(
     Vec<ResidentCredential>,
     Vec<(AgeCredential, [u8; skagent_fido::AGE_PUBLIC_KEY_BYTES])>,
+    Vec<(
+        skagent_fido::SshCredential,
+        [u8; skagent_fido::AGE_PUBLIC_KEY_BYTES],
+    )>,
     u32,
 )>;
 
@@ -2585,8 +2619,9 @@ async fn list_resident(
             let credentials =
                 with_tries_left(&mut routed.device, |device| device.resident_ssh_keys(&pin))?;
             let age = with_tries_left(&mut routed.device, |device| device.age_credentials(&pin))?;
+            let ssh = with_tries_left(&mut routed.device, |device| device.ssh_credentials(&pin))?;
             let retries = routed.device.pin_retries()?;
-            Ok((credentials, age, retries))
+            Ok((credentials, age, ssh, retries))
         })();
         (routed, pin, outcome)
     })
