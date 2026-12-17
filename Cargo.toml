@@ -79,6 +79,11 @@ zbus = { version = "6", default-features = false, features = [
   "tokio",
 ] }
 zeroize = "1"
+# What ssh-key signs Ed25519 with: its keys have to wipe themselves, which
+# ssh-key doesn't ask for (it takes the crate without default features).
+ed25519-dalek = { version = "3", default-features = false, features = [
+  "zeroize",
+] }
 
 # Lints shared by every crate. Each crate root additionally carries
 # `#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]`, see AGENTS.md.

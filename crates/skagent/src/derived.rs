@@ -330,14 +330,27 @@ impl FromStr for Descriptor {
 /// The private key of a derived Ed25519 key, in locked memory, for as long
 /// as one signature takes.
 ///
-/// Locked memory holds the seed only. Deriving it and signing with it make
-/// short-lived copies in ordinary memory: the HKDF output, and the key pair
-/// `ssh-key` builds for one signature, with the signing key `ed25519-dalek`
-/// expands from it. Each is wiped when it is dropped (`Zeroizing`, their
-/// own `Drop`), but isn't locked: it may be swapped out while it lives. No
+/// Locked memory holds the seed only. Deriving it and signing with it pass
+/// it through ordinary memory. Wiped on drop for certain, where a buffer is
+/// skagent's or a type wipes itself: the HKDF output (`Zeroizing`), the key
+/// pair `ssh-key` builds for one signature (its own `Drop`), and the signing
+/// key `ed25519-dalek` expands from it (its `zeroize` feature, which the
+/// workspace turns on; this crate doesn't build without it). Not wiped, so
+/// best effort: what `hkdf` keeps inside while it derives (its pseudorandom
+/// key, the expansion blocks) and what the hash functions leave on the
+/// stack. None of it is locked: it may be swapped out while it lives. No
 /// core dump has it: the agent turns them off
 /// (`skagent_secret::harden_process`).
 pub struct Ed25519Seed(SecretBuffer);
+
+// `ssh-key` signs with an `ed25519-dalek` signing key it builds from the
+// seed for one signature, and that key wipes itself only with the crate's
+// `zeroize` feature, which `ssh-key` doesn't turn on: the workspace does.
+// Without it, this doesn't build.
+const _: () = {
+    const fn wiped_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+    wiped_on_drop::<ed25519_dalek::SigningKey>();
+};
 
 impl Ed25519Seed {
     /// The seed derived from a security key's answer `output`:
