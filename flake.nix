@@ -269,6 +269,11 @@
                 package = config.packages.default;
                 testkey = config.packages.testkey;
               };
+              vm-ssh-post-quantum = import ./nix/tests/ssh-post-quantum.nix {
+                inherit pkgs;
+                package = config.packages.default;
+                testkey = config.packages.testkey;
+              };
               vm-ssh-batch = import ./nix/tests/ssh-batch.nix {
                 inherit pkgs;
                 package = config.packages.default;

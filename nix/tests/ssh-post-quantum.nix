@@ -1,0 +1,312 @@
+# Post-quantum SSH keys derived from a (virtual) security key, end to end
+# against stock OpenSSH 10.6, whose sshd has only an ssh-mldsa44-ed25519
+# host key: every session ssh binds the agent to is bound to a post-quantum
+# host key. `skagent ssh new --type mldsa44-ed25519` makes a key; ssh-add
+# lists it, ssh logs in with it, directly and through a forwarded agent, and
+# ssh-keygen verifies what it signed; a key whose destination is this host
+# signs its logins, which takes the bind to have verified; a key of the
+# policy unlocked holds its seed; a removed key comes back from its line,
+# and a machine that never knew it derives the same key from its
+# descriptor alone.
+{
+  pkgs,
+  package,
+  testkey,
+}:
+let
+  common = import ./common.nix { inherit pkgs; };
+  pin = "246810";
+  socketDir = "/run/skagent-alice";
+  socket = "${socketDir}/agent.sock";
+  ageSocket = "${socketDir}/agent-age.sock";
+  touchFile = "/run/testkey-touch";
+  answerFile = "${socketDir}/pin";
+  promptLog = "${socketDir}/prompts";
+  # What alice's commands need to find the agent.
+  environment = "SKAGENT_AGE_SOCKET=${ageSocket} SSH_AUTH_SOCK=${socket}";
+in
+pkgs.testers.runNixOSTest {
+  name = "skagent-ssh-post-quantum";
+
+  nodes.machine = {
+    imports = [ common.virtualKeyMachine ];
+    environment.systemPackages = [
+      package
+      testkey
+      common.testAskpass
+      pkgs.libfido2
+      pkgs.openssh
+    ];
+    services.openssh = {
+      enable = true;
+      # Only OpenSSH 10's post-quantum host key.
+      hostKeys = [
+        {
+          type = "mldsa44-ed25519";
+          path = "/etc/ssh/ssh_host_mldsa44_ed25519_key";
+        }
+      ];
+    };
+    security.polkit.enable = true;
+    # A logind session for alice: PINs are only cached while lock and sleep
+    # can be watched.
+    services.getty.autologinUser = "alice";
+    security.pam.services.login.rules.session.systemd.args = [ "type=wayland" ];
+    users.users.alice.isNormalUser = true;
+  };
+
+  testScript = ''
+    import base64
+    import re
+    import shlex
+
+    def alice(command: str) -> tuple[int, str]:
+        return machine.execute(f"su - alice -c {shlex.quote('export ${environment}; ' + command)} 2>&1")
+
+    def alice_ok(command: str) -> str:
+        status, out = alice(command)
+        assert status == 0, f"{command!r} exited {status}: {out}"
+        return out
+
+    def journal(unit: str) -> str:
+        return machine.succeed(f"journalctl -u {unit} --no-pager -o cat")
+
+    def messages(unit: str) -> str:
+        # The journal without the time of day: its microseconds are six
+        # digits, and now and then they spell a PIN.
+        return re.sub(r"T\d\d:\d\d:\d\d\.\d+Z", "", journal(unit))
+
+    def touches() -> int:
+        return journal("testkey").count("touch requested")
+
+    def prompts() -> int:
+        return machine.succeed("cat ${promptLog} 2>/dev/null || true").count("Enter PIN")
+
+    def counts() -> tuple[int, int]:
+        return (prompts(), touches())
+
+    def touch() -> None:
+        machine.succeed("touch ${touchFile}")
+
+    def touched() -> None:
+        """Touches the key once it asks, and waits until it took the touch."""
+        touch()
+        machine.wait_until_fails("test -e ${touchFile}", timeout=30)
+
+    def background(command: str) -> None:
+        """Runs `command` as alice without waiting: its output goes to ~/job.out, its exit status to ~/job.status."""
+        alice_ok("rm -f ~/job.out ~/job.status")
+        script = f"export ${environment}; {command} > ~/job.out 2>&1; echo $? > ~/job.status"
+        machine.succeed(f"su - alice -c {shlex.quote(script)} >/dev/null 2>&1 &")
+
+    def finished() -> tuple[int, str]:
+        machine.wait_for_file("/home/alice/job.status")
+        status = int(machine.succeed("cat /home/alice/job.status").strip())
+        return status, machine.succeed("cat /home/alice/job.out")
+
+    def touching(command: str, count: int) -> tuple[int, str]:
+        """Runs `command` and touches the key `count` times, each once the key took the one before."""
+        background(command)
+        for _ in range(count):
+            touched()
+        return finished()
+
+    def login_command(key: str) -> str:
+        return (
+            f"ssh -o IdentitiesOnly=yes -i ~/{key} -o StrictHostKeyChecking=accept-new"
+            " -o BatchMode=yes localhost echo logged-in"
+        )
+
+    def logged_in(key: str) -> None:
+        """A login with the derived key in `key`, one touch offered."""
+        touch()
+        status, out = alice(login_command(key))
+        assert status == 0 and "logged-in" in out, out
+
+    def quietly(key: str) -> None:
+        """A login with `key` that asks nothing: no PIN, no touch."""
+        before = counts()
+        status, out = alice(login_command(key))
+        assert status == 0 and "logged-in" in out, out
+        assert counts() == before, (before, counts())
+
+    def fingerprint(key: str) -> str:
+        return alice_ok(f"ssh-keygen -lf ~/{key}").split()[1]
+
+    def listed() -> str:
+        """What ssh-add -L lists; it exits 1 when that is nothing."""
+        return alice("ssh-add -L")[1]
+
+    def start_agent(unit: str, *args: str) -> None:
+        machine.succeed(
+            f"systemd-run --unit {unit} --uid alice"
+            " --setenv SKAGENT_TEST_ANSWER_FILE=${answerFile}"
+            " --setenv SKAGENT_TEST_ASKPASS_LOG=${promptLog}"
+            f" ${package}/bin/skagent serve --no-pairing --no-touch-notification"
+            f" --askpass /run/current-system/sw/bin/test-askpass --socket ${socket} {' '.join(args)}"
+        )
+        machine.wait_for_file("${socket}")
+        machine.wait_for_file("${ageSocket}")
+        retry(lambda _last_try: "machine sleeps (logind)" in journal(unit), timeout_seconds=10)
+
+    def stop_agent(unit: str) -> None:
+        machine.succeed(f"systemctl stop {unit}")
+        machine.wait_until_fails("test -e ${socket}")
+        machine.wait_until_fails("test -e ${ageSocket}")
+
+    def unbound(unit: str) -> None:
+        """No session-bind was refused: each verified, the post-quantum host key's included."""
+        assert "refused to bind a connection to its SSH session" not in journal(unit), journal(unit)
+
+    descriptor = r"skagent:v1:portable:touch:mldsa44-ed25519:[0-9a-f]{32}"
+    state = "/home/alice/.local/state/skagent/ssh.toml"
+    pq_login = "-o IdentitiesOnly=yes -i ~/pq.pub -o BatchMode=yes localhost"
+    units = ["skagent"]
+
+    machine.wait_for_unit("multi-user.target")
+    machine.wait_for_unit("sshd.service")
+    machine.wait_until_succeeds("loginctl show-user alice -p Sessions --value | grep . >/dev/null")
+    machine.succeed(
+        "systemd-run --unit testkey --setenv SKAGENT_TESTKEY_PIN=${pin}"
+        " ${testkey}/bin/skagent-testkey --touch file --touch-file ${touchFile}"
+        " --touch-timeout 3 --name 'test key one'"
+    )
+    machine.wait_until_succeeds("fido2-token -L | grep -F 'test key one' >/dev/null")
+    machine.succeed("install -d -m 0700 -o alice -g users ${socketDir}")
+    machine.succeed("install -m 0600 -o alice -g users /dev/null ${answerFile}")
+    machine.succeed("echo ${pin} > ${answerFile}")
+    start_agent("skagent")
+
+    with subtest("a new post-quantum key takes the PIN and two touches, and its descriptor names its type"):
+        before = counts()
+        status, out = touching("skagent ssh new --type mldsa44-ed25519 --comment 'post-quantum'", 2)
+        assert status == 0, out
+        line = out.splitlines()[0]
+        assert re.fullmatch(rf"ssh-mldsa44-ed25519 AAAA\S+ {descriptor} post-quantum", line), line
+        assert counts() == (before[0] + 1, before[1] + 2), (before, counts())
+        alice_ok(f"echo {shlex.quote(line)} > ~/pq.pub")
+        # ssh-add lists it as ssh-keygen reads its line.
+        assert line in listed()
+        keys = alice_ok("ssh-add -l")
+        assert f"{fingerprint('pq.pub')} skagent:v1:" in keys and "(MLDSA44-ED25519)" in keys, keys
+        assert "ssh-mldsa44-ed25519 AAAA" in machine.succeed(f"cat {state}")
+        # Longer than the 1024 bytes a recovery took before.
+        assert len(line) > 1024, len(line)
+        status, out = alice("skagent ssh new --type mldsa65-ed448")
+        assert status != 0 and "mldsa44-ed25519" in out, out
+
+    with subtest("a login takes a touch and the cached PIN, in a session bound to the post-quantum host key"):
+        alice_ok("install -d -m 700 ~/.ssh && cp ~/pq.pub ~/.ssh/authorized_keys")
+        before = counts()
+        logged_in("pq.pub")
+        assert counts() == (before[0], before[1] + 1), (before, counts())
+        known = alice_ok("cat ~/.ssh/known_hosts")
+        assert "ssh-mldsa44-ed25519" in known and "ssh-ed25519" not in known, known
+        assert "signed with a derived key" in journal("skagent")
+        accepted = machine.succeed("journalctl --no-pager -o cat | grep 'Accepted publickey for alice'")
+        assert f"MLDSA44-ED25519 {fingerprint('pq.pub')}" in accepted, accepted
+        unbound("skagent")
+
+    with subtest("what it signs verifies with stock ssh-keygen, signed anew each time"):
+        alice_ok("echo \"alice $(cat ~/pq.pub)\" > ~/allowed && echo hello > ~/msg")
+        before = counts()
+        for signature in ["one.sig", "two.sig"]:
+            touch()
+            alice_ok(f"ssh-keygen -Y sign -f ~/pq.pub -n test < ~/msg > ~/{signature}")
+            verified = alice_ok(f"ssh-keygen -Y verify -f ~/allowed -I alice -n test -s ~/{signature} < ~/msg")
+            assert "Good" in verified and "MLDSA44-ED25519" in verified, verified
+        assert counts() == (before[0], before[1] + 2), (before, counts())
+        # Hedged, like OpenSSH's: the same data, two signatures.
+        assert alice_ok("cat ~/one.sig") != alice_ok("cat ~/two.sig")
+        # Other data: no.
+        alice_ok("echo other > ~/other")
+        status, out = alice("ssh-keygen -Y verify -f ~/allowed -I alice -n test -s ~/one.sig < ~/other")
+        assert status != 0, out
+
+    with subtest("without a touch there is no signature"):
+        touched_before = touches()
+        status, out = alice(login_command("pq.pub"))
+        assert status != 0 and "logged-in" not in out, out
+        assert touches() == touched_before + 1
+
+    with subtest("through a forwarded agent: a touch, for a login the bound host keys name"):
+        from_there = shlex.quote(f"ssh {pq_login} echo inner")
+        before = counts()
+        status, out = touching(f"ssh -A {pq_login} {from_there}", 2)
+        assert status == 0 and "inner" in out, out
+        assert counts() == (before[0], before[1] + 2), (before, counts())
+        # Named by known_hosts for the post-quantum host key each bind verified.
+        signed = journal("skagent")
+        assert "to localhost (through your agent forwarded to localhost)" in signed, signed
+        unbound("skagent")
+
+    with subtest("a key whose destination is this host signs its logins there: its bind verified"):
+        configuration = f'[keys."{fingerprint("pq.pub")}"]\nderived = "{line}"\ndestinations = ["localhost"]\n'
+        alice_ok(f"printf %s {shlex.quote(configuration)} > ${socketDir}/destinations.toml")
+        stop_agent("skagent")
+        start_agent("skagent-destinations", "--config ${socketDir}/destinations.toml")
+        units.append("skagent-destinations")
+        assert "hold no host key skagent knows for this destination" not in journal("skagent-destinations")
+        before = counts()
+        logged_in("pq.pub")
+        assert counts() == (before[0] + 1, before[1] + 1), (before, counts())
+        unbound("skagent-destinations")
+        # Signed data isn't a login: refused before the key is asked.
+        before = counts()
+        status, out = alice("ssh-keygen -Y sign -f ~/pq.pub -n test < ~/msg")
+        assert status != 0, out
+        assert counts() == before, (before, counts())
+
+    with subtest("a post-quantum key of the policy unlocked holds its seed, and signs logins without a touch"):
+        status, out = touching("skagent ssh new --type mldsa44-ed25519 --policy unlocked --comment held", 1)
+        assert status == 0, out
+        held = out.splitlines()[0]
+        assert re.fullmatch(r"ssh-mldsa44-ed25519 AAAA\S+ skagent:v1:portable:unlocked:mldsa44-ed25519:[0-9a-f]{32} held", held), held
+        alice_ok(f"echo {shlex.quote(held)} > ~/held.pub && cat ~/held.pub >> ~/.ssh/authorized_keys")
+        alice_ok("skagent forget --socket ${socket}")
+        before = counts()
+        logged_in("held.pub")
+        assert counts() == (before[0] + 1, before[1] + 1), (before, counts())
+        assert "unlocked the key" in journal("skagent-destinations")
+        quietly("held.pub")
+        quietly("held.pub")
+
+    with subtest("a removed key comes back from its line, which ssh.toml checks"):
+        alice_ok("ssh-add -d ~/pq.pub")
+        assert line not in listed()
+        before = counts()
+        recovered = alice_ok(f"skagent ssh recover {shlex.quote(line)} 2>/dev/null").strip()
+        assert recovered == line, recovered
+        assert counts() == before, (before, counts())
+        assert line in listed()
+
+    with subtest("a machine that never knew the key derives the same one from its descriptor alone"):
+        stop_agent("skagent-destinations")
+        machine.succeed(f"mv {state} {state}.before")
+        start_agent("skagent-fresh")
+        units.append("skagent-fresh")
+        assert "ssh-mldsa44-ed25519" not in listed()
+        only_descriptor = line.split()[2]
+        before = counts()
+        status, out = touching(f"skagent ssh recover {only_descriptor}", 1)
+        assert status == 0, out
+        assert out.splitlines()[0].split()[:3] == line.split()[:3], (out, line)
+        assert counts() == (before[0] + 1, before[1] + 1), (before, counts())
+        logged_in("pq.pub")
+        # The same id without the type is the ssh-ed25519 key of that id:
+        # another salt, another answer, and its key isn't the composite's
+        # Ed25519 half, the last 32 bytes of either key's blob.
+        classic = only_descriptor.replace(":mldsa44-ed25519:", ":")
+        status, out = touching(f"skagent ssh recover {classic}", 1)
+        assert status == 0, out
+        other = out.splitlines()[0]
+        assert re.fullmatch(rf"ssh-ed25519 AAAA\S+ {re.escape(classic)}", other), other
+        composite = base64.b64decode(line.split()[1])
+        assert len(composite) == 4 + 19 + 4 + 1344, len(composite)
+        assert base64.b64decode(other.split()[1])[-32:] != composite[-32:]
+
+    with subtest("PINs never reach the journal"):
+        for unit in units:
+            assert "${pin}" not in messages(unit), unit
+  '';
+}
