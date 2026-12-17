@@ -40,6 +40,9 @@ const GET_INFO_EXTENSIONS: i128 = 0x02;
 
 /// The extension that derives a secret from a credential.
 const HMAC_SECRET: &str = "hmac-secret";
+/// The relying party of skagent's credential for derived SSH keys, whose
+/// plain assertions are confirming touches.
+const SSH_DERIVED_RP_ID: &str = "skagent:ssh";
 
 /// CTAP2 status: success.
 pub const STATUS_OK: u8 = 0x00;
@@ -181,7 +184,9 @@ pub fn list_hmac_secret(request: &[u8], response: Vec<u8>) -> Result<Vec<u8>> {
 /// relay between the computer and the key would that read the answer and
 /// passed it on encrypted again: the last byte of the authenticator data,
 /// which is in the encrypted answer, is flipped. The signature no longer
-/// fits, and the answer decrypts to something else. Other requests and
+/// fits, and the answer decrypts to something else. The same for a
+/// confirming touch, an assertion of the credential for derived SSH keys
+/// without a secret: its signature no longer fits. Other requests and
 /// failed ones are left alone. Returns the response, and whether it was
 /// changed.
 ///
@@ -189,21 +194,24 @@ pub fn list_hmac_secret(request: &[u8], response: Vec<u8>) -> Result<Vec<u8>> {
 ///
 /// Returns an error if a request or response we must change isn't the CBOR
 /// it must be.
-pub fn tamper_with_derivation(request: &[u8], response: Vec<u8>) -> Result<(Vec<u8>, bool)> {
+pub fn tamper_with_answer(request: &[u8], response: Vec<u8>) -> Result<(Vec<u8>, bool)> {
     let Some((&GET_ASSERTION, parameters)) = request.split_first() else {
         return Ok((response, false));
     };
-    let derives = lookup(&parse_map(parameters)?, GET_ASSERTION_EXTENSIONS)
+    let parameters = parse_map(parameters)?;
+    let derives = lookup(&parameters, GET_ASSERTION_EXTENSIONS)
         .and_then(Value::as_map)
         .is_some_and(|extensions| {
             extensions
                 .iter()
                 .any(|(name, _)| name.as_text() == Some(HMAC_SECRET))
         });
+    let confirms = lookup(&parameters, GET_ASSERTION_RP_ID).and_then(Value::as_text)
+        == Some(SSH_DERIVED_RP_ID);
     let Some((&STATUS_OK, payload)) = response.split_first() else {
         return Ok((response, false));
     };
-    if !derives {
+    if !derives && !confirms {
         return Ok((response, false));
     }
     let mut assertion = parse_map(payload)?;

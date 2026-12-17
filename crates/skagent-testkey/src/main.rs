@@ -16,7 +16,7 @@ use skagent_testkey::catalog::Catalog;
 use skagent_testkey::ctap::{
     STATUS_INVALID_CBOR, STATUS_KEEPALIVE_CANCEL, STATUS_OK, STATUS_OPERATION_DENIED,
     STATUS_PIN_AUTH_INVALID, STATUS_UP_REQUIRED, TouchRequirement, list_hmac_secret,
-    tamper_with_derivation, touch_requirement,
+    tamper_with_answer, touch_requirement,
 };
 use skagent_testkey::touch::{DEFAULT_TOUCH_TIMEOUT, Touch, TouchOutcome};
 use skagent_testkey::vendor;
@@ -73,9 +73,10 @@ struct Cli {
     #[arg(long)]
     unplugged_file: Option<PathBuf>,
 
-    /// While this file exists, the answer of a derivation (hmac-secret) is
-    /// changed after the credential signed it, as a relay between the
-    /// computer and the key would that read it.
+    /// While this file exists, the answer of a derivation (hmac-secret) or
+    /// a confirming touch (an assertion of `skagent:ssh`) is changed after
+    /// the credential signed it, as a relay between the computer and the
+    /// key would that read it.
     #[arg(long)]
     tamper_file: Option<PathBuf>,
 }
@@ -271,8 +272,8 @@ impl CborHandler {
         if !self.tamper_file.as_deref().is_some_and(Path::exists) {
             return Ok(response);
         }
-        let (response, changed) = tamper_with_derivation(request, response).map_err(|error| {
-            soft_fido2_transport::Error::Other(format!("changing a derivation's answer: {error}"))
+        let (response, changed) = tamper_with_answer(request, response).map_err(|error| {
+            soft_fido2_transport::Error::Other(format!("changing an answer: {error}"))
         })?;
         if changed {
             tracing::info!("changed a derivation's answer after it was signed (--tamper-file)");

@@ -5,7 +5,7 @@
 use anyhow::{Context as _, Result, ensure};
 use ciborium::Value;
 use skagent_testkey::ctap::{
-    TouchRequirement, list_hmac_secret, tamper_with_derivation, touch_requirement,
+    TouchRequirement, list_hmac_secret, tamper_with_answer, touch_requirement,
 };
 
 fn request(command: u8, parameters: Vec<(Value, Value)>) -> Result<Vec<u8>> {
@@ -258,7 +258,7 @@ fn auth_data_of(response: &[u8]) -> Result<Vec<u8>> {
 #[test]
 fn a_tampered_derivation_has_its_answer_changed_and_nothing_else() -> Result<()> {
     let auth_data = vec![1, 2, 3, 4, 5];
-    let (changed, tampered) = tamper_with_derivation(
+    let (changed, tampered) = tamper_with_answer(
         &derivation(Some(true))?,
         assertion_response(auth_data.clone())?,
     )?;
@@ -268,13 +268,29 @@ fn a_tampered_derivation_has_its_answer_changed_and_nothing_else() -> Result<()>
         "the last byte is flipped"
     );
 
+    // A confirming touch: a plain assertion of skagent's credential for
+    // derived SSH keys.
+    let mut confirming = vec![
+        (
+            Value::Integer(1.into()),
+            Value::Text("skagent:ssh".to_owned()),
+        ),
+        (Value::Integer(2.into()), Value::Bytes(vec![0; 32])),
+    ];
+    confirming.push((Value::Integer(5.into()), options(Some(true))));
+    let (changed, tampered) = tamper_with_answer(
+        &request(0x02, confirming)?,
+        assertion_response(auth_data.clone())?,
+    )?;
+    ensure!(tampered && auth_data_of(&changed)? == [1, 2, 3, 4, 4]);
+
     // A plain signature, another command and a failure stay as they are.
     let response = assertion_response(auth_data.clone())?;
-    let (same, tampered) = tamper_with_derivation(&get_assertion(Some(true))?, response.clone())?;
+    let (same, tampered) = tamper_with_answer(&get_assertion(Some(true))?, response.clone())?;
     ensure!(!tampered && same == response);
-    let (same, tampered) = tamper_with_derivation(&[0x04], response.clone())?;
+    let (same, tampered) = tamper_with_answer(&[0x04], response.clone())?;
     ensure!(!tampered && same == response);
-    let (same, tampered) = tamper_with_derivation(&derivation(Some(true))?, vec![0x27])?;
+    let (same, tampered) = tamper_with_answer(&derivation(Some(true))?, vec![0x27])?;
     ensure!(!tampered && same == [0x27]);
     Ok(())
 }
