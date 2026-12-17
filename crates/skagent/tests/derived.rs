@@ -9,10 +9,11 @@ use std::os::unix::fs::PermissionsExt as _;
 use anyhow::{Context as _, Result, ensure};
 use signature::Verifier as _;
 use skagent::derived::{
-    DerivationId, DerivedKey, DerivedKeys, DerivedSeed, Descriptor, KeyType, MAX_KEYS,
-    MAX_RECOVERY_BYTES, MachineKey, Mode, NewKey, Policy, Recovery, UnlockReply, decode_new_reply,
-    decode_new_request, decode_recover_request, decode_unlock_reply, decode_unlock_request,
-    listed_credential, new_reply, new_request, recover_request, unlock_reply, unlock_request,
+    DerivationId, DerivedKey, DerivedKeys, DerivedSeed, Descriptor, KeyType, MAX_COMMENT_BYTES,
+    MAX_KEYS, MAX_RECOVERY_BYTES, MachineKey, Mode, NewKey, NoCredential, Policy, Recovery,
+    UnlockReply, decode_new_key_reply, decode_new_reply, decode_new_request,
+    decode_recover_request, decode_unlock_reply, decode_unlock_request, listed_credential,
+    new_reply, new_request, no_credential_reply, recover_request, unlock_reply, unlock_request,
 };
 use skagent::pin_cache::{CredentialKey, KeyId};
 use skagent_fido::SshCredential;
@@ -688,6 +689,74 @@ fn a_request_for_a_per_host_key_names_its_mode() -> Result<()> {
         with(&["ed25519", "host", "more"])?,
     ] {
         ensure!(decode_new_request(&wrong).is_err(), "accepted {wrong:?}");
+    }
+    Ok(())
+}
+
+/// Creating the credential is asked for in a request of its own form,
+/// which agents that don't know the question refuse as more than they read;
+/// every other form asks for none.
+#[test]
+fn creating_the_credential_is_asked_for_or_not_at_all() -> Result<()> {
+    for mode in [Mode::Portable, Mode::Host] {
+        for key_type in KeyType::ALL {
+            let reuse = NewKey {
+                mode,
+                ..NewKey::portable(key_type, Policy::Unlocked, Some("first"))
+            };
+            let create = NewKey {
+                create_credential: true,
+                ..reuse.clone()
+            };
+            ensure!(decode_new_request(&new_request(&reuse)?)? == reuse);
+            ensure!(decode_new_request(&new_request(&create)?)? == create);
+            ensure!(new_request(&create)? != new_request(&reuse)?);
+        }
+    }
+    let with = |extra: &[&str]| -> Result<Vec<u8>> {
+        let mut request = new_request(&NewKey::portable(KeyType::Ed25519, Policy::Touch, None))?;
+        for text in extra {
+            request.extend(u32::try_from(text.len())?.to_be_bytes());
+            request.extend(text.as_bytes());
+        }
+        Ok(request)
+    };
+    ensure!(
+        decode_new_request(&with(&["ed25519", "portable", "create-credential"])?)?
+            .create_credential
+    );
+    for wrong in [
+        with(&["ed25519", "portable", "create"])?,
+        with(&["ed25519", "portable", ""])?,
+        with(&["ed25519", "machine", "create-credential"])?,
+        with(&["ed25519", "portable", "create-credential", "more"])?,
+    ] {
+        ensure!(decode_new_request(&wrong).is_err(), "accepted {wrong:?}");
+    }
+    Ok(())
+}
+
+/// The reply to a request for a new key: its line, or the security key that
+/// holds no credential where creating one wasn't asked for.
+#[test]
+fn a_reply_says_which_security_key_holds_no_credential() -> Result<()> {
+    let line = key(1, Some("first"))?.line()?;
+    ensure!(decode_new_key_reply(&new_reply(&line)?)? == Ok(line));
+    let missing = NoCredential {
+        security_key: "work key".to_owned(),
+    };
+    ensure!(decode_new_key_reply(&no_credential_reply(&missing)?)? == Err(missing));
+    for wrong in [
+        no_credential_reply(&NoCredential {
+            security_key: "x".repeat(MAX_COMMENT_BYTES + 1),
+        })?,
+        new_reply("not a key line")?,
+        unlock_reply(UnlockReply {
+            seconds: 1,
+            now: true,
+        })?,
+    ] {
+        ensure!(decode_new_key_reply(&wrong).is_err(), "accepted {wrong:?}");
     }
     Ok(())
 }
