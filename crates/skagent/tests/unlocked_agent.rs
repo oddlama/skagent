@@ -5,7 +5,7 @@
 
 mod support;
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 use skagent::age::AgeIdentities;
 use skagent::agent::SkAgent;
 use skagent::config::Config;
@@ -24,6 +24,7 @@ use ssh_agent_lib::agent::Session as _;
 use ssh_agent_lib::proto::extension::SessionBind;
 use ssh_agent_lib::proto::{Extension, PublicCredential, RemoveIdentity, SignRequest, Unparsed};
 use ssh_agent_lib::ssh_encoding::Encode as _;
+use ssh_agent_lib::ssh_key::Algorithm;
 use ssh_agent_lib::ssh_key::public::KeyData;
 use support::RunningAgent;
 
@@ -352,6 +353,28 @@ fn bound(seed: u8, id: &[u8], forwarding: bool) -> Result<(KeyData, Extension)> 
     ))
 }
 
+/// [`bound_to`], with OpenSSH 10's post-quantum host key of `seed`.
+fn bound_post_quantum(seed: u8, id: &[u8]) -> Result<(KeyData, Extension)> {
+    use signature::Signer as _;
+    let keypair = ssh_agent_lib::ssh_key::private::MlDsa44Ed25519Keypair::from_seed(&[seed; 64])?;
+    let host_key = KeyData::MlDsa44Ed25519(keypair.public.clone());
+    let mut details = Vec::new();
+    SessionBind {
+        host_key: host_key.clone(),
+        session_id: id.to_vec(),
+        signature: keypair.try_sign(id)?,
+        is_forwarding: false,
+    }
+    .encode(&mut details)?;
+    Ok((
+        host_key,
+        Extension {
+            name: SESSION_BIND_EXTENSION.to_owned(),
+            details: Unparsed::from(details),
+        },
+    ))
+}
+
 /// What ssh asks to sign to log in as alice with `key` in the session `id`
 /// with `host_key`.
 fn login(id: &[u8], key: &KeyData, host_key: &KeyData) -> Result<SignRequest> {
@@ -587,3 +610,84 @@ async fn an_unlocked_key_is_listed_first_only_where_its_unlock_signs() -> Result
     running.stop().await
 }
 
+/// An `ssh-mldsa44-ed25519` key through the protocol: listed as one, with
+/// its descriptor, and once unlocked it signs a login into a session bound
+/// to a post-quantum host key, hedged, verifiable with its public key.
+#[tokio::test]
+async fn a_post_quantum_key_signs_logins_through_the_protocol() -> Result<()> {
+    use signature::Verifier as _;
+    let dir = tempfile::tempdir()?;
+    let seed = DerivedSeed::from_device_output(
+        KeyType::MlDsa44Ed25519,
+        &SecretBuffer::from_slice(&[7; 32])?,
+    )?;
+    let post_quantum = DerivedKey::new(
+        (SshCredential::new(vec![9; 32])?, [8; 32]),
+        Descriptor {
+            mode: Mode::Portable,
+            key_type: KeyType::MlDsa44Ed25519,
+            policy: Policy::Unlocked,
+            id: DerivationId::from([7; 16]),
+        },
+        seed.public_key()?,
+        Some("post-quantum".to_owned()),
+    )?;
+    let mut derived = DerivedKeys::default();
+    derived.add(post_quantum.clone())?;
+    let agent = SkAgent::with_stores(
+        Signer::default().without_security_keys(),
+        IdentityStore::default(),
+        (AgeIdentities::default(), derived),
+        None,
+    );
+    let running = RunningAgent::start_with(&dir.path().join("agent.sock"), agent.clone()).await?;
+    agent.signer().set_caching_available(true).await;
+    let signer = agent.signer();
+    ensure!(
+        signer
+            .keep_unlocked(
+                &post_quantum,
+                (&seed, plugged_in()?),
+                (LOGIN, true),
+                &signer.ticket()
+            )
+            .await?
+            .is_some()
+    );
+
+    let mut client = running.client().await?;
+    let identities = client.request_identities().await?;
+    let [identity] = identities.as_slice() else {
+        bail!("{} keys listed", identities.len());
+    };
+    ensure!(identity.credential == PublicCredential::Key(post_quantum.key_data()));
+    ensure!(
+        identity.comment == post_quantum.comment()
+            && identity
+                .comment
+                .starts_with("skagent:v1:portable:unlocked:mldsa44-ed25519:"),
+        "{}",
+        identity.comment
+    );
+
+    let (host_key, on_host) = bound_post_quantum(3, b"s1")?;
+    client.extension(on_host).await?;
+    let request = login(b"s1", &post_quantum.key_data(), &host_key)?;
+    let signature = client.sign(request.clone()).await?;
+    ensure!(signature.algorithm() == Algorithm::MlDsa44Ed25519);
+    ensure!(
+        post_quantum
+            .key_data()
+            .verify(&request.data, &signature)
+            .is_ok()
+    );
+    let again = client.sign(request.clone()).await?;
+    ensure!(again != signature, "signed without randomness");
+    ensure!(
+        post_quantum
+            .key_data()
+            .verify(&request.data, &again)
+            .is_ok()
+    );
+    running.stop().await
+}

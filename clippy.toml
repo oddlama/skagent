@@ -5,6 +5,7 @@ doc-valid-idents = [
   "GnuPG",
   "JetBrains",
   "OpenSSH",
+  "RustCrypto",
   "YubiKey",
   "YubiKeys",
   "..",

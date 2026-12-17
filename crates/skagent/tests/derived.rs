@@ -17,8 +17,9 @@ use skagent::derived::{
 use skagent::pin_cache::{CredentialKey, KeyId};
 use skagent_fido::SshCredential;
 use skagent_secret::SecretBuffer;
-use ssh_agent_lib::ssh_key::private::Ed25519Keypair;
+use ssh_agent_lib::ssh_key::private::{Ed25519Keypair, MlDsa44Ed25519Keypair};
 use ssh_agent_lib::ssh_key::public::KeyData;
+use ssh_agent_lib::ssh_key::{Algorithm, HashAlg};
 
 /// `SHA-256("skagent/ssh/v1/touch/" ‖ 32 zeros)`, computed apart.
 const TOUCH_SALT_FOR_ID_ZERO: &str =
@@ -38,6 +39,34 @@ const TOUCH_SALT_FOR_ID_COUNTING: &str =
 /// computed apart.
 const SEED_FOR_ANSWER_COUNTING: &str =
     "4801c543f7cb283325f776c587f87ca42fa43603b24bd7420e7dd2d4ab523808";
+
+/// `SHA-256("skagent/ssh/v1/touch/mldsa44-ed25519/" ‖ 32 zeros)`, computed
+/// apart (`docs/briefs/mldsa-derivation.md`).
+const POST_QUANTUM_TOUCH_SALT_FOR_ID_ZERO: &str =
+    "be0b384cecb4ade9a64f5eb7317a9c6492738f7b1664f13443affc82ccb3973c";
+
+/// `SHA-256("skagent/ssh/v1/touch/mldsa44-ed25519/" ‖ "000102…0f")`,
+/// computed apart.
+const POST_QUANTUM_TOUCH_SALT_FOR_ID_COUNTING: &str =
+    "9e29b7ae4c1daa5b06304738f3a584baf3b03b85ae619cfc49a243d0484ed0c2";
+
+/// HKDF-SHA-256 to 64 bytes of 32 bytes of 1 with info
+/// `skagent/ssh/v1/mldsa44-ed25519`, computed apart: ML-DSA-44's seed, then
+/// the Ed25519 seed, and the review's fingerprint of the key, which it
+/// computed with RustCrypto and OpenSSL and verified signatures of with
+/// OpenSSH 10.6.
+const POST_QUANTUM_FOR_ANSWER_ONE: (&str, &str, &str) = (
+    "00e081c4bcd119d9a5a0efbed045f03b7b0937c0be0c02702fc78a555205f33c",
+    "b0f92e71ea90899a2250679287939a7850d8a4614f3cdde357dd343c8d8f9950",
+    "SHA256:L+bWioH06wmueLIPUKKEEwxMe/mwUfUtZSqzIhZj/o0",
+);
+
+/// The same for the bytes 0 to 31.
+const POST_QUANTUM_FOR_ANSWER_COUNTING: (&str, &str, &str) = (
+    "d0bd5e2be812ad1310006af9ca37f25ac1fd594be9dc2bf58761bd2beafe8695",
+    "f57de0279b8ea85aed6e3eeac68a773013f3b7b0dd70d5d941e977a28f7d686b",
+    "SHA256:b5N1ivv9p0/BbwJPbGXshEoSMzkeRolMdBhEr/cZCBY",
+);
 
 fn unhex(text: &str) -> Result<Vec<u8>> {
     (0..text.len())
@@ -150,6 +179,96 @@ fn a_derived_key_signs_as_an_ssh_ed25519_key() -> Result<()> {
     Ok(())
 }
 
+/// The seed of an `ssh-mldsa44-ed25519` key of the answer `answer`.
+fn post_quantum_seed(answer: &[u8]) -> Result<DerivedSeed> {
+    DerivedSeed::from_device_output(KeyType::MlDsa44Ed25519, &SecretBuffer::from_slice(answer)?)
+}
+
+/// An `ssh-mldsa44-ed25519` key: its own salt label, so that it never
+/// shares the security key's answer with the `ssh-ed25519` key of its id,
+/// and one HKDF expansion to OpenSSH's 64-byte private key.
+#[test]
+fn the_post_quantum_salt_and_seed_are_what_the_labels_say() -> Result<()> {
+    let counting: [u8; 16] = std::array::from_fn(|index| u8::try_from(index).unwrap_or(0));
+    for (id, expected) in [
+        ([0; 16], POST_QUANTUM_TOUCH_SALT_FOR_ID_ZERO),
+        (counting, POST_QUANTUM_TOUCH_SALT_FOR_ID_COUNTING),
+    ] {
+        let post_quantum = salt(KeyType::MlDsa44Ed25519, Policy::Touch, id);
+        ensure!(
+            post_quantum.to_vec() == unhex(expected)?,
+            "the post-quantum salt changed"
+        );
+        ensure!(post_quantum != salt(KeyType::Ed25519, Policy::Touch, id));
+    }
+    for policy in Policy::ALL {
+        ensure!(
+            salt(KeyType::MlDsa44Ed25519, policy, counting)
+                != salt(KeyType::Ed25519, policy, counting)
+        );
+    }
+    ensure!(
+        salt(KeyType::MlDsa44Ed25519, Policy::Touch, counting)
+            != salt(KeyType::MlDsa44Ed25519, Policy::Unlocked, counting)
+    );
+
+    let answer_counting: [u8; 32] = std::array::from_fn(|index| u8::try_from(index).unwrap_or(0));
+    for (answer, (mldsa, ed25519, fingerprint)) in [
+        ([1; 32], POST_QUANTUM_FOR_ANSWER_ONE),
+        (answer_counting, POST_QUANTUM_FOR_ANSWER_COUNTING),
+    ] {
+        let seed = post_quantum_seed(&answer)?;
+        ensure!(seed.key_type() == KeyType::MlDsa44Ed25519);
+        let public = seed.public_key()?;
+        // ML-DSA's seed first, then Ed25519's: OpenSSH's private key.
+        let mut private = unhex(mldsa)?;
+        private.extend(unhex(ed25519)?);
+        let private: [u8; 64] = private
+            .try_into()
+            .map_err(|_short| anyhow::anyhow!("64 bytes"))?;
+        let expected = KeyData::MlDsa44Ed25519(MlDsa44Ed25519Keypair::from_seed(&private)?.public);
+        ensure!(public == expected, "the post-quantum seed changed");
+        ensure!(
+            public.fingerprint(HashAlg::Sha256).to_string() == fingerprint,
+            "the post-quantum key isn't the review's"
+        );
+        // Its Ed25519 half isn't the ssh-ed25519 key of the same answer.
+        let KeyData::MlDsa44Ed25519(composite) = &public else {
+            anyhow::bail!("not a post-quantum key");
+        };
+        let classic =
+            DerivedSeed::from_device_output(KeyType::Ed25519, &SecretBuffer::from_slice(&answer)?)?
+                .public_key()?;
+        ensure!(KeyData::Ed25519(*composite.ed25519()) != classic);
+    }
+    ensure!(post_quantum_seed(&[1; 31]).is_err());
+    Ok(())
+}
+
+/// It signs as OpenSSH's agent does: the composite signature, hedged, so
+/// that the same data signed twice gives two signatures.
+#[test]
+fn a_post_quantum_derived_key_signs_as_openssh_does() -> Result<()> {
+    let seed = post_quantum_seed(&[3; 32])?;
+    let public = seed.public_key()?;
+    let signature = seed.sign(b"data to sign")?;
+    ensure!(signature.algorithm() == Algorithm::MlDsa44Ed25519);
+    ensure!(signature.as_bytes().len() == 2484);
+    ensure!(public.verify(b"data to sign", &signature).is_ok());
+    ensure!(public.verify(b"other data", &signature).is_err());
+    let again = seed.sign(b"data to sign")?;
+    ensure!(again != signature, "signed without randomness");
+    ensure!(public.verify(b"data to sign", &again).is_ok());
+    // An unlock keeps the seed, and the copy signs as the same key.
+    let kept = seed.copy_in(skagent_secret::Backend::Locked)?;
+    ensure!(kept.key_type() == KeyType::MlDsa44Ed25519 && kept.public_key()? == public);
+    ensure!(
+        format!("{seed:?}") == "DerivedSeed(mldsa44-ed25519, <redacted>)",
+        "the seed in Debug"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_descriptor_is_versioned_and_read_strictly() -> Result<()> {
     let id = "0123456789abcdef0123456789abcdef";
@@ -167,7 +286,24 @@ fn a_descriptor_is_versioned_and_read_strictly() -> Result<()> {
     let (_, user) = Descriptor::from_comment(&text)?;
     ensure!(user.is_none());
 
+    // Another type's names it, after the policy.
+    let post_quantum = format!("skagent:v1:portable:touch:mldsa44-ed25519:{id}");
+    let parsed: Descriptor = post_quantum.parse()?;
+    ensure!(parsed.key_type == KeyType::MlDsa44Ed25519 && parsed.policy == Policy::Touch);
+    ensure!(parsed.to_string() == post_quantum);
+    let with_user = format!("{post_quantum} work laptop");
+    let (back, user) = Descriptor::from_comment(&with_user)?;
+    ensure!(back == parsed && user == Some("work laptop"));
+    // Another key than the ssh-ed25519 one of its id.
+    let classic: Descriptor = text.parse()?;
+    ensure!(parsed.digest() != classic.digest() && parsed.salt() != classic.salt());
+
     for wrong in [
+        format!("skagent:v1:portable:touch:ed25519:{id}"),
+        format!("skagent:v1:portable:touch:mldsa65-ed448:{id}"),
+        format!("skagent:v1:portable:mldsa44-ed25519:touch:{id}"),
+        format!("skagent:v1:portable:touch:mldsa44-ed25519:{id}:more"),
+        "skagent:v1:portable:touch:mldsa44-ed25519".to_owned(),
         format!("skagent:v2:portable:touch:{id}"),
         format!("skagent:v1:host:touch:{id}"),
         format!("skagent:v1:portable:unlocked-forever:{id}"),
@@ -311,6 +447,168 @@ fn the_messages_of_ssh_new_are_read_strictly() -> Result<()> {
     ] {
         ensure!(decode_new_request(&wrong).is_err(), "accepted {wrong:?}");
     }
+    Ok(())
+}
+
+/// A post-quantum key of seed `byte` and `policy`, its descriptor's id
+/// `byte`s, with `comment`.
+fn post_quantum_key(byte: u8, policy: Policy, comment: Option<&str>) -> Result<DerivedKey> {
+    DerivedKey::new(
+        (SshCredential::new(vec![9; 32])?, [8; 32]),
+        Descriptor {
+            key_type: KeyType::MlDsa44Ed25519,
+            policy,
+            ..descriptor(byte)
+        },
+        post_quantum_seed(&[byte; 32])?.public_key()?,
+        comment.map(str::to_owned),
+    )
+}
+
+/// A post-quantum key's line, as `skagent ssh new` prints it and `skagent
+/// ssh recover` takes it back, the longest one included; its key and its
+/// descriptor are of one type.
+#[test]
+fn a_post_quantum_key_line_reads_back() -> Result<()> {
+    let pq = post_quantum_key(1, Policy::Touch, Some("work laptop"))?;
+    let line = pq.line()?;
+    ensure!(line.starts_with("ssh-mldsa44-ed25519 AAAA"));
+    ensure!(line.contains(" skagent:v1:portable:touch:mldsa44-ed25519:"));
+    ensure!(decode_new_reply(&new_reply(&line)?)? == line);
+    ensure!(
+        decode_recover_request(&recover_request(&line)?)?
+            == Recovery {
+                descriptor: *pq.descriptor(),
+                public: Some(pq.public().clone()),
+                comment: Some("work laptop".to_owned()),
+            }
+    );
+    // 1848 bytes before its comment, as the review counted; the longest
+    // line is a recovery's to take.
+    let bare = post_quantum_key(1, Policy::Touch, None)?.line()?;
+    let (key_part, _) = bare.rsplit_once(' ').context("no comment")?;
+    ensure!(key_part.len() == 1848, "{} bytes", key_part.len());
+    let longest = post_quantum_key(1, Policy::UnlockedDetached, Some(&"x".repeat(256)))?.line()?;
+    ensure!(longest.len() <= MAX_RECOVERY_BYTES);
+    ensure!(
+        decode_recover_request(&recover_request(&longest)?)?
+            .public
+            .is_some()
+    );
+    ensure!(decode_unlock_request(&unlock_request(Some(&longest))?)? == longest);
+
+    // A key of one type with the other's descriptor is no derived key.
+    let classic = key(1, Some("work laptop"))?;
+    let swapped = [
+        format!(
+            "{} {}",
+            line.split(' ').take(2).collect::<Vec<_>>().join(" "),
+            classic.comment()
+        ),
+        format!(
+            "{} {}",
+            classic
+                .line()?
+                .split(' ')
+                .take(2)
+                .collect::<Vec<_>>()
+                .join(" "),
+            pq.comment()
+        ),
+    ];
+    for wrong in &swapped {
+        ensure!(skagent::derived::check_line(wrong).is_err(), "took {wrong}");
+        ensure!(wrong.parse::<Recovery>().is_err(), "recovers {wrong}");
+    }
+    ensure!(
+        DerivedKey::new(
+            (classic.credential().clone(), *classic.credential_key()),
+            *pq.descriptor(),
+            classic.public().clone(),
+            None,
+        )
+        .is_err(),
+        "an ssh-ed25519 key with a post-quantum descriptor"
+    );
+    Ok(())
+}
+
+/// `skagent ssh new --type`: an `ssh-ed25519` key's request is the one
+/// agents knew before there were types, another type's has it after, which
+/// such an agent refuses as a message with more after it.
+#[test]
+fn a_request_for_a_new_key_names_its_type_unless_ssh_ed25519() -> Result<()> {
+    let post_quantum = new_request(KeyType::MlDsa44Ed25519, Policy::Unlocked, Some("pq"))?;
+    ensure!(
+        decode_new_request(&post_quantum)?
+            == (
+                KeyType::MlDsa44Ed25519,
+                Policy::Unlocked,
+                Some("pq".to_owned())
+            )
+    );
+    let classic = new_request(KeyType::Ed25519, Policy::Unlocked, Some("pq"))?;
+    ensure!(
+        post_quantum.starts_with(&classic) && post_quantum.len() > classic.len(),
+        "the type isn't after what an older agent reads"
+    );
+    // The type as a third string, only for another type; nothing after it.
+    let with = |extra: &[&str]| -> Result<Vec<u8>> {
+        let mut request = classic.clone();
+        for text in extra {
+            request.extend(u32::try_from(text.len())?.to_be_bytes());
+            request.extend(text.as_bytes());
+        }
+        Ok(request)
+    };
+    ensure!(decode_new_request(&with(&["mldsa44-ed25519"])?)?.0 == KeyType::MlDsa44Ed25519);
+    for wrong in [
+        with(&["ed25519"])?,
+        with(&["mldsa65-ed448"])?,
+        with(&[""])?,
+        with(&["mldsa44-ed25519", "more"])?,
+    ] {
+        ensure!(decode_new_request(&wrong).is_err(), "accepted {wrong:?}");
+    }
+    Ok(())
+}
+
+/// Post-quantum keys are remembered like the others, next to them.
+#[test]
+fn post_quantum_keys_are_remembered() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let file = directory.path().join("ssh.toml");
+    let mut known = DerivedKeys::remembered_in(file.clone());
+    known.add(key(1, None)?)?;
+    known.add(post_quantum_key(2, Policy::Unlocked, Some("pq"))?)?;
+    // The same id as an ssh-ed25519 key's is another descriptor.
+    known.add(post_quantum_key(1, Policy::Touch, None)?)?;
+    drop(known);
+    let known = DerivedKeys::remembered_in(file.clone());
+    ensure!(
+        known.all()
+            == [
+                key(1, None)?,
+                post_quantum_key(2, Policy::Unlocked, Some("pq"))?,
+                post_quantum_key(1, Policy::Touch, None)?
+            ]
+    );
+    let pq = post_quantum_key(2, Policy::Unlocked, Some("pq"))?;
+    ensure!(known.find(&pq.key_data()) == Some(&pq));
+    ensure!(known.named(&pq.fingerprint())? == &pq);
+    ensure!(known.named(&pq.line()?)? == &pq);
+    // A file whose key isn't of its descriptor's type isn't read.
+    let text = std::fs::read_to_string(&file)?;
+    let key_part = |line: String| line.split(' ').take(2).collect::<Vec<_>>().join(" ");
+    let (classic_public, pq_public) = (key_part(key(1, None)?.line()?), key_part(pq.line()?));
+    ensure!(
+        text.contains(&pq_public),
+        "the file doesn't hold the key as its line does"
+    );
+    let broken = directory.path().join("broken.toml");
+    std::fs::write(&broken, text.replacen(&pq_public, &classic_public, 1))?;
+    let refused = DerivedKeys::remembered_in(broken);
+    ensure!(refused.all().is_empty() && refused.check_room().is_err());
     Ok(())
 }
 
