@@ -566,11 +566,14 @@ other data its touch.
   `known_hosts` files when the agent starts, as `ssh-add -h` reads them
   when it adds a key. A destination whose host has no key there stays, and
   allows nothing.
-- **`ssh-mldsa44-ed25519` on the wire:** `ssh-key` 0.6.7 only takes unknown
-  algorithms as `name@domain` (`algorithm/name.rs`), so ssh-agent-lib can
-  neither list such a key nor decode a sign request for it. Either `ssh-key`
-  learns the type, or skagent answers these messages itself before
-  ssh-agent-lib, as it decodes `session-bind` itself.
+- **`ssh-mldsa44-ed25519` on the wire:** `ssh-key` 0.6.7 only took unknown
+  algorithms as `name@domain` (`algorithm/name.rs`), so ssh-agent-lib could
+  neither list such a key nor decode a sign request for it. `ssh-key` 0.7.0
+  knows the type (its `mldsa` feature: the key, the composite signature,
+  OpenSSH's fixtures in its tests), and ssh-agent-lib's `main` moved to it
+  after its last release; skagent pins that revision until there is one.
+  With the feature on, a session bind to a host key of the type is verified
+  like any other, where it failed before: that needs its tests.
 - **The signature** is OpenSSH's composite,
   `draft-miller-sshm-mldsa44-ed25519-composite-sigs-00` on
   `draft-ietf-lamps-pq-composite-sigs-18` (`ssh-mldsa-eddsa.c`). ML-DSA from

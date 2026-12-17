@@ -86,10 +86,11 @@ nix build                # release binary
 
 ## known ssh-agent-lib behavior
 
-- Unknown message types (e.g. the SSH1 `REMOVE_ALL_RSA_IDENTITIES` = 9 that `ssh-add -D` still sends) fail to decode, and the library drops the connection instead of answering `FAILURE`. `ssh-add` ignores this for the SSH1 message.
+- skagent uses an unreleased revision of ssh-agent-lib, pinned in the workspace's `Cargo.toml`: its `main` moved to `ssh-key` 0.7, which knows `ssh-mldsa44-ed25519`, after the last release (0.6.0). Back to a release once there is one; read what changed before moving the pin.
+- Unknown message types (e.g. the SSH1 `REMOVE_ALL_RSA_IDENTITIES` = 9 that `ssh-add -D` still sends) are answered with `FAILURE` and the connection goes on; skagent answers them without the library's error in the log (`AgentSession::unknown_message`).
 - Every refused request (default `Session` methods) is logged at `ERROR` by the library. That's noisy but contains no secrets.
 - `listen()` ends on the first `accept` error. `PeerCheckedListener` retries transient errors so that can't happen for resource exhaustion.
-- The codec buffers whatever length a message announces (up to 4 GiB), and decoders aren't bounded by the frame (extension details are the rest of the read buffer). `PeerCheckedListener` hands out `frames::BoundedStream`s, which end a connection whose message announces more than OpenSSH's 256 KiB.
+- The codec buffers whatever length a message announces (up to 4 GiB) before it decodes the message, within its frame. `PeerCheckedListener` hands out `frames::BoundedStream`s, which end a connection whose message announces more than OpenSSH's 256 KiB.
 
 ## destinations
 
