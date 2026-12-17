@@ -240,6 +240,18 @@ pkgs.testers.runNixOSTest {
         machine.fail(f"test -e {state}")
         assert "ssh-ed25519" not in listed()
 
+    with subtest("without --create-credential a security key without the credential makes nothing, after the PIN and before a touch"):
+        before = counts()
+        made = journal("testkey").count(created)
+        status, out = alice("skagent ssh new --comment 'work laptop'")
+        assert status != 0, out
+        assert "test key one holds no credential SSH keys are derived from" in out, out
+        assert "skagent ssh new --create-credential" in out, out
+        assert counts() == (before[0] + 1, before[1]), (before, counts())
+        assert journal("testkey").count(created) == made
+        assert "creating one wasn't asked for: nothing is made" in journal("skagent")
+        machine.fail(f"test -e {state}")
+
     with subtest("a new key takes the PIN and two touches, and comes with its recovery descriptor"):
         before = counts()
         made = journal("testkey").count(created)
