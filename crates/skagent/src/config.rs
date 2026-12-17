@@ -196,7 +196,10 @@ fn configured_derived(line: &str, security_key: Option<&str>) -> Result<Configur
         descriptor: recovery.descriptor,
         public,
         comment: recovery.comment,
-        security_key: security_key.map(str::to_owned),
+        // A serial as the agent compares it: its number, not its digits.
+        security_key: security_key.map(|named| {
+            parse_serial(named).map_or_else(|_| named.to_owned(), |serial| serial.to_string())
+        }),
     })
 }
 

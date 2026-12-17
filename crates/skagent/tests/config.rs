@@ -505,3 +505,16 @@ fn a_derived_key_takes_only_the_settings_its_policy_can_follow() -> Result<()> {
     }
     Ok(())
 }
+
+/// A serial is the security key's number: written with a leading zero it
+/// names the same key.
+#[test]
+fn a_derived_keys_security_key_is_its_serial_as_a_number() -> Result<()> {
+    let (fingerprint, line) = derived_line(1, 1)?;
+    let config = Config::parse(&format!(
+        "[keys.\"{fingerprint}\"]\nderived = \"{line}\"\nsecurity-key = \"0012345678\"\n"
+    ))?;
+    let [named] = config.derived_keys().try_into().ok().context("not one")?;
+    ensure!(named.security_key.as_deref() == Some("12345678"));
+    Ok(())
+}
