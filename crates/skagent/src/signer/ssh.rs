@@ -542,7 +542,8 @@ impl Signer {
                     return Ok((signature, None));
                 }
             }
-            Decision::Touch => {}
+            // Not yet a batch's: derived keys come next.
+            Decision::Batch { .. } | Decision::Touch => {}
         }
         let job = DerivedJob {
             key,

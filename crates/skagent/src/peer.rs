@@ -543,6 +543,25 @@ impl Client {
         Some(Self { pid, pidfd })
     }
 
+    /// The client's process id.
+    #[must_use]
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// The pidfd that pins the client, where the kernel has them for peers.
+    #[must_use]
+    pub fn pidfd(&self) -> Option<&OwnedFd> {
+        self.pidfd.as_ref()
+    }
+
+    /// The client as a batch's membership is proven for: its pid, pinned.
+    /// `None` where the kernel couldn't pin it.
+    #[must_use]
+    pub fn pinned(&self) -> Option<(u32, &OwnedFd)> {
+        Some((self.pid, self.pidfd.as_ref()?))
+    }
+
     /// Who asks, as the process list tells: the program, and what started
     /// it unless that was a shell. `data`: whether data is signed (then
     /// where the program runs is told), else it is a login (where ssh

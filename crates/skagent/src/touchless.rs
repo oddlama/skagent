@@ -16,12 +16,15 @@ use serde::Deserialize;
 use crate::destination::{Purpose, Reach};
 
 /// When a key may sign without a touch: `touch` and `touch-data` in the
-/// configuration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+/// configuration. Ordered: each allows more than the one before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Touch {
     /// Never: every signature takes a touch.
     Always,
+    /// For the members of a batch (`skagent batch`), once its first
+    /// request for the key was touched for on a prompt that said so.
+    Batch,
     /// For requests from this machine, once granted.
     Local,
 }
@@ -159,6 +162,18 @@ impl Settings {
             forwarded: self.forwarded == Forwarded::Allow,
         }
     }
+
+    /// What a batch's grant for this key covers: what goes without a touch
+    /// in a batch or from this machine. Never forwarded requests, which are
+    /// never a batch's.
+    #[must_use]
+    pub fn batch_offers(self) -> Scope {
+        Scope {
+            logins: self.logins >= Touch::Batch,
+            data: self.data >= Touch::Batch,
+            forwarded: false,
+        }
+    }
 }
 
 /// What a signature request gets.
@@ -174,13 +189,24 @@ pub enum Decision {
         /// What a grant given now covers.
         offers: Scope,
     },
+    /// No touch for a member of a batch whose grant for the key covers
+    /// `needs`. A member's first request takes a touch, which grants the
+    /// batch `offers` if the user saw that before. Anyone else's request
+    /// takes a touch.
+    Batch {
+        /// What the batch's grant has to cover.
+        needs: Scope,
+        /// What a batch's grant given now covers.
+        offers: Scope,
+    },
     /// Refused (`forwarded = "refuse"`).
     Refuse,
 }
 
 /// What a request of `kind` from a connection that `reach`es this far gets
 /// from a key with `settings`. Unverified connections are touched for or
-/// refused, never more, whatever `forwarded` says.
+/// refused, never more, whatever `forwarded` says; forwarded ones are
+/// never a batch's.
 #[must_use]
 pub fn decide(settings: Settings, kind: Kind, reach: Reach) -> Decision {
     let forwarded = match reach {
@@ -201,19 +227,33 @@ pub fn decide(settings: Settings, kind: Kind, reach: Reach) -> Decision {
     if !settings.verify_required {
         return Decision::Touch;
     }
-    let needs = match kind {
-        Kind::Login if settings.logins == Touch::Local => Scope {
-            logins: true,
-            ..Scope::default()
-        },
-        Kind::Data if settings.data == Touch::Local => Scope {
-            data: true,
-            ..Scope::default()
-        },
-        Kind::Login | Kind::Data | Kind::Other => return Decision::Touch,
+    let (touch, needs) = match kind {
+        Kind::Login => (
+            settings.logins,
+            Scope {
+                logins: true,
+                ..Scope::default()
+            },
+        ),
+        Kind::Data => (
+            settings.data,
+            Scope {
+                data: true,
+                ..Scope::default()
+            },
+        ),
+        Kind::Other => return Decision::Touch,
     };
-    Decision::Touchless {
-        needs: Scope { forwarded, ..needs },
-        offers: settings.offers(),
+    match touch {
+        Touch::Always => Decision::Touch,
+        Touch::Local => Decision::Touchless {
+            needs: Scope { forwarded, ..needs },
+            offers: settings.offers(),
+        },
+        Touch::Batch if forwarded => Decision::Touch,
+        Touch::Batch => Decision::Batch {
+            needs,
+            offers: settings.batch_offers(),
+        },
     }
 }

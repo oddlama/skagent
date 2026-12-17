@@ -118,8 +118,6 @@ fn unknown_or_malformed_settings_are_refused() {
         "[security-keys.pairing-66687AADF862BD77]\nname = \"upper case\"",
         "[security-keys.pairing-66687aadf862bdzz]\nname = \"not hex\"",
         "[security-keys.pairing-66687aadf862bd77]",
-        // Batches of signatures aren't built yet.
-        &format!("[keys.\"{FINGERPRINT}\"]\ntouch = \"batch\""),
         &format!("[keys.\"{FINGERPRINT}\"]\ntouch = \"never\""),
         &format!("[keys.\"{FINGERPRINT}\"]\ntouch-data = true"),
         &format!("[keys.\"{FINGERPRINT}\"]\nforwarded = \"yes\""),
@@ -459,5 +457,16 @@ fn a_derived_key_names_its_destinations() -> Result<()> {
     ] {
         ensure!(Config::parse(&text).is_err(), "{what} accepted:\n{text}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_key_signs_in_batches_without_a_touch_if_configured() -> Result<()> {
+    let config = Config::parse(&format!(
+        "[keys.\"{FINGERPRINT}\"]\ntouch = \"batch\"\ntouch-data = \"batch\"\n"
+    ))?;
+    let key = config.key(FINGERPRINT).context("key missing")?;
+    ensure!(key.touch == Some(Touch::Batch) && key.touch_data == Some(Touch::Batch));
+    ensure!(Config::parse(&format!("[keys.\"{FINGERPRINT}\"]\ntouch = \"batches\"\n")).is_err());
     Ok(())
 }

@@ -435,6 +435,7 @@ in
               type = types.nullOr (
                 types.enum [
                   "always"
+                  "batch"
                   "local"
                 ]
               );
@@ -442,18 +443,21 @@ in
               example = "local";
               description = ''
                 When logins with the key go without a touch. `always`: never.
-                `local`: requests from this machine, once you granted it: the
-                PIN prompt says so, or with the PIN cached skagent asks you to
-                confirm, and the grant ends with the PIN. Unset: what the key
-                says (`ssh-keygen -O no-touch-required` means `local`). Only
-                for `verify-required` keys, and not with the popup yet: it
-                asks for a touch every time.
+                `batch`: in a `skagent batch`, after the first login of its
+                command, whose prompt says so. `local`: requests from this
+                machine, once you granted it: the PIN prompt says so, or with
+                the PIN cached skagent asks you to confirm, and the grant ends
+                with the PIN. Unset: what the key says (`ssh-keygen -O
+                no-touch-required` means `local`). Only for `verify-required`
+                keys, and not with the popup yet: it asks for a touch every
+                time.
               '';
             };
             touchData = mkOption {
               type = types.nullOr (
                 types.enum [
                   "always"
+                  "batch"
                   "local"
                 ]
               );

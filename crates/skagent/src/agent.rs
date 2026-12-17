@@ -712,6 +712,7 @@ impl AgentSession {
                 &request.data,
                 ticket,
                 (&purpose, caller.as_ref(), self.bindings.reach()),
+                self.client.as_ref().and_then(Client::pinned),
             ),
         )
         .await?;

@@ -6,19 +6,22 @@ use std::os::fd::OwnedFd;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result, bail, ensure};
 use skagent_age::{Identity, Recipient, Seed, Stanza};
-use tokio::sync::watch;
+use tokio::sync::{OwnedMutexGuard, watch};
 
 use super::indicator::{Indicator, STOP, Showing, Words};
 use super::{Caching, Signer, SigningTicket, still_plugged_in};
 use crate::ancestry::Pinned;
 use crate::batch::{
-    BatchId, Command, Counted, Counts, Ended, Membership, Notice, Numbers, Opened, Progress, Served,
+    BatchId, Command, Counted, Counts, Ended, Keeping, Member, Membership, Notice, Numbers, Opened,
+    Progress, Served, Signed, UsedUp,
 };
 use crate::device::DeviceIdentity;
+use crate::display::{self, MAX_COMMAND_CHARS};
 use crate::notify::{Answer, Notifier};
 use crate::pin_cache::KeyId;
+use crate::touchless::Scope;
 
 /// What became of the request whose seed a batch is to keep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +47,55 @@ impl Showing for Progress {
             Some(_) => shown,
             None => self.keeps,
         }
+    }
+}
+
+/// What the first signature of a batch's member with a key asks the user
+/// for besides itself: the key signs what `covers` names for the batch's
+/// command from then on without a touch, for a limited time.
+#[derive(Debug, Clone)]
+pub(crate) struct SshOffer {
+    command: String,
+    /// How long the batch still lasts at most.
+    seconds: u64,
+    /// How many signatures it makes at most, if it was started with a
+    /// number.
+    signatures: Option<u64>,
+    /// What the batch's grant covers.
+    covers: Scope,
+}
+
+impl SshOffer {
+    /// What `member`'s batch offers for a key whose grant covers `covers`.
+    pub fn of(member: &Member, covers: Scope) -> Self {
+        Self {
+            command: member.command.clone(),
+            // Never less than what is granted.
+            seconds: member
+                .remaining
+                .as_secs()
+                .saturating_add(u64::from(member.remaining.subsec_nanos() > 0)),
+            signatures: member.allowed,
+            covers,
+        }
+    }
+
+    /// What a prompt says after the request's own purpose: ", and then sign
+    /// the logins \"make deploy\" asks for without a touch, for up to 10
+    /// minutes (a batch)".
+    pub fn grants(&self) -> String {
+        let how_many = match self.signatures {
+            Some(1) => "up to 1 of the".to_owned(),
+            Some(number) => format!("up to {number} of the"),
+            None => "the".to_owned(),
+        };
+        format!(
+            ", and then sign {how_many} {} \"{}\" asks for without a touch, for up to {} (a \
+             batch)",
+            self.covers,
+            display::shown(&self.command, MAX_COMMAND_CHARS),
+            display::about(self.seconds)
+        )
     }
 }
 
@@ -193,6 +245,139 @@ impl Signer {
         state
             .batches
             .keep(id, key, (seed, recipient), device, Instant::now())
+    }
+
+    /// The running batch the client `peer` (its pid, and a pidfd of it)
+    /// belongs to for its signatures, if any: never with the popup, which
+    /// can't show what a batch's grant is yet, and never for a client the
+    /// kernel couldn't pin.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UsedUp`] if that batch made the signatures it was started
+    /// for: the request is refused.
+    pub(crate) async fn signing_batch(
+        &self,
+        peer: Option<(u32, &OwnedFd)>,
+    ) -> Result<Option<Member>> {
+        if self.popup.is_some() {
+            return Ok(None);
+        }
+        let Some((pid, pidfd)) = peer else {
+            return Ok(None);
+        };
+        match self.batch_of(pid, pidfd, Counted::Signatures).await {
+            None => Ok(None),
+            Some(Membership::Running(member)) => Ok(Some(member)),
+            Some(Membership::UsedUp { id, number }) => {
+                tracing::warn!(
+                    batch = %id,
+                    signatures = number,
+                    "refused to sign: the batch made the signatures it was started for"
+                );
+                Err(anyhow::Error::new(UsedUp(Counted::Signatures)))
+            }
+        }
+    }
+
+    /// Waits for `member`'s turn to start the batch for a key: another
+    /// member may be at the security key for it right now.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the request is revoked meanwhile.
+    pub(crate) async fn batch_turn(
+        member: &Member,
+        ticket: &SigningTicket,
+    ) -> Result<OwnedMutexGuard<()>> {
+        tokio::select! {
+            biased;
+            () = ticket.revoked() => bail!("the request was cancelled by PIN eviction or key removal while another member started the batch"),
+            turn = std::sync::Arc::clone(&member.turn).lock_owned() => Ok(turn),
+        }
+    }
+
+    /// What the batch `id` does with a signature of `key` that `needs` a
+    /// grant to cover it, see [`crate::batch::Batches::sign`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if signing with a kept seed fails.
+    pub(crate) async fn sign_in_batch(
+        &self,
+        id: BatchId,
+        key: &KeyId,
+        needs: Scope,
+        data: &[u8],
+    ) -> Result<Signed> {
+        let mut state = self.state.lock().await;
+        state
+            .batches
+            .sign(id, key, (needs, data), Instant::now(), still_plugged_in)
+    }
+
+    /// After the security key signed what the batch `id` granted without a
+    /// touch: whether the signature may be handed out. Not once the batch
+    /// ended (stopped, its time, an unplug), and not once the request was
+    /// revoked.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming why it may not.
+    pub(crate) async fn batch_still_serves(
+        &self,
+        id: BatchId,
+        ticket: &SigningTicket,
+    ) -> Result<()> {
+        let state = self.state.lock().await;
+        ticket.check()?;
+        ensure!(
+            state.batches.still_serves(id),
+            "the batch ended while the security key signed: the signature isn't handed out"
+        );
+        Ok(())
+    }
+
+    /// After the first signature of a batch's member with `key`, which the
+    /// request authorized by `ticket` made on `device`: counts it, and keeps
+    /// what lets the key sign `covers` without a touch for the batch
+    /// `id`, if the user saw that the touch starts the batch for the key
+    /// (`granted`). Not after anything evicted PINs since the request was
+    /// authorized, not while PINs can't be cached, and not if the security
+    /// key was unplugged meanwhile. Returns whether it is kept.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the request was revoked, there's no memory to
+    /// keep a seed in, or the batch made the signatures it was started for
+    /// meanwhile ([`UsedUp`]): the signature isn't to be handed out then.
+    pub(crate) async fn keep_for_batch(
+        &self,
+        (id, key): (BatchId, KeyId),
+        (keeping, covers): (Keeping<'_>, Scope),
+        device: DeviceIdentity,
+        ticket: &SigningTicket,
+        granted: bool,
+    ) -> Result<bool> {
+        let mut state = self.state.lock().await;
+        // No awaits from here on: nothing evicts between the checks and the
+        // keeping.
+        ticket.check()?;
+        if !granted {
+            return Ok(false);
+        }
+        // Counted before it is handed out, and refused past the last one.
+        state
+            .batches
+            .count(id, Counted::Signatures)
+            .map_err(anyhow::Error::new)?;
+        if state.caching != Caching::Available || !still_plugged_in(&device) {
+            return Ok(false);
+        }
+        state
+            .batches
+            .keep_key(id, key, (keeping, covers), device, Instant::now())
+            .context("keeping what lets a key sign for a batch")
     }
 
     /// How many seeds batches keep.

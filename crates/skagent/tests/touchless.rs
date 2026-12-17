@@ -177,3 +177,44 @@ fn only_a_parsed_login_is_a_login() -> Result<()> {
     ensure!(Kind::of(&Purpose::Unknown { from: None }) == Kind::Other);
     Ok(())
 }
+
+/// `touch = "batch"`: a batch's members, once its first request for the
+/// key was touched for, and nobody else. Never a forwarded or unverified
+/// request, never a key without `verify-required`.
+#[test]
+fn a_batch_serves_only_what_its_key_offers_batches() -> Result<()> {
+    let batch = settings(Touch::Batch, Touch::Always, Forwarded::Allow);
+    ensure!(
+        decide(batch, Kind::Login, Reach::Local)
+            == Decision::Batch {
+                needs: LOGINS,
+                offers: LOGINS
+            }
+    );
+    ensure!(decide(batch, Kind::Data, Reach::Local) == Decision::Touch);
+    ensure!(decide(batch, Kind::Other, Reach::Local) == Decision::Touch);
+    // Forwarded, even with "allow": a batch's members are this machine's.
+    ensure!(decide(batch, Kind::Login, Reach::Forwarded) == Decision::Touch);
+    ensure!(decide(batch, Kind::Login, Reach::Unverified) == Decision::Touch);
+    let unverified = Settings {
+        verify_required: false,
+        ..batch
+    };
+    ensure!(decide(unverified, Kind::Login, Reach::Local) == Decision::Touch);
+
+    // Logins from this machine, signed data in batches: the batch's grant
+    // covers both, the PIN's logins alone.
+    let mixed = settings(Touch::Local, Touch::Batch, Forwarded::Touch);
+    let both = LOGINS.and(DATA);
+    ensure!(decide(mixed, Kind::Login, Reach::Local) == touchless(LOGINS, LOGINS));
+    ensure!(
+        decide(mixed, Kind::Data, Reach::Local)
+            == Decision::Batch {
+                needs: DATA,
+                offers: both
+            }
+    );
+    ensure!(mixed.batch_offers() == both && mixed.offers() == LOGINS);
+    ensure!(Touch::Always < Touch::Batch && Touch::Batch < Touch::Local);
+    Ok(())
+}

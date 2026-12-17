@@ -19,10 +19,12 @@ mod unlocked;
 pub use age::purpose as decryption_purpose;
 pub(crate) use age::{Derived, Offer};
 pub use batch::BatchOutcome;
+use batch::SshOffer;
 pub(crate) use ssh::Making;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::os::fd::OwnedFd;
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -42,7 +44,7 @@ use ssh_agent_lib::ssh_key::{Algorithm, Signature};
 use tokio::sync::{Mutex, watch};
 
 use crate::ancestry::Proc;
-use crate::batch::{Batches, Ended as BatchEnded};
+use crate::batch::{Batches, Counted, Ended as BatchEnded, Keeping, Member, Signed, UsedUp};
 use crate::bindings::{
     Bindings, Missing, NotPluggedIn, Presence, SerialClaimedTwice, Unrecognized, present_first,
 };
@@ -334,6 +336,11 @@ pub(crate) trait Job: Sync {
     fn touchless(&self) -> Option<Touchless> {
         None
     }
+    /// Whether a batch the client is a member of granted the request: no
+    /// touch, whatever else says ([`Signer::touchless`]).
+    fn granted_by_batch(&self) -> bool {
+        false
+    }
 }
 
 /// A request's popup once the security key did its part, for a caller that
@@ -431,6 +438,16 @@ pub(crate) struct Candidate {
     pub label: String,
 }
 
+/// A signature of a batch's member.
+#[derive(Debug, Clone)]
+enum InBatch {
+    /// The batch's grant for the key covers it: no touch.
+    Granted,
+    /// The member's first with the key: its touch starts the batch for the
+    /// key, if the user saw that.
+    Offered(SshOffer),
+}
+
 /// A signature with an SSH key.
 struct SignJob<'a> {
     identity: &'a SkIdentity,
@@ -444,11 +461,15 @@ struct SignJob<'a> {
     name: String,
     policy: CachePolicy,
     touchless: Option<Touchless>,
+    /// For a batch's member: whether the batch granted it, or what this
+    /// signature's touch starts.
+    batch: Option<InBatch>,
 }
 
 impl Job for SignJob<'_> {
     type Raw = Statement;
-    type Done = Signature;
+    /// The signature, and the plug-in that made it.
+    type Done = (Signature, DeviceIdentity);
 
     fn credential(&self) -> &CredentialKey {
         &self.credential
@@ -471,9 +492,13 @@ impl Job for SignJob<'_> {
     }
 
     fn purpose(&self) -> String {
-        match self.caller {
+        let purpose = match self.caller {
             Some(caller) => format!("{} (asked by {})", self.purpose, peer::described(caller)),
             None => self.purpose.to_string(),
+        };
+        match &self.batch {
+            Some(InBatch::Offered(offer)) => format!("{purpose}{}", offer.grants()),
+            Some(InBatch::Granted) | None => purpose,
         }
     }
 
@@ -513,19 +538,33 @@ impl Job for SignJob<'_> {
         &self,
         statement: Statement,
         asked: Asked,
-        _device: &DeviceIdentity,
-    ) -> Result<Signature> {
+        device: &DeviceIdentity,
+    ) -> Result<(Signature, DeviceIdentity)> {
         // Neither returned nor cached unless it is the identity's own
         // signature: the device may hold another credential under that
         // handle, or the identity's public key may not be the one the
         // handle belongs to.
         let signature = verified_signature(self.identity, self.data, &statement)?;
         check_statement_flags(asked.touch, asked.pin, &statement)?;
-        Ok(signature)
+        Ok((signature, device.clone()))
     }
 
     fn touchless(&self) -> Option<Touchless> {
         self.touchless
+    }
+
+    fn grants(&self) -> bool {
+        matches!(self.batch, Some(InBatch::Offered(_)))
+    }
+
+    fn popup_shows_grant(&self) -> bool {
+        // The popup has no words for a batch of signatures yet
+        // (`docs/briefs/touchless.md`): never started through it.
+        self.batch.is_none()
+    }
+
+    fn granted_by_batch(&self) -> bool {
+        matches!(self.batch, Some(InBatch::Granted))
     }
 
     fn done(&self, security_key: Option<SecurityKey>) -> Shown {
@@ -1308,17 +1347,29 @@ impl Signer {
     ///
     /// Returns an error if device selection or the PIN prompt fails,
     /// or the device refuses (wrong PIN, no touch, unknown credential).
+    ///
+    /// `peer`: the client (its pid, and a pidfd of it), whose batch a key
+    /// with `touch = "batch"` signs for: the first signature with the key
+    /// takes a touch on a prompt that says it starts the batch for the key,
+    /// the following ones none.
     pub async fn sign(
         &self,
         identity: &SkIdentity,
         data: &[u8],
         ticket: SigningTicket,
         (purpose, caller, reach): (&Purpose, Option<&Caller>, Reach),
+        peer: Option<(u32, &OwnedFd)>,
     ) -> Result<Signature> {
-        let touchless =
+        let (touchless, batch) =
             match touchless::decide(self.touch_settings(identity), Kind::of(purpose), reach) {
-                Decision::Touch => None,
-                Decision::Touchless { needs, offers } => Some(Touchless { needs, offers }),
+                Decision::Touch => (None, None),
+                Decision::Touchless { needs, offers } => (Some(Touchless { needs, offers }), None),
+                Decision::Batch { needs, offers } => (
+                    None,
+                    self.signing_batch(peer)
+                        .await?
+                        .map(|member| (member, needs, offers)),
+                ),
                 Decision::Refuse => bail!(
                     "{} refuses requests through a forwarded agent (forwarded = \"refuse\" in the \
                  configuration)",
@@ -1336,8 +1387,77 @@ impl Signer {
             name: shown_name(identity, self.label(identity)),
             policy: self.policy_for(identity),
             touchless,
+            batch: None,
         };
-        self.run(&job, ticket).await
+        match batch {
+            None => Ok(self.run(&job, ticket).await?.0),
+            Some((member, needs, offers)) => {
+                Box::pin(self.sign_as_member(job, ticket, &member, (needs, offers))).await
+            }
+        }
+    }
+
+    /// Signs `job` for `member` of a batch, whose grant for the key has to
+    /// cover `needs`: without a touch if it does, else as the member's
+    /// first with the key, whose touch grants the batch `offers` if the
+    /// user saw that. Members that ask meanwhile wait for it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error where [`Signer::sign`] does, if the batch made its
+    /// signatures, and if it ended while the security key signed what it
+    /// granted.
+    async fn sign_as_member(
+        &self,
+        mut job: SignJob<'_>,
+        ticket: SigningTicket,
+        member: &Member,
+        (needs, offers): (Scope, Scope),
+    ) -> Result<Signature> {
+        let key = KeyId::of(job.credential.clone());
+        let mut turn = None;
+        loop {
+            match self.sign_in_batch(member.id, &key, needs, job.data).await? {
+                Signed::UsedUp => return Err(anyhow::Error::new(UsedUp(Counted::Signatures))),
+                Signed::Signature(_) => {
+                    bail!("a batch kept a seed for a key that has none: nothing is signed")
+                }
+                Signed::Granted => {
+                    job.batch = Some(InBatch::Granted);
+                    let ((signature, _), last_word) =
+                        self.run_open(&job, ticket.clone(), None).await?;
+                    self.batch_still_serves(member.id, &ticket).await?;
+                    tracing::info!(
+                        key = %job.described,
+                        batch = %member.id,
+                        command = %member.command,
+                        "signed in a batch, without a touch"
+                    );
+                    last_word.done();
+                    return Ok(signature);
+                }
+                Signed::NotKept if turn.is_none() => {
+                    turn = Some(Self::batch_turn(member, &ticket).await?);
+                }
+                Signed::NotKept => break,
+            }
+        }
+        job.batch = Some(InBatch::Offered(SshOffer::of(member, offers)));
+        let ((signature, device), last_word) = self.run_open(&job, ticket.clone(), None).await?;
+        let granted = last_word.granted() && last_word.touched();
+        let kept = self
+            .keep_for_batch(
+                (member.id, key),
+                (Keeping::Grant, offers),
+                device,
+                &ticket,
+                granted,
+            )
+            .await?;
+        log_started(&job.described, member, kept, granted);
+        last_word.done();
+        drop(turn);
+        Ok(signature)
     }
 
     /// When `identity` may sign without a touch: its configuration, else
@@ -1856,6 +1976,10 @@ impl Signer {
         source: &PinSource,
     ) -> Result<(bool, Option<Scope>)> {
         let job = running.job;
+        // Never through the popup, which can't show a batch's grant yet.
+        if job.granted_by_batch() && !in_popup {
+            return Ok((false, None));
+        }
         let Some(Touchless { needs, offers }) = job.touchless() else {
             return Ok((true, None));
         };
@@ -2458,6 +2582,33 @@ impl Signer {
             tracing::warn!(key = %described, "the device rejected the cached PIN, dropped it");
         }
         state.last_failure.insert(key.clone(), note.to_owned());
+    }
+}
+
+/// Logs what the first signature of `member` with the key `described` did
+/// for its batch: started it for the key (`kept`), or why not.
+fn log_started(described: &str, member: &Member, kept: bool, granted: bool) {
+    if kept {
+        tracing::info!(
+            key = %described,
+            batch = %member.id,
+            command = %member.command,
+            seconds = member.remaining.as_secs(),
+            "the batch started for the key: its command's further signatures need no touch"
+        );
+    } else if granted {
+        tracing::info!(
+            key = %described,
+            batch = %member.id,
+            "the batch is over, or nothing can be kept right now: further signatures take a touch \
+             each"
+        );
+    } else {
+        tracing::info!(
+            key = %described,
+            batch = %member.id,
+            "nothing showed that this touch starts the batch: further signatures take a touch each"
+        );
     }
 }
 
