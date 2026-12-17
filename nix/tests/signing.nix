@@ -576,6 +576,21 @@ pkgs.testers.runNixOSTest {
         assert "refuses requests through a forwarded agent" in journal("skagent-refuse")
         stop_agent("skagent-refuse")
 
+    with subtest("forwarded = allow: the PIN prompt grants forwarded logins too, and they go without a touch"):
+        alice_ok(f"printf '[keys.\"%s\"]\\nforwarded = \"allow\"\\n' '{fingerprint}' > ${socketDir}/allow.toml")
+        start_agent("skagent-allow", askpass_agent, "--config ${socketDir}/allow.toml")
+        alice_ok("SSH_AUTH_SOCK=${socket} ssh-add ~/id_nt")
+        before = counts()
+        status, out = login("id_nt", inner, forward=True)
+        # The PIN here, asked for with what it grants; no touch, here or
+        # through the forwarded agent.
+        assert status == 0 and "inner" in out, out
+        assert counts() == (before[0] + 1, before[1]), (before, counts())
+        assert latest_prompt().endswith(
+            ", and then sign logins, also for the hosts you forward your agent to, without a touch until the PIN is forgotten"
+        ), latest_prompt()
+        stop_agent("skagent-allow")
+
     with subtest("without PIN caching there is no grant: a touch, and no prompt promises one"):
         start_agent("skagent-uncached", askpass_agent, "--pin-lifetime 0")
         alice_ok("SSH_AUTH_SOCK=${socket} ssh-add ~/id_nt")
@@ -648,6 +663,7 @@ pkgs.testers.runNixOSTest {
             "skagent-secretmem",
             "skagent-touchless",
             "skagent-refuse",
+            "skagent-allow",
             "skagent-pinentry",
         ]:
             assert "${pin}" not in messages(unit), f"PIN in the journal of {unit}"

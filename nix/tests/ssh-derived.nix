@@ -694,20 +694,50 @@ pkgs.testers.runNixOSTest {
         quietly("unlocking.pub")
         assert journal("skagent-unlock").count("signed with the unlocked key, without a touch") == 2
 
-    with subtest("signed data and forwarded logins still take a touch, and leave the unlock as it is"):
+    with subtest("signed data and forwarded logins take a confirming touch, the held key signs, and the unlock stays"):
         alice_ok("echo \"alice $(cat ~/unlocking.pub)\" >> ~/allowed")
+        confirmed = "signed with the unlocked key after a confirming touch"
+        signed_before = journal("skagent-unlock").count(confirmed)
+        asked = len(confirmations())
         before = counts()
         touch()
         alice_ok("rm -f ~/msg.sig && ssh-keygen -Y sign -f ~/unlocking.pub -n test ~/msg")
         assert "Good" in alice_ok("ssh-keygen -Y verify -f ~/allowed -I alice -n test -s ~/msg.sig < ~/msg")
-        # The cached PIN and a touch: no confirmation, no second unlock.
+        # The cached PIN and a touch that confirms: no confirmation asked,
+        # no derivation, no second unlock.
         assert counts() == (before[0], before[1] + 1), (before, counts())
-        # The login here goes without; the one from there takes a touch.
+        assert len(confirmations()) == asked, confirmations()
+        assert journal("skagent-unlock").count(confirmed) == signed_before + 1
+        # The login here goes without; the one from there takes a touch,
+        # after askpass said that a remote host uses the key in memory.
         unlocking_login = "-o IdentitiesOnly=yes -i ~/unlocking.pub -o BatchMode=yes localhost"
+        from_there = shlex.quote(f"ssh {unlocking_login} echo inner")
         before = counts()
-        status, out = touching(f"ssh -A {unlocking_login} {shlex.quote(f'ssh {unlocking_login} echo inner')}", 1)
+        status, out = touching(f"ssh -A {unlocking_login} {from_there}", 1)
         assert status == 0 and "inner" in out, out
         assert counts() == (before[0], before[1] + 1), (before, counts())
+        said = confirmations()
+        assert len(said) == asked + 1 and said[-1].endswith(
+            "with the key unlocked in this machine's memory: a remote host is using it? Then touch the key"
+        ), said
+        assert journal("skagent-unlock").count(confirmed) == signed_before + 2
+        # Said no: nothing asked of the key, no login from there.
+        machine.succeed("install -m 0600 -o alice -g users /dev/null ${confirmFile} && echo no > ${confirmFile}")
+        before = counts()
+        status, out = alice(f"ssh -A {unlocking_login} {from_there}")
+        assert status != 0 or "inner" not in out, out
+        assert counts() == before, (before, counts())
+        machine.succeed("rm ${confirmFile}")
+        # A confirmation changed on its way isn't the credential's: nothing
+        # is signed, and the unlock stays.
+        machine.succeed("touch ${tamperFile}")
+        before = counts()
+        touch()
+        status, out = alice("rm -f ~/msg.sig && ssh-keygen -Y sign -f ~/unlocking.pub -n test ~/msg")
+        machine.succeed("rm ${tamperFile}")
+        assert status != 0, out
+        assert counts() == (before[0], before[1] + 1), (before, counts())
+        assert "isn't signed by the credential skagent knows" in journal("skagent-unlock")
         quietly("unlocking.pub")
 
     with subtest("with the PIN cached, a confirmation names the unlock first, and a no ends the request"):
@@ -762,7 +792,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed("systemctl stop skagent-second")
         stop_agent("skagent-unlock")
 
-    with subtest("a forwarded request never unlocks a key nor signs with a held one, also with forwarded = allow"):
+    with subtest("with forwarded = allow an unlock covers forwarded logins, its prompt says so; a forwarded request never unlocks"):
         alice_ok(
             f"printf '[keys.\"%s\"]\\nforwarded = \"allow\"\\n' '{fingerprint('unlocking.pub')}'"
             " > ${socketDir}/allow.toml"
@@ -777,17 +807,20 @@ pkgs.testers.runNixOSTest {
         assert counts() == (before[0] + 1, before[1] + 2), (before, counts())
         assert "keep the key unlocked" not in latest_prompt(), latest_prompt()
         assert "unlocked the key" not in journal("skagent-allow")
-        # Here, the cached PIN: a confirmation names the unlock, then a touch.
+        # Here, the cached PIN: a confirmation names the unlock, through
+        # forwarded agents too, then a touch.
         asked = len(confirmations())
         before = counts()
         logged_in("unlocking.pub")
         assert counts() == (before[0], before[1] + 1), (before, counts())
-        assert len(confirmations()) == asked + 1
-        # Held now: from there, still a touch.
+        said = confirmations()
+        assert len(said) == asked + 1, said
+        assert "it signs logins from this machine and from the hosts you forward your agent to without a touch" in said[-1], said
+        # Held now, and granted for them: from there, nothing asked.
         before = counts()
-        status, out = touching(f"ssh -A {unlocking_login} {from_there}", 1)
+        status, out = alice(f"ssh -A {unlocking_login} {from_there}")
         assert status == 0 and "inner" in out, out
-        assert counts() == (before[0], before[1] + 1), (before, counts())
+        assert counts() == before and len(confirmations()) == asked + 1, (before, counts())
         stop_agent("skagent-allow")
 
     def notified() -> list[str]:
@@ -897,6 +930,28 @@ pkgs.testers.runNixOSTest {
         status, out = touching(login_command("unlocking.pub"), 2)
         assert status == 0 and "logged-in" in out and touches() == touched_before + 2, out
         quietly("unlocking.pub")
+
+    with subtest("a forwarded login with a detached key away from its security key waits for it, and warns"):
+        detached_login = "-o IdentitiesOnly=yes -i ~/detached.pub -o BatchMode=yes localhost"
+        machine.succeed("touch ${unpluggedFile}")
+        machine.wait_until_fails("fido2-token -L | grep -F 'test key one' >/dev/null", timeout=10)
+        ended("skagent-ends", "the security key was unplugged", 2)
+        quietly("detached.pub")
+        before = counts()
+        background(f"ssh -A {detached_login} {shlex.quote(f'ssh {detached_login} echo inner')}")
+        machine.sleep(3)
+        assert counts() == before, "asked without the security key"
+        machine.succeed("rm ${unpluggedFile}")
+        # Picked by a touch, the PIN its unplug dropped, asked for with the
+        # warning, and the confirming touch.
+        touched()
+        touched()
+        status, out = finished()
+        assert status == 0 and "inner" in out, out
+        assert counts() == (before[0] + 1, before[1] + 2), (before, counts())
+        assert "with the key unlocked in this machine's memory: a remote host is using it, then touch" in latest_prompt(), latest_prompt()
+        quietly("detached.pub")
+        touched_again("unlocking.pub")
 
     with subtest("removing a key ends its unlock, and ssh-add -D every unlock"):
         quietly("unlocking.pub")
