@@ -72,7 +72,7 @@ pub async fn load_keys(socket: &Path) -> Result<Loaded> {
 
 /// Validates the loading extension's reply before reporting success: three
 /// big-endian counts, the SSH keys, the age identities and the derived keys
-/// added.
+/// added; two from an agent from before derived keys, which adds none.
 ///
 /// # Errors
 /// Refuses an unexpected extension name or payload length.
@@ -84,10 +84,12 @@ pub fn decode_loaded_count(reply: &Extension) -> Result<Loaded> {
     let details = reply.details.as_ref();
     let (chunks, rest) = details.as_chunks::<4>();
     let counts: Vec<u32> = chunks.iter().copied().map(u32::from_be_bytes).collect();
-    let ([keys, age_identities, derived_keys], []) = (counts.as_slice(), rest) else {
-        bail!("resident-loading reply must contain three u32 counts");
+    // An agent from before derived keys says two: it added none.
+    let (keys, age_identities, derived_keys) = match (counts.as_slice(), rest) {
+        ([keys, age_identities, derived_keys], []) => (*keys, *age_identities, *derived_keys),
+        ([keys, age_identities], []) => (*keys, *age_identities, 0),
+        _ => bail!("resident-loading reply must contain two or three u32 counts"),
     };
-    let (keys, age_identities, derived_keys) = (*keys, *age_identities, *derived_keys);
     Ok(Loaded {
         keys,
         age_identities,

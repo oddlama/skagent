@@ -80,7 +80,22 @@ fn reply_counts_are_strictly_validated() -> Result<()> {
                 derived_keys: 65_537,
             }
     );
-    for length in [0, 3, 4, 5, 7, 8, 9, 11, 13, 16] {
+    // An agent from before derived keys says two: it added none.
+    let mut two = 258_u32.to_be_bytes().to_vec();
+    two.extend_from_slice(&3_u32.to_be_bytes());
+    let reply = Extension {
+        name: LOAD_KEYS_EXTENSION.to_owned(),
+        details: Unparsed::from(two),
+    };
+    ensure!(
+        decode_loaded_count(&reply)?
+            == Loaded {
+                keys: 258,
+                age_identities: 3,
+                derived_keys: 0,
+            }
+    );
+    for length in [0, 3, 4, 5, 7, 9, 11, 13, 16] {
         let reply = Extension {
             name: LOAD_KEYS_EXTENSION.to_owned(),
             details: Unparsed::from(vec![0; length]),
