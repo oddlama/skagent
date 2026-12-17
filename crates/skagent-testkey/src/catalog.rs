@@ -15,6 +15,30 @@ use ciborium::Value;
 pub struct Catalog(HashMap<Vec<u8>, (Value, u8)>);
 
 impl Catalog {
+    /// A catalog of `entries`, read from `--state-file`.
+    #[must_use]
+    pub fn from_entries(entries: Vec<crate::state::Enrolled>) -> Self {
+        Self(
+            entries
+                .into_iter()
+                .map(|entry| (entry.id, (entry.public, entry.protection)))
+                .collect(),
+        )
+    }
+
+    /// Every entry, for `--state-file`.
+    #[must_use]
+    pub fn entries(&self) -> Vec<crate::state::Enrolled> {
+        self.0
+            .iter()
+            .map(|(id, (public, protection))| crate::state::Enrolled {
+                id: id.clone(),
+                public: public.clone(),
+                protection: *protection,
+            })
+            .collect()
+    }
+
     /// Records a successfully touched makeCredential response. `protection`
     /// reads credProtect from the test authenticator's credential store.
     ///

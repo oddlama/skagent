@@ -42,6 +42,7 @@ sha2 = "0.10"
 # AGPL-3.0, test-only: only skagent-testkey may depend on these.
 soft-fido2 = { version = "0.17", default-features = false, features = ["std"] }
 soft-fido2-transport = "0.17"
+soft-fido2-ctap = "0.17"
 # Unreleased: main is on ssh-key 0.7, which knows ssh-mldsa44-ed25519.
 # Back to a release once there is one after 0.6.0.
 ssh-agent-lib = { git = "https://github.com/wiktor-k/ssh-agent-lib", rev = "5553eaa37e4a801fddd5ad629a833326407066fd" }

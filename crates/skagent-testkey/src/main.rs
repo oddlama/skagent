@@ -18,6 +18,7 @@ use skagent_testkey::ctap::{
     STATUS_PIN_AUTH_INVALID, STATUS_UP_REQUIRED, TouchRequirement, list_hmac_secret,
     tamper_with_answer, touch_requirement,
 };
+use skagent_testkey::state::{self, State};
 use skagent_testkey::touch::{DEFAULT_TOUCH_TIMEOUT, Touch, TouchOutcome};
 use skagent_testkey::vendor;
 use soft_fido2::{Authenticator, AuthenticatorConfig, AuthenticatorOptions};
@@ -79,6 +80,12 @@ struct Cli {
     /// key would that read it.
     #[arg(long)]
     tamper_file: Option<PathBuf>,
+
+    /// Keeps the key's credentials, secrets included, in this file: read
+    /// at the start if it exists, written after every command. A copy of it
+    /// is the same key on another machine.
+    #[arg(long)]
+    state_file: Option<PathBuf>,
 }
 
 /// The uhid device, shared with the handler; empty while unplugged.
@@ -155,7 +162,12 @@ fn run(cli: Cli) -> Result<()> {
         .max_pin_retries(8)
         .device_name(cli.name.clone())
         .build();
-    let callbacks = Callbacks::default();
+    let saved = match &cli.state_file {
+        Some(file) => state::read(file)?.unwrap_or_default(),
+        None => State::default(),
+    };
+    let credentials = saved.credentials.len();
+    let callbacks = Callbacks::with_credentials(saved.credentials);
     let undo = callbacks.undo_handle();
     let authenticator = Authenticator::with_config(callbacks, config.clone())
         .map_err(|error| anyhow!("creating the soft-fido2 authenticator: {error}"))?;
@@ -168,11 +180,18 @@ fn run(cli: Cli) -> Result<()> {
         authenticator,
         touch,
         undo,
-        catalog: Catalog::default(),
+        catalog: Catalog::from_entries(saved.catalog),
         device: Rc::clone(&port),
         tamper_file: cli.tamper_file.clone(),
+        state_file: cli.state_file.clone(),
     });
-    tracing::info!(name = %cli.name, touch = ?cli.touch, serial = ?cli.serial, "test key ready");
+    tracing::info!(
+        name = %cli.name,
+        touch = ?cli.touch,
+        serial = ?cli.serial,
+        credentials,
+        "test key ready"
+    );
 
     loop {
         match (is_unplugged(cli.unplugged_file.as_deref()), port.current()) {
@@ -246,9 +265,29 @@ struct CborHandler {
     device: Rc<Port>,
     /// `--tamper-file`.
     tamper_file: Option<PathBuf>,
+    /// `--state-file`.
+    state_file: Option<PathBuf>,
 }
 
 impl CborHandler {
+    /// Writes the credentials and the catalog to `--state-file`, if given.
+    fn save(&self) -> Result<()> {
+        let Some(file) = &self.state_file else {
+            return Ok(());
+        };
+        let credentials = self
+            .undo
+            .credentials()
+            .map_err(|error| anyhow!("reading the credentials: {error}"))?;
+        state::write(
+            file,
+            &State {
+                credentials,
+                catalog: self.catalog.entries(),
+            },
+        )
+    }
+
     /// Asks for a touch, ending the wait early when the host cancels.
     fn touch(&self, operation: &str, rp_id: &str) -> TouchOutcome {
         let port = Rc::clone(&self.device);
@@ -327,6 +366,17 @@ impl CommandHandler for CborHandler {
         if cmd != Cmd::Cbor {
             return Err(soft_fido2_transport::Error::InvalidCommand);
         }
+        let answer = self.handle_cbor(data);
+        self.save().map_err(|error| {
+            soft_fido2_transport::Error::Other(format!("writing --state-file: {error:#}"))
+        })?;
+        answer
+    }
+}
+
+impl CborHandler {
+    /// Answers the CTAP2 command `data`, applying the touch policy.
+    fn handle_cbor(&mut self, data: &[u8]) -> soft_fido2_transport::Result<Vec<u8>> {
         let requirement = match touch_requirement(data) {
             Ok(requirement) => requirement,
             Err(error) => {

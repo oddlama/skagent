@@ -18,6 +18,19 @@ pub struct Callbacks {
 }
 
 impl Callbacks {
+    /// A store that starts with `credentials`.
+    #[must_use]
+    pub fn with_credentials(credentials: Vec<Credential>) -> Self {
+        Self {
+            credentials: Arc::new(Mutex::new(
+                credentials
+                    .into_iter()
+                    .map(|credential| (credential.id.clone(), credential))
+                    .collect(),
+            )),
+        }
+    }
+
     /// A handle on the same store, for undoing credentials whose creation
     /// wasn't confirmed by a touch.
     #[must_use]
@@ -53,6 +66,16 @@ impl UndoHandle {
             .get(id)
             .map(|credential| credential.extensions.cred_protect.unwrap_or(1))
             .ok_or(Error::Other)
+    }
+
+    /// Every stored credential, for `--state-file`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the store's lock is poisoned.
+    pub fn credentials(&self) -> Result<Vec<Credential>> {
+        let store = self.credentials.lock().map_err(|_poisoned| Error::Other)?;
+        Ok(store.values().cloned().collect())
     }
 
     /// Records which credentials exist now.
