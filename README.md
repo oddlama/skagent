@@ -267,6 +267,9 @@ services.skagent.keys."SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ" = {
 ```
 
 In `config.toml` these are `touch`, `touch-data` and `forwarded`.
+`touch = "batch"` is in between: logins go without a touch only for the
+command of a [`skagent batch`](#many-logins-with-one-touch), after its first
+one with the key.
 
 ### Naming keys
 
@@ -657,6 +660,38 @@ an unlock yet. Only the agent that keeps `ssh.toml` unlocks keys. While a key
 is unlocked, its private key is in skagent's memory, and anything running as
 you can log in with it without you doing anything.
 
+#### Many logins with one touch
+
+`skagent batch` serves SSH logins too:
+
+```console
+$ skagent batch -- ansible-playbook site.yml
+```
+
+The first login with each key takes a touch, and your PIN or a confirmation
+if the PIN is cached; the prompt says that it starts a batch and for which
+command. The command's further logins with that key need neither, until it
+is done or the batch ends as one for [age files](#many-files-with-one-touch)
+does: Stop, the screen lock, sleep, an unplug, `skagent forget`, its time.
+
+- **Which keys:** derived keys of the policy `touch`, unless their
+  configuration says `touch = "always"`, and `verify-required` sk keys whose
+  configuration says `touch = "batch"`. Those sign with `up=false`, so their
+  `authorized_keys` line needs `no-touch-required`. Keys that unlock keep to
+  their unlock.
+- **Logins only,** unless `touch-data = "batch"`: git commits and
+  `ssh-keygen -Y sign` take a touch each, since nothing that verifies them
+  looks for one.
+- **Never through a forwarded agent,** and not with the popup yet: there,
+  every login takes a touch.
+- **A number:** `skagent batch --signatures 50 -- …` signs 50 at most, the
+  first ones included, and refuses the command's further ones. With
+  `--files` alone a batch serves no signatures, and with `--signatures`
+  alone no files.
+
+For a derived key skagent keeps the key in memory while the batch runs, as
+for age files; only the agent that keeps `ssh.toml` does.
+
 Post-quantum keys are planned ([`docs/ssh-derived.md`](docs/ssh-derived.md)).
 
 ### age
@@ -725,8 +760,8 @@ The first file takes your PIN and a touch, and the prompt says that it starts
 a batch and for which command. After that, the files this command decrypts
 need neither. A notification counts them and has a Stop button.
 
-For this, skagent keeps the age key in memory while the batch runs, which it
-does nowhere else. So a batch is bounded:
+For this, skagent keeps the age key in memory while the batch runs. So a batch
+is bounded:
 
 - **Only the command you ran** uses it: its processes and what they start.
   Other programs still get a touch prompt for every file.

@@ -1,8 +1,7 @@
 # derived SSH keys: plan
 
-Partly built: steps 1 to 4, step 5a, and the parts of 5c a review asked for
-before 5b (removal, recovering removed keys, pairing when a key is made). The
-rest is a plan. SSH keys derived from a security key's hmac-secret, the way age
+Built: steps 1 to 6. The rest (forwarded requests, `ssh-mldsa44-ed25519`,
+per-host keys) is a plan. SSH keys derived from a security key's hmac-secret, the way age
 identities are ([`age.md`](age.md)): `ssh-ed25519`, and OpenSSH's
 post-quantum `ssh-mldsa44-ed25519`. Depending on the key, the agent holds one
 for a single signature, for a batch, or while it is unlocked; a key can also
@@ -463,7 +462,28 @@ already trusts, not a way to notice relays in general.
   seed, or let a native sk key with `touch = "batch"` sign with `up=false`.
   Opening a batch takes no interaction, so membership alone grants nothing.
 - **Counting:** `--files N` stays age's; `--signatures N` counts signatures.
-- **The end of a batch** is as for age.
+  Each kind is counted apart, the first of each key included. A batch
+  without numbers serves both; one with numbers only what it has a number
+  for, so `--files` alone leaves signatures ordinary requests, as before
+  batches served them. Past its number a member's request of that kind is
+  refused; once every number is reached the batch is over.
+- **Which keys:** a derived key of the policy `touch` (its logins unless
+  `touch = "always"`, its signed data where `touch-data` says `"batch"` or
+  `"local"`), and a `verify-required` sk key with `touch = "batch"` or
+  `touch-data = "batch"`. Keys that unlock keep to their unlock. A key a
+  batch can't serve is an ordinary request of its members, neither counted
+  nor refused.
+- **What is kept:** a derived key's seed, like an unlock's (only by the
+  agent that keeps `ssh.toml`), which signs under the signer's state lock;
+  for an sk key, a grant to sign with `up=false`, counted before the
+  security key is asked. A signature made with a grant while the batch
+  ended is thrown away. Members that ask while the first request for a key
+  is at the security key wait for it.
+- **Not with the popup** until it has screens for it
+  ([`briefs/touchless.md`](briefs/touchless.md)): no member is looked up, and
+  the jobs say the popup shows no grant.
+- **The end of a batch** is as for age. Removing a key lets go of what every
+  batch keeps for it; the batches go on.
 
 ## forwarded requests
 
@@ -716,8 +736,11 @@ watch the test fail, restore.
        whose key isn't its descriptor's refused, the configured keys of one
        security key added and checked, a stranger's let go of, and a login
        kept to its destination.
-6. **Batches for SSH,** derived `touch` keys and sk keys with
-   `touch = "batch"`, one grant per key, `--signatures`.
+6. ~~**Batches for SSH.**~~ Done, in four parts: the state machine
+   (signatures counted apart from files, what is kept for a key, the wire's
+   number of signatures, which an agent that knows only files refuses);
+   sk keys with `touch = "batch"`; derived `touch` keys; `vm-ssh-batch`.
+   Open: the popup's screens for a batch of signatures.
 7. **Forwarded requests,** the three settings, the confirming touch, the
    warning.
 8. **`ssh-mldsa44-ed25519`.** The wire, ML-DSA, the composite signature,

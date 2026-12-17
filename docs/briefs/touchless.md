@@ -24,8 +24,13 @@ call that a *grant*, and what follows it *touchless*:
 2. **An unlocked key** (later): a key derived from the security key, held in
    memory after one touch, signing without a touch until the PIN is
    forgotten. A variant stays unlocked when the security key is unplugged.
-3. **A batch of signatures** (later): like the batch of decryptions, for a
-   command (`skagent batch -- ansible-playbook …`).
+3. **A batch of signatures:** like the batch of decryptions, for a command
+   (`skagent batch -- ansible-playbook …`), one key at a time: the first
+   login with a key starts the batch for it ("and then sign the logins
+   `ansible-playbook site.yml` asks for without a touch, for up to 10
+   minutes"), with a number if the batch has one ("up to 50 of the
+   logins"). Built for pinentry and askpass; with the popup every such login
+   takes a touch until it has this screen.
 4. **A forwarded request to an unlocked key** (later): a remote host uses a
    key that is held in memory. Not a grant, but a warning the user has to see
    before they touch.
