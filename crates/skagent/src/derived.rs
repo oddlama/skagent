@@ -1321,7 +1321,11 @@ pub fn check_line(line: &str) -> Result<()> {
         matches!(public.key_data(), KeyData::Ed25519(_)),
         "not an ssh-ed25519 key"
     );
-    let (_, user) = Descriptor::from_comment(public.comment())?;
+    let comment = public
+        .comment()
+        .as_str()
+        .map_err(|error| anyhow::anyhow!("a comment that isn't UTF-8: {error}"))?;
+    let (_, user) = Descriptor::from_comment(comment)?;
     if let Some(user) = user {
         check_comment(user)?;
     }
@@ -1366,7 +1370,11 @@ impl FromStr for Recovery {
         let KeyData::Ed25519(key) = public.key_data() else {
             bail!("a derived key is an ssh-ed25519 key");
         };
-        let (descriptor, comment) = Descriptor::from_comment(public.comment())?;
+        let whole = public
+            .comment()
+            .as_str()
+            .map_err(|error| anyhow::anyhow!("a comment that isn't UTF-8: {error}"))?;
+        let (descriptor, comment) = Descriptor::from_comment(whole)?;
         if let Some(comment) = comment {
             check_comment(comment)?;
         }

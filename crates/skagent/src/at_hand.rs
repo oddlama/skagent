@@ -9,7 +9,7 @@
 //! forwarded agent, another machine could make a prompt appear here.
 
 use anyhow::{Context as _, Result, ensure};
-use ssh_agent_lib::ssh_encoding::{Decode as _, Encode as _};
+use ssh_agent_lib::ssh_encoding::{Decode as _, Decoder, Encode as _};
 use ssh_agent_lib::ssh_key::public::KeyData;
 
 use crate::bindings::Presence;
@@ -177,12 +177,14 @@ fn take(rest: &mut &[u8]) -> Result<[u8; 4]> {
 fn key(rest: &mut &[u8]) -> Result<KeyData> {
     let length = usize::try_from(u32::from_be_bytes(take(rest)?))?;
     ensure!(length <= MAX_KEY_BYTES, "a public key of {length} bytes");
-    let (mut blob, after) = rest
+    let (blob, after) = rest
         .split_at_checked(length)
         .context("the message ends in the middle of a key")?;
     *rest = after;
+    let mut blob = Decoder::from_bytes(blob)
+        .map_err(|error| anyhow::anyhow!("decoding a public key: {error}"))?;
     let key = KeyData::decode(&mut blob)
         .map_err(|error| anyhow::anyhow!("decoding a public key: {error}"))?;
-    ensure!(blob.is_empty(), "bytes after a public key");
+    ensure!(blob.is_finished(), "bytes after a public key");
     Ok(key)
 }

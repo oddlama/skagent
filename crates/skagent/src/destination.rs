@@ -36,7 +36,7 @@ use std::str::FromStr;
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use ssh_agent_lib::proto::extension::SessionBind;
-use ssh_agent_lib::ssh_encoding::{self, Decode as _, Reader};
+use ssh_agent_lib::ssh_encoding::{self, Decode as _, Decoder, Reader};
 use ssh_agent_lib::ssh_key::public::KeyData;
 use ssh_agent_lib::ssh_key::{self, Algorithm, HashAlg, Signature};
 
@@ -444,11 +444,11 @@ fn host_keys(hosts: &KnownHosts, host: &str) -> (Vec<HopKey>, usize) {
 
 /// An encoded host key of a type skagent knows, whole.
 fn host_key(blob: &[u8]) -> Option<KeyData> {
-    let mut peek = blob;
+    let mut reader = Decoder::from_bytes(blob).ok()?;
+    let mut peek = reader.clone();
     Algorithm::new(&String::decode(&mut peek).ok()?).ok()?;
-    let mut reader = blob;
     let key = KeyData::decode(&mut reader).ok()?;
-    reader.is_empty().then_some(key)
+    reader.is_finished().then_some(key)
 }
 
 impl DestinationConstraint {
@@ -524,7 +524,8 @@ impl Hop {
 /// Returns an error for anything malformed, inconsistent or reserved for
 /// future use, and for an empty list.
 pub fn parse_destination_constraints(details: &[u8]) -> Result<Vec<DestinationConstraint>> {
-    let mut reader = details;
+    let mut reader = Decoder::from_bytes(details)
+        .map_err(|error| anyhow!("decoding destination constraints: {error}"))?;
     let mut constraints = Vec::new();
     while !reader.is_finished() {
         ensure!(
@@ -570,7 +571,7 @@ impl RawHop {
     }
 }
 
-fn decode_hop(reader: &mut impl Reader) -> Result<RawHop, ssh_key::Error> {
+fn decode_hop(reader: &mut Decoder<impl Reader>) -> Result<RawHop, ssh_key::Error> {
     let user = decode_name(reader)?;
     let hostname = decode_name(reader)?;
     let reserved = Vec::<u8>::decode(reader)?;
@@ -580,12 +581,12 @@ fn decode_hop(reader: &mut impl Reader) -> Result<RawHop, ssh_key::Error> {
         let blob = Vec::<u8>::decode(reader)?;
         let is_ca = u8::decode(reader)? != 0;
         // Unknown type: skip. Known type but malformed: refuse.
-        let mut peek = blob.as_slice();
+        let mut blob = Decoder::from_bytes(blob.as_slice())?;
+        let mut peek = blob.clone();
         if Algorithm::new(&String::decode(&mut peek)?).is_err() {
             skipped = skipped.saturating_add(1);
             continue;
         }
-        let mut blob = blob.as_slice();
         let key = KeyData::decode(&mut blob)?;
         finished(&blob)?;
         keys.push(HopKey { key, is_ca });
@@ -806,7 +807,7 @@ pub struct UserauthRequest {
 /// [`MAX_USER_LEN`] bytes don't count as logins.
 #[must_use]
 pub fn parse_userauth_request(data: &[u8], key: &KeyData) -> Option<UserauthRequest> {
-    let mut reader = data;
+    let mut reader = Decoder::from_bytes(data).ok()?;
     let session_id = Vec::<u8>::decode(&mut reader).ok()?;
     if session_id.is_empty() || u8::decode(&mut reader).ok()? != USERAUTH_REQUEST {
         return None;
@@ -848,7 +849,7 @@ pub fn parse_userauth_request(data: &[u8], key: &KeyData) -> Option<UserauthRequ
 /// without a touch: something merely shaped like one doesn't.
 #[must_use]
 pub fn parse_sshsig_request(data: &[u8]) -> Option<String> {
-    let mut reader = data.strip_prefix(b"SSHSIG")?;
+    let mut reader = Decoder::from_bytes(data.strip_prefix(b"SSHSIG")?).ok()?;
     let namespace = decode_name(&mut reader).ok()?;
     let reserved = Vec::<u8>::decode(&mut reader).ok()?;
     let hash_algorithm = decode_name(&mut reader).ok()?;
@@ -1256,8 +1257,8 @@ fn shown(text: &str) -> String {
 
 /// The fields of a `session-bind@openssh.com` request, nothing after them.
 fn decode_session_bind(details: &[u8]) -> Result<SessionBind> {
-    let mut reader = details;
     let decoded = (|| -> Result<SessionBind, ssh_key::Error> {
+        let mut reader = Decoder::from_bytes(details)?;
         let host_key = decode_key(&mut reader)?;
         let session_id = Vec::<u8>::decode(&mut reader)?;
         let signature = reader.read_prefixed(|nested| {
@@ -1278,7 +1279,7 @@ fn decode_session_bind(details: &[u8]) -> Result<SessionBind> {
 }
 
 /// A `string` holding exactly one encoded public key.
-fn decode_key(reader: &mut impl Reader) -> Result<KeyData, ssh_key::Error> {
+fn decode_key(reader: &mut Decoder<impl Reader>) -> Result<KeyData, ssh_key::Error> {
     reader.read_prefixed(|nested| {
         let key = KeyData::decode(nested)?;
         finished(nested)?;
@@ -1287,7 +1288,7 @@ fn decode_key(reader: &mut impl Reader) -> Result<KeyData, ssh_key::Error> {
 }
 
 /// A `string` holding UTF-8 without NUL, like OpenSSH's `sshbuf_get_cstring`.
-fn decode_name(reader: &mut impl Reader) -> Result<String, ssh_key::Error> {
+fn decode_name(reader: &mut Decoder<impl Reader>) -> Result<String, ssh_key::Error> {
     let name = String::decode(reader)?;
     if name.contains('\0') {
         return Err(ssh_encoding::Error::CharacterEncoding.into());
@@ -1295,7 +1296,7 @@ fn decode_name(reader: &mut impl Reader) -> Result<String, ssh_key::Error> {
     Ok(name)
 }
 
-fn finished(reader: &impl Reader) -> Result<(), ssh_key::Error> {
+fn finished(reader: &Decoder<impl Reader>) -> Result<(), ssh_key::Error> {
     if reader.is_finished() {
         Ok(())
     } else {

@@ -436,6 +436,20 @@ async fn a_stranger_is_answered_nothing() -> Result<()> {
     agent.stop().await
 }
 
+/// What skagent's command line says when the agent refuses: that it did,
+/// and where to read why; nothing of the protocol.
+#[tokio::test]
+async fn the_command_line_says_a_refusal_is_one() -> Result<()> {
+    let agent = Running::start(TakenFor::Stranger, &[(1, true)]).await?;
+    let said = skagent::client::age_list(&agent.age)
+        .await
+        .err()
+        .map(|error| format!("{error:#}"))
+        .unwrap_or_default();
+    ensure!(said.ends_with("refused; its log says why"), "{said}");
+    agent.stop().await
+}
+
 #[tokio::test]
 async fn the_socket_for_age_requests_speaks_no_ssh_agent_protocol() -> Result<()> {
     let agent = Running::start(TakenFor::Agent, &[]).await?;

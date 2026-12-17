@@ -14,7 +14,7 @@ use skagent_age::{Entry, Identity, Recipient, RecipientHash};
 use ssh_agent_lib::agent::Session as _;
 use ssh_agent_lib::client::Client;
 use ssh_agent_lib::error::AgentError;
-use ssh_agent_lib::proto::{Extension, ProtoError, Unparsed};
+use ssh_agent_lib::proto::{Extension, Unparsed};
 use tokio::net::UnixStream;
 
 use crate::agent::{FORGET_PINS_EXTENSION, LOAD_KEYS_EXTENSION};
@@ -162,7 +162,7 @@ async fn age_request_on(
     let reply = match answered {
         Ok(reply) => reply,
         // A refusal says no more than that it is one.
-        Err(AgentError::Proto(ProtoError::UnexpectedResponse)) => bail!(
+        Err(AgentError::Failure | AgentError::ExtensionFailure) => bail!(
             "the agent at {} refused; its log says why",
             socket.display()
         ),
