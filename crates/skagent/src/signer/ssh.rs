@@ -511,6 +511,20 @@ impl Signer {
             .limit(key, limit, Instant::now());
     }
 
+    /// Lets go of everything the derived key `key` holds, as its removal
+    /// begins and whatever comes of writing it down: its requests are
+    /// revoked, its unlock ends, and batches let go of its seed. Its PIN and
+    /// binding stay with its credential ([`Signer::forget_derived`] decides
+    /// about those once the removal is written down). Returns whether it was
+    /// unlocked.
+    pub async fn release_derived(&self, key: &DerivedKey) -> bool {
+        let mut state = self.state.lock().await;
+        // No awaits from here on: a cancelled caller can't stop halfway.
+        state.revocations.remove(&key.key_id());
+        state.batches.forget(&key.key_id());
+        state.unlocks.end(&key.key_id(), UnlockEnded::Removed)
+    }
+
     /// Forgets what goes with the derived key `key` after its removal: its
     /// requests are revoked, its unlock ends, batches let go of its seed,
     /// and its credential's PIN is kept under

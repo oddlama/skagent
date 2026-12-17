@@ -75,7 +75,7 @@ use crate::signer::{
     decryption_purpose,
 };
 use crate::socket::PeerCheckedListener;
-use crate::unlocked::{Ended as UnlockEnded, Unlocked};
+use crate::unlocked::Unlocked;
 
 /// Agent protocol extension that drops all cached PINs and keeps the keys.
 /// `skagent forget` sends it; screen lockers can run that.
@@ -611,18 +611,16 @@ impl AgentSession {
         }
         let Some(existing) = state.identities.find(key, now) else {
             // A derived key: removed, and kept to recover it. What it holds
-            // goes first, whatever comes of the rest. Written down then: if
-            // that fails, it stays, locked.
+            // goes first, whatever comes of the rest: its requests, its
+            // unlock, what batches keep for it. Written down then: if that
+            // fails, it stays, holding nothing.
             let found = state
                 .derived
                 .find(key)
                 .cloned()
                 .ok_or_else(|| anyhow!("the key is not in the agent"))?;
             self.derived_visible(&found)?;
-            self.shared
-                .signer
-                .end_unlock(&found.key_id(), UnlockEnded::Removed)
-                .await;
+            self.shared.signer.release_derived(&found).await;
             let removed = state
                 .derived
                 .remove(key)?

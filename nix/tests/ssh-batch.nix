@@ -378,6 +378,28 @@ pkgs.testers.runNixOSTest {
         assert agent_log.count("the batch started for the key") == started + 2, agent_log
         assert agent_log.count("the batch ended") == ended_before, "the batch ended"
 
+    with subtest("a removal that can't be written down still lets go of what the batch keeps for the key"):
+        state = "/home/alice/.local/state/skagent/ssh.toml"
+        machine.succeed("rm -f /home/alice/go /home/alice/first")
+        background("skagent batch -- ./gated derived.pub")
+        touched()
+        machine.wait_for_file("/home/alice/first")
+        saved = machine.succeed(f"cat {state}")
+        # Changed under the agent: it writes nothing into it, and the key
+        # stays.
+        alice_ok(f"echo '# changed' >> {state}")
+        status, out = alice("ssh-add -d ~/derived.pub")
+        assert status != 0, out
+        assert "changed since skagent read it" in journal("skagent")
+        assert "batched" in alice_ok("ssh-add -L")
+        # Holding nothing: the command's next login takes a touch.
+        alice_ok("touch ~/go")
+        touched()
+        status, out = finished()
+        assert status == 0 and "second" in out, out
+        # As it was: the agent writes into it again.
+        alice_ok(f"printf %s {shlex.quote(saved)} > {state}")
+
     with subtest("forwarded logins are never a batch's"):
         before = counts()
         # The first login, and each login from there.
