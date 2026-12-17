@@ -17,26 +17,40 @@ use ssh_agent_lib::proto::extension::{
     DestinationConstraint as WireConstraint, HostTuple, KeySpec, RestrictDestination, SessionBind,
 };
 use ssh_agent_lib::ssh_encoding::Encode as _;
-use ssh_agent_lib::ssh_key::private::Ed25519Keypair;
+use ssh_agent_lib::ssh_key::private::{Ed25519Keypair, KeypairData, MlDsa44Ed25519Keypair};
 use ssh_agent_lib::ssh_key::public::KeyData;
-use ssh_agent_lib::ssh_key::{HashAlg, PublicKey, Signature};
+use ssh_agent_lib::ssh_key::{Algorithm, HashAlg, PublicKey, Signature};
 
-/// A host with a deterministic Ed25519 host key.
+/// A host with a deterministic host key.
 struct Host {
     name: &'static str,
-    keypair: Ed25519Keypair,
+    keypair: KeypairData,
+    key: KeyData,
 }
 
 impl Host {
+    /// With an Ed25519 host key.
     fn new(name: &'static str, seed: u8) -> Self {
+        let keypair = Ed25519Keypair::from_seed(&[seed; 32]);
         Self {
             name,
-            keypair: Ed25519Keypair::from_seed(&[seed; 32]),
+            key: KeyData::Ed25519(keypair.public),
+            keypair: KeypairData::Ed25519(keypair),
         }
     }
 
+    /// With OpenSSH 10's post-quantum host key, `ssh-mldsa44-ed25519`.
+    fn post_quantum(name: &'static str, seed: u8) -> Result<Self> {
+        let keypair = MlDsa44Ed25519Keypair::from_seed(&[seed; 64])?;
+        Ok(Self {
+            name,
+            key: KeyData::MlDsa44Ed25519(keypair.public.clone()),
+            keypair: KeypairData::MlDsa44Ed25519(keypair),
+        })
+    }
+
     fn key(&self) -> KeyData {
-        KeyData::Ed25519(self.keypair.public)
+        self.key.clone()
     }
 
     fn fingerprint(&self) -> String {
@@ -730,10 +744,11 @@ fn host_keys_of_unknown_types_are_skipped_malformed_ones_refused() -> Result<()>
         constraint.encode(&mut details)?;
         Ok(details)
     };
-    let mut post_quantum = Vec::new();
-    "ssh-mldsa44-ed25519".encode(&mut post_quantum)?;
-    vec![9_u8; 1344].encode(&mut post_quantum)?;
-    let parsed = parse_destination_constraints(&hop_with(&post_quantum)?)?;
+    // A type no OpenSSH has, as a future one would be.
+    let mut unknown = Vec::new();
+    "ssh-mldsa65-ed448".encode(&mut unknown)?;
+    vec![9_u8; 2624].encode(&mut unknown)?;
+    let parsed = parse_destination_constraints(&hop_with(&unknown)?)?;
     let only = parsed.first().context("no constraint")?;
     ensure!(only.skipped_host_keys() == 1);
     let mut bindings = SessionBindings::default();
@@ -749,6 +764,158 @@ fn host_keys_of_unknown_types_are_skipped_malformed_ones_refused() -> Result<()>
     ensure!(
         parse_destination_constraints(&hop_with(&broken_ed25519)?).is_err(),
         "malformed known type accepted"
+    );
+    // OpenSSH 10's post-quantum key is a known type: one a byte short is
+    // malformed, and refused like the Ed25519 one.
+    let mut broken_post_quantum = Vec::new();
+    "ssh-mldsa44-ed25519".encode(&mut broken_post_quantum)?;
+    vec![9_u8; 1343].encode(&mut broken_post_quantum)?;
+    ensure!(
+        parse_destination_constraints(&hop_with(&broken_post_quantum)?).is_err(),
+        "malformed post-quantum key accepted"
+    );
+    Ok(())
+}
+
+/// A session-bind request for `host_key` and `session_id`, with the
+/// signature `algorithm` and `bytes` as they are, unchecked.
+fn bind_with(
+    host_key: &KeyData,
+    session_id: &[u8],
+    (algorithm, bytes): (&str, &[u8]),
+) -> Result<Vec<u8>> {
+    let mut signature = Vec::new();
+    algorithm.encode(&mut signature)?;
+    bytes.to_vec().encode(&mut signature)?;
+    let mut details = Vec::new();
+    host_key.encode_prefixed(&mut details)?;
+    session_id.to_vec().encode(&mut details)?;
+    signature.encode(&mut details)?;
+    0_u8.encode(&mut details)?;
+    Ok(details)
+}
+
+/// OpenSSH 10's post-quantum host key (`ssh-mldsa44-ed25519`): a session
+/// bound to one is verified like any other, and both halves of the
+/// composite signature have to hold.
+#[test]
+fn bindings_to_post_quantum_host_keys_are_verified() -> Result<()> {
+    let (jump, other) = (
+        Host::post_quantum("jump", 1)?,
+        Host::post_quantum("other", 2)?,
+    );
+    let key = jump.key();
+    let signature: Signature = jump.keypair.try_sign(b"session")?;
+    ensure!(signature.algorithm() == Algorithm::MlDsa44Ed25519);
+    let whole = signature.as_bytes();
+    ensure!(
+        SessionBindings::default().bind(&bind_with(
+            &key,
+            b"session",
+            ("ssh-mldsa44-ed25519", whole)
+        )?)? == Bound::New { forwarding: false },
+        "the same request, encoded by hand"
+    );
+
+    // Either half tampered with, or the signature cut short.
+    let flipped = |position: usize| -> Vec<u8> {
+        let mut bytes = whole.to_vec();
+        if let Some(byte) = bytes.get_mut(position) {
+            *byte ^= 1;
+        }
+        bytes
+    };
+    for (what, bytes) in [
+        ("its ML-DSA half", flipped(100)),
+        ("its Ed25519 half", flipped(whole.len().saturating_sub(10))),
+        (
+            "cut short",
+            whole
+                .get(..whole.len().saturating_sub(1))
+                .context("short")?
+                .to_vec(),
+        ),
+    ] {
+        ensure!(
+            SessionBindings::default()
+                .bind(&bind_with(
+                    &key,
+                    b"session",
+                    ("ssh-mldsa44-ed25519", &bytes)
+                )?)
+                .is_err(),
+            "a signature with {what} accepted"
+        );
+    }
+    // The Ed25519 half alone, as an ssh-ed25519 signature: it signs the
+    // composite's message, not the session ID, and isn't the key's type.
+    let ed25519_half = whole.get(2420..).context("no Ed25519 half")?;
+    ensure!(
+        SessionBindings::default()
+            .bind(&bind_with(&key, b"session", ("ssh-ed25519", ed25519_half))?)
+            .is_err(),
+        "the Ed25519 half alone accepted"
+    );
+    // Another post-quantum host's signature, and one over another session.
+    let theirs: Signature = other.keypair.try_sign(b"session")?;
+    ensure!(
+        SessionBindings::default()
+            .bind(&bind_with(
+                &key,
+                b"session",
+                ("ssh-mldsa44-ed25519", theirs.as_bytes())
+            )?)
+            .is_err(),
+        "another host's signature accepted"
+    );
+    ensure!(
+        SessionBindings::default()
+            .bind(&bind_with(&key, b"other", ("ssh-mldsa44-ed25519", whole))?)
+            .is_err(),
+        "a signature over another session accepted"
+    );
+    Ok(())
+}
+
+/// A key constrained to a host with a post-quantum host key signs logins
+/// into it, and nowhere else.
+#[test]
+fn a_key_constrained_to_a_post_quantum_host_signs_its_logins() -> Result<()> {
+    let (jump, other) = (
+        Host::post_quantum("jump", 1)?,
+        Host::post_quantum("other", 2)?,
+    );
+    let user = user_key();
+    let only_jump = constraints(&[(None, &jump, "")])?;
+    let mut direct = SessionBindings::default();
+    direct.bind(&jump.bind(b"s1", false)?)?;
+    let purpose = authorize_signature(
+        &user,
+        "ssh:example",
+        &only_jump,
+        &direct,
+        &userauth(b"s1", "alice", &user, Some(&jump.key()))?,
+    )?;
+    ensure!(
+        purpose.to_string() == "log in as \"alice\" to jump",
+        "{purpose}"
+    );
+    ensure!(
+        authorize_signature(
+            &user,
+            "ssh:example",
+            &only_jump,
+            &direct,
+            &userauth(b"s1", "alice", &user, Some(&other.key()))?
+        )
+        .is_err(),
+        "signed for another post-quantum host key"
+    );
+    let mut elsewhere = SessionBindings::default();
+    elsewhere.bind(&other.bind(b"s1", false)?)?;
+    ensure!(
+        permitted(&only_jump, &elsewhere, Some("alice")).is_err(),
+        "a constraint to one post-quantum host allowed another"
     );
     Ok(())
 }

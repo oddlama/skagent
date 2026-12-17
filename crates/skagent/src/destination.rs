@@ -22,11 +22,14 @@
 //!   the `known_hosts` files hold for each host when the agent starts.
 //!
 //! Unlike OpenSSH, skagent can't decode host certificates or host key types
-//! newer than its SSH library, such as OpenSSH 10's `ssh-mldsa44-ed25519`.
-//! Binding a session to such a host key fails, which keeps constrained keys
-//! off that connection (fail closed). In constraints, keys of unknown types
-//! are skipped (`ssh-add -h` sends every host key it knows for a host) and
-//! CA entries never match: both only narrow where a key may be used.
+//! newer than its SSH library. OpenSSH 10's `ssh-mldsa44-ed25519` it knows:
+//! a session bound to such a host key is verified like any other, both
+//! halves of the composite signature (`ssh-key`'s `mldsa44-ed25519`
+//! feature, which the workspace turns on). Binding a session to a host key
+//! skagent can't decode fails, which keeps constrained keys off that
+//! connection (fail closed). In constraints, keys of unknown types are
+//! skipped (`ssh-add -h` sends every host key it knows for a host) and CA
+//! entries never match: both only narrow where a key may be used.
 //!
 //! Every decoder here is strict: reserved fields must be empty, names must
 //! not contain NUL, and nothing may follow the last field.

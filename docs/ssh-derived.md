@@ -155,9 +155,8 @@ messages (`destination.rs`):
 
 - **OpenSSH forwards the agent when its bind fails** (`clientloop.c`: a
   failed `ssh_agent_bind_hostkey` is a debug message, and the channel opens).
-  A bind fails for every host key skagent can't decode, an
-  `ssh-mldsa44-ed25519` host key or a certificate among them. So a failure
-  can't fall back to local.
+  A bind fails for every host key skagent can't decode, a certificate
+  among them. So a failure can't fall back to local.
 - **Unverified, then forwarded, then local.** A connection is the strongest
   of what any of its binds made it, in whatever order they came: a failed
   bind dominates successful ones before and after it, for the connection's
@@ -582,7 +581,9 @@ other data its touch.
   OpenSSH's fixtures in its tests), and ssh-agent-lib's `main` moved to it
   after its last release; skagent pins that revision until there is one.
   With the feature on, a session bind to a host key of the type is verified
-  like any other, where it failed before: that needs its tests.
+  like any other, where it failed before: both halves of the signature
+  have to hold, and a key constrained to such a host signs its logins
+  (`tests/destination.rs`).
 - **The signature** is OpenSSH's composite,
   `draft-miller-sshm-mldsa44-ed25519-composite-sigs-00` on
   `draft-ietf-lamps-pq-composite-sigs-18` (`ssh-mldsa-eddsa.c`), made by

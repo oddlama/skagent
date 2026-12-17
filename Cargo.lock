@@ -2019,6 +2019,7 @@ dependencies = [
  "skagent-popup",
  "skagent-secret",
  "ssh-agent-lib",
+ "ssh-key",
  "tempfile",
  "tokio",
  "toml",

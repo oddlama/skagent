@@ -43,6 +43,7 @@ skagent-fido.workspace = true
 skagent-popup.workspace = true
 skagent-secret.workspace = true
 ssh-agent-lib.workspace = true
+ssh-key.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 toml.workspace = true
