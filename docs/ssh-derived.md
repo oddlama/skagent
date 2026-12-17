@@ -1,7 +1,7 @@
 # derived SSH keys: plan
 
-Built: steps 1 to 6. The rest (forwarded requests, `ssh-mldsa44-ed25519`,
-per-host keys) is a plan. SSH keys derived from a security key's hmac-secret, the way age
+Built: steps 1 to 7. The rest (`ssh-mldsa44-ed25519`, per-host keys) is a
+plan. SSH keys derived from a security key's hmac-secret, the way age
 identities are ([`age.md`](age.md)): `ssh-ed25519`, and OpenSSH's
 post-quantum `ssh-mldsa44-ed25519`. Depending on the key, the agent holds one
 for a single signature, for a batch, or while it is unlocked; a key can also
@@ -504,7 +504,12 @@ other data its touch.
   be plugged in, like any request, unless `"allow"` was granted.
 - **The prompt warns:** the hosts the request comes through, named as now,
   and for an unlocked key that it is held in memory and a remote host is
-  using it. The popup's words are for [`pinentry.md`](pinentry.md).
+  using it. A PIN typed into a prompt that says it counts as seen; with a
+  cached PIN the configured prompt asks to confirm, and a no ends the
+  request before the key is asked. The popup's words are for
+  [`pinentry.md`](pinentry.md).
+- **The same confirming touch** answers signed data that `touch-data`
+  doesn't let through, from this machine, without the warning.
 
 ## the agent
 
@@ -741,8 +746,16 @@ watch the test fail, restore.
    number of signatures, which an agent that knows only files refuses);
    sk keys with `touch = "batch"`; derived `touch` keys; `vm-ssh-batch`.
    Open: the popup's screens for a batch of signatures.
-7. **Forwarded requests,** the three settings, the confirming touch, the
-   warning.
+7. ~~**Forwarded requests.**~~ Done: the confirming touch
+   (`Device::confirm_ssh`, a plain assertion of `skagent:ssh` over a random
+   challenge, checked with the credential's public key), which a held seed
+   answers with for what its unlock doesn't cover; the warning before it,
+   confirmed with a cached PIN, a no ending the request; `forwarded =
+   "allow"` for keys that unlock, offered and granted with the unlock. sk
+   keys had the three settings since step 2; `vm-signing` covers
+   `"allow"` now. Open: the popup's words for the warning
+   ([`briefs/touchless.md`](briefs/touchless.md)); with the popup no key is
+   unlocked, so it never meets one.
 8. **`ssh-mldsa44-ed25519`.** The wire, ML-DSA, the composite signature,
    tested with OpenSSH's vectors
    (`regress/unittests/crypto/test_mldsa_eddsa.c`,

@@ -654,9 +654,15 @@ another public key, so nothing can turn a key that takes a touch into one
 that doesn't.
 
 Still touched for: signed data (unless `touch-data = "local"` for the key),
-requests through a forwarded agent (`forwarded = "allow"` doesn't change that
-yet), and everything while you use [the popup](#the-popup), which can't show
-an unlock yet. Only the agent that keeps `ssh.toml` unlocks keys. While a key
+requests through a forwarded agent, and everything while you use
+[the popup](#the-popup), which can't show an unlock yet. For an unlocked key
+that touch only confirms: the key isn't derived again. Before it, for a
+request through a forwarded agent, skagent asks you to confirm that a remote
+host is using a key held in memory (or the PIN prompt says so); saying no
+ends the request. With `forwarded = "allow"` for the key, the unlock's
+prompt offers the hosts you forward your agent to as well, and their logins
+then go without a touch, also while an `unlocked-detached` key's security
+key is unplugged. Only the agent that keeps `ssh.toml` unlocks keys. While a key
 is unlocked, its private key is in skagent's memory, and anything running as
 you can log in with it without you doing anything.
 

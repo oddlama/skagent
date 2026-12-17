@@ -31,9 +31,11 @@ call that a *grant*, and what follows it *touchless*:
    minutes"), with a number if the batch has one ("up to 50 of the
    logins"). Built for pinentry and askpass; with the popup every such login
    takes a touch until it has this screen.
-4. **A forwarded request to an unlocked key** (later): a remote host uses a
-   key that is held in memory. Not a grant, but a warning the user has to see
-   before they touch.
+4. **A forwarded request to an unlocked key:** a remote host uses a key
+   that is held in memory. Not a grant, but a warning the user has to see
+   before they touch. Built for pinentry and askpass (", with the key
+   unlocked in this machine's memory: a remote host is using it"); the popup
+   never unlocks a key, so it never meets one until it can.
 
 The screens of this brief are for 1, so drawn that 2 to 4 can follow from
 them.
