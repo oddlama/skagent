@@ -2,8 +2,9 @@
 
 For a cryptographer to review before the first key is made: from then on
 the labels and the construction below decide every key's public key, and
-can't change without leaving users' keys behind. What we ask is at the end
-([questions](#questions)).
+can't change without leaving users' keys behind. Reviewed once
+([review](#review)); the construction below is the one that came out of
+it.
 
 ## context
 
@@ -11,15 +12,15 @@ skagent is an ssh-agent. Besides keys that live on a FIDO2 security key
 (`sk-ssh-ed25519`), it makes plain SSH keys whose private key it derives
 from a security key's `hmac-secret` answer, for every signature or for a
 limited time ([`../ssh-derived.md`](../ssh-derived.md)). An `ssh-ed25519`
-key of this kind exists today. This brief proposes the derivation of the
+key of this kind exists today. This brief is about the derivation of the
 post-quantum `ssh-mldsa44-ed25519` key, OpenSSH 10's composite of ML-DSA-44
 and Ed25519.
 
 ### the derivation that exists
 
 One credential per security key, relying party `skagent:ssh`: discoverable,
-credProtect 3 (unusable without the PIN), `hmac-secret`, an Ed25519 key
-pair of its own. Each derived key has a random id and a policy.
+credProtect 3 (unusable without user verification), `hmac-secret`, an
+Ed25519 key pair of its own. Each derived key has a random id and a policy.
 
 ```text
 id   = 16 random bytes, drawn when the key is made
@@ -33,16 +34,18 @@ seed = HKDF-SHA-256(ikm = out, salt = "" (32 zero bytes), info = "skagent/ssh/v1
   salt so that a key's policy can't be changed by editing a file: another
   policy gives another key, which the servers don't know.
 - `out` is the authenticator's `HMAC-SHA-256(CredRandom, salt)` (CTAP 2.1
-  `hmac-secret`). skagent always sends the PIN and asks for a touch, and
-  uses an answer only if its flags say the PIN was verified and the user
-  touched (a CTAP 2.1 key keeps a second `CredRandom` for requests without
-  verification).
+  `hmac-secret`). skagent always verifies the user with the PIN and asks
+  for a touch, and uses an answer only if its flags say the user was
+  verified and present (a CTAP 2.1 key keeps a second `CredRandom` for
+  requests without verification). The flags say that verification
+  happened, not how.
 - The answer is checked before use. The request's client data hash is 32
   random bytes. The credential's signature over the authenticator data
   (which carries the encrypted answer) and that hash is verified with the
-  credential's public key, known from when the key was made. The derived
-  public key is compared with the key's known public key. Nothing is used
-  or cached if either fails.
+  credential's public key, and the derived public key is compared with the
+  key's, where both are known from before. Nothing is used or cached if
+  either fails. This is an integrity check, see
+  [what it does and doesn't protect against](#what-this-does-and-doesnt-protect-against).
 - The id is public (in the state file and in the key's comment); the key's
   secret rests on `CredRandom`, which never leaves the security key.
 
@@ -51,6 +54,7 @@ Pinned test vectors of this derivation, computed outside the code:
 | input | value |
 | --- | --- |
 | `salt` for policy `touch` and an id of 16 zero bytes | `a8a8a20a8dd4e0e6c4a37f380d15bcc6f834bc1db05cc1665dd3e763e6cef6f0` |
+| `salt` for policy `touch` and the id `0x00` to `0x0f` | `e57700d3495917e45e191c891b2c6c95aae4c7dd419127d1a87d1b49b94e8017` |
 | `seed` for `out` = 32 bytes of `0x01` | `7996836dce6fa0679ff14d65330e0bff556fe6772beaec9086025b690bcc91aa` |
 | `seed` for `out` = the bytes `0x00` to `0x1f` | `4801c543f7cb283325f776c587f87ca42fa43603b24bd7420e7dd2d4ab523808` |
 
@@ -74,67 +78,89 @@ Pinned test vectors of this derivation, computed outside the code:
   cites `draft-ietf-sshm-composite-sigs-01` for the same construction;
   prefix and label are byte for byte OpenSSH's.
 
-## proposal
+## the construction
 
 ```text
-id, salt, out           as above: one salt, one touch, unchanged
-okm  = HKDF-SHA-256(ikm = out, salt = "" (32 zero bytes),
-                    info = "skagent/ssh/v1/mldsa44-ed25519", L = 64)
-ξ    = okm[0..32]       ML-DSA-44 key generation seed
-seed = okm[32..64]      Ed25519 seed
-private key = okm       OpenSSH's 64-byte private key, exactly
+id    = 16 random bytes, drawn when the key is made
+salt  = SHA-256("skagent/ssh/v1/<policy>/mldsa44-ed25519/" ‖ lowercase hex(id))
+out   = hmac-secret(salt)                                   one salt, one touch
+okm   = HKDF-SHA-256(ikm = out, salt = "" (32 zero bytes),
+                     info = "skagent/ssh/v1/mldsa44-ed25519", L = 64)
+ξ     = okm[0..32]          ML-DSA-44 key generation seed
+seed  = okm[32..64]         Ed25519 seed
+private key = okm           OpenSSH's 64-byte private key, exactly
 ```
 
-- **One HKDF expansion to 64 bytes.** The key is OpenSSH's private key, so
-  the derivation has to give 64 bytes that stand in for OpenSSH's two
-  independent random draws. HKDF-Expand gives up to 8160 bytes from one
-  pseudorandom key; 64 are two blocks, `T(1) ‖ T(2)`, one for each
-  component.
-- **The `info` names the algorithm.** The Ed25519 half of this key isn't
-  the `ssh-ed25519` key of the same `out`, so servers can't link the two.
-  Each key has its own random id anyway, so two keys sharing `out` would
-  only come from a reused id; the `info` keeps them apart even then.
-- **The salt doesn't name the algorithm.** It stays
-  `SHA-256("skagent/ssh/v1/<policy>/" ‖ hex(id))`, the policy's domain
-  separation on the security key. The recovery descriptor (the key's
-  comment, `skagent:v1:<mode>:<policy>:<id>`) gets the algorithm for any
-  type but `ssh-ed25519`: `skagent:v1:portable:touch:mldsa44-ed25519:<id>`.
-- **Signing:** `ssh-key` 0.7.0 (RustCrypto), `MlDsa44Ed25519Keypair::from_seed(&okm)`
-  and its hedged signing (`RandomizedSigner`, the OS RNG), like OpenSSH.
-  ML-DSA from RustCrypto's `ml-dsa` 0.1.3 (RUSTSEC-2025-0144, a timing
-  side-channel in signing, fixed in 0.1.0-rc.3). `ssh-key`'s composite
-  construction is the one above, and its tests use OpenSSH's own key and
-  certificate fixtures.
-- **Key material in memory:** `out` and the 64 derived bytes are kept in
-  locked, guarded, zeroized buffers. HKDF's own output, the expanded ML-DSA
-  signing key and the Ed25519 key pass through ordinary memory for the
-  derivation and one signature, and are wiped on drop (`Zeroizing`, the
-  `zeroize` feature of `ml-dsa`, `ed25519-dalek`), as for `ssh-ed25519`
-  keys today. A key of the policy `touch` is
-  derived for each signature; an unlocked key keeps `okm` for a bounded
-  time, in `memfd_secret(2)` memory where the kernel has it.
+- **The algorithm in the authenticator's salt,** after the review. The
+  `ssh-ed25519` salt stays as it is, so existing keys are unchanged. With
+  it, the two key types of one credential, policy and id never share
+  `out`: they are separated before anything leaves the security key, not
+  only after. Ids are random when a key is made, but a recovery takes an
+  id the user supplies.
+- **The algorithm in HKDF's `info` as well.** The Ed25519 half of this key
+  isn't the `ssh-ed25519` key of the same `out`, should the two ever
+  share one.
+- **One HKDF expansion to 64 bytes,** `T(1) ‖ T(2)`, split in that order.
+  The key is OpenSSH's private key, so the derivation has to give 64 bytes
+  that stand in for OpenSSH's two independent random draws. The label's
+  exact bytes, the output length and the split are fixed for good; no
+  `info` label is ever used for another purpose or another length.
+- **The recovery descriptor names the algorithm** (the key's comment,
+  `skagent:v1:<mode>:<policy>:<id>` today): `skagent:v1:portable:touch:mldsa44-ed25519:<id>`
+  for this type. A descriptor without it is an `ssh-ed25519` key's, as
+  before. The salt depends on the algorithm now, so a descriptor has to
+  name it to recover the key.
+- **Signing:** `ssh-key` 0.7.0 (RustCrypto),
+  `MlDsa44Ed25519Keypair::from_seed(&okm)` and its hedged signing
+  (`RandomizedSigner::try_sign_with_rng` with the OS RNG, whose failure
+  fails the signature), like OpenSSH. ML-DSA from RustCrypto's `ml-dsa`
+  0.1.3 (RUSTSEC-2025-0144, a timing side-channel in signing, fixed in
+  0.1.0-rc.3). `ssh-key`'s composite construction is the one above, and
+  its tests use OpenSSH's own key and certificate fixtures.
+- **Key material in memory.** Wiped for certain, because the buffer is
+  skagent's or the type wipes itself: `out` and the 64 derived bytes
+  (locked, guarded, zeroized buffers), HKDF's output buffer (`Zeroizing`),
+  `ssh-key`'s private key (its ML-DSA seed in `Zeroizing`, its Ed25519 half
+  wiping itself), `ml-dsa`'s keys (its `zeroize` feature, which `ssh-key`
+  turns on) and `ed25519-dalek`'s signing key (its `zeroize` feature,
+  which `ssh-key` doesn't turn on and skagent does; skagent doesn't build
+  without it). Best effort only: what `hkdf` keeps inside while it
+  derives (its pseudorandom key and expansion blocks) and what the hash
+  functions leave on the stack. A key of the policy `touch` is derived for
+  each signature, unless a batch keeps it for its members
+  (`skagent batch`); an unlocked key keeps `okm` for a bounded time. Kept
+  seeds are in `memfd_secret(2)` memory where the kernel has it.
 
-Test vectors of the proposal (HKDF only; the public keys follow from
-`KeyGen_internal` and RFC 8032 and are pinned with the implementation):
+Test vectors (the review reproduced the HKDF outputs and computed the
+public keys with RustCrypto and with OpenSSL independently; OpenSSH 10.6p1
+verified hedged signatures of both keys):
 
-| `out` | `ξ` (`okm[0..32]`) | Ed25519 seed (`okm[32..64]`) |
-| --- | --- | --- |
-| 32 bytes of `0x01` | `00e081c4bcd119d9a5a0efbed045f03b7b0937c0be0c02702fc78a555205f33c` | `b0f92e71ea90899a2250679287939a7850d8a4614f3cdde357dd343c8d8f9950` |
-| the bytes `0x00` to `0x1f` | `d0bd5e2be812ad1310006af9ca37f25ac1fd594be9dc2bf58761bd2beafe8695` | `f57de0279b8ea85aed6e3eeac68a773013f3b7b0dd70d5d941e977a28f7d686b` |
+| input | value |
+| --- | --- |
+| `salt` for policy `touch` and an id of 16 zero bytes | `be0b384cecb4ade9a64f5eb7317a9c6492738f7b1664f13443affc82ccb3973c` |
+| `salt` for policy `touch` and the id `0x00` to `0x0f` | `9e29b7ae4c1daa5b06304738f3a584baf3b03b85ae619cfc49a243d0484ed0c2` |
+| `ξ` for `out` = 32 bytes of `0x01` | `00e081c4bcd119d9a5a0efbed045f03b7b0937c0be0c02702fc78a555205f33c` |
+| Ed25519 seed for `out` = 32 bytes of `0x01` | `b0f92e71ea90899a2250679287939a7850d8a4614f3cdde357dd343c8d8f9950` |
+| fingerprint for `out` = 32 bytes of `0x01` | `SHA256:L+bWioH06wmueLIPUKKEEwxMe/mwUfUtZSqzIhZj/o0` |
+| `ξ` for `out` = the bytes `0x00` to `0x1f` | `d0bd5e2be812ad1310006af9ca37f25ac1fd594be9dc2bf58761bd2beafe8695` |
+| Ed25519 seed for `out` = the bytes `0x00` to `0x1f` | `f57de0279b8ea85aed6e3eeac68a773013f3b7b0dd70d5d941e977a28f7d686b` |
+| fingerprint for `out` = the bytes `0x00` to `0x1f` | `SHA256:b5N1ivv9p0/BbwJPbGXshEoSMzkeRolMdBhEr/cZCBY` |
 
 ## alternatives considered
 
-- **HKDF to 32 bytes, then `SHAKE256(seed, 64)`** (the plan until now). It
-  claimed this is how OpenSSH makes its keys; it isn't, OpenSSH draws two
-  seeds. A second primitive for the same job as HKDF-Expand, with nothing
-  gained.
+- **HKDF to 32 bytes, then `SHAKE256(seed, 64)`** (the plan before this
+  brief). It claimed this is how OpenSSH makes its keys; it isn't, OpenSSH
+  draws two seeds. A second primitive for the same job as HKDF-Expand,
+  with nothing gained.
 - **Two HKDF expansions with their own `info`** (one per component). The
-  same separation as one expansion of two blocks, with two more labels to
-  keep fixed.
-- **The algorithm in the `hmac-secret` salt** (`…/<policy>/<algorithm>/…`).
-  Separation on the security key rather than after it. Not needed while
-  every key has its own random id, and it would make the salt depend on
-  something the descriptor of an `ssh-ed25519` key doesn't say.
+  same separation as one expansion of two blocks, whose blocks are jointly
+  pseudorandom under HKDF's usual assumptions, with two more labels to keep
+  fixed.
+- **The algorithm only in HKDF's `info`** (this brief's first proposal).
+  Sufficient cryptographically, but a recovery's id can be chosen, and then
+  both key types of one id share `out`: exposing it exposes both, though
+  their seeds are independent. Adopted as well as, not instead of, the
+  algorithm in the salt.
 - **The ML-DSA half from the Ed25519 key's seed** (one derivation for both
   types). Rejected: the two keys of one id would be linked by
   construction, and a compromise of one would be a compromise of the
@@ -142,46 +168,55 @@ Test vectors of the proposal (HKDF only; the public keys follow from
 
 ## what this does and doesn't protect against
 
-- **Classically**, the key is as strong as Ed25519 and as `CredRandom`
-  staying on the security key, with HMAC-SHA-256 and HKDF-SHA-256 as PRFs.
-- **Against a quantum adversary**, the composite signature is meant to hold
-  while ML-DSA-44 holds; HMAC-SHA-256 and HKDF-SHA-256 keep 128-bit
-  security. **But `out` crosses USB encrypted under a key agreed with ECDH
-  on P-256** (CTAP's PIN/UV auth protocol, which also encrypts the salt and
-  the PIN). A recording of that traffic, broken later with a quantum
-  computer, gives `out` and with it the private key. skagent accepts this
-  for keys not bound to a machine ([`../ssh-derived.md`](../ssh-derived.md),
-  USB); planned per-host keys mix a value from the machine's TPM into the
-  HKDF salt that never crosses USB. A post-quantum key derived this way is
-  post-quantum against an adversary who didn't record the USB traffic.
-- **A relay on USB** that reads the answer has to change it to pass it on,
-  and the signature check above refuses it. One that only reads the PIN
-  isn't noticed.
-- **Whoever reads the agent's memory** while a key is derived or unlocked
-  has the key, as with any software key.
+- **Classically**, the key is as strong as its weaker requirement of:
+  Ed25519 (or ML-DSA-44) against forgery, `CredRandom` staying on the
+  security key, HMAC-SHA-256 and HKDF-SHA-256 as PRFs.
+- **Against a quantum adversary**, the composite signature resists forgery
+  as long as ML-DSA-44 holds, both component signatures are required, and
+  the derivation of the shared seed stays secure. That is post-quantum
+  security of the SSH signature, not end-to-end post-quantum protection:
+  - **`out` crosses USB** encrypted under a key agreed with ECDH on P-256
+    (CTAP's PIN/UV auth protocol, which also encrypts the salt, and for a
+    typed PIN the first 16 bytes of its SHA-256, exchanged for a token). A
+    recording of that traffic, broken later with a quantum computer, gives
+    `out` and with it the private key, and the PIN hash, from which a short
+    PIN follows. skagent accepts this for keys not bound to a machine
+    ([`../ssh-derived.md`](../ssh-derived.md), USB); planned per-host keys
+    mix a value from the machine's TPM into the HKDF salt that never
+    crosses USB.
+  - **The checks of the answer are classical:** the credential's own
+    assertions are Ed25519.
+- **A relay on USB that reads `out` has the key.** The checks above may
+  then refuse the answer, which keeps the agent from using or caching it,
+  but they can't undo the disclosure. They also need public keys known from
+  before: when a key is made, or recovered from a descriptor alone, there
+  is nothing to compare with, and a relay present then goes unnoticed. A
+  relay that only reads the PIN isn't noticed either.
+- **Whoever reads the agent's memory** while a key is derived or held has
+  the key, as with any software key.
 
-## questions
+## review
 
-1. Is one HKDF-SHA-256 expansion to 64 bytes, split into `ξ` and the
-   Ed25519 seed, sound here, or should each component have its own
-   expansion (or its own extraction)?
-2. HKDF's extraction runs with an empty salt over `out`, which is already an
-   HMAC-SHA-256 output under a secret key. Any reason to prefer a fixed,
-   non-zero salt, or to skip extraction and use `out` as the PRK?
-3. FIPS 204 expects `ξ` from an approved RBG. Is a KDF output (ultimately
-   from `CredRandom` and a per-key public salt) an acceptable `ξ` for
-   ML-DSA-44, outside FIPS compliance, which isn't a goal?
-4. Is it right to leave the algorithm out of the `hmac-secret` salt and
-   separate the two key types only by HKDF's `info`, given every key has
-   its own random 128-bit id?
-5. Hedged ML-DSA signing (fresh randomness for every signature, as OpenSSH
-   does) or deterministic: is there a reason to prefer deterministic in an
-   agent whose RNG is the kernel's `getrandom`?
-6. The labels: `skagent/ssh/v1/mldsa44-ed25519`. Anything in their form
-   (ASCII, no length prefix, versioned prefix) that a future label could
-   collide with?
-7. Anything else in the construction, the checks of the answer, or the
-   handling of key material you would change before keys exist.
+The construction was reviewed once. The reviewer reproduced the test
+vectors, inspected OpenSSH 10.6p1 and the pinned Rust dependencies, and
+verified signatures made with the construction with stock OpenSSH.
+
+- **Verdict:** sound. Keep the single expansion, the order of the seeds and
+  hedged signing.
+- **Changed:** the algorithm in the authenticator's salt as well as in
+  HKDF's `info` (above).
+- **Fixed in the code:** `ed25519-dalek`'s `zeroize` feature, off in the
+  agent's build, which affected `ssh-ed25519` keys too.
+- **Corrected here:** what is wiped for certain and what isn't, that
+  detecting a relay isn't confidentiality, the post-quantum claim, and
+  what of the PIN crosses USB.
+- **Answers:** one expansion is fine (its blocks are jointly pseudorandom);
+  keep the empty extraction salt (RFC 5869 3.3 allows skipping extraction,
+  with little gain); a KDF-derived `ξ` is acceptable outside FIPS
+  compliance, given a strong authenticator secret; hedged signing with RNG
+  failures propagated; the labels are good, fixed for good.
+- **For the implementation:** a key line is 1848 bytes before its comment,
+  more than the 1024 bytes `skagent ssh recover` takes today.
 
 ## references
 

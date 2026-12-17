@@ -253,19 +253,23 @@ public key is remembered from its creation.
 
 ```
 id   = 16 random bytes, drawn when the key is made
-salt = SHA-256("skagent/ssh/v1/<policy>/" ‖ hex(id))
+salt = SHA-256("skagent/ssh/v1/<policy>/" ‖ hex(id))                     ssh-ed25519
+salt = SHA-256("skagent/ssh/v1/<policy>/mldsa44-ed25519/" ‖ hex(id))     ssh-mldsa44-ed25519
 out  = hmac-secret(salt)                              PIN and a touch, always
-seed = HKDF-SHA-256(ikm = out, salt = "", info = "skagent/ssh/v1/<algorithm>")   32 bytes
+seed = HKDF-SHA-256(ikm = out, salt = "", info = "skagent/ssh/v1/<algorithm>")   32 or 64 bytes
 ```
 
 - **`ssh-ed25519`:** `info = "skagent/ssh/v1/ed25519"`, the seed is the
   Ed25519 private key (RFC 8032).
-- **`ssh-mldsa44-ed25519`:** proposed, and under review before any key
-  exists ([`briefs/mldsa-derivation.md`](briefs/mldsa-derivation.md)): HKDF
-  with `info = "skagent/ssh/v1/mldsa44-ed25519"` expands to 64 bytes,
-  ML-DSA-44's key generation seed and an Ed25519 seed, which is OpenSSH's
-  private key as it is (OpenSSH draws the two independently,
-  `crypto_sign_mldsa44_ed25519_keygen`). The public key is 1344
+- **`ssh-mldsa44-ed25519`:** reviewed
+  ([`briefs/mldsa-derivation.md`](briefs/mldsa-derivation.md)): the
+  algorithm in the authenticator's salt as well as in HKDF's `info`, so
+  the two types never share `out`, also for an id a recovery supplies;
+  HKDF expands to 64 bytes, ML-DSA-44's key generation seed and an Ed25519
+  seed, which is OpenSSH's private key as it is (OpenSSH draws the two
+  independently, `crypto_sign_mldsa44_ed25519_keygen`). The recovery
+  descriptor names the algorithm for this type:
+  `skagent:v1:<mode>:<policy>:mldsa44-ed25519:<id>`. The public key is 1344
   bytes, ML-DSA-44's 1312 and Ed25519's 32 (`string "ssh-mldsa44-ed25519"`
   and a `string` of 1344 bytes, as `ssh-keygen` writes it).
 - **Policies** (below): `touch`, `unlocked`, `unlocked-detached`.
@@ -414,10 +418,13 @@ The TPM:
 
 ## USB
 
-The PIN, the salt and the answer cross USB encrypted with a key that the
-agent and the security key agree on for the request (ECDH on P-256, PIN
-protocol 1 or 2). libfido2 agrees one key per `fido_dev_get_assert` and uses
-it for the PIN and the salt (`src/assert.c`).
+The PIN's hash, the salt and the answer cross USB encrypted with a key that
+the agent and the security key agree on for the request (ECDH on P-256, PIN
+protocol 1 or 2): a typed PIN goes as the first 16 bytes of its SHA-256,
+exchanged for a token. libfido2 agrees one key per `fido_dev_get_assert`
+and uses it for the PIN and the salt (`src/assert.c`). A post-quantum key
+derived this way has post-quantum SSH signatures, not end-to-end
+post-quantum protection ([`briefs/mldsa-derivation.md`](briefs/mldsa-derivation.md)).
 
 - **Recorded traffic** is safe until P-256 falls. Accepted: a security key
   with a post-quantum PIN protocol is what would change it. Per-host keys
@@ -578,10 +585,11 @@ other data its touch.
   like any other, where it failed before: that needs its tests.
 - **The signature** is OpenSSH's composite,
   `draft-miller-sshm-mldsa44-ed25519-composite-sigs-00` on
-  `draft-ietf-lamps-pq-composite-sigs-18` (`ssh-mldsa-eddsa.c`). ML-DSA from
-  `libcrux-ml-dsa`, next to `libcrux-ml-kem`; OpenSSH's own ML-DSA is
-  libcrux's (`libcrux-mlkem-mldsa.c`). To check, as for ML-KEM: key
-  generation from its seed, wiping of its key types, its MSRV.
+  `draft-ietf-lamps-pq-composite-sigs-18` (`ssh-mldsa-eddsa.c`), made by
+  `ssh-key` 0.7's implementation (RustCrypto's `ml-dsa`), hedged like
+  OpenSSH's, whose tests use OpenSSH's fixtures; the review verified its
+  signatures with stock OpenSSH. Not `libcrux-ml-dsa` (OpenSSH's own
+  ML-DSA): it would mean writing the composite construction ourselves.
 
 ## threat model
 
