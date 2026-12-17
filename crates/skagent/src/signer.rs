@@ -52,7 +52,7 @@ use crate::cancel::{DeviceInterrupt, Ended};
 use crate::config::{Config, Seen};
 use crate::destination::{Destination, Purpose, Reach, Remote};
 use crate::device::{DeviceGone, DeviceIdentity};
-use crate::display::{self, MAX_COMMENT_CHARS};
+use crate::display::{self, MAX_COMMAND_CHARS, MAX_COMMENT_CHARS};
 use crate::identities::SkIdentity;
 use crate::loading::PreparedLoad;
 use crate::notify::{Notification, Notifier};
@@ -461,8 +461,9 @@ pub(crate) struct Candidate {
 /// A signature of a batch's member.
 #[derive(Debug, Clone)]
 enum InBatch {
-    /// The batch's grant for the key covers it: no touch.
-    Granted,
+    /// The batch's grant for the key covers it: no touch. The batch's
+    /// command, which a PIN prompt names.
+    Granted(String),
     /// The member's first with the key: its touch starts the batch for the
     /// key, if the user saw that.
     Offered(SshOffer),
@@ -518,7 +519,11 @@ impl Job for SignJob<'_> {
         };
         match &self.batch {
             Some(InBatch::Offered(offer)) => format!("{purpose}{}", offer.grants()),
-            Some(InBatch::Granted) | None => purpose,
+            Some(InBatch::Granted(command)) => format!(
+                "{purpose}, without a touch: you started the batch for \"{}\" with this key",
+                display::shown(command, MAX_COMMAND_CHARS)
+            ),
+            None => purpose,
         }
     }
 
@@ -584,7 +589,7 @@ impl Job for SignJob<'_> {
     }
 
     fn granted_by_batch(&self) -> bool {
-        matches!(self.batch, Some(InBatch::Granted))
+        matches!(self.batch, Some(InBatch::Granted(_)))
     }
 
     fn done(&self, security_key: Option<SecurityKey>) -> Shown {
@@ -1446,7 +1451,7 @@ impl Signer {
                     bail!("a batch kept a seed for a key that has none: nothing is signed")
                 }
                 Signed::Granted => {
-                    job.batch = Some(InBatch::Granted);
+                    job.batch = Some(InBatch::Granted(member.command.clone()));
                     let ((signature, _), last_word) =
                         self.run_open(&job, ticket.clone(), None).await?;
                     self.batch_still_serves(member.id, &ticket).await?;
@@ -2550,7 +2555,8 @@ impl Signer {
                 key: job.described(),
                 retries: Some(retries),
                 error: last_failure.as_deref(),
-                then_touch: offers.is_none(),
+                // Nor where a batch's grant covers it.
+                then_touch: offers.is_none() && !job.granted_by_batch(),
                 purpose: Some(&purpose),
             })
             .await?;

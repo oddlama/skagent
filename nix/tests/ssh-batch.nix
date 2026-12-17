@@ -437,6 +437,26 @@ pkgs.testers.runNixOSTest {
         assert "the batch started for the key" not in journal("skagent-always")
         stop_agent("skagent-always")
 
+    with subtest("a signature the batch granted whose PIN went idle asks for the PIN alone, naming the batch"):
+        sk = alice_ok("ssh-keygen -lf ~/id_sk.pub").split()[1]
+        start_agent("skagent-idle", f"--pin-policy fingerprint={sk},idle=3s")
+        machine.succeed("rm -f /home/alice/go /home/alice/first")
+        before = counts()
+        background("skagent batch -- ./gated id_sk.pub")
+        touched()
+        machine.wait_for_file("/home/alice/first")
+        # The PIN goes idle while the command waits.
+        machine.sleep(5)
+        alice_ok("touch ~/go")
+        status, out = finished()
+        assert status == 0 and "second" in out, out
+        # Two PINs, and one touch: the batch's.
+        assert counts() == (before[0] + 2, before[1] + 1), (before, counts())
+        prompted = latest_prompt()
+        assert 'without a touch: you started the batch for "./gated id_sk.pub" with this key' in prompted, prompted
+        assert "then touch" not in prompted, prompted
+        stop_agent("skagent-idle")
+
     with subtest("with a PIN policy that keeps no PIN, no batch keeps anything, and no prompt offers one"):
         start_agent("skagent-uncached", "--pin-lifetime 0")
         for key in ["derived.pub", "id_sk.pub"]:
@@ -465,7 +485,7 @@ pkgs.testers.runNixOSTest {
         stop_agent("skagent-popup")
 
     with subtest("PINs never reach the journal"):
-        for unit in ["skagent", "skagent-second", "skagent-always", "skagent-uncached", "skagent-popup"]:
+        for unit in ["skagent", "skagent-second", "skagent-always", "skagent-idle", "skagent-uncached", "skagent-popup"]:
             assert "${pin}" not in messages(unit), unit
   '';
 }
