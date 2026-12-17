@@ -106,6 +106,31 @@ impl Signer {
             .sign(&key.key_id(), needs, data, Instant::now(), still_plugged_in)
     }
 
+    /// Signs `data` with `key`'s held seed for a request a confirming touch
+    /// vouched for, if the key is still unlocked
+    /// ([`crate::unlocked::UnlockedKeys::sign_confirmed`]). The request
+    /// `ticket` authorized must still stand.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the request was revoked, or signing itself
+    /// fails.
+    pub(crate) async fn sign_confirmed(
+        &self,
+        key: &DerivedKey,
+        data: &[u8],
+        ticket: &SigningTicket,
+    ) -> Result<Signed> {
+        let mut state = self.state.lock().await;
+        ticket.check()?;
+        if state.caching != Caching::Available {
+            return Ok(Signed::NotHeld);
+        }
+        state
+            .unlocks
+            .sign_confirmed(&key.key_id(), data, Instant::now(), still_plugged_in)
+    }
+
     /// Ends `key`'s unlock for `reason`, wiping its seed. Returns whether it
     /// was unlocked.
     pub async fn end_unlock(&self, key: &KeyId, reason: Ended) -> bool {

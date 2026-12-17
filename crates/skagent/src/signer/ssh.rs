@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use skagent_fido::{
-    AGE_PUBLIC_KEY_BYTES, AGE_USER_ID_BYTES, Derivation, PairingCredential, SSH_DERIVED_RP_ID,
-    SshCredential,
+    AGE_PUBLIC_KEY_BYTES, AGE_USER_ID_BYTES, Confirmation, Derivation, PairingCredential,
+    SSH_DERIVED_RP_ID, SshCredential,
 };
 use skagent_popup::{Caller, Key, Queued, Request, State as Shown};
 use skagent_secret::SecretBuffer;
@@ -27,7 +27,7 @@ use super::{
     Asked, Caching, Job, Signer, SigningTicket, Work, final_state, log_started, popup_request,
     show_best_effort, still_plugged_in,
 };
-use crate::age::{AnswerMismatch, signed_by};
+use crate::age::{AnswerMismatch, confirmed_by, signed_by};
 use crate::batch::{Counted, Keeping, Member, Signed as BatchSigned, UsedUp};
 use crate::derived::{self, DerivedKey, DerivedKeys, Descriptor, Ed25519Seed};
 use crate::destination::{Purpose, Reach};
@@ -37,7 +37,7 @@ use crate::peer;
 use crate::pin_cache::{CachePolicy, CredentialKey, policy_for};
 use crate::popup::PopupSession;
 use crate::routing::RoutedDevice;
-use crate::touchless::{self, Decision, Forwarded, Kind, Scope, Settings, Touch};
+use crate::touchless::{self, Decision, Kind, Scope, Settings, Touch};
 use crate::unlocked::{Ended as UnlockEnded, Signed, Unlocked};
 
 /// How a derived key is called where it has neither a label nor a comment.
@@ -61,11 +61,19 @@ impl UnlockOffer {
         } else {
             ""
         };
+        let whence = if self.covers.forwarded {
+            "from this machine and from the hosts you forward your agent to"
+        } else {
+            "from this machine"
+        };
         format!(
-            "for up to {} it signs {} from this machine without a touch{unplugged}, until skagent \
-             forgets the PIN",
+            "for up to {} it signs {} {whence} without a touch{unplugged}, until skagent forgets \
+             the PIN",
             display::about(self.lifetime.as_secs()),
-            self.covers
+            Scope {
+                forwarded: false,
+                ..self.covers
+            }
         )
     }
 }
@@ -223,6 +231,111 @@ impl Job for DerivedJob<'_> {
         // The popup has no words for an unlock or a batch of signatures yet
         // (`docs/briefs/touchless.md`): never unlocked or kept through it.
         false
+    }
+}
+
+/// A confirming touch for a request the seed an unlock holds answers, which
+/// the unlock doesn't cover (`docs/ssh-derived.md`, consent): what the
+/// request is for, and where a remote host uses the key, a warning the user
+/// sees before they touch.
+struct ConfirmJob<'a> {
+    key: &'a DerivedKey,
+    purpose: &'a Purpose,
+    caller: Option<&'a Caller>,
+    /// The request comes through a forwarded agent, or a connection nobody
+    /// vouches for: a remote host uses a key held in memory.
+    remote: bool,
+    credential: CredentialKey,
+    popup_key: Key,
+    described: String,
+    name: String,
+    policy: CachePolicy,
+}
+
+impl Job for ConfirmJob<'_> {
+    type Raw = Confirmation;
+    type Done = ();
+
+    fn credential(&self) -> &CredentialKey {
+        &self.credential
+    }
+
+    fn popup_key(&self) -> Key {
+        self.popup_key.clone()
+    }
+
+    fn popup_request(&self) -> Request {
+        popup_request(self.purpose, self.caller)
+    }
+
+    fn described(&self) -> &str {
+        &self.described
+    }
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn purpose(&self) -> String {
+        let purpose = match self.caller {
+            Some(caller) => format!("{} (asked by {})", self.purpose, peer::described(caller)),
+            None => self.purpose.to_string(),
+        };
+        if self.remote {
+            format!(
+                "{purpose}, with the key unlocked in this machine's memory: a remote host is \
+                 using it"
+            )
+        } else {
+            format!("{purpose}, with the key unlocked in memory")
+        }
+    }
+
+    fn needs_pin(&self) -> bool {
+        // The credential is unusable without it (credProtect 3).
+        true
+    }
+
+    fn policy(&self) -> CachePolicy {
+        self.policy
+    }
+
+    fn doing(&self) -> &'static str {
+        "confirming"
+    }
+
+    fn work(&self, _touch: bool) -> Work<Confirmation> {
+        // Always with a touch: it stands in for one.
+        let credential = self.key.credential().clone();
+        Box::new(move |device, pin| {
+            let pin = pin.context("a derived key is never used without the PIN")?;
+            device.confirm_ssh(&credential, pin)
+        })
+    }
+
+    fn accept(&self, answer: Confirmation, asked: Asked, _device: &DeviceIdentity) -> Result<()> {
+        ensure!(
+            asked.pin && asked.touch,
+            "a confirming touch went without the PIN or the touch"
+        );
+        // The credential's own signature over this request's challenge:
+        // nothing else stands in for the touch.
+        if !confirmed_by(&answer, self.key.credential_key()) {
+            return Err(anyhow::Error::new(AnswerMismatch::Signature));
+        }
+        Ok(())
+    }
+
+    fn done(&self, security_key: Option<skagent_popup::SecurityKey>) -> Shown {
+        Shown::Signed {
+            key: self.popup_key(),
+            request: self.popup_request(),
+            security_key,
+        }
+    }
+
+    fn warns(&self) -> bool {
+        self.remote
     }
 }
 
@@ -452,11 +565,11 @@ impl Signer {
     /// configuration offer it. A key of the policy `touch`: logins in
     /// batches unless `touch = "always"`, signed data in batches where
     /// `touch-data` says so; its policy is the most it may do, so `"local"`
-    /// counts as `"batch"`. One that unlocks: logins from this machine and
-    /// signed data where `touch-data = "local"` says so; batches play no
-    /// part. Forwarded requests always take a touch or are refused until a
-    /// confirming touch exists (`docs/ssh-derived.md`, forwarded requests):
-    /// `forwarded = "allow"` counts as `"touch"`.
+    /// counts as `"batch"`, and its forwarded requests always take a touch
+    /// (batches are this machine's). One that unlocks: logins from this
+    /// machine and signed data where `touch-data = "local"` says so, and
+    /// with `forwarded = "allow"` the same through forwarded agents, which
+    /// its unlock then covers; batches play no part.
     fn derived_settings(&self, key: &DerivedKey) -> Settings {
         let configured = self.config.key(&key.fingerprint());
         let unlocks = key.descriptor().policy.unlocks();
@@ -481,10 +594,9 @@ impl Signer {
             verify_required: true,
             logins,
             data,
-            forwarded: match configured.and_then(|configured| configured.forwarded) {
-                Some(Forwarded::Refuse) => Forwarded::Refuse,
-                _ => Forwarded::Touch,
-            },
+            forwarded: configured
+                .and_then(|configured| configured.forwarded)
+                .unwrap_or_default(),
         }
     }
 
@@ -589,6 +701,14 @@ impl Signer {
             }
             Decision::Batch { .. } | Decision::Touch => {}
         }
+        // Unlocked, and not for this: a confirming touch, and the held seed
+        // signs. Never a derivation of what is held.
+        if self.is_unlocked(&key.key_id()).await {
+            let signature =
+                Box::pin(self.confirm_and_sign(key, data, &ticket, (purpose, caller, reach)))
+                    .await?;
+            return Ok((signature, None));
+        }
         let task = Task::Sign {
             data,
             purpose,
@@ -604,6 +724,52 @@ impl Signer {
             .await?;
         last_word.done();
         Ok((signature, unlocked))
+    }
+
+    /// Signs `data` with the seed `key`'s unlock holds, for a request the
+    /// unlock doesn't cover (a forwarded one, signed data), once a
+    /// confirming touch vouched for it: the PIN and a touch, and where a
+    /// remote host uses the key, a warning before the touch. The security
+    /// key has to be there, also for an `unlocked-detached` key.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error where [`Signer::sign`] does, if the confirmation
+    /// isn't the credential's ([`AnswerMismatch`]), and if the unlock ended
+    /// meanwhile: nothing is signed then.
+    async fn confirm_and_sign(
+        &self,
+        key: &DerivedKey,
+        data: &[u8],
+        ticket: &SigningTicket,
+        (purpose, caller, reach): (&Purpose, Option<&Caller>, Reach),
+    ) -> Result<Signature> {
+        let job = ConfirmJob {
+            key,
+            purpose,
+            caller,
+            remote: reach != Reach::Local,
+            credential: key.key(),
+            popup_key: self.derived_popup_key(key),
+            described: self.describe_derived(key),
+            name: display::shown(&self.derived_name(key), MAX_COMMENT_CHARS),
+            policy: self.policy_for_derived(key),
+        };
+        let ((), last_word) = self.run_open(&job, ticket.clone(), None).await?;
+        let Signed::Signature(signature) = self.sign_confirmed(key, data, ticket).await? else {
+            bail!(
+                "{} was locked while its use was confirmed: nothing is signed, and its next \
+                 signature derives it again",
+                job.described
+            );
+        };
+        tracing::info!(
+            key = %job.described,
+            remote = job.remote,
+            "signed with the unlocked key after a confirming touch"
+        );
+        last_word.done();
+        Ok(signature)
     }
 
     /// A derivation of `key` for `task`, which offers `unlock` or starts

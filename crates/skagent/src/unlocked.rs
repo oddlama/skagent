@@ -324,6 +324,35 @@ impl UnlockedKeys {
         Ok(Signed::Signature(signature))
     }
 
+    /// Signs `data` with the seed held for `key` for a request a confirming
+    /// touch vouched for, if it is held and may still be used at `now`
+    /// (its time, its idle time, its security key `present` unless
+    /// detached), whatever its grant covers. A use, not counted as a
+    /// signature without a touch.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if signing itself fails.
+    pub fn sign_confirmed(
+        &mut self,
+        key: &KeyId,
+        data: &[u8],
+        now: Instant,
+        present: impl Fn(&DeviceIdentity) -> bool,
+    ) -> Result<Signed> {
+        let Some(held) = self.by_key.get_mut(key) else {
+            return Ok(Signed::NotHeld);
+        };
+        if let Some(reason) = held.overdue(now, &present) {
+            self.end(key, reason);
+            return Ok(Signed::NotHeld);
+        }
+        let signature = held.seed.sign(data)?;
+        held.last_used = now;
+        held.tell();
+        Ok(Signed::Signature(signature))
+    }
+
     /// Whether `key` is unlocked at `now`, and may sign: for the order keys
     /// are listed in. Looks, ends nothing.
     #[must_use]

@@ -11,10 +11,10 @@ use anyhow::{Context as _, Result, ensure};
 use signature::Signer as _;
 use skagent::age::{
     AgeIdentities, AgeIdentity, AnswerMismatch, MAX_IDENTITIES, NotChosen, check_answer,
-    default_age_path,
+    confirmed_by, default_age_path,
 };
 use skagent_age::{Entry, Identity, Recipient, RecipientHash, Seed};
-use skagent_fido::{AgeCredential, Derivation};
+use skagent_fido::{AgeCredential, Confirmation, Derivation};
 use skagent_secret::SecretBuffer;
 use ssh_agent_lib::ssh_key::Signature;
 use ssh_agent_lib::ssh_key::private::Ed25519Keypair;
@@ -516,5 +516,40 @@ fn a_created_identity_is_checked_against_what_is_known() -> Result<()> {
             .check_created(&credential(1)?, key, &recipient(2)?)
             .is_err()
     );
+    Ok(())
+}
+
+/// A confirming touch counts only as the credential's own signature over
+/// this request's challenge.
+#[test]
+fn a_confirming_touch_is_the_credentials_signature_over_its_challenge() -> Result<()> {
+    let credential = Ed25519Keypair::from_seed(&[5; 32]);
+    let public_key = credential.public.0;
+    let confirmation = |authenticator_data: &[u8]| -> Result<Confirmation> {
+        let answer = signed_answer(&credential, authenticator_data)?;
+        Ok(Confirmation {
+            authenticator_data: answer.authenticator_data,
+            client_data_hash: answer.client_data_hash,
+            signature: answer.signature,
+        })
+    };
+    let confirmed = confirmation(b"authenticator data, touched")?;
+    ensure!(confirmed_by(&confirmed, &public_key));
+    // Another credential's, another challenge's, changed on the way.
+    ensure!(!confirmed_by(
+        &confirmed,
+        &Ed25519Keypair::from_seed(&[6; 32]).public.0
+    ));
+    let mut replayed = confirmation(b"authenticator data, touched")?;
+    replayed.client_data_hash = [8; 32];
+    ensure!(!confirmed_by(&replayed, &public_key));
+    let mut changed = confirmation(b"authenticator data, touched")?;
+    if let Some(last) = changed.authenticator_data.last_mut() {
+        *last ^= 1;
+    }
+    ensure!(!confirmed_by(&changed, &public_key));
+    let mut garbled = confirmation(b"authenticator data, touched")?;
+    garbled.signature.truncate(10);
+    ensure!(!confirmed_by(&garbled, &public_key));
     Ok(())
 }

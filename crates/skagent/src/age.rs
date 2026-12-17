@@ -160,9 +160,29 @@ impl std::error::Error for AnswerMismatch {}
 /// `answer`: what it signed, over the client data hash of the request.
 #[must_use]
 pub fn signed_by(answer: &Derivation, credential_key: &[u8; AGE_PUBLIC_KEY_BYTES]) -> bool {
-    let key = KeyData::Ed25519(Ed25519PublicKey(*credential_key));
-    Signature::new(Algorithm::Ed25519, answer.signature.clone())
-        .is_ok_and(|signature| key.verify(&answer.signed_message(), &signature).is_ok())
+    ed25519_signed(&answer.signed_message(), &answer.signature, credential_key)
+}
+
+/// Whether the credential whose public key is `credential_key` signed the
+/// confirming touch `confirmation`, over the client data hash of the
+/// request.
+#[must_use]
+pub fn confirmed_by(
+    confirmation: &skagent_fido::Confirmation,
+    credential_key: &[u8; AGE_PUBLIC_KEY_BYTES],
+) -> bool {
+    ed25519_signed(
+        &confirmation.signed_message(),
+        &confirmation.signature,
+        credential_key,
+    )
+}
+
+/// Whether `signature` is `key`'s Ed25519 signature over `message`.
+fn ed25519_signed(message: &[u8], signature: &[u8], key: &[u8; AGE_PUBLIC_KEY_BYTES]) -> bool {
+    let key = KeyData::Ed25519(Ed25519PublicKey(*key));
+    Signature::new(Algorithm::Ed25519, signature.to_vec())
+        .is_ok_and(|signature| key.verify(message, &signature).is_ok())
 }
 
 /// Checks a security key's `answer` against what is known of its identity:

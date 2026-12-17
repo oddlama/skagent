@@ -271,7 +271,16 @@ pub(crate) struct Touchless {
 
 /// What a request that offers `offers` says it asks for besides `purpose`.
 fn with_grant(purpose: &str, offers: Scope) -> String {
-    format!("{purpose}, and then sign {offers} without a touch until the PIN is forgotten")
+    let what = Scope {
+        forwarded: false,
+        ..offers
+    };
+    let forwarded = if offers.forwarded {
+        ", also for the hosts you forward your agent to,"
+    } else {
+        ""
+    };
+    format!("{purpose}, and then sign {what}{forwarded} without a touch until the PIN is forgotten")
 }
 
 /// The security key's part of a [`Job`], run in the device thread with the
@@ -339,6 +348,13 @@ pub(crate) trait Job: Sync {
     /// Whether a batch the client is a member of granted the request: no
     /// touch, whatever else says ([`Signer::touchless`]).
     fn granted_by_batch(&self) -> bool {
+        false
+    }
+    /// Whether the user has to see what the request's purpose says before
+    /// they touch: a remote host uses a key held in memory. Then a cached
+    /// PIN takes a confirmation first, and a no ends the request
+    /// ([`Signer::confirm_warning`]).
+    fn warns(&self) -> bool {
         false
     }
 }
@@ -1905,10 +1921,60 @@ impl Signer {
             );
             return Ok(false);
         };
-        let purpose = job.purpose();
+        self.confirm_in(prompt, running, &job.purpose()).await?;
+        Ok(true)
+    }
+
+    /// Makes sure the user saw what `running` warns of before they touch
+    /// ([`Job::warns`]): a PIN they typed was asked for with it; with a
+    /// cached PIN, the configured prompt asks them to confirm it. Without
+    /// a prompt the touch notification says it, the only place left.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error in the popup, which can't say it yet, and where
+    /// [`Signer::confirm_grant`] does: a no ends the request.
+    async fn confirm_warning<J: Job>(
+        &self,
+        running: &Running<'_, J>,
+        in_popup: bool,
+        source: &PinSource,
+    ) -> Result<()> {
+        let job = running.job;
+        ensure!(
+            !in_popup,
+            "the popup can't say yet that a remote host uses a key held in memory: nothing is \
+             asked of the security key"
+        );
+        if matches!(source, PinSource::User(..)) {
+            return Ok(());
+        }
+        let Some(prompt) = &self.prompt else {
+            tracing::info!(
+                key = %job.described(),
+                "no prompt can show the warning: only the touch notification says it"
+            );
+            return Ok(());
+        };
+        self.confirm_in(prompt, running, &job.purpose()).await
+    }
+
+    /// Asks the user in `prompt` to confirm `purpose` for `running`'s key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::prompt::Declined`] if they don't, and another error
+    /// if the prompt fails or the request is revoked meanwhile.
+    async fn confirm_in<J: Job>(
+        &self,
+        prompt: &PinPrompt,
+        running: &Running<'_, J>,
+        purpose: &str,
+    ) -> Result<()> {
+        let job = running.job;
         let request = ConfirmRequest {
             key: job.described(),
-            purpose: &purpose,
+            purpose,
         };
         tokio::select! {
             biased;
@@ -1916,7 +1982,7 @@ impl Signer {
             confirmed = prompt.confirm(&request) => confirmed?,
         }
         tracing::info!(key = %job.described(), %purpose, "the user confirmed");
-        Ok(true)
+        Ok(())
     }
 
     /// What the user agrees to with this attempt, right before the security
@@ -1934,6 +2000,9 @@ impl Signer {
     ) -> Result<(Consent, Option<Notification>)> {
         let job = running.job;
         let in_popup = session.is_some();
+        if job.warns() {
+            self.confirm_warning(running, in_popup, source).await?;
+        }
         let batch = job.grants() && self.confirm_grant(running, in_popup, source).await?;
         let (touch, touchless) = self.touchless(running, in_popup, source).await?;
         let notification = if touch {
@@ -2000,16 +2069,7 @@ impl Signer {
                     return Ok((true, None));
                 }
                 let purpose = with_grant(&job.purpose(), offers);
-                let request = ConfirmRequest {
-                    key: job.described(),
-                    purpose: &purpose,
-                };
-                tokio::select! {
-                    biased;
-                    () = running.ticket.revoked() => bail!("the confirmation was cancelled by PIN eviction or key removal"),
-                    confirmed = prompt.confirm(&request) => confirmed?,
-                }
-                tracing::info!(key = %job.described(), %purpose, "the user confirmed");
+                self.confirm_in(prompt, running, &purpose).await?;
                 Ok((true, Some(offers)))
             }
         }

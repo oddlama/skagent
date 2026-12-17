@@ -345,3 +345,39 @@ fn the_notification_says_what_was_signed_and_why_it_ended() -> Result<()> {
     }
     Ok(())
 }
+
+/// What a confirming touch vouched for, the held seed signs whatever the
+/// grant covers: a use, which keeps the unlock from going idle, and no
+/// signature without a touch in its count. Not once the unlock ended.
+#[test]
+fn a_confirmed_request_signs_with_the_held_seed_whatever_the_grant_covers() -> Result<()> {
+    let start = Instant::now();
+    let mut keys = UnlockedKeys::default();
+    let confirmed = |keys: &mut UnlockedKeys, now: Instant| -> Result<bool> {
+        match keys.sign_confirmed(&key(1), b"data to sign", now, plugged_in)? {
+            Signed::Signature(signature) => {
+                let public = KeyData::Ed25519(seed(1)?.public_key()?);
+                ensure!(public.verify(b"data to sign", &signature).is_ok());
+                Ok(true)
+            }
+            Signed::NotHeld | Signed::NotCovered => Ok(false),
+        }
+    };
+    ensure!(!confirmed(&mut keys, start)?, "signed locked");
+    let mut unlock = unlocked_with(&mut keys, 1, (policy(3600, Some(60)), LOGIN), false, start)?;
+    // A forwarded login and signed data, which the grant doesn't cover.
+    ensure!(confirmed(&mut keys, at(start, 50)?)?);
+    ensure!(
+        confirmed(&mut keys, at(start, 100)?)?,
+        "went idle though used"
+    );
+    let (progress, over) = last(&mut unlock);
+    ensure!(
+        progress.logins == 0 && progress.data == 0 && !over,
+        "{progress:?}"
+    );
+    // Idle since its last use: over.
+    ensure!(!confirmed(&mut keys, at(start, 161)?)?);
+    ensure!(last(&mut unlock).0.ended == Some(Ended::Idle));
+    Ok(())
+}
