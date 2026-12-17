@@ -59,6 +59,8 @@ getrandom = { version = "0.4", default-features = false, features = [
   "sys_rng",
 ] }
 subtle = "2"
+# The TPM, through tpm2-tss: for per-host derived SSH keys.
+tss-esapi = "7.7"
 signature = "3"
 # Flags and the default action only: no iterator, no channel.
 signal-hook = { version = "0.4", default-features = false }

@@ -71,7 +71,9 @@
           # the closure (and the standalone plugin's initrds).
           libfido2 = pkgs.libfido2.override { withPcsclite = false; };
 
-          fidoBuildInputs = {
+          # What the -sys crates link: libfido2 for security keys, tpm2-tss
+          # for the TPM (per-host derived SSH keys).
+          systemLibraries = {
             nativeBuildInputs = [
               pkgs.pkg-config
               pkgs.rustPlatform.bindgenHook
@@ -79,6 +81,7 @@
             buildInputs = [
               libfido2
               pkgs.openssl
+              pkgs.tpm2-tss
               pkgs.zlib
             ];
           };
@@ -141,12 +144,14 @@
                   RUSTFLAGS = "-D warnings";
                   # A real pinentry for tests/pinentry_tty.rs.
                   SKAGENT_TEST_PINENTRY_TTY = lib.getExe' pkgs.pinentry-tty "pinentry-tty";
+                  # A TPM 2.0 simulator for skagent-tpm's tests.
+                  SKAGENT_TEST_SWTPM = lib.getExe' pkgs.swtpm "swtpm";
                 };
-                mkDerivation = fidoBuildInputs;
+                mkDerivation = systemLibraries;
               };
               depsDrvConfig = {
                 env.RUSTFLAGS = "-D warnings";
-                mkDerivation = fidoBuildInputs;
+                mkDerivation = systemLibraries;
               };
             };
           };
@@ -320,6 +325,7 @@
                   "skagent-fds"
                   "skagent-popup"
                   "skagent-secret"
+                  "skagent-tpm"
                 ];
                 forbiddenPrefixes = [
                   "soft-fido2"
@@ -338,9 +344,11 @@
                   "clap"
                   "skagent-fds"
                   "skagent-popup"
+                  "skagent-tpm"
                   "ssh-agent-lib"
                   "tokio"
                   "tracing"
+                  "tss-esapi"
                   "zbus"
                 ];
               };
@@ -357,6 +365,9 @@
               pkgs.openssh
               libfido2
               pkgs.pkg-config
+              (lib.getDev pkgs.tpm2-tss)
+              # skagent-tpm's tests run the TPM 2.0 simulator.
+              pkgs.swtpm
             ]
             # skagent-pinentry's own workspace in pinentry/.
             ++ map lib.getDev pinentryLibraries;
@@ -380,6 +391,11 @@
                 # A real pinentry for tests/pinentry_tty.rs, as in the nix builds.
                 name = "SKAGENT_TEST_PINENTRY_TTY";
                 value = lib.getExe' pkgs.pinentry-tty "pinentry-tty";
+              }
+              {
+                # The TPM 2.0 simulator for skagent-tpm's tests, as in the nix builds.
+                name = "SKAGENT_TEST_SWTPM";
+                value = lib.getExe' pkgs.swtpm "swtpm";
               }
               # What rustPlatform.bindgenHook sets up inside nix builds, for
               # cargo builds of libfido2-sys in the shell.
