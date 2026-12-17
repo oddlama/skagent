@@ -582,7 +582,10 @@ other data its touch.
   the PIN and before a touch, and the command line says which security key
   it was (a reply of its own, `NoCredential`). The request that allows
   creating has a form of its own, which agents from before refuse; they
-  created the credential unasked, as they did. `skagent ssh recover` takes an id (or a public key
+  created the credential unasked, as they did. `skagent new` asks the same
+  questions one at a time and creates the credential without asking only
+  for the first SSH key this machine knows; elsewhere it names the
+  security key and asks. `skagent ssh recover` takes an id (or a public key
   line with one) and checks the key against the fingerprint where one is
   known; `skagent ssh list`; `skagent ssh unlock`. `skagent list` shows them
   under their security key.
