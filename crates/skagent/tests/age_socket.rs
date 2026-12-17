@@ -614,6 +614,7 @@ fn batch_request(seconds: u32, files: Option<u32>) -> Result<Vec<u8>> {
         seconds,
         command: "agenix rekey".to_owned(),
         files,
+        signatures: None,
     }
     .encode()
 }

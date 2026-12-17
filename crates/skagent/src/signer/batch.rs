@@ -13,7 +13,9 @@ use tokio::sync::watch;
 use super::indicator::{Indicator, STOP, Showing, Words};
 use super::{Caching, Signer, SigningTicket, still_plugged_in};
 use crate::ancestry::Pinned;
-use crate::batch::{BatchId, Command, Ended, Membership, Notice, Opened, Progress, Served};
+use crate::batch::{
+    BatchId, Command, Counted, Counts, Ended, Membership, Notice, Numbers, Opened, Progress, Served,
+};
 use crate::device::DeviceIdentity;
 use crate::notify::{Answer, Notifier};
 use crate::pin_cache::KeyId;
@@ -49,10 +51,10 @@ impl Showing for Progress {
 /// `deadline`, says of `now`.
 fn batch_words(command: &str, deadline: Instant, now: Progress) -> Words {
     let notice = match now.ended {
-        Some(reason) => Notice::ended(command, (now.files, now.allowed), reason),
+        Some(reason) => Notice::ended(command, now.counts, reason),
         None => Notice::running(
             command,
-            (now.files, now.allowed),
+            now.counts,
             deadline.saturating_duration_since(Instant::now()),
         ),
     };
@@ -72,29 +74,28 @@ impl Signer {
     }
 
     /// Opens a batch for the process `tool` (its pid and a pidfd of it), to
-    /// last `asked` (zero: as long as allowed) and decrypt `allowed` files
-    /// at most if given.
+    /// last `asked` (zero: as long as allowed) and serve `numbers` at most
+    /// if given.
     ///
     /// # Errors
     ///
     /// Returns an error if there are no batches, too many, the tool is gone
-    /// or `allowed` is zero.
+    /// or a number is zero.
     pub async fn open_batch(
         &self,
         tool: (u32, OwnedFd),
         command: impl Into<Command>,
-        (asked, allowed): (Duration, Option<u64>),
+        (asked, numbers): (Duration, Numbers),
     ) -> Result<Opened> {
         let mut state = self.state.lock().await;
         state
             .batches
-            .open(tool, command, (asked, allowed), Instant::now())
+            .open(tool, command, (asked, numbers), Instant::now())
     }
 
     /// Forgets the batch `id`, whose tool closed its connection. Returns
-    /// how many files were decrypted for it and why it was over before, if
-    /// it was.
-    pub async fn close_batch(&self, id: BatchId) -> Option<(u64, Option<Ended>)> {
+    /// what it did and why it was over before, if it was.
+    pub async fn close_batch(&self, id: BatchId) -> Option<(Counts, Option<Ended>)> {
         self.state.lock().await.batches.close(id)
     }
 
@@ -104,11 +105,12 @@ impl Signer {
         self.state.lock().await.batches.end(id, reason)
     }
 
-    /// The batch the process `pid`, pinned by `peer`, is a member of. A
-    /// running one not while PINs can't be cached: what a batch keeps is
-    /// worth more than a PIN, and is kept under the same conditions. One
-    /// that decrypted its files refuses its members whatever is cached.
-    pub async fn batch_of(&self, pid: u32, peer: &OwnedFd) -> Option<Membership> {
+    /// The batch the process `pid`, pinned by `peer`, is a member of for
+    /// `what` it asks. A running one not while PINs can't be cached: what a
+    /// batch keeps is worth more than a PIN, and is kept under the same
+    /// conditions. One that did what it was started for refuses its members
+    /// whatever is cached.
+    pub async fn batch_of(&self, pid: u32, peer: &OwnedFd, what: Counted) -> Option<Membership> {
         let mut state = self.state.lock().await;
         if state.batches.is_empty() {
             return None;
@@ -116,7 +118,7 @@ impl Signer {
         let caching = state.caching;
         match state
             .batches
-            .member(Pinned { pid, pin: peer }, Instant::now())?
+            .member(Pinned { pid, pin: peer }, what, Instant::now())?
         {
             Membership::Running(_) if caching != Caching::Available => {
                 tracing::info!(
@@ -176,7 +178,10 @@ impl Signer {
         ticket.check()?;
         // Counted before it is handed out, and refused past the last one.
         if outcome.decrypted {
-            state.batches.count(id).map_err(anyhow::Error::new)?;
+            state
+                .batches
+                .count(id, Counted::Files)
+                .map_err(anyhow::Error::new)?;
         }
         if !outcome.decrypted
             || !outcome.granted
@@ -263,9 +268,11 @@ impl Signer {
                 tracing::info!(
                     batch = %id,
                     %command,
-                    files = now.files,
+                    files = now.counts.files,
+                    signatures = now.counts.signatures,
                     %reason,
-                    "the batch ended; its command's further decryptions take a touch each"
+                    "the batch ended; its command's further decryptions and signatures take a \
+                     touch each"
                 );
             }
             indicator

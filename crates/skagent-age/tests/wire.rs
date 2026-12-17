@@ -321,6 +321,7 @@ fn a_batch_is_asked_for_with_a_duration_and_the_command_to_show() -> Result<()> 
         seconds: 300,
         command: "agenix rekey".to_owned(),
         files: None,
+        signatures: None,
     };
     let details = request.encode()?;
     ensure!(details.len() == 1 + 4 + 4 + 12);
@@ -339,12 +340,14 @@ fn a_batch_is_asked_for_with_a_duration_and_the_command_to_show() -> Result<()> 
         seconds: 0,
         command: "x".repeat(MAX_COMMAND_BYTES),
         files: None,
+        signatures: None,
     };
     ensure!(BatchRequest::decode(&limit.encode()?)? == limit);
     let too_long = BatchRequest {
         seconds: 0,
         command: "x".repeat(MAX_COMMAND_BYTES + 1),
         files: None,
+        signatures: None,
     };
     ensure!(too_long.encode().is_err());
     // What a client that doesn't check sends: too long, or not text.
@@ -363,6 +366,7 @@ fn a_batch_is_asked_for_with_a_duration_and_the_command_to_show() -> Result<()> 
     let reply = BatchReply {
         seconds: 600,
         files: None,
+        signatures: None,
     };
     ensure!(reply.encode() == [1, 0, 0, 2, 0x58]);
     ensure!(BatchReply::decode(&reply.encode())? == reply);
@@ -381,6 +385,7 @@ fn a_batch_for_a_number_of_files_says_so_at_the_end() -> Result<()> {
         seconds: 300,
         command: "agenix rekey".to_owned(),
         files: None,
+        signatures: None,
     };
     let with = BatchRequest {
         files: Some(30),
@@ -414,9 +419,70 @@ fn a_batch_for_a_number_of_files_says_so_at_the_end() -> Result<()> {
     let reply = BatchReply {
         seconds: 600,
         files: Some(30),
+        signatures: None,
     };
     ensure!(reply.encode() == [1, 0, 0, 2, 0x58, 0, 0, 0, 30]);
     ensure!(BatchReply::decode(&reply.encode())? == reply);
     ensure!(BatchReply::decode(&[1, 0, 0, 2, 0x58, 0, 0, 0, 0]).is_err());
+    Ok(())
+}
+
+/// A number of signatures comes after a number of files, which is then
+/// always there, zero for none: an agent that knows only files refuses the
+/// request, for a batch for no files or for the bytes after its end.
+#[test]
+fn a_batch_for_a_number_of_signatures_says_so_after_the_files() -> Result<()> {
+    let without = BatchRequest {
+        seconds: 300,
+        command: "ansible-playbook site.yml".to_owned(),
+        files: None,
+        signatures: None,
+    };
+    let signatures = BatchRequest {
+        signatures: Some(50),
+        ..without.clone()
+    };
+    let details = signatures.encode()?;
+    ensure!(details.len() == without.encode()?.len() + 8);
+    ensure!(details.ends_with(&[0, 0, 0, 0, 0, 0, 0, 50]));
+    ensure!(BatchRequest::decode(&details)? == signatures);
+    let both = BatchRequest {
+        files: Some(3),
+        ..signatures.clone()
+    };
+    ensure!(both.encode()?.ends_with(&[0, 0, 0, 3, 0, 0, 0, 50]));
+    ensure!(BatchRequest::decode(&both.encode()?)? == both);
+    for length in without.encode()?.len() + 1..details.len() {
+        ensure!(
+            BatchRequest::decode(details.get(..length).context("cut")?).is_err(),
+            "{length}"
+        );
+    }
+    let mut longer = details.clone();
+    longer.push(0);
+    ensure!(BatchRequest::decode(&longer).is_err(), "trailing byte");
+    ensure!(
+        BatchRequest {
+            signatures: Some(0),
+            ..without.clone()
+        }
+        .encode()
+        .is_err(),
+        "encoded a batch for no signatures"
+    );
+    let mut zero = without.encode()?;
+    zero.extend_from_slice(&[0, 0, 0, 3, 0, 0, 0, 0]);
+    ensure!(
+        BatchRequest::decode(&zero).is_err(),
+        "decoded a batch for no signatures"
+    );
+
+    let reply = BatchReply {
+        seconds: 600,
+        files: None,
+        signatures: Some(50),
+    };
+    ensure!(reply.encode() == [1, 0, 0, 2, 0x58, 0, 0, 0, 0, 0, 0, 0, 50]);
+    ensure!(BatchReply::decode(&reply.encode())? == reply);
     Ok(())
 }

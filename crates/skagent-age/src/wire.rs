@@ -88,16 +88,27 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
-    /// A number of files that may follow at the end: present, and not zero,
-    /// or absent.
-    fn files(&mut self) -> Result<Option<u32>> {
+    /// The numbers of a batch that may follow at the end: none; a number
+    /// of files, not zero; or a number of files (zero: none) and a number
+    /// of signatures, not zero. Written so that a reader that knows only
+    /// files refuses a batch with a number of signatures.
+    fn numbers(&mut self) -> Result<(Option<u32>, Option<u32>)> {
         if self.0.is_empty() {
-            return Ok(None);
+            return Ok((None, None));
         }
         let bytes: [u8; 4] = self.take(4)?.try_into().context("no number of files")?;
         let files = u32::from_be_bytes(bytes);
-        ensure!(files > 0, "a batch for no files");
-        Ok(Some(files))
+        if self.0.is_empty() {
+            ensure!(files > 0, "a batch for no files");
+            return Ok((Some(files), None));
+        }
+        let bytes: [u8; 4] = self
+            .take(4)?
+            .try_into()
+            .context("no number of signatures")?;
+        let signatures = u32::from_be_bytes(bytes);
+        ensure!(signatures > 0, "a batch for no signatures");
+        Ok(((files > 0).then_some(files), Some(signatures)))
     }
 
     fn end(self) -> Result<()> {
@@ -107,6 +118,18 @@ impl<'a> Reader<'a> {
             self.0.len()
         );
         Ok(())
+    }
+}
+
+/// A batch's numbers, as [`Reader::numbers`] reads them.
+fn put_numbers(out: &mut Vec<u8>, files: Option<u32>, signatures: Option<u32>) {
+    match (files, signatures) {
+        (None, None) => {}
+        (Some(files), None) => out.extend_from_slice(&files.to_be_bytes()),
+        (files, Some(signatures)) => {
+            out.extend_from_slice(&files.unwrap_or(0).to_be_bytes());
+            out.extend_from_slice(&signatures.to_be_bytes());
+        }
     }
 }
 
@@ -178,6 +201,10 @@ pub struct BatchRequest {
     /// refuses the request for the bytes after its end, instead of opening
     /// a batch without the limit.
     pub files: Option<u32>,
+    /// How many SSH signatures it makes at most (`--signatures`). Sent
+    /// after the files, then always given (zero for none), so that an agent
+    /// that knows only files refuses the request.
+    pub signatures: Option<u32>,
 }
 
 impl BatchRequest {
@@ -194,12 +221,11 @@ impl BatchRequest {
             self.command.len()
         );
         ensure!(self.files != Some(0), "a batch for no files");
+        ensure!(self.signatures != Some(0), "a batch for no signatures");
         let mut out = vec![VERSION];
         out.extend_from_slice(&self.seconds.to_be_bytes());
         put_string(&mut out, self.command.as_bytes())?;
-        if let Some(files) = self.files {
-            out.extend_from_slice(&files.to_be_bytes());
-        }
+        put_numbers(&mut out, self.files, self.signatures);
         Ok(out)
     }
 
@@ -221,12 +247,13 @@ impl BatchRequest {
         let command = std::str::from_utf8(command)
             .context("the command isn't UTF-8")?
             .to_owned();
-        let files = reader.files()?;
+        let (files, signatures) = reader.numbers()?;
         reader.end()?;
         Ok(Self {
             seconds: u32::from_be_bytes(seconds),
             command,
             files,
+            signatures,
         })
     }
 }
@@ -240,6 +267,8 @@ pub struct BatchReply {
     /// back so the tool knows the agent keeps to it. Absent when the request
     /// gave none.
     pub files: Option<u32>,
+    /// How many signatures it makes at most, said back the same way.
+    pub signatures: Option<u32>,
 }
 
 impl BatchReply {
@@ -248,9 +277,7 @@ impl BatchReply {
     pub fn encode(&self) -> Vec<u8> {
         let mut out = vec![VERSION];
         out.extend_from_slice(&self.seconds.to_be_bytes());
-        if let Some(files) = self.files {
-            out.extend_from_slice(&files.to_be_bytes());
-        }
+        put_numbers(&mut out, self.files, self.signatures);
         out
     }
 
@@ -263,11 +290,12 @@ impl BatchReply {
         let mut reader = Reader(details);
         reader.version()?;
         let seconds: [u8; 4] = reader.take(4)?.try_into().context("no duration")?;
-        let files = reader.files()?;
+        let (files, signatures) = reader.numbers()?;
         reader.end()?;
         Ok(Self {
             seconds: u32::from_be_bytes(seconds),
             files,
+            signatures,
         })
     }
 }

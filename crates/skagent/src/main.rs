@@ -76,7 +76,7 @@ fn run(cli: Cli, color: bool) -> Result<ExitCode> {
         Command::Batch(args) => {
             return runtime.block_on(batch_tool::run(
                 &age_socket(args.socket)?,
-                (args.lasting, args.files),
+                (args.lasting, args.files, args.signatures),
                 &args.command,
             ));
         }

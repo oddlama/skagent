@@ -50,7 +50,7 @@ use zeroize::Zeroize as _;
 
 use crate::age::{AgeIdentities, AgeIdentity, AnswerMismatch, MAX_IDENTITIES, NotChosen};
 use crate::at_hand::{KEY_AT_HAND_EXTENSION, KeyAtHandReply, KeyAtHandRequest};
-use crate::batch::{BatchId, Command, Member, Membership, Served, UsedUp};
+use crate::batch::{BatchId, Command, Counted, Member, Membership, Numbers, Served, UsedUp};
 use crate::bindings::{NotPluggedIn, Presence};
 use crate::cancel::Hangup;
 use crate::derived::{self, DerivationId, DerivedKey, DerivedKeys, Descriptor};
@@ -500,10 +500,11 @@ impl Drop for OpenBatch {
         // goes with its state.
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             drop(runtime.spawn(async move {
-                if let Some((files, ended)) = shared.signer.close_batch(id).await {
+                if let Some((counts, ended)) = shared.signer.close_batch(id).await {
                     tracing::info!(
                         batch = %id,
-                        files,
+                        files = counts.files,
+                        signatures = counts.signatures,
                         ended_before = ended.map(|reason| reason.to_string()),
                         "closed the batch: its command is done"
                     );
@@ -1327,14 +1328,19 @@ impl AgentSession {
                 };
                 // Without a pidfd nobody is proven anybody's descendant.
                 let membership = match peer.pidfd() {
-                    Some(pinned) => self.shared.signer.batch_of(peer.pid(), pinned).await,
+                    Some(pinned) => {
+                        self.shared
+                            .signer
+                            .batch_of(peer.pid(), pinned, Counted::Files)
+                            .await
+                    }
                     None => None,
                 };
                 match membership {
-                    Some(Membership::UsedUp { id, files }) => {
+                    Some(Membership::UsedUp { id, number }) => {
                         tracing::warn!(
                             batch = %id,
-                            files,
+                            files = number,
                             "refused to decrypt: the batch decrypted the files it was started for"
                         );
                         UnwrapReply::Refused(Refusal::UsedUp)
@@ -2034,7 +2040,10 @@ impl AgentSession {
                     command,
                     (
                         Duration::from_secs(u64::from(request.seconds)),
-                        request.files.map(u64::from),
+                        Numbers {
+                            files: request.files.map(u64::from),
+                            signatures: request.signatures.map(u64::from),
+                        },
                     ),
                 )
                 .await?
@@ -2045,10 +2054,11 @@ impl AgentSession {
             command = %opened.command,
             directory = opened.directory.as_deref(),
             seconds,
-            files = opened.allowed,
+            files = opened.numbers.files,
+            signatures = opened.numbers.signatures,
             pid = tool_pid,
-            "opened a batch: the first decryption its command asks for takes the PIN and a \
-             touch, the following ones neither"
+            "opened a batch: the first decryption or signature with each key its command asks \
+             for takes the PIN and a touch, the following ones neither"
         );
         self.batch = Some(OpenBatch {
             id: opened.id,
@@ -2064,6 +2074,7 @@ impl AgentSession {
                 BatchReply {
                     seconds,
                     files: request.files,
+                    signatures: request.signatures,
                 }
                 .encode(),
             ),

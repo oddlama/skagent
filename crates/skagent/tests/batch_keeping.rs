@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use skagent::ancestry::{Proc, Processes as _};
-use skagent::batch::{Ended, Membership, Opened, Served};
+use skagent::batch::{Counted, Ended, Membership, Numbers, Opened, Served};
 use skagent::device::DeviceIdentity;
 use skagent::pin_cache::{CredentialKey, KeyId};
 use skagent::signer::{BatchOutcome, Signer};
@@ -24,7 +24,11 @@ fn myself() -> Result<(u32, OwnedFd)> {
 
 async fn open(signer: &Signer) -> Result<Opened> {
     signer
-        .open_batch(myself()?, "a command".to_owned(), (Duration::ZERO, None))
+        .open_batch(
+            myself()?,
+            "a command".to_owned(),
+            (Duration::ZERO, Numbers::default()),
+        )
         .await
 }
 
@@ -122,7 +126,7 @@ async fn nothing_is_kept_before_lock_and_sleep_are_watched() -> Result<()> {
     ensure!(served(&signer, &opened).await?);
     // The file of the request before counts, kept or not: it was the
     // batch's, as its prompt said.
-    ensure!(opened.progress.borrow().files == 3);
+    ensure!(opened.progress.borrow().counts.files == 3);
 
     // Watching ends: the seed goes with the PINs.
     signer.set_caching_available(false).await;
@@ -169,7 +173,7 @@ async fn a_touch_nobody_saw_was_for_a_batch_keeps_nothing() -> Result<()> {
     ensure!(!served(&signer, &opened).await?);
     // The file counts all the same: the command gets no more than the
     // batch was started for.
-    ensure!(opened.progress.borrow().files == 1);
+    ensure!(opened.progress.borrow().counts.files == 1);
     // A later request whose prompt said it starts the batch.
     ensure!(keep(&signer, &opened, plugged_in()?).await?);
     ensure!(served(&signer, &opened).await?);
@@ -195,7 +199,7 @@ async fn a_touch_that_opened_nothing_keeps_nothing() -> Result<()> {
     ensure!(signer.kept_seeds().await == 0);
     ensure!(!served(&signer, &opened).await?);
     // Nothing counted either.
-    ensure!(opened.progress.borrow().files == 0);
+    ensure!(opened.progress.borrow().counts.files == 0);
     ensure!(keep(&signer, &opened, plugged_in()?).await?);
     ensure!(served(&signer, &opened).await?);
     Ok(())
@@ -244,7 +248,13 @@ async fn every_eviction_of_pins_wipes_the_seeds() -> Result<()> {
             "eviction {eviction} left a seed"
         );
         ensure!(signer.running_batches().await == 0, "eviction {eviction}");
-        ensure!(signer.close_batch(opened.id).await == Some((1, Some(Ended::PinsEvicted))));
+        ensure!(
+            signer
+                .close_batch(opened.id)
+                .await
+                .map(|(counts, ended)| (counts.files, ended))
+                == Some((1, Some(Ended::PinsEvicted)))
+        );
         signer.set_caching_available(true).await;
     }
     Ok(())
@@ -266,7 +276,13 @@ async fn stopping_and_closing_a_batch_wipe_its_seed() -> Result<()> {
 
     let opened = open(&signer).await?;
     ensure!(keep(&signer, &opened, plugged_in()?).await?);
-    ensure!(signer.close_batch(opened.id).await == Some((1, None)));
+    ensure!(
+        signer
+            .close_batch(opened.id)
+            .await
+            .map(|(counts, ended)| (counts.files, ended))
+            == Some((1, None))
+    );
     ensure!(signer.kept_seeds().await == 0);
     Ok(())
 }
@@ -301,17 +317,24 @@ async fn members_are_found_once_something_can_be_kept_for_them() -> Result<()> {
 
     let signer = Signer::default().without_security_keys();
     ensure!(
-        signer.batch_of(pid, &pinned).await.is_none(),
+        signer
+            .batch_of(pid, &pinned, Counted::Files)
+            .await
+            .is_none(),
         "a member of no batch"
     );
     let opened = open(&signer).await?;
     // Nothing would be kept: the request is an ordinary one, and says so.
     ensure!(
-        signer.batch_of(pid, &pinned).await.is_none(),
+        signer
+            .batch_of(pid, &pinned, Counted::Files)
+            .await
+            .is_none(),
         "a batch without monitoring"
     );
     signer.set_caching_available(true).await;
-    let Some(Membership::Running(member)) = signer.batch_of(pid, &pinned).await else {
+    let Some(Membership::Running(member)) = signer.batch_of(pid, &pinned, Counted::Files).await
+    else {
         bail!("not a member");
     };
     ensure!(member.id == opened.id && member.command == "a command");
@@ -319,9 +342,14 @@ async fn members_are_found_once_something_can_be_kept_for_them() -> Result<()> {
 
     // This process isn't its own member, and an ended batch has none.
     let (me, my_pin) = myself()?;
-    ensure!(signer.batch_of(me, &my_pin).await.is_none());
+    ensure!(signer.batch_of(me, &my_pin, Counted::Files).await.is_none());
     ensure!(signer.end_batch(opened.id, Ended::Stopped).await);
-    ensure!(signer.batch_of(pid, &pinned).await.is_none());
+    ensure!(
+        signer
+            .batch_of(pid, &pinned, Counted::Files)
+            .await
+            .is_none()
+    );
     Ok(())
 }
 
@@ -348,7 +376,13 @@ async fn the_watcher_ends_a_batch_when_its_time_is_up() -> Result<()> {
     ensure!(progress.borrow().ended == Some(Ended::TimeUp));
     // The watcher stays until the tool closes the batch.
     ensure!(!watcher.is_finished());
-    ensure!(signer.close_batch(id).await == Some((0, Some(Ended::TimeUp))));
+    ensure!(
+        signer
+            .close_batch(id)
+            .await
+            .map(|(counts, ended)| (counts.files, ended))
+            == Some((0, Some(Ended::TimeUp)))
+    );
     tokio::time::timeout(Duration::from_secs(5), watcher)
         .await
         .context("the watcher outlived its batch")??;

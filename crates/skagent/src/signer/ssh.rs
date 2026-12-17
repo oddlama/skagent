@@ -393,7 +393,8 @@ impl Signer {
     }
 
     /// Forgets what goes with the derived key `key` after its removal: its
-    /// requests are revoked, and its credential's PIN is kept under
+    /// requests are revoked, its unlock ends, batches let go of its seed,
+    /// and its credential's PIN is kept under
     /// `limit`, the strictest policy of the keys left on it. With none
     /// left (`None`), the credential's PIN, binding and last failure go
     /// too, as with an sk key's removal. Returns whether a PIN was dropped.
@@ -404,6 +405,7 @@ impl Signer {
         // Dropping the sender closes the channel, which revokes.
         state.revocations.remove(&key.key_id());
         state.unlocks.end(&key.key_id(), UnlockEnded::Removed);
+        state.batches.forget(&key.key_id());
         let credential = key.key();
         state.cache.limit(&credential, limit, Instant::now());
         if limit.is_some() {

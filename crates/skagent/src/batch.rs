@@ -1,7 +1,7 @@
-//! Batches of decryptions (`skagent batch`), as a state machine over
-//! explicit time and processes.
+//! Batches of decryptions and signatures (`skagent batch`), as a state
+//! machine over explicit time and processes.
 //!
-//! Rules (see `docs/age.md`):
+//! Rules (see `docs/age.md` and `docs/ssh-derived.md`):
 //! - A batch belongs to the process that asked for it, the tool, and never
 //!   outlasts it, its connection or its time limit.
 //! - Its members are the tool's descendants, proven anew for every request
@@ -10,6 +10,12 @@
 //!   touch. Only then is the identity's seed kept, in `memfd_secret(2)`
 //!   memory where the kernel has it, and further files of members need
 //!   neither.
+//! - The same for SSH keys, each on its own: the first signature with a key
+//!   takes a touch, and only then does the batch keep what lets the key sign
+//!   without one, for what the key's settings offer (a derived key's seed, a
+//!   native key's grant to sign with `up=false`).
+//! - A batch serves decryptions and signatures, or, started with numbers
+//!   (`--files`, `--signatures`), only what it has a number for.
 //! - A batch ends for good: once its time is up, its tool is gone, the
 //!   security key a seed came from is unplugged, PINs are evicted, the user
 //!   stops it, or it decrypted the files it was started for
@@ -18,8 +24,10 @@
 //! - A batch with a number of files counts every file it hands a member,
 //!   the first one (which took the touch) included, under the same lock
 //!   that serves them, so files asked for at once can't go past it. After
-//!   the last one its members are refused, also what would take a touch,
-//!   until its tool is gone.
+//!   the last one its members' decryptions are refused, also what would
+//!   take a touch, until its tool is gone. Signatures likewise: a native
+//!   key's is counted before the security key is asked, so one that fails
+//!   counts too. A batch whose every number is reached is over.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -32,9 +40,11 @@ use skagent_secret::strongest_backend;
 use tokio::sync::watch;
 
 use crate::ancestry::{NotProven, Pinned, Processes, descends};
+use crate::derived::Ed25519Seed;
 use crate::device::DeviceIdentity;
 use crate::display;
 use crate::pin_cache::KeyId;
+use crate::touchless::Scope;
 
 /// How many batches there can be at once. Each is a running `skagent batch`.
 pub const MAX_BATCHES: usize = 16;
@@ -46,6 +56,86 @@ pub struct BatchId(u64);
 impl fmt::Display for BatchId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(formatter)
+    }
+}
+
+/// What a batch counts and serves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Counted {
+    /// Decryptions: one per file.
+    Files,
+    /// SSH signatures.
+    Signatures,
+}
+
+/// How many of each a batch is for at most (`--files`, `--signatures`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Numbers {
+    /// Files.
+    pub files: Option<u64>,
+    /// Signatures.
+    pub signatures: Option<u64>,
+}
+
+impl Numbers {
+    /// The number for `what`, if there is one.
+    #[must_use]
+    pub fn of(self, what: Counted) -> Option<u64> {
+        match what {
+            Counted::Files => self.files,
+            Counted::Signatures => self.signatures,
+        }
+    }
+
+    /// Whether a batch with these numbers serves `what`: without numbers,
+    /// decryptions and signatures; with any, only what has one.
+    #[must_use]
+    pub fn serves(self, what: Counted) -> bool {
+        match (self.files, self.signatures) {
+            (None, None) => true,
+            _ => self.of(what).is_some(),
+        }
+    }
+}
+
+/// How far a batch got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Counts {
+    /// Files decrypted for it so far.
+    pub files: u64,
+    /// Signatures made for it so far.
+    pub signatures: u64,
+    /// What it was started for, if with numbers.
+    pub numbers: Numbers,
+}
+
+impl Counts {
+    /// How many of `what` there were.
+    #[must_use]
+    pub fn of(self, what: Counted) -> u64 {
+        match what {
+            Counted::Files => self.files,
+            Counted::Signatures => self.signatures,
+        }
+    }
+
+    /// Whether `what` reached its number.
+    #[must_use]
+    pub fn reached(self, what: Counted) -> bool {
+        self.numbers
+            .of(what)
+            .is_some_and(|number| self.of(what) >= number)
+    }
+
+    /// Whether everything the batch serves reached its number: it did what
+    /// it was started for. Never for a batch without numbers.
+    #[must_use]
+    pub fn used_up(self) -> bool {
+        let served: Vec<Counted> = [Counted::Files, Counted::Signatures]
+            .into_iter()
+            .filter(|what| self.numbers.of(*what).is_some())
+            .collect();
+        !served.is_empty() && served.into_iter().all(|what| self.reached(what))
     }
 }
 
@@ -62,8 +152,8 @@ pub enum Ended {
     PinsEvicted,
     /// Its tool is gone.
     ToolGone,
-    /// It decrypted the files it was started for. Its members are refused
-    /// from then on.
+    /// It decrypted the files and made the signatures it was started for.
+    /// Its members are refused from then on.
     UsedUp,
 }
 
@@ -75,7 +165,7 @@ impl fmt::Display for Ended {
             Self::Unplugged => "the security key was unplugged",
             Self::PinsEvicted => "PINs were dropped (lock, sleep or a request to forget them)",
             Self::ToolGone => "its command is gone",
-            Self::UsedUp => "it decrypted the files it was started for",
+            Self::UsedUp => "it did what it was started for",
         })
     }
 }
@@ -83,11 +173,10 @@ impl fmt::Display for Ended {
 /// What a batch tells whoever shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Progress {
-    /// Files decrypted for it so far.
-    pub files: u64,
-    /// How many it decrypts at most, if it was started with a number.
-    pub allowed: Option<u64>,
-    /// It keeps a seed: files are decrypted without a touch.
+    /// What it did so far, and what it is for.
+    pub counts: Counts,
+    /// It keeps something: files are decrypted or signatures made without
+    /// a touch.
     pub keeps: bool,
     /// Set once it is over.
     pub ended: Option<Ended>,
@@ -107,45 +196,70 @@ impl Notice {
         format!("skagent batch: {command}")
     }
 
-    fn files(files: u64) -> String {
-        match files {
-            0 => "No file".to_owned(),
-            1 => "1 file".to_owned(),
-            files => format!("{files} files"),
+    /// "3 files", or "3 of 30 files" for a batch of `number` files;
+    /// "No file".
+    fn count(files: u64, number: Option<u64>) -> String {
+        match (number, files) {
+            (Some(1), files) => format!("{files} of 1 file"),
+            (Some(number), files) => format!("{files} of {number} files"),
+            (None, 0) => "No file".to_owned(),
+            (None, 1) => "1 file".to_owned(),
+            (None, files) => format!("{files} files"),
         }
     }
 
-    /// "3 files", or "3 of 30 files" for a batch of `allowed` files.
-    fn count(files: u64, allowed: Option<u64>) -> String {
-        match allowed {
-            Some(1) => format!("{files} of 1 file"),
-            Some(allowed) => format!("{files} of {allowed} files"),
-            None => Self::files(files),
+    /// "2 signatures", "2 of 50 signatures", "no signature".
+    fn signatures(signatures: u64, number: Option<u64>) -> String {
+        match (number, signatures) {
+            (Some(1), signatures) => format!("{signatures} of 1 signature"),
+            (Some(number), signatures) => format!("{signatures} of {number} signatures"),
+            (None, 0) => "no signature".to_owned(),
+            (None, 1) => "1 signature".to_owned(),
+            (None, signatures) => format!("{signatures} signatures"),
         }
     }
 
-    /// For a batch that decrypts for `command` without a touch, has
-    /// `remaining` left at most, and `allowed` files if it was started with
-    /// a number.
+    /// What the batch did: "3 files decrypted", "3 of 30 files decrypted
+    /// and 2 signatures made", "2 signatures made". Files unless the batch
+    /// is for signatures alone or made some and decrypted none.
+    fn did(counts: Counts) -> String {
+        let Counts {
+            files,
+            signatures,
+            numbers,
+        } = counts;
+        let show_files = numbers.files.is_some()
+            || files > 0
+            || (signatures == 0 && numbers.signatures.is_none());
+        let show_signatures = numbers.signatures.is_some() || signatures > 0;
+        let files = format!("{} decrypted", Self::count(files, numbers.files));
+        let signatures = format!("{} made", Self::signatures(signatures, numbers.signatures));
+        match (show_files, show_signatures) {
+            (true, true) => format!("{files} and {signatures}"),
+            (false, true) => capitalized(&signatures),
+            (_, false) => files,
+        }
+    }
+
+    /// For a batch that serves its command without a touch, and has
+    /// `remaining` left at most.
     #[must_use]
-    pub fn running(
-        command: &str,
-        (files, allowed): (u64, Option<u64>),
-        remaining: Duration,
-    ) -> Self {
+    pub fn running(command: &str, counts: Counts, remaining: Duration) -> Self {
         // Never less than what is left.
         let seconds = remaining
             .as_secs()
             .saturating_add(u64::from(remaining.subsec_nanos() > 0));
-        let ends = match allowed {
-            Some(_) => "with the command, after its last file",
-            None => "with the command",
+        let ends = match (counts.numbers.files, counts.numbers.signatures) {
+            (Some(_), Some(_)) => "with the command, after its last file and signature",
+            (Some(_), None) => "with the command, after its last file",
+            (None, Some(_)) => "with the command, after its last signature",
+            (None, None) => "with the command",
         };
         Self {
             summary: Self::summary(command),
             body: format!(
-                "{} decrypted without a touch. Ends {ends}, or in {} at most.",
-                Self::count(files, allowed),
+                "{} without a touch. Ends {ends}, or in {} at most.",
+                Self::did(counts),
                 display::about(seconds)
             ),
         }
@@ -153,15 +267,15 @@ impl Notice {
 
     /// For a batch that ended for `reason` before its command was done.
     #[must_use]
-    pub fn ended(command: &str, (files, allowed): (u64, Option<u64>), reason: Ended) -> Self {
+    pub fn ended(command: &str, counts: Counts, reason: Ended) -> Self {
         let body = match reason {
             Ended::UsedUp => format!(
-                "Ended: {} decrypted. The command's further ones are refused.",
-                Self::count(files, allowed)
+                "Ended: {}. The command's further ones are refused.",
+                Self::did(counts)
             ),
             reason => format!(
-                "Ended: {reason}. {} decrypted; the command's further ones take a touch each.",
-                Self::count(files, allowed)
+                "Ended: {reason}. {}; the command's further ones take a touch each.",
+                Self::did(counts)
             ),
         };
         Self {
@@ -169,6 +283,14 @@ impl Notice {
             body,
         }
     }
+}
+
+/// `text` with its first letter in upper case.
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
 }
 
 /// What a batch is for, as the user is shown it: its command, and where
@@ -198,8 +320,8 @@ pub struct Opened {
     pub id: BatchId,
     /// How long it lasts at most.
     pub lasts: Duration,
-    /// How many files it decrypts at most, if it was started with a number.
-    pub allowed: Option<u64>,
+    /// What it is for at most, if it was started with numbers.
+    pub numbers: Numbers,
     /// When that is.
     pub deadline: Instant,
     /// The command it is for, as shown.
@@ -221,36 +343,41 @@ pub struct Member {
     pub directory: Option<String>,
     /// How long the batch still lasts at most.
     pub remaining: Duration,
-    /// How many files it decrypts at most, if it was started with a number.
+    /// How many of what the member asks for the batch serves at most, if it
+    /// was started with a number for that.
     pub allowed: Option<u64>,
-    /// Held while a member derives a seed for the batch, so the others wait
-    /// for it instead of asking for touches of their own.
+    /// Held while a member derives a seed or asks for a grant for the
+    /// batch, so the others wait for it instead of asking for touches of
+    /// their own.
     pub turn: Arc<tokio::sync::Mutex<()>>,
 }
 
-/// Which batch a process belongs to.
+/// Which batch a process belongs to, for what it asks.
 #[derive(Debug, Clone)]
 pub enum Membership {
     /// A running batch.
     Running(Member),
-    /// A batch that decrypted the files it was started for: the request is
-    /// refused.
+    /// A batch that decrypted the files, or made the signatures, it was
+    /// started for: the request is refused.
     UsedUp {
         /// The batch.
         id: BatchId,
-        /// How many files it was for.
-        files: u64,
+        /// How many it was for.
+        number: u64,
     },
 }
 
-/// A batch decrypted the files it was started for: whatever its members ask
-/// is refused.
+/// A batch decrypted the files, or made the signatures, it was started
+/// for: what its members ask of that is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct UsedUp;
+pub struct UsedUp(pub Counted);
 
 impl fmt::Display for UsedUp {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("the batch decrypted the files it was started for")
+        formatter.write_str(match self.0 {
+            Counted::Files => "the batch decrypted the files it was started for",
+            Counted::Signatures => "the batch made the signatures it was started for",
+        })
     }
 }
 
@@ -272,6 +399,44 @@ pub enum Served {
     UsedUp,
 }
 
+/// What a batch did with a member's signature request.
+#[derive(Debug)]
+pub enum Signed {
+    /// Signed with the derived key's kept seed.
+    Signature(ssh_agent_lib::ssh_key::Signature),
+    /// The native key may sign it with `up=false`: the user granted that
+    /// for the batch. Counted already.
+    Granted,
+    /// Nothing is kept for the key, or not for this: the request is an
+    /// ordinary one.
+    NotKept,
+    /// The batch made the signatures it was started for: the request is
+    /// refused.
+    UsedUp,
+}
+
+/// What a batch keeps for one SSH key.
+pub enum Keeping<'a> {
+    /// A derived key's seed, to sign with.
+    Seed(&'a Ed25519Seed),
+    /// A native key's grant, to sign with `up=false`.
+    Grant,
+}
+
+/// What a batch holds for one SSH key.
+enum Held {
+    Seed(Ed25519Seed),
+    Grant,
+}
+
+/// What one batch keeps for one SSH key: what signs, what that covers, and
+/// the plug-in of the security key it came from.
+struct KeptKey {
+    held: Held,
+    covers: Scope,
+    device: DeviceIdentity,
+}
+
 /// The seed of one identity, kept by one batch.
 struct Kept {
     seed: Seed,
@@ -288,8 +453,9 @@ struct Batch<P> {
     ended: Option<Ended>,
     /// By key: one key's seed is no other's, also on the same credential.
     seeds: HashMap<KeyId, Kept>,
-    files: u64,
-    allowed: Option<u64>,
+    /// What lets SSH keys sign without a touch, by key.
+    keys: HashMap<KeyId, KeptKey>,
+    counts: Counts,
     turn: Arc<tokio::sync::Mutex<()>>,
     progress: watch::Sender<Progress>,
 }
@@ -303,27 +469,45 @@ impl<P> Batch<P> {
         self.ended = Some(reason);
         // Dropped seeds are wiped.
         self.seeds.clear();
+        self.keys.clear();
         self.tell();
         true
     }
 
     fn tell(&self) {
         self.progress.send_replace(Progress {
-            files: self.files,
-            allowed: self.allowed,
-            keeps: !self.seeds.is_empty(),
+            counts: self.counts,
+            keeps: !self.seeds.is_empty() || !self.keys.is_empty(),
             ended: self.ended,
         });
     }
 
-    /// Counts one more file handed out, ending the batch with its last.
-    fn counted(&mut self) {
-        self.files = self.files.saturating_add(1);
-        if self.allowed.is_some_and(|allowed| self.files >= allowed) {
-            self.end(Ended::UsedUp);
-        } else {
-            self.tell();
+    /// Whether `what` is used up: its number was reached, or the batch did
+    /// all it was started for.
+    fn used_up(&self, what: Counted) -> bool {
+        self.ended == Some(Ended::UsedUp) || self.counts.reached(what)
+    }
+
+    /// Counts one more of `what` handed out. With its last, what serves it
+    /// goes, and the batch ends once everything it serves is done.
+    fn counted(&mut self, what: Counted) {
+        match what {
+            Counted::Files => self.counts.files = self.counts.files.saturating_add(1),
+            Counted::Signatures => {
+                self.counts.signatures = self.counts.signatures.saturating_add(1);
+            }
         }
+        if self.counts.used_up() {
+            self.end(Ended::UsedUp);
+            return;
+        }
+        if self.counts.reached(what) {
+            match what {
+                Counted::Files => self.seeds.clear(),
+                Counted::Signatures => self.keys.clear(),
+            }
+        }
+        self.tell();
     }
 }
 
@@ -371,17 +555,17 @@ impl<T: Processes> Batches<T> {
 
     /// Opens a batch for the process `tool` (its pid, and what pins it), to
     /// last `asked` (zero: as long as allowed) but no longer than the limit,
-    /// and to decrypt `allowed` files at most if given.
+    /// and to serve `numbers` at most if given.
     ///
     /// # Errors
     ///
     /// Returns an error if there are no batches (a limit of zero) or too
-    /// many, the tool is gone, or `allowed` is zero.
+    /// many, the tool is gone, or a number is zero.
     pub fn open(
         &mut self,
         (tool_pid, tool): (u32, T::Pinned),
         command: impl Into<Command>,
-        (asked, allowed): (Duration, Option<u64>),
+        (asked, numbers): (Duration, Numbers),
         now: Instant,
     ) -> Result<Opened> {
         let command = command.into();
@@ -389,7 +573,8 @@ impl<T: Processes> Batches<T> {
             !self.limit.is_zero(),
             "batches are turned off (--batch-lifetime 0)"
         );
-        ensure!(allowed != Some(0), "a batch for no files");
+        ensure!(numbers.files != Some(0), "a batch for no files");
+        ensure!(numbers.signatures != Some(0), "a batch for no signatures");
         ensure!(
             self.by_id.len() < MAX_BATCHES,
             "{MAX_BATCHES} batches are open already"
@@ -411,8 +596,12 @@ impl<T: Processes> Batches<T> {
             .next
             .checked_add(1)
             .context("no batch numbers are left")?;
+        let counts = Counts {
+            numbers,
+            ..Counts::default()
+        };
         let (progress, shown) = watch::channel(Progress {
-            allowed,
+            counts,
             ..Progress::default()
         });
         self.by_id.insert(
@@ -424,8 +613,8 @@ impl<T: Processes> Batches<T> {
                 deadline,
                 ended: None,
                 seeds: HashMap::new(),
-                files: 0,
-                allowed,
+                keys: HashMap::new(),
+                counts,
                 turn: Arc::default(),
                 progress,
             },
@@ -433,7 +622,7 @@ impl<T: Processes> Batches<T> {
         Ok(Opened {
             id,
             lasts,
-            allowed,
+            numbers,
             deadline,
             command: command.words,
             directory: command.directory,
@@ -442,11 +631,25 @@ impl<T: Processes> Batches<T> {
     }
 
     /// Forgets the batch `id`, whose tool closed its connection. Returns
-    /// how many files were decrypted for it and why it was over before, if
-    /// it was.
-    pub fn close(&mut self, id: BatchId) -> Option<(u64, Option<Ended>)> {
+    /// what it did and why it was over before, if it was.
+    pub fn close(&mut self, id: BatchId) -> Option<(Counts, Option<Ended>)> {
         let batch = self.by_id.remove(&id)?;
-        Some((batch.files, batch.ended))
+        Some((batch.counts, batch.ended))
+    }
+
+    /// Lets go of what every batch keeps for `key`, which was removed: its
+    /// seed, its grant. The batches go on. Returns how many kept something.
+    pub fn forget(&mut self, key: &KeyId) -> usize {
+        let mut forgotten = 0_usize;
+        for batch in self.by_id.values_mut() {
+            let seed = batch.seeds.remove(key).is_some();
+            let kept = batch.keys.remove(key).is_some();
+            if seed || kept {
+                forgotten = forgotten.saturating_add(1);
+                batch.tell();
+            }
+        }
+        forgotten
     }
 
     /// Ends the batch `id` for `reason`. Returns whether it was running.
@@ -497,19 +700,30 @@ impl<T: Processes> Batches<T> {
             Some(Ended::TimeUp)
         } else if !processes.exists(&batch.tool) {
             Some(Ended::ToolGone)
-        } else if batch.seeds.values().any(|kept| !present(&kept.device)) {
+        } else if batch.seeds.values().any(|kept| !present(&kept.device))
+            || batch.keys.values().any(|kept| !present(&kept.device))
+        {
             Some(Ended::Unplugged)
         } else {
             None
         }
     }
 
-    /// The batch `peer` is a member of at `now`: the newest running one, or
-    /// used up, whose tool it provably descends from.
-    pub fn member(&mut self, peer: Pinned<'_, T::Pinned>, now: Instant) -> Option<Membership> {
+    /// The batch `peer` is a member of at `now` for `what` it asks: the
+    /// newest one that serves it, running or used up for it, whose tool it
+    /// provably descends from.
+    pub fn member(
+        &mut self,
+        peer: Pinned<'_, T::Pinned>,
+        what: Counted,
+        now: Instant,
+    ) -> Option<Membership> {
         for (id, batch) in self.by_id.iter_mut().rev() {
-            let used_up = batch.ended == Some(Ended::UsedUp);
-            if batch.ended.is_some() && !used_up {
+            if !batch.counts.numbers.serves(what) {
+                continue;
+            }
+            let used_up = batch.used_up(what);
+            if batch.ended.is_some() && batch.ended != Some(Ended::UsedUp) {
                 continue;
             }
             if !used_up && now >= batch.deadline {
@@ -524,7 +738,11 @@ impl<T: Processes> Batches<T> {
                 Ok(()) if used_up => {
                     return Some(Membership::UsedUp {
                         id: *id,
-                        files: batch.files,
+                        number: batch
+                            .counts
+                            .numbers
+                            .of(what)
+                            .unwrap_or_else(|| batch.counts.of(what)),
                     });
                 }
                 Ok(()) => {
@@ -533,7 +751,7 @@ impl<T: Processes> Batches<T> {
                         command: batch.command.words.clone(),
                         directory: batch.command.directory.clone(),
                         remaining: batch.deadline.saturating_duration_since(now),
-                        allowed: batch.allowed,
+                        allowed: batch.counts.numbers.of(what),
                         turn: Arc::clone(&batch.turn),
                     }));
                 }
@@ -569,7 +787,7 @@ impl<T: Processes> Batches<T> {
         let Some(batch) = self.by_id.get_mut(&id) else {
             return Ok(Served::NotKept);
         };
-        if batch.ended == Some(Ended::UsedUp) {
+        if batch.used_up(Counted::Files) {
             return Ok(Served::UsedUp);
         }
         if let Some(reason) = Self::overdue(&self.processes, batch, now, &present) {
@@ -589,33 +807,73 @@ impl<T: Processes> Batches<T> {
             .unwrap(stanzas)
             .context("unwrapping with a batch's seed")?;
         if file_key.is_some() {
-            batch.counted();
+            batch.counted(Counted::Files);
         }
         Ok(Served::FileKey(file_key))
     }
 
-    /// Counts a file that a member of the batch `id` decrypted with a touch,
-    /// before its file key is handed out: the first file of an identity,
-    /// whose touch started the batch.
+    /// Signs `data` for a member of the batch `id` with what the batch keeps
+    /// for the SSH key `key`, if it does, that covers what the request
+    /// `needs`, and may still be used at `now`: the batch runs and the
+    /// security key it came from is `present`. A derived key's seed signs
+    /// here; for a native key's grant the caller asks the security key with
+    /// `up=false`. Either is counted here, under the same lock.
     ///
     /// # Errors
     ///
-    /// Returns [`UsedUp`] if the batch decrypted the files it was started
-    /// for meanwhile: the file key isn't to be handed out. A batch that is
-    /// gone or ended otherwise doesn't count it, and the request was an
-    /// ordinary one.
-    pub fn count(&mut self, id: BatchId) -> Result<(), UsedUp> {
+    /// Returns an error if signing itself fails.
+    pub fn sign(
+        &mut self,
+        id: BatchId,
+        key: &KeyId,
+        (needs, data): (Scope, &[u8]),
+        now: Instant,
+        present: impl Fn(&DeviceIdentity) -> bool,
+    ) -> Result<Signed> {
+        let Some(batch) = self.by_id.get_mut(&id) else {
+            return Ok(Signed::NotKept);
+        };
+        if batch.used_up(Counted::Signatures) {
+            return Ok(Signed::UsedUp);
+        }
+        if let Some(reason) = Self::overdue(&self.processes, batch, now, &present) {
+            batch.end(reason);
+            return Ok(Signed::NotKept);
+        }
+        let Some(kept) = batch.keys.get(key).filter(|kept| kept.covers.covers(needs)) else {
+            return Ok(Signed::NotKept);
+        };
+        let signed = match &kept.held {
+            Held::Seed(seed) => Signed::Signature(
+                seed.sign(data)
+                    .context("signing with a batch's derived key")?,
+            ),
+            Held::Grant => Signed::Granted,
+        };
+        batch.counted(Counted::Signatures);
+        Ok(signed)
+    }
+
+    /// Counts one of `what` that a member of the batch `id` got with a
+    /// touch, before it is handed out: the first of an identity or a key,
+    /// whose touch started the batch for it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UsedUp`] if the batch reached its number for `what`
+    /// meanwhile: it isn't to be handed out. A batch that is gone or ended
+    /// otherwise doesn't count it, and the request was an ordinary one.
+    pub fn count(&mut self, id: BatchId, what: Counted) -> Result<(), UsedUp> {
         let Some(batch) = self.by_id.get_mut(&id) else {
             return Ok(());
         };
-        match batch.ended {
-            Some(Ended::UsedUp) => Err(UsedUp),
-            Some(_) => Ok(()),
-            None => {
-                batch.counted();
-                Ok(())
-            }
+        if batch.used_up(what) {
+            return Err(UsedUp(what));
         }
+        if batch.ended.is_none() {
+            batch.counted(what);
+        }
+        Ok(())
     }
 
     /// Keeps `seed`, which a member's request just derived on `device` for
@@ -638,7 +896,7 @@ impl<T: Processes> Batches<T> {
         let Some(batch) = self.by_id.get_mut(&id) else {
             return Ok(false);
         };
-        if batch.ended.is_some() {
+        if batch.ended.is_some() || batch.used_up(Counted::Files) {
             return Ok(false);
         }
         if let Some(reason) = Self::overdue(&self.processes, batch, now, &|_| true) {
@@ -653,6 +911,52 @@ impl<T: Processes> Batches<T> {
             Kept {
                 seed,
                 recipient,
+                device,
+            },
+        );
+        batch.tell();
+        Ok(true)
+    }
+
+    /// Keeps what lets the SSH key `key` sign `covers` without a touch for
+    /// the batch `id`'s members: the seed a member's request just derived on
+    /// `device`, or the grant its touch gave. Not if the batch is over at
+    /// `now` or made its signatures. The signature that request made was
+    /// counted before ([`Batches::count`]). Returns whether it is kept.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if there's no memory to keep a seed in.
+    pub fn keep_key(
+        &mut self,
+        id: BatchId,
+        key: KeyId,
+        (keeping, covers): (Keeping<'_>, Scope),
+        device: DeviceIdentity,
+        now: Instant,
+    ) -> Result<bool> {
+        let Some(batch) = self.by_id.get_mut(&id) else {
+            return Ok(false);
+        };
+        if batch.ended.is_some() || batch.used_up(Counted::Signatures) {
+            return Ok(false);
+        }
+        if let Some(reason) = Self::overdue(&self.processes, batch, now, &|_| true) {
+            batch.end(reason);
+            return Ok(false);
+        }
+        let held = match keeping {
+            Keeping::Seed(seed) => Held::Seed(
+                seed.copy_in(strongest_backend())
+                    .context("keeping a derived key's seed for a batch")?,
+            ),
+            Keeping::Grant => Held::Grant,
+        };
+        batch.keys.insert(
+            key,
+            KeptKey {
+                held,
+                covers,
                 device,
             },
         );
@@ -679,8 +983,11 @@ impl<T: Processes> Batches<T> {
             .count()
     }
 
-    /// How many seeds are kept.
+    /// How many seeds are kept, an SSH key's grant counted as one.
     pub fn seeds(&self) -> usize {
-        self.by_id.values().map(|batch| batch.seeds.len()).sum()
+        self.by_id
+            .values()
+            .map(|batch| batch.seeds.len().saturating_add(batch.keys.len()))
+            .sum()
     }
 }

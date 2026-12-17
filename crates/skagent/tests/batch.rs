@@ -9,14 +9,19 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail, ensure};
+use signature::Verifier as _;
 use skagent::ancestry::{Pinned, Processes};
 use skagent::batch::{
-    Batches, Command, Ended, MAX_BATCHES, Member, Membership, Notice, Opened, Progress, Served,
-    UsedUp,
+    Batches, Command, Counted, Counts, Ended, Keeping, MAX_BATCHES, Member, Membership, Notice,
+    Numbers, Opened, Progress, Served, Signed, UsedUp,
 };
+use skagent::derived::Ed25519Seed;
 use skagent::device::DeviceIdentity;
 use skagent::pin_cache::{CredentialKey, KeyId};
+use skagent::touchless::Scope;
 use skagent_age::{Entry, FileKey, Identity, Recipient, RecipientHash, Seed, Stanza};
+use skagent_secret::SecretBuffer;
+use ssh_agent_lib::ssh_key::public::KeyData;
 
 /// Processes by pid: which one it is (never shared), and its parent's pid.
 #[derive(Clone, Default)]
@@ -78,7 +83,7 @@ fn process(pid: u32) -> (u32, u64) {
 /// The running batch the process `pid` is a member of.
 fn running_member(batches: &mut Batches<Table>, pid: u32, now: Instant) -> Option<Member> {
     let (pid, pin) = process(pid);
-    match batches.member(Pinned { pid, pin: &pin }, now)? {
+    match batches.member(Pinned { pid, pin: &pin }, Counted::Files, now)? {
         Membership::Running(member) => Some(member),
         Membership::UsedUp { .. } => None,
     }
@@ -94,13 +99,30 @@ fn member_of(batches: &mut Batches<Table>, pid: u32, now: Instant) -> Option<Str
 /// files, and how many those were.
 fn used_up_for(batches: &mut Batches<Table>, pid: u32, now: Instant) -> Option<u64> {
     let (pid, pin) = process(pid);
-    match batches.member(Pinned { pid, pin: &pin }, now)? {
-        Membership::UsedUp { files, .. } => Some(files),
+    match batches.member(Pinned { pid, pin: &pin }, Counted::Files, now)? {
+        Membership::UsedUp { number, .. } => Some(number),
         Membership::Running(_) => None,
     }
 }
 
 const LIMIT: Duration = Duration::from_mins(10);
+
+/// What a batch for `number` files at most did after `count`.
+fn files(count: u64, number: Option<u64>) -> Counts {
+    Counts {
+        files: count,
+        signatures: 0,
+        numbers: files_only(number),
+    }
+}
+
+/// A batch's numbers with `files` alone.
+fn files_only(files: Option<u64>) -> Numbers {
+    Numbers {
+        files,
+        signatures: None,
+    }
+}
 
 fn open(batches: &mut Batches<Table>, tool: u32, now: Instant) -> Result<Opened> {
     open_for(batches, tool, None, now)
@@ -116,7 +138,7 @@ fn open_for(
     batches.open(
         process(tool),
         format!("command of {tool}"),
-        (Duration::ZERO, files),
+        (Duration::ZERO, files_only(files)),
         now,
     )
 }
@@ -145,7 +167,9 @@ fn file_for(seed: &Seed, byte: u8) -> Result<(FileKey, Stanza)> {
 /// keeps that seed for the credential `byte`, derived on `device(1)`, as
 /// the agent does.
 fn keep(batches: &mut Batches<Table>, opened: &Opened, byte: u8, now: Instant) -> Result<bool> {
-    batches.count(opened.id).map_err(anyhow::Error::new)?;
+    batches
+        .count(opened.id, Counted::Files)
+        .map_err(anyhow::Error::new)?;
     let seed = seed(byte)?;
     let recipient = seed.recipient()?;
     batches.keep(
@@ -200,20 +224,25 @@ fn a_batch_lasts_what_was_asked_but_never_longer_than_allowed() -> Result<()> {
     let now = Instant::now();
     let mut batches = Batches::new(Table::usual(), LIMIT);
     ensure!(batches.limit() == LIMIT && batches.is_empty());
-    let whole = batches.open(process(10), "a".to_owned(), (Duration::ZERO, None), now)?;
+    let whole = batches.open(
+        process(10),
+        "a".to_owned(),
+        (Duration::ZERO, Numbers::default()),
+        now,
+    )?;
     ensure!(whole.lasts == LIMIT && whole.deadline == later(now, 600)?);
     ensure!(whole.command == "a");
     let shorter = batches.open(
         process(10),
         "b".to_owned(),
-        (Duration::from_mins(1), None),
+        (Duration::from_mins(1), Numbers::default()),
         now,
     )?;
     ensure!(shorter.lasts == Duration::from_mins(1) && shorter.deadline == later(now, 60)?);
     let longer = batches.open(
         process(10),
         "c".to_owned(),
-        (Duration::from_hours(2), None),
+        (Duration::from_hours(2), Numbers::default()),
         now,
     )?;
     ensure!(longer.lasts == LIMIT, "longer than allowed");
@@ -223,7 +252,12 @@ fn a_batch_lasts_what_was_asked_but_never_longer_than_allowed() -> Result<()> {
     // A process that is gone gets none, nor does anyone with a limit of zero.
     ensure!(
         batches
-            .open((50, 150), "gone".to_owned(), (Duration::ZERO, None), now)
+            .open(
+                (50, 150),
+                "gone".to_owned(),
+                (Duration::ZERO, Numbers::default()),
+                now
+            )
             .is_err()
     );
     batches.set_limit(Duration::ZERO);
@@ -247,7 +281,12 @@ fn there_are_only_so_many_batches_at_once() -> Result<()> {
     let first = opened.first().context("a batch")?;
     ensure!(batches.end(first.id, Ended::Stopped));
     ensure!(open(&mut batches, 10, now).is_err());
-    ensure!(batches.close(first.id) == Some((0, Some(Ended::Stopped))));
+    ensure!(
+        batches
+            .close(first.id)
+            .map(|(counts, ended)| (counts.files, ended))
+            == Some((0, Some(Ended::Stopped)))
+    );
     ensure!(batches.close(first.id).is_none(), "closed twice");
     open(&mut batches, 10, now)?;
     Ok(())
@@ -306,7 +345,7 @@ fn a_batch_tells_its_members_where_its_command_runs() -> Result<()> {
             words: "agenix rekey".to_owned(),
             directory: Some("~/nixos-config".to_owned()),
         },
-        (Duration::ZERO, None),
+        (Duration::ZERO, Numbers::default()),
         now,
     )?;
     ensure!(opened.command == "agenix rekey");
@@ -337,8 +376,7 @@ fn the_seed_of_the_first_request_serves_the_following() -> Result<()> {
     ensure!(keep(&mut batches, &opened, 7, now)?);
     ensure!(batches.seeds() == 1);
     let told = Progress {
-        files: 1,
-        allowed: None,
+        counts: files(1, None),
         keeps: true,
         ended: None,
     };
@@ -349,7 +387,7 @@ fn the_seed_of_the_first_request_serves_the_following() -> Result<()> {
         bail!("not served from the kept seed");
     };
     ensure!(unwrapped.expose() == file_key.expose());
-    ensure!(opened.progress.borrow().files == 2);
+    ensure!(opened.progress.borrow().counts.files == 2);
 
     // A file for somebody else isn't opened, and doesn't count.
     let (_, foreign) = file_for(&seed(8)?, 2)?;
@@ -357,7 +395,7 @@ fn the_seed_of_the_first_request_serves_the_following() -> Result<()> {
         ask(&mut batches, &opened, 7, None, &foreign, now)?,
         Served::FileKey(None)
     ));
-    ensure!(opened.progress.borrow().files == 2);
+    ensure!(opened.progress.borrow().counts.files == 2);
 
     // A request that names its identity gets that one or nothing.
     let own = seed(7)?.recipient()?;
@@ -370,7 +408,7 @@ fn the_seed_of_the_first_request_serves_the_following() -> Result<()> {
         ask(&mut batches, &opened, 7, Some(&other), &stanza, now)?,
         Served::AnotherIdentity
     ));
-    ensure!(opened.progress.borrow().files == 3);
+    ensure!(opened.progress.borrow().counts.files == 3);
 
     // Another identity has no seed here, and another batch doesn't have
     // this one's.
@@ -583,7 +621,12 @@ fn closing_a_batch_drops_its_seed_and_tells_how_it_went() -> Result<()> {
         ask(&mut batches, &opened, 7, None, &stanza, now)?,
         Served::FileKey(Some(_))
     ));
-    ensure!(batches.close(opened.id) == Some((2, None)));
+    ensure!(
+        batches
+            .close(opened.id)
+            .map(|(counts, ended)| (counts.files, ended))
+            == Some((2, None))
+    );
     ensure!(batches.is_empty() && batches.seeds() == 0);
     ensure!(matches!(
         ask(&mut batches, &opened, 7, None, &stanza, now)?,
@@ -601,25 +644,29 @@ fn closing_a_batch_drops_its_seed_and_tells_how_it_went() -> Result<()> {
 
 #[test]
 fn the_notification_of_a_batch_says_what_it_does_and_how_it_ended() {
-    let running = Notice::running("agenix rekey", (37, None), Duration::from_millis(540_001));
+    let running = Notice::running(
+        "agenix rekey",
+        files(37, None),
+        Duration::from_millis(540_001),
+    );
     assert_eq!(running.summary, "skagent batch: agenix rekey");
     assert_eq!(
         running.body,
         "37 files decrypted without a touch. Ends with the command, or in 10 minutes at most."
     );
     assert!(
-        Notice::running("x", (1, None), LIMIT)
+        Notice::running("x", files(1, None), LIMIT)
             .body
             .starts_with("1 file decrypted")
     );
     // The first file may have been for somebody else.
     assert!(
-        Notice::running("x", (0, None), LIMIT)
+        Notice::running("x", files(0, None), LIMIT)
             .body
             .starts_with("No file decrypted")
     );
 
-    let ended = Notice::ended("agenix rekey", (37, None), Ended::Unplugged);
+    let ended = Notice::ended("agenix rekey", files(37, None), Ended::Unplugged);
     assert_eq!(ended.summary, running.summary);
     assert_eq!(
         ended.body,
@@ -633,7 +680,7 @@ fn the_notification_of_a_batch_says_what_it_does_and_how_it_ended() {
         Ended::ToolGone,
     ] {
         assert!(
-            Notice::ended("x", (1, None), reason)
+            Notice::ended("x", files(1, None), reason)
                 .body
                 .starts_with(&format!("Ended: {reason}. 1 file "))
         );
@@ -647,7 +694,9 @@ fn a_batch_for_a_number_of_files_ends_with_the_last() -> Result<()> {
     let now = Instant::now();
     let mut batches = Batches::new(Table::usual(), LIMIT);
     let opened = open_for(&mut batches, 10, Some(3), now)?;
-    ensure!(opened.allowed == Some(3) && opened.progress.borrow().allowed == Some(3));
+    ensure!(
+        opened.numbers.files == Some(3) && opened.progress.borrow().counts.numbers.files == Some(3)
+    );
     ensure!(
         running_member(&mut batches, 30, now)
             .context("a member")?
@@ -674,7 +723,7 @@ fn a_batch_for_a_number_of_files_ends_with_the_last() -> Result<()> {
     // The third was the last: nothing kept, and nothing served after it.
     let told = *opened.progress.borrow();
     ensure!(
-        told.files == 3 && told.ended == Some(Ended::UsedUp) && !told.keeps,
+        told.counts.files == 3 && told.ended == Some(Ended::UsedUp) && !told.keeps,
         "{told:?}"
     );
     ensure!(batches.seeds() == 0 && batches.running() == 0);
@@ -683,7 +732,7 @@ fn a_batch_for_a_number_of_files_ends_with_the_last() -> Result<()> {
         Served::UsedUp
     ));
     ensure!(
-        batches.count(opened.id) == Err(UsedUp),
+        batches.count(opened.id, Counted::Files) == Err(UsedUp(Counted::Files)),
         "a touched file counted past the last"
     );
     Ok(())
@@ -721,7 +770,12 @@ fn a_used_up_batch_keeps_its_members_to_refuse_them() -> Result<()> {
     table.exit(30);
     table.exit(20);
     table.exit(10);
-    ensure!(batches.close(opened.id) == Some((1, Some(Ended::UsedUp))));
+    ensure!(
+        batches
+            .close(opened.id)
+            .map(|(counts, ended)| (counts.files, ended))
+            == Some((1, Some(Ended::UsedUp)))
+    );
     Ok(())
 }
 
@@ -739,8 +793,8 @@ fn files_asked_for_at_once_dont_go_past_the_number() -> Result<()> {
         ask(&mut batches, &opened, 7, None, &stanza, now)?,
         Served::FileKey(Some(_))
     ));
-    ensure!(batches.count(opened.id) == Err(UsedUp));
-    ensure!(opened.progress.borrow().files == 2);
+    ensure!(batches.count(opened.id, Counted::Files) == Err(UsedUp(Counted::Files)));
+    ensure!(opened.progress.borrow().counts.files == 2);
     Ok(())
 }
 
@@ -754,23 +808,23 @@ fn a_batch_for_no_files_isnt_opened() -> Result<()> {
 
 #[test]
 fn the_notification_of_a_batch_for_a_number_of_files_counts_down() {
-    let running = Notice::running("agenix rekey", (12, Some(30)), LIMIT);
+    let running = Notice::running("agenix rekey", files(12, Some(30)), LIMIT);
     assert_eq!(
         running.body,
         "12 of 30 files decrypted without a touch. Ends with the command, after its last \
          file, or in 10 minutes at most."
     );
     assert!(
-        Notice::running("x", (0, Some(1)), LIMIT)
+        Notice::running("x", files(0, Some(1)), LIMIT)
             .body
             .starts_with("0 of 1 file decrypted")
     );
     assert_eq!(
-        Notice::ended("agenix rekey", (30, Some(30)), Ended::UsedUp).body,
+        Notice::ended("agenix rekey", files(30, Some(30)), Ended::UsedUp).body,
         "Ended: 30 of 30 files decrypted. The command's further ones are refused."
     );
     assert!(
-        Notice::ended("x", (3, Some(30)), Ended::TimeUp)
+        Notice::ended("x", files(3, Some(30)), Ended::TimeUp)
             .body
             .starts_with("Ended: its time is up. 3 of 30 files decrypted;")
     );
@@ -799,4 +853,350 @@ fn a_seed_serves_an_identity_of_several_keys_that_names_it() -> Result<()> {
         Served::AnotherIdentity
     ));
     Ok(())
+}
+
+/// A batch of `tool` with `numbers`.
+fn open_with(
+    batches: &mut Batches<Table>,
+    tool: u32,
+    numbers: Numbers,
+    now: Instant,
+) -> Result<Opened> {
+    batches.open(
+        process(tool),
+        format!("command of {tool}"),
+        (Duration::ZERO, numbers),
+        now,
+    )
+}
+
+/// The batch the process `pid` belongs to for `what`: its command, or the
+/// number it is used up at.
+fn membership(
+    batches: &mut Batches<Table>,
+    pid: u32,
+    what: Counted,
+    now: Instant,
+) -> Option<Result<String, u64>> {
+    let (pid, pin) = process(pid);
+    match batches.member(Pinned { pid, pin: &pin }, what, now)? {
+        Membership::Running(member) => Some(Ok(member.command)),
+        Membership::UsedUp { number, .. } => Some(Err(number)),
+    }
+}
+
+/// An SSH key, as tickets and a batch know it.
+fn ssh_key(byte: u8) -> KeyId {
+    KeyId::of(CredentialKey::new("ssh:", &[byte; 32]))
+}
+
+fn derived_seed(byte: u8) -> Result<Ed25519Seed> {
+    Ed25519Seed::from_device_output(&SecretBuffer::from_slice(&[byte; 32])?)
+}
+
+const LOGINS: Scope = Scope {
+    logins: true,
+    data: false,
+    forwarded: false,
+};
+
+const DATA: Scope = Scope {
+    logins: false,
+    data: true,
+    forwarded: false,
+};
+
+/// Counts the signature that started the batch for the SSH key `byte`, and
+/// keeps what lets it sign `covers`: its seed `byte`, or a grant.
+fn keep_ssh(
+    batches: &mut Batches<Table>,
+    opened: &Opened,
+    (byte, seed): (u8, Option<&Ed25519Seed>),
+    covers: Scope,
+    now: Instant,
+) -> Result<bool> {
+    batches
+        .count(opened.id, Counted::Signatures)
+        .map_err(anyhow::Error::new)?;
+    let keeping = seed.map_or(Keeping::Grant, Keeping::Seed);
+    batches.keep_key(opened.id, ssh_key(byte), (keeping, covers), device(1), now)
+}
+
+/// What the batch does with a request of the SSH key `byte` that needs
+/// `needs`, with every security key plugged in.
+fn sign(
+    batches: &mut Batches<Table>,
+    opened: &Opened,
+    byte: u8,
+    needs: Scope,
+    now: Instant,
+) -> Result<Signed> {
+    batches.sign(opened.id, &ssh_key(byte), (needs, b"to sign"), now, |_| {
+        true
+    })
+}
+
+/// A batch serves decryptions and signatures; with numbers, only what it
+/// has one for: the other kind is an ordinary request of the batch's
+/// command, neither served nor refused.
+#[test]
+fn a_batch_serves_what_it_has_a_number_for() -> Result<()> {
+    let now = Instant::now();
+    for (numbers, files, signatures) in [
+        (Numbers::default(), true, true),
+        (files_only(Some(3)), true, false),
+        (
+            Numbers {
+                files: None,
+                signatures: Some(5),
+            },
+            false,
+            true,
+        ),
+        (
+            Numbers {
+                files: Some(3),
+                signatures: Some(5),
+            },
+            true,
+            true,
+        ),
+    ] {
+        let mut batches = Batches::new(Table::usual(), LIMIT);
+        open_with(&mut batches, 10, numbers, now)?;
+        ensure!(
+            membership(&mut batches, 30, Counted::Files, now).is_some() == files,
+            "{numbers:?}"
+        );
+        ensure!(
+            membership(&mut batches, 30, Counted::Signatures, now).is_some() == signatures,
+            "{numbers:?}"
+        );
+        ensure!(membership(&mut batches, 40, Counted::Signatures, now).is_none());
+    }
+    // Nested: the newest that serves it.
+    let table = Table::usual();
+    table.start(50, 30);
+    let mut batches = Batches::new(table, LIMIT);
+    open_with(&mut batches, 10, files_only(Some(3)), now)?;
+    let inner = Numbers {
+        files: None,
+        signatures: Some(5),
+    };
+    batches.open(
+        process(30),
+        "inner".to_owned(),
+        (Duration::ZERO, inner),
+        now,
+    )?;
+    ensure!(membership(&mut batches, 50, Counted::Files, now) == Some(Ok("command of 10".into())));
+    ensure!(membership(&mut batches, 50, Counted::Signatures, now) == Some(Ok("inner".into())));
+    ensure!(
+        batches
+            .open(
+                process(10),
+                "x".to_owned(),
+                (
+                    Duration::ZERO,
+                    Numbers {
+                        files: None,
+                        signatures: Some(0)
+                    }
+                ),
+                now
+            )
+            .is_err(),
+        "a batch for no signatures"
+    );
+    Ok(())
+}
+
+/// What a batch keeps for an SSH key after its first signature: a derived
+/// key's seed signs, a native key's grant lets it sign with `up=false`;
+/// each only what its settings covered, and only for its own key.
+#[test]
+fn an_ssh_key_signs_from_what_the_batch_keeps_for_it() -> Result<()> {
+    let now = Instant::now();
+    let mut batches = Batches::new(Table::usual(), LIMIT);
+    let opened = open(&mut batches, 10, now)?;
+    ensure!(matches!(
+        sign(&mut batches, &opened, 1, LOGINS, now)?,
+        Signed::NotKept
+    ));
+    let seed = derived_seed(1)?;
+    ensure!(keep_ssh(
+        &mut batches,
+        &opened,
+        (1, Some(&seed)),
+        LOGINS,
+        now
+    )?);
+    ensure!(keep_ssh(
+        &mut batches,
+        &opened,
+        (2, None),
+        LOGINS.and(DATA),
+        now
+    )?);
+    ensure!(batches.seeds() == 2 && opened.progress.borrow().keeps);
+    let Signed::Signature(signature) = sign(&mut batches, &opened, 1, LOGINS, now)? else {
+        bail!("the kept seed didn't sign");
+    };
+    ensure!(
+        KeyData::Ed25519(seed.public_key()?)
+            .verify(b"to sign", &signature)
+            .is_ok()
+    );
+    // Signed data, which the derived key's settings didn't cover: ordinary.
+    ensure!(matches!(
+        sign(&mut batches, &opened, 1, DATA, now)?,
+        Signed::NotKept
+    ));
+    ensure!(matches!(
+        sign(&mut batches, &opened, 2, DATA, now)?,
+        Signed::Granted
+    ));
+    // Another key, nothing kept.
+    ensure!(matches!(
+        sign(&mut batches, &opened, 3, LOGINS, now)?,
+        Signed::NotKept
+    ));
+    // Two first signatures, one from the seed, one granted.
+    ensure!(opened.progress.borrow().counts.signatures == 4);
+    ensure!(
+        Notice::running("x", opened.progress.borrow().counts, LIMIT).body
+            == "4 signatures made without a touch. Ends with the command, or in 10 minutes at most."
+    );
+
+    // A removed key goes, the batch goes on.
+    ensure!(batches.forget(&ssh_key(1)) == 1);
+    ensure!(matches!(
+        sign(&mut batches, &opened, 1, LOGINS, now)?,
+        Signed::NotKept
+    ));
+    ensure!(matches!(
+        sign(&mut batches, &opened, 2, LOGINS, now)?,
+        Signed::Granted
+    ));
+    ensure!(opened.progress.borrow().ended.is_none());
+
+    // Unplugged: over.
+    ensure!(matches!(
+        batches.sign(opened.id, &ssh_key(2), (LOGINS, b"x"), now, |_| false)?,
+        Signed::NotKept
+    ));
+    ensure!(opened.progress.borrow().ended == Some(Ended::Unplugged));
+    ensure!(batches.seeds() == 0);
+    ensure!(!keep_ssh(&mut batches, &opened, (2, None), LOGINS, now)?);
+    Ok(())
+}
+
+/// A batch for a number of signatures counts each, the first included,
+/// and refuses its members' further signatures; decryptions go on to
+/// their own number, and the batch is over once both are reached.
+#[test]
+fn a_batch_for_a_number_of_signatures_counts_each_kind_apart() -> Result<()> {
+    let now = Instant::now();
+    let mut batches = Batches::new(Table::usual(), LIMIT);
+    let numbers = Numbers {
+        files: Some(2),
+        signatures: Some(2),
+    };
+    let opened = open_with(&mut batches, 10, numbers, now)?;
+    ensure!(keep(&mut batches, &opened, 7, now)?);
+    let seed = derived_seed(1)?;
+    ensure!(keep_ssh(
+        &mut batches,
+        &opened,
+        (1, Some(&seed)),
+        LOGINS,
+        now
+    )?);
+    ensure!(matches!(
+        sign(&mut batches, &opened, 1, LOGINS, now)?,
+        Signed::Signature(_)
+    ));
+    // The signatures are done: refused, and nothing is kept for them.
+    ensure!(matches!(
+        sign(&mut batches, &opened, 1, LOGINS, now)?,
+        Signed::UsedUp
+    ));
+    ensure!(batches.count(opened.id, Counted::Signatures) == Err(UsedUp(Counted::Signatures)));
+    ensure!(!batches.keep_key(
+        opened.id,
+        ssh_key(3),
+        (Keeping::Grant, LOGINS),
+        device(1),
+        now
+    )?);
+    ensure!(membership(&mut batches, 30, Counted::Signatures, now) == Some(Err(2)));
+    ensure!(batches.seeds() == 1, "the identity's seed goes on");
+    // Decryptions go on to their own number.
+    ensure!(membership(&mut batches, 30, Counted::Files, now) == Some(Ok("command of 10".into())));
+    ensure!(opened.progress.borrow().ended.is_none());
+    let (_, stanza) = file_for(&seed_for_files()?, 7)?;
+    ensure!(matches!(
+        ask(&mut batches, &opened, 7, None, &stanza, now)?,
+        Served::FileKey(Some(_))
+    ));
+    ensure!(opened.progress.borrow().ended == Some(Ended::UsedUp));
+    ensure!(membership(&mut batches, 30, Counted::Files, now) == Some(Err(2)));
+    ensure!(
+        Notice::ended("x", opened.progress.borrow().counts, Ended::UsedUp).body
+            == "Ended: 2 of 2 files decrypted and 2 of 2 signatures made. The command's further \
+                ones are refused."
+    );
+    Ok(())
+}
+
+/// The seed `keep` keeps for the identity 7.
+fn seed_for_files() -> Result<Seed> {
+    seed(7)
+}
+
+#[test]
+fn the_notification_counts_signatures_next_to_files() {
+    let signatures = |count, number| Counts {
+        files: 0,
+        signatures: count,
+        numbers: Numbers {
+            files: None,
+            signatures: number,
+        },
+    };
+    assert_eq!(
+        Notice::running("ansible", signatures(12, Some(50)), LIMIT).body,
+        "12 of 50 signatures made without a touch. Ends with the command, after its last \
+         signature, or in 10 minutes at most."
+    );
+    assert_eq!(
+        Notice::running("x", signatures(1, None), LIMIT).body,
+        "1 signature made without a touch. Ends with the command, or in 10 minutes at most."
+    );
+    let both = Counts {
+        files: 3,
+        signatures: 1,
+        numbers: Numbers::default(),
+    };
+    assert_eq!(
+        Notice::ended("x", both, Ended::Stopped).body,
+        "Ended: stopped by the user. 3 files decrypted and 1 signature made; the command's \
+         further ones take a touch each."
+    );
+    assert_eq!(
+        Notice::running(
+            "x",
+            Counts {
+                numbers: Numbers {
+                    files: Some(3),
+                    signatures: Some(9),
+                },
+                ..both
+            },
+            LIMIT
+        )
+        .body,
+        "3 of 3 files decrypted and 1 of 9 signatures made without a touch. Ends with the \
+         command, after its last file and signature, or in 10 minutes at most."
+    );
 }

@@ -46,10 +46,12 @@ pub enum Command {
     /// private key the agent derives from the security key's answer for
     /// every signature, with the PIN and a touch.
     Ssh(SshArgs),
-    /// Run a command whose age decryptions take one touch together: the
-    /// first file its processes decrypt through `age-plugin-skagent` takes
-    /// the PIN and a touch, the following ones neither, until the command
-    /// is done or the time is up. E.g. `skagent batch -- agenix rekey`.
+    /// Run a command whose age decryptions and SSH signatures take one
+    /// touch for each key: the first file its processes decrypt through
+    /// `age-plugin-skagent`, and the first signature with a key whose
+    /// settings allow it, take the PIN and a touch, the following ones
+    /// neither, until the command is done or the time is up. E.g.
+    /// `skagent batch -- agenix rekey`.
     Batch(BatchArgs),
     /// Print the key git should sign with: the first of `skagent.signingKey`
     /// in git's configuration whose security key is plugged in, waiting for
@@ -110,9 +112,18 @@ pub struct BatchArgs {
 
     /// How many files the batch decrypts at most, the first one (which
     /// takes the touch) included. The prompt says so; the command's further
-    /// decryptions are refused.
+    /// decryptions are refused. With a number for files alone, signatures
+    /// aren't the batch's: each takes a touch.
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     pub files: Option<u32>,
+
+    /// How many SSH signatures the batch makes at most, the first of each
+    /// key (which takes the touch) included. The prompt says so; the
+    /// command's further signatures are refused. With a number for
+    /// signatures alone, decryptions aren't the batch's: each takes a
+    /// touch.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+    pub signatures: Option<u32>,
 
     /// The command to run, with its arguments.
     #[arg(

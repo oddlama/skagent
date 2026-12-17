@@ -987,9 +987,9 @@ impl Signer {
     }
 
     /// Forgets everything about `identity` after its removal or expiry: its
-    /// PIN, device binding and last failure, and revokes its in-flight
-    /// requests. Other credentials' requests continue. Returns whether a PIN
-    /// was cached.
+    /// PIN, device binding and last failure, what batches keep for it, and
+    /// revokes its in-flight requests. Other credentials' requests continue.
+    /// Returns whether a PIN was cached.
     pub async fn forget(&self, identity: &SkIdentity) -> bool {
         let mut state = self.state.lock().await;
         let mut bindings = self.router.bindings().await;
@@ -998,7 +998,9 @@ impl Signer {
         // Dropping the sender closes the channel, which revokes. The key's
         // tickets only; the PIN and the binding go with the credential's
         // last key, and every key today is its credential's own.
-        state.revocations.remove(&KeyId::of(key.clone()));
+        let key_id = KeyId::of(key.clone());
+        state.revocations.remove(&key_id);
+        state.batches.forget(&key_id);
         bindings.forget(&key);
         state.last_failure.remove(&key);
         state.cache.evict(&key)
