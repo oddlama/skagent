@@ -576,6 +576,20 @@ signs, and the server can't tell whether you touched the key.
 The keys of one security key share its PIN, cached under the strictest
 `--pin-policy` that applies to any of them.
 
+`--type mldsa44-ed25519` makes a post-quantum key instead, OpenSSH's
+`ssh-mldsa44-ed25519` (ML-DSA-44 and Ed25519, both of which a signature has
+to pass), for servers with OpenSSH 10.6:
+
+```sh
+$ skagent ssh new --type mldsa44-ed25519 --comment "work laptop"
+ssh-mldsa44-ed25519 AAAAE3Nz… skagent:v1:portable:touch:mldsa44-ed25519:3f9c… work laptop
+```
+
+Its signatures resist a quantum computer; the way to the security key
+doesn't: the answer the key is derived from crosses USB encrypted with a key
+agreed over P-256, so a recording of it, broken later, gives the key. The
+type is part of the key: the same descriptor without it is another key.
+
 skagent remembers the keys in `~/.local/state/skagent/ssh.toml`. Keep that
 file: a key's descriptor is random, and the security key can't tell it. If
 skagent can't read the file, it leaves it alone and makes no new key until

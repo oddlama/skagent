@@ -1,7 +1,6 @@
 # derived SSH keys: plan
 
-Built: steps 1 to 7. The rest (`ssh-mldsa44-ed25519`, per-host keys) is a
-plan. SSH keys derived from a security key's hmac-secret, the way age
+Built: steps 1 to 8. The rest (per-host keys) is a plan. SSH keys derived from a security key's hmac-secret, the way age
 identities are ([`age.md`](age.md)): `ssh-ed25519`, and OpenSSH's
 post-quantum `ssh-mldsa44-ed25519`. Depending on the key, the agent holds one
 for a single signature, for a batch, or while it is unlocked; a key can also
@@ -788,12 +787,27 @@ watch the test fail, restore.
    `"allow"` now. Open: the popup's words for the warning
    ([`briefs/touchless.md`](briefs/touchless.md)); with the popup no key is
    unlocked, so it never meets one.
-8. **`ssh-mldsa44-ed25519`.** The wire, ML-DSA, the composite signature,
-   tested with OpenSSH's vectors
-   (`regress/unittests/crypto/test_mldsa_eddsa.c`,
-   `testdata/draft-ietf-lamps-pq-composite-sigs.json`), and with sshd and
-   `ssh-keygen -Y verify` in a VM. `ssh-keygen -y` can't check a derivation:
-   it reads the public key stored in the file.
+8. ~~**`ssh-mldsa44-ed25519`.**~~ Done, as reviewed
+   ([`briefs/mldsa-derivation.md`](briefs/mldsa-derivation.md)): `skagent
+   ssh new --type mldsa44-ed25519`, the type in the salt, HKDF's `info` and
+   the descriptor (`skagent:v1:<mode>:<policy>:mldsa44-ed25519:<id>`; an
+   `ssh-ed25519` key's names none, as before), the 64-byte seed held by
+   unlocks and batches like the 32-byte one, hedged signatures. The wire and
+   the composite signature are `ssh-key` 0.7's, whose tests use OpenSSH's
+   vectors; the review's test vectors and fingerprints are pinned in
+   `tests/derived.rs`. A request for an `ssh-ed25519` key is the one older
+   agents know, another type's adds it, which they refuse; a recovery takes
+   4096 bytes, for the type's longer line. `ed25519-dalek` wipes its keys
+   now (its `zeroize` feature, off in the agent's own build before), and the
+   crate doesn't build without it or `ml-dsa`'s. Sessions bound to an
+   `ssh-mldsa44-ed25519` host key are verified, both halves of the
+   signature. `vm-ssh-post-quantum`, against an sshd with only such a host
+   key: listing, logins (forwarded ones too, named by the host keys each
+   bind verified), `ssh-keygen -Y verify` of two signatures that differ, a
+   key with a destination signing there, an unlocked key, recovery from
+   `ssh.toml` and, on a fresh machine, from the descriptor alone, whose key
+   without the type is another one. `ssh-keygen -y` can't check a
+   derivation: it reads the public key stored in the file.
 9. **Per-host keys.** The TPM's HMAC key, `s` and `m`, a VM test with swtpm:
    two machines with one virtual key get different keys, a cleared TPM a new
    one.
@@ -805,6 +819,5 @@ watch the test fail, restore.
 - A socket of its own for forwarding (`ForwardAgent` pointing at it, all of
   it forwarded), for clients that never bind.
 - How the agent reaches the TPM, and PCR 7 as an option.
-- `ssh-key` and `ssh-mldsa44-ed25519`.
 - The grant's screens and words, for [`pinentry.md`](pinentry.md): the
   designer's brief is [`briefs/touchless.md`](briefs/touchless.md).
