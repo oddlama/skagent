@@ -1203,13 +1203,15 @@ fn the_notification_counts_signatures_next_to_files() {
 
 /// A signature the batch granted is handed out while the batch runs, and
 /// once it did all it was started for (the signature counted), never once
-/// it ended otherwise or is gone.
+/// it ended otherwise or is gone, its time is up or its tool gone, also
+/// after it did all it was for.
 #[test]
 fn what_a_batch_granted_is_handed_out_only_while_it_serves() -> Result<()> {
     let now = Instant::now();
-    let mut batches = Batches::new(Table::usual(), LIMIT);
+    let table = Table::usual();
+    let mut batches = Batches::new(table.clone(), LIMIT);
     let running = open(&mut batches, 10, now)?;
-    ensure!(batches.still_serves(running.id));
+    ensure!(batches.still_serves(running.id, now));
     let one = Numbers {
         files: None,
         signatures: Some(1),
@@ -1219,10 +1221,17 @@ fn what_a_batch_granted_is_handed_out_only_while_it_serves() -> Result<()> {
     // nothing for more.
     ensure!(!keep_ssh(&mut batches, &used_up, (2, None), LOGINS, now)?);
     ensure!(used_up.progress.borrow().ended == Some(Ended::UsedUp));
-    ensure!(batches.still_serves(used_up.id));
+    ensure!(batches.still_serves(used_up.id, now));
+    // Its time is up: whatever was counted before isn't handed out after.
+    ensure!(!batches.still_serves(used_up.id, later(now, 600)?));
+    ensure!(!batches.still_serves(running.id, later(now, 600)?));
+    ensure!(batches.still_serves(used_up.id, later(now, 599)?));
     ensure!(batches.end(running.id, Ended::Stopped));
-    ensure!(!batches.still_serves(running.id));
+    ensure!(!batches.still_serves(running.id, now));
+    // Its tool is gone.
+    table.exit(10);
+    ensure!(!batches.still_serves(used_up.id, now));
     ensure!(batches.close(used_up.id).is_some());
-    ensure!(!batches.still_serves(used_up.id));
+    ensure!(!batches.still_serves(used_up.id, now));
     Ok(())
 }

@@ -318,8 +318,9 @@ impl Signer {
 
     /// After the security key signed what the batch `id` granted without a
     /// touch: whether the signature may be handed out. Not once the batch
-    /// ended (stopped, its time, an unplug), and not once the request was
-    /// revoked.
+    /// ended (stopped, an unplug), its time is up or its tool gone (also
+    /// for one that did all it was started for), and not once the request
+    /// was revoked.
     ///
     /// # Errors
     ///
@@ -332,7 +333,7 @@ impl Signer {
         let state = self.state.lock().await;
         ticket.check()?;
         ensure!(
-            state.batches.still_serves(id),
+            state.batches.still_serves(id, Instant::now()),
             "the batch ended while the security key signed: the signature isn't handed out"
         );
         Ok(())

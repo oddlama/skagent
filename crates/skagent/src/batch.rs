@@ -964,12 +964,17 @@ impl<T: Processes> Batches<T> {
         Ok(true)
     }
 
-    /// Whether what the batch `id` granted may still be handed out: it runs,
-    /// or did all it was started for, with what was granted counted.
-    pub fn still_serves(&self, id: BatchId) -> bool {
-        self.by_id
-            .get(&id)
-            .is_some_and(|batch| matches!(batch.ended, None | Some(Ended::UsedUp)))
+    /// Whether what the batch `id` granted may still be handed out at
+    /// `now`: it runs, or did all it was started for with what was granted
+    /// counted, and either way its time isn't up and its tool still runs.
+    /// A batch that did all it was for ended before its time, and nothing
+    /// else ends it then: its time and its tool are checked here.
+    pub fn still_serves(&self, id: BatchId, now: Instant) -> bool {
+        self.by_id.get(&id).is_some_and(|batch| {
+            matches!(batch.ended, None | Some(Ended::UsedUp))
+                && now < batch.deadline
+                && self.processes.exists(&batch.tool)
+        })
     }
 
     /// How many batches there are, ended ones whose tool still runs
