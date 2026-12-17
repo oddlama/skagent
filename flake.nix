@@ -284,6 +284,11 @@
                 package = config.packages.default;
                 testkey = config.packages.testkey;
               };
+              vm-wizard = import ./nix/tests/wizard.nix {
+                inherit pkgs;
+                package = config.packages.default;
+                testkey = config.packages.testkey;
+              };
               vm-ssh-batch = import ./nix/tests/ssh-batch.nix {
                 inherit pkgs;
                 package = config.packages.default;

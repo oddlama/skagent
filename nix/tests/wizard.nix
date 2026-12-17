@@ -1,0 +1,199 @@
+# `skagent new`, the questions on a terminal, end to end: driven through a
+# pseudo-terminal (pty-keys), with the virtual security key and askpass.
+# The first SSH key creates the credential without a question; the next
+# one comes from it; another security key without it is named, and the
+# credential created there only when that is chosen. An age identity, and
+# another one only when chosen. Stopping makes nothing; colors are the
+# basic ANSI ones, and none with NO_COLOR; without a terminal nothing is
+# asked.
+{
+  pkgs,
+  package,
+  testkey,
+}:
+let
+  common = import ./common.nix { inherit pkgs; };
+  pin = "246810";
+  socketDir = "/run/skagent-alice";
+  socket = "${socketDir}/agent.sock";
+  ageSocket = "${socketDir}/agent-age.sock";
+  touchFile = "/run/testkey-touch";
+  answerFile = "${socketDir}/pin";
+  promptLog = "${socketDir}/prompts";
+  # While this exists, the first test key is unplugged.
+  unpluggedFile = "/run/testkey-unplugged";
+  ptyKeys = pkgs.writers.writePython3Bin "pty-keys" {
+    libraries = [ pkgs.python3Packages.pexpect ];
+  } (builtins.readFile ./pty-keys.py);
+  # What alice's commands need to find the agent.
+  environment = "SKAGENT_AGE_SOCKET=${ageSocket} SSH_AUTH_SOCK=${socket}";
+in
+pkgs.testers.runNixOSTest {
+  name = "skagent-wizard";
+
+  nodes.machine = {
+    imports = [ common.virtualKeyMachine ];
+    environment.systemPackages = [
+      package
+      testkey
+      common.testAskpass
+      ptyKeys
+      pkgs.libfido2
+      pkgs.openssh
+    ];
+    security.polkit.enable = true;
+    # A logind session for alice: PINs are only cached while lock and sleep
+    # can be watched.
+    services.getty.autologinUser = "alice";
+    security.pam.services.login.rules.session.systemd.args = [ "type=wayland" ];
+    users.users.alice.isNormalUser = true;
+  };
+
+  testScript = ''
+    import re
+    import shlex
+
+    def alice(command: str) -> tuple[int, str]:
+        return machine.execute(f"su - alice -c {shlex.quote('export ${environment}; ' + command)} 2>&1")
+
+    def journal(unit: str) -> str:
+        return machine.succeed(f"journalctl -u {unit} --no-pager -o cat")
+
+    def messages(unit: str) -> str:
+        # The journal without the time of day: its microseconds are six
+        # digits, and now and then they spell a PIN.
+        return re.sub(r"T\d\d:\d\d:\d\d\.\d+Z", "", journal(unit))
+
+    def touches() -> int:
+        return journal("testkey").count("touch requested") + journal("testkey-two").count("touch requested")
+
+    def prompts() -> int:
+        return machine.succeed("cat ${promptLog} 2>/dev/null || true").count("Enter PIN")
+
+    def touched() -> None:
+        """Touches the key once it asks, and waits until it took the touch."""
+        machine.succeed("touch ${touchFile}")
+        machine.wait_until_fails("test -e ${touchFile}", timeout=30)
+
+    def wizard(answers: list[tuple[str, str]], count: int, color: bool = False) -> tuple[int, str]:
+        """Runs skagent new on a terminal of its own, typing each answer once its text shows, and touches the key `count` times. Returns its status and what it showed."""
+        keys = " ".join(f"{shlex.quote(text)} {shlex.quote(typed)}" for text, typed in answers)
+        no_color = "" if color else "NO_COLOR=1 "
+        script = f"export ${environment}; {no_color}pty-keys {keys} -- skagent new > ~/job.out 2>&1; echo $? > ~/job.status"
+        machine.succeed("rm -f /home/alice/job.out /home/alice/job.status")
+        machine.succeed(f"su - alice -c {shlex.quote(script)} >/dev/null 2>&1 &")
+        for _ in range(count):
+            touched()
+        machine.wait_for_file("/home/alice/job.status", timeout=120)
+        return int(machine.succeed("cat /home/alice/job.status").strip()), machine.succeed("cat /home/alice/job.out")
+
+    def start_key(unit: str, name: str, *extra: str) -> None:
+        machine.succeed(
+            f"systemd-run --unit {unit} --setenv SKAGENT_TESTKEY_PIN=${pin}"
+            " ${testkey}/bin/skagent-testkey --touch file --touch-file ${touchFile}"
+            f" --touch-timeout 5 --name {shlex.quote(name)} {' '.join(extra)}"
+        )
+        machine.wait_until_succeeds(f"fido2-token -L | grep -F {shlex.quote(name)} >/dev/null")
+
+    def sgr(out: str) -> set[str]:
+        """The SGR color codes in what a terminal showed."""
+        return set(re.findall(r"\x1b\[([0-9;]*)m", out))
+
+    what = "What do you want to make?"
+    kind = "Which kind of SSH key?"
+    when = "When does it take a touch?"
+    comment = "A comment, after the key's recovery descriptor"
+    down = "\\x1b[B"
+
+    machine.wait_for_unit("multi-user.target")
+    machine.wait_until_succeeds("loginctl show-user alice -p Sessions --value | grep . >/dev/null")
+    start_key("testkey", "test key one", "--unplugged-file ${unpluggedFile}")
+    # The second key stays away until it is plugged in.
+    machine.succeed("install -d -m 0700 -o alice -g users ${socketDir}")
+    machine.succeed("install -m 0600 -o alice -g users /dev/null ${answerFile}")
+    machine.succeed("echo ${pin} > ${answerFile}")
+    machine.succeed(
+        "systemd-run --unit skagent --uid alice"
+        " --setenv SKAGENT_TEST_ANSWER_FILE=${answerFile}"
+        " --setenv SKAGENT_TEST_ASKPASS_LOG=${promptLog}"
+        " ${package}/bin/skagent serve --no-pairing --no-touch-notification"
+        " --askpass /run/current-system/sw/bin/test-askpass --socket ${socket}"
+    )
+    machine.wait_for_file("${ageSocket}")
+    retry(lambda _last_try: "machine sleeps (logind)" in journal("skagent"), timeout_seconds=10)
+
+    with subtest("without a terminal nothing is asked"):
+        status, out = alice("skagent new < /dev/null")
+        assert status != 0 and "asks its questions on a terminal" in out, out
+
+    with subtest("the first SSH key creates the credential without a question, with one more touch"):
+        before = (prompts(), touches())
+        status, out = wizard([(what, "\\r"), (kind, "\\r"), (when, "\\r"), (comment, "first\\r")], 2)
+        assert status == 0, out
+        assert "Your first SSH key here" in out, out
+        # No TPM here: no question about one.
+        assert "which you can't open" in out and "Which machines" not in out, out
+        assert "The same without questions: skagent ssh new --create-credential --comment first" in out, out
+        line = re.search(r"ssh-ed25519 AAAA\S+ skagent:v1:portable:touch:[0-9a-f]{32} first", out)
+        assert line, out
+        assert (prompts(), touches()) == (before[0] + 1, before[1] + 2), (before, prompts(), touches())
+        assert line.group(0) in alice("ssh-add -L")[1]
+        assert re.search(r"\x1b\[[0-9;]*m", out) is None, "colors with NO_COLOR"
+
+    with subtest("the next key comes from that credential: one touch, nothing asked about it"):
+        before_touches = touches()
+        status, out = wizard([(what, "\\r"), (kind, f"{down}\\r"), (when, f"{down}\\r"), (comment, "\\r")], 1)
+        assert status == 0, out
+        assert "Your first SSH key here" not in out and "holds no credential" not in out, out
+        assert "The same without questions: skagent ssh new --type mldsa44-ed25519 --policy unlocked\r\n" in out, out
+        assert re.search(r"ssh-mldsa44-ed25519 AAAA\S+ skagent:v1:portable:unlocked:mldsa44-ed25519:[0-9a-f]{32}", out), out
+        assert touches() == before_touches + 1
+
+    with subtest("another security key without the credential is named; the credential is created there only when chosen"):
+        machine.succeed("touch ${unpluggedFile}")
+        machine.wait_until_succeeds("! fido2-token -L | grep -F 'test key one'")
+        start_key("testkey-two", "test key two")
+        no_credential = "test key two holds no credential for SSH keys"
+        before = (prompts(), touches())
+        status, out = wizard([(what, "\\r"), (kind, "\\r"), (when, "\\r"), (comment, "\\r"), (no_credential, f"{down}\\r")], 0)
+        assert status != 0 and "stopped: nothing was made" in out, out
+        assert (prompts(), touches()) == (before[0] + 1, before[1]), (before, prompts(), touches())
+        assert 'operation="makeCredential"' not in journal("testkey-two")
+        before = (prompts(), touches())
+        status, out = wizard([(what, "\\r"), (kind, "\\r"), (when, "\\r"), (comment, "second key\\r"), (no_credential, "\\r")], 2)
+        assert status == 0, out
+        assert "skagent ssh new --create-credential --comment 'second key'" in out, out
+        assert re.search(r"ssh-ed25519 AAAA\S+ skagent:v1:portable:touch:[0-9a-f]{32} second key", out), out
+        # The PIN for the listing, and again for the request that creates.
+        assert (prompts(), touches()) == (before[0] + 2, before[1] + 2), (before, prompts(), touches())
+
+    with subtest("an age identity, and another one only when chosen"):
+        status, out = wizard([(what, f"{down}\\r")], 2)
+        assert status == 0, out
+        assert "The same without questions: skagent age new\r\n" in out, out
+        assert re.search(r"age1pq1[0-9a-z]+", out), out
+        before_touches = touches()
+        status, out = wizard([(what, f"{down}\\r"), ("You have an age identity already.", f"{down}\\r")], 0)
+        assert status != 0 and "stopped: nothing was made" in out, out
+        assert touches() == before_touches
+
+    with subtest("Ctrl-C stops at a question, and colors are the basic ANSI ones"):
+        before = (prompts(), touches())
+        status, out = wizard([(what, "\\r"), (kind, "\\x03")], 0, color=True)
+        assert status != 0 and "stopped: nothing was made" in out, out
+        assert (prompts(), touches()) == before
+        codes = sgr(out)
+        assert codes, "no colors on a terminal"
+        # The basic colors, and attributes that leave colors alone: bold,
+        # dim, inverted for the input's cursor, struck through for a
+        # stopped answer. No 256 colors, no true color, no background.
+        attributes = (0, 1, 2, 7, 9, 22, 27, 29, 39)
+        for code in codes:
+            parts = [int(part) for part in code.split(";") if part]
+            assert all(part in attributes or 30 <= part <= 37 for part in parts), code
+
+    with subtest("PINs never reach the journal"):
+        for unit in ["skagent", "testkey", "testkey-two"]:
+            assert "${pin}" not in messages(unit), unit
+  '';
+}
