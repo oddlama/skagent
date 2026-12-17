@@ -353,6 +353,22 @@ impl UnlockedKeys {
         Ok(Signed::Signature(signature))
     }
 
+    /// Whether `key` is unlocked at `now` and its grant covers what a
+    /// request `needs`: for the order keys are listed in. Looks, ends
+    /// nothing.
+    #[must_use]
+    pub fn serves(
+        &self,
+        key: &KeyId,
+        needs: Needs,
+        now: Instant,
+        present: impl Fn(&DeviceIdentity) -> bool,
+    ) -> bool {
+        self.by_key
+            .get(key)
+            .is_some_and(|held| held.overdue(now, &present).is_none() && held.covers.covers(needs))
+    }
+
     /// Whether `key` is unlocked at `now`, and may sign: for the order keys
     /// are listed in. Looks, ends nothing.
     #[must_use]

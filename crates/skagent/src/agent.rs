@@ -2473,7 +2473,11 @@ impl Session for AgentSession {
         // Unlocked ones first: of two keys a server accepts, ssh takes the
         // first, and an unlocked key asks for nothing. The others after the
         // sk keys.
-        let held = self.shared.signer.unlocked_among(&derived).await;
+        let held = self
+            .shared
+            .signer
+            .unlocked_among(&derived, self.bindings.reach())
+            .await;
         let (held, derived): (Vec<DerivedKey>, Vec<DerivedKey>) = derived
             .into_iter()
             .partition(|key| held.contains(&key.key_id()));

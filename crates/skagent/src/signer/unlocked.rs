@@ -10,6 +10,7 @@ use tokio::sync::watch;
 use super::indicator::{Indicator, STOP, Showing, Words};
 use super::{Caching, Signer, SigningTicket, still_plugged_in};
 use crate::derived::{DerivedKey, Ed25519Seed};
+use crate::destination::Reach;
 use crate::device::DeviceIdentity;
 use crate::display::{self, MAX_COMMENT_CHARS};
 use crate::notify::Answer;
@@ -161,13 +162,28 @@ impl Signer {
             .is_held(key, Instant::now(), still_plugged_in)
     }
 
-    /// Which of `keys` are unlocked and may sign now.
-    pub async fn unlocked_among(&self, keys: &[DerivedKey]) -> std::collections::HashSet<KeyId> {
+    /// Which of `keys` are unlocked and would sign a login now for a
+    /// connection that `reach`es this far: from this machine, or through a
+    /// forwarded agent where the unlock covers that. None for a connection
+    /// nobody vouches for, which an unlock never serves.
+    pub async fn unlocked_among(
+        &self,
+        keys: &[DerivedKey],
+        reach: Reach,
+    ) -> std::collections::HashSet<KeyId> {
+        if reach == Reach::Unverified {
+            return std::collections::HashSet::new();
+        }
+        let needs = Scope {
+            logins: true,
+            data: false,
+            forwarded: reach == Reach::Forwarded,
+        };
         let state = self.state.lock().await;
         let now = Instant::now();
         keys.iter()
             .map(DerivedKey::key_id)
-            .filter(|id| state.unlocks.is_held(id, now, still_plugged_in))
+            .filter(|id| state.unlocks.serves(id, needs, now, still_plugged_in))
             .collect()
     }
 

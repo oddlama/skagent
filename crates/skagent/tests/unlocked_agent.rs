@@ -326,6 +326,11 @@ async fn an_unlock_ends_at_its_time_without_a_sweep() -> Result<()> {
 /// A host key of `seed`, and what ssh-agent's `session-bind` says for the
 /// session `id` with it.
 fn bound_to(seed: u8, id: &[u8]) -> Result<(KeyData, Extension)> {
+    bound(seed, id, false)
+}
+
+/// [`bound_to`], for a hop that forwards the agent (`forwarding`).
+fn bound(seed: u8, id: &[u8], forwarding: bool) -> Result<(KeyData, Extension)> {
     use signature::Signer as _;
     let keypair = ssh_agent_lib::ssh_key::private::Ed25519Keypair::from_seed(&[seed; 32]);
     let host_key = KeyData::Ed25519(keypair.public);
@@ -334,7 +339,7 @@ fn bound_to(seed: u8, id: &[u8]) -> Result<(KeyData, Extension)> {
         host_key: host_key.clone(),
         session_id: id.to_vec(),
         signature: keypair.try_sign(id)?,
-        is_forwarding: false,
+        is_forwarding: forwarding,
     }
     .encode(&mut details)?;
     Ok((
@@ -532,4 +537,51 @@ async fn no_unlock_is_offered_where_its_credential_keeps_no_pin() -> Result<()> 
         "{refused}"
     );
     Ok(())
+}
+
+/// An unlocked key is listed first where its unlock would sign a login:
+/// from this machine, not through a forwarded agent its unlock doesn't
+/// cover. There ssh would try it first only to be warned and touched for.
+#[tokio::test]
+async fn an_unlocked_key_is_listed_first_only_where_its_unlock_signs() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let touched = key(2, Policy::Touch)?;
+    let unlocking = key(1, Policy::Unlocked)?;
+    let mut derived = DerivedKeys::default();
+    derived.add(touched.clone())?;
+    derived.add(unlocking.clone())?;
+    let agent = SkAgent::with_stores(
+        Signer::default().without_security_keys(),
+        IdentityStore::default(),
+        (AgeIdentities::default(), derived),
+        None,
+    );
+    let running = RunningAgent::start_with(&dir.path().join("agent.sock"), agent.clone()).await?;
+    agent.signer().set_caching_available(true).await;
+    let signer = agent.signer();
+    ensure!(unlock(signer, &unlocking, 1, plugged_in()?, &signer.ticket()).await?);
+    let order = |keys: Vec<ssh_agent_lib::proto::Identity>| -> Vec<PublicCredential> {
+        keys.into_iter()
+            .map(|identity| identity.credential)
+            .collect()
+    };
+    let unlocked_first = [
+        PublicCredential::Key(unlocking.key_data()),
+        PublicCredential::Key(touched.key_data()),
+    ];
+    let mut local = running.client().await?;
+    ensure!(order(local.request_identities().await?) == unlocked_first);
+    let (_, forwarding) = bound(1, b"s1", true)?;
+    let mut forwarded = running.client().await?;
+    forwarded.extension(forwarding).await?;
+    let listed = order(forwarded.request_identities().await?);
+    ensure!(
+        listed
+            == [
+                PublicCredential::Key(touched.key_data()),
+                PublicCredential::Key(unlocking.key_data())
+            ],
+        "{listed:?}"
+    );
+    running.stop().await
 }
