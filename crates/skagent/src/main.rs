@@ -44,7 +44,11 @@ fn run(cli: Cli, color: bool) -> Result<ExitCode> {
     // all: the command it runs would inherit it.
     match cli.command {
         Command::Batch(_) => {}
-        Command::Age(_) | Command::Ssh(_) | Command::GitSigningKey(_) | Command::List(_) => {
+        Command::New(_)
+        | Command::Age(_)
+        | Command::Ssh(_)
+        | Command::GitSigningKey(_)
+        | Command::List(_) => {
             hardening::disable_core_dumps()?;
         }
         Command::Serve(_) | Command::Forget(_) | Command::Load(_) | Command::CheckConfig(_) => {
@@ -62,6 +66,7 @@ fn run(cli: Cli, color: bool) -> Result<ExitCode> {
         Command::Forget(_)
         | Command::Load(_)
         | Command::CheckConfig(_)
+        | Command::New(_)
         | Command::Age(_)
         | Command::Ssh(_)
         | Command::Batch(_)
@@ -113,6 +118,7 @@ fn run(cli: Cli, color: bool) -> Result<ExitCode> {
             writeln!(io::stdout(), "{}", git_signing::for_git(&key))
                 .context("writing the key for git")
         }
+        Command::New(socket) => skagent::wizard::run(&runtime, &age_socket(socket)?),
         Command::Age(args) => age(&runtime, args.command),
         Command::Ssh(args) => ssh(&runtime, args.command),
         Command::List(args) => list(&runtime, args),

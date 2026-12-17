@@ -322,6 +322,14 @@ pub fn ensure_debug_off() -> Result<()> {
     Ok(())
 }
 
+/// Whether this process may open the TPM at [`DEFAULT_DEVICE`]: whether
+/// there is one, and the user is allowed to. For offering per-host keys;
+/// asking the TPM still checks everything again.
+#[must_use]
+pub fn usable() -> bool {
+    check_access(Path::new(DEFAULT_DEVICE)).is_ok()
+}
+
 /// Fails with what the user can do if `path` can't be opened for reading
 /// and writing.
 fn check_access(path: &Path) -> Result<()> {

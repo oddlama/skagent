@@ -22,6 +22,7 @@ fn serve(args: &[&str]) -> Result<ServeArgs> {
         Command::Forget(_)
         | Command::Load(_)
         | Command::CheckConfig(_)
+        | Command::New(_)
         | Command::Age(_)
         | Command::Ssh(_)
         | Command::Batch(_)

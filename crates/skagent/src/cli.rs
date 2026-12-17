@@ -38,6 +38,10 @@ pub enum Command {
     /// Check the configuration file: fails if `serve` would refuse it or
     /// skip any of its settings, and says which.
     CheckConfig(CheckConfigArgs),
+    /// Make an SSH key or an age identity, asked step by step on a terminal:
+    /// the same as `skagent ssh new` and `skagent age new` without knowing
+    /// their options. It ends with the command that does the same.
+    New(AgeSocketArgs),
     /// age identities: keys on security keys that decrypt age files. Files
     /// are encrypted to an identity's recipient with stock age, and decrypted
     /// through `age-plugin-skagent`, which asks the running agent.

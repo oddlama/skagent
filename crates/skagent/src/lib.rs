@@ -47,3 +47,4 @@ pub mod socket;
 pub mod state_files;
 pub mod touchless;
 pub mod unlocked;
+pub mod wizard;
