@@ -41,7 +41,7 @@ use ssh_agent_lib::error::AgentError;
 use ssh_agent_lib::proto::extension::QueryResponse;
 use ssh_agent_lib::proto::{
     AddIdentity, AddIdentityConstrained, Extension, Identity, PublicCredential, RemoveIdentity,
-    SignRequest, Unparsed,
+    Response, SignRequest, Unparsed,
 };
 use ssh_agent_lib::ssh_key::Signature;
 use tokio::net::UnixStream;
@@ -2451,6 +2451,22 @@ fn refusal_of(error: &anyhow::Error, ticket: &SigningTicket) -> Refusal {
 
 #[async_trait]
 impl Session for AgentSession {
+    /// A message of a type the protocol doesn't know is answered with
+    /// `FAILURE` (RFC 9987 5.1), the library's default, and without its
+    /// error in the log: `ssh-add -D` still sends SSH1's
+    /// `REMOVE_ALL_RSA_IDENTITIES` (9) after the real request.
+    async fn unknown_message(
+        &mut self,
+        message_type: u8,
+        _payload: Unparsed,
+    ) -> Result<Option<Response>, AgentError> {
+        tracing::debug!(
+            message_type,
+            "answered a message of an unknown type with FAILURE"
+        );
+        Ok(None)
+    }
+
     async fn request_identities(&mut self) -> Result<Vec<Identity>, AgentError> {
         self.on_ssh_socket("listing keys")?;
         let (visible, derived): (Vec<SkIdentity>, Vec<DerivedKey>) = {

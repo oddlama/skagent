@@ -98,3 +98,36 @@ async fn the_agent_hangs_up_on_an_oversized_message() -> Result<()> {
         .context("listing keys on a new connection")?;
     agent.stop().await
 }
+
+/// One message's body from `raw`, within five seconds.
+async fn read_message(raw: &mut UnixStream) -> Result<Vec<u8>> {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut length = [0; 4];
+        raw.read_exact(&mut length).await?;
+        let mut body = vec![0; usize::try_from(u32::from_be_bytes(length))?];
+        raw.read_exact(&mut body).await?;
+        anyhow::Ok(body)
+    })
+    .await
+    .context("no answer")?
+}
+
+/// A message of a type the protocol doesn't know is answered with
+/// `FAILURE`, and the connection goes on: `ssh-add -D` still sends SSH1's
+/// `REMOVE_ALL_RSA_IDENTITIES` (9).
+#[tokio::test]
+async fn a_message_of_an_unknown_type_is_answered_with_failure() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let agent = RunningAgent::start(&dir.path().join("agent.sock")).await?;
+    let mut raw = UnixStream::connect(dir.path().join("agent.sock")).await?;
+    for unknown in [9_u8, 200] {
+        raw.write_all(&message(&[unknown])?).await?;
+        let body = read_message(&mut raw).await?;
+        ensure!(body == [5], "{unknown}: {body:?}");
+    }
+    // REQUEST_IDENTITIES on the same connection: an empty list.
+    raw.write_all(&message(&[11])?).await?;
+    let body = read_message(&mut raw).await?;
+    ensure!(body == [12, 0, 0, 0, 0], "{body:?}");
+    agent.stop().await
+}
