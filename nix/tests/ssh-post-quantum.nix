@@ -179,7 +179,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a new post-quantum key takes the PIN and two touches, and its descriptor names its type"):
         before = counts()
-        status, out = touching("skagent ssh new --type mldsa44-ed25519 --comment 'post-quantum'", 2)
+        status, out = touching("skagent ssh new --type mldsa44-ed25519 --create-credential --comment 'post-quantum'", 2)
         assert status == 0, out
         line = out.splitlines()[0]
         assert re.fullmatch(rf"ssh-mldsa44-ed25519 AAAA\S+ {descriptor} post-quantum", line), line

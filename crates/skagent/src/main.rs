@@ -178,6 +178,7 @@ fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
             key_type,
             policy,
             host,
+            create_credential,
         } => {
             let key = skagent::derived::NewKey {
                 mode: if host {
@@ -188,8 +189,20 @@ fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
                 key_type,
                 policy,
                 comment,
+                create_credential,
             };
-            let line = runtime.block_on(client::ssh_new(&age_socket(socket)?, &key))?;
+            let line = match runtime.block_on(client::ssh_new(&age_socket(socket)?, &key))? {
+                Ok(line) => line,
+                Err(missing) => bail!(
+                    "{} holds no credential SSH keys are derived from, so nothing was made. \
+                     `skagent ssh new --create-credential` creates one on it, with one more \
+                     touch: once on each security key, for its first key.",
+                    skagent::display::plain(
+                        &missing.security_key,
+                        skagent::display::MAX_COMMENT_CHARS
+                    )
+                ),
+            };
             writeln!(io::stdout(), "{line}").context("writing the new key's public key line")?;
             writeln!(
                 io::stderr(),

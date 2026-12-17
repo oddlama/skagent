@@ -240,7 +240,7 @@ pkgs.testers.runNixOSTest {
         )
         alice_ok("echo hello > ~/msg")
         start_agent("skagent")
-        status, out = touching("skagent ssh new --comment batched", 2)
+        status, out = touching("skagent ssh new --create-credential --comment batched", 2)
         assert status == 0, out
         alice_ok(f"echo {shlex.quote(out.splitlines()[0])} > ~/derived.pub && cat ~/derived.pub >> ~/.ssh/authorized_keys")
         # Outside a batch: a touch each, and the host key accepted.

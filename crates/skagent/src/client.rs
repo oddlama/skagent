@@ -190,21 +190,25 @@ pub async fn age_new(socket: &Path, another: bool) -> Result<Recipient> {
 
 /// Asks the agent to derive the new SSH key `key` from a security key
 /// (and for a per-host key, this machine's TPM). The agent asks for the
-/// PIN, and the key for a touch (two the first time). Returns the new key's
-/// public key line.
+/// PIN, and the key for a touch (two where it creates the credential).
+/// Returns the new key's public key line, or the security key that holds no
+/// credential where creating one wasn't asked for.
 ///
 /// # Errors
 ///
 /// Returns an error if the agent can't be reached, refuses, or answers
 /// something else than a public key line.
-pub async fn ssh_new(socket: &Path, key: &crate::derived::NewKey) -> Result<String> {
+pub async fn ssh_new(
+    socket: &Path,
+    key: &crate::derived::NewKey,
+) -> Result<std::result::Result<String, crate::derived::NoCredential>> {
     let details = age_request(
         socket,
         crate::derived::NEW_EXTENSION,
         crate::derived::new_request(key)?,
     )
     .await?;
-    crate::derived::decode_new_reply(&details)
+    crate::derived::decode_new_key_reply(&details)
 }
 
 /// Unlocks the derived key `key` names (by fingerprint, descriptor or

@@ -157,10 +157,9 @@ pub struct SshArgs {
 pub enum SshCommand {
     /// Derive a new SSH key from a security key and print its public key
     /// line, for `authorized_keys`. The running agent asks for the PIN;
-    /// the key then wants a touch, and one more the first time, to create
-    /// the credential keys are derived from. Every signature takes the PIN
-    /// (cached) and a touch. The comment starts with the key's recovery
-    /// descriptor: keep it.
+    /// the key then wants a touch. Every signature takes the PIN (cached)
+    /// and a touch. The comment starts with the key's recovery descriptor:
+    /// keep it.
     New {
         /// Where the agent listens for skagent's own programs.
         #[command(flatten)]
@@ -189,6 +188,14 @@ pub enum SshCommand {
         /// cleared. Takes access to /dev/tpmrm0.
         #[arg(long)]
         host: bool,
+
+        /// Create the credential SSH keys are derived from if the security
+        /// key holds none: the first key on each security key, one more
+        /// touch. Without it, a security key without the credential makes
+        /// nothing, so that plugging in another key than meant changes
+        /// nothing on it.
+        #[arg(long)]
+        create_credential: bool,
     },
     /// Bring back a derived key and print its public key line: one that was
     /// removed (`ssh-add -d`, `-D`), which the agent remembers, or one this

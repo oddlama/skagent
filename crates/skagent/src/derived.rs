@@ -1579,10 +1579,14 @@ pub struct NewKey {
     pub policy: Policy,
     /// The user's comment, after the descriptor.
     pub comment: Option<String>,
+    /// Whether the credential SSH keys are derived from may be created on
+    /// a security key that holds none: never unless asked, since it changes
+    /// the security key and decides where every later key comes from.
+    pub create_credential: bool,
 }
 
 impl NewKey {
-    /// A key of the security key alone.
+    /// A key of the security key alone, from the credential it holds.
     #[must_use]
     pub fn portable(key_type: KeyType, policy: Policy, comment: Option<&str>) -> Self {
         Self {
@@ -1590,15 +1594,47 @@ impl NewKey {
             key_type,
             policy,
             comment: comment.map(str::to_owned),
+            create_credential: false,
         }
     }
 }
 
+/// What allows creating the credential, last in a request for a new key.
+const CREATE_CREDENTIAL: &str = "create-credential";
+
+/// What a reply says when the security key holds no credential SSH keys
+/// are derived from and creating one wasn't asked for.
+const NO_CREDENTIAL: &str = "no-credential";
+
+/// A security key that holds no credential SSH keys are derived from, for a
+/// request that didn't ask to create one: nothing was made, nor touched
+/// for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoCredential {
+    /// The security key, as the popup names it.
+    pub security_key: String,
+}
+
+impl fmt::Display for NoCredential {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{} holds no credential SSH keys are derived from, and creating one wasn't asked for \
+             (`skagent ssh new --create-credential`)",
+            crate::display::shown(&self.security_key, crate::display::MAX_COMMENT_CHARS)
+        )
+    }
+}
+
+impl std::error::Error for NoCredential {}
+
 /// A request for the new derived key `key`: its policy and comment; then
 /// its type for a portable key that isn't `ssh-ed25519`; then its type and
-/// `host` for a per-host key. A portable `ssh-ed25519` key's request is the
-/// one agents knew before there were types and per-host keys; what comes
-/// after it makes those agents refuse the others.
+/// `host` for a per-host key; and where creating the credential is allowed,
+/// its type, its mode and `create-credential`. A portable `ssh-ed25519`
+/// key's request is the one agents knew before there were types and
+/// per-host keys; what comes after it makes those agents refuse the others.
+/// Agents from before the credential needed asking for create it anyway.
 ///
 /// # Errors
 ///
@@ -1606,11 +1642,14 @@ impl NewKey {
 pub fn new_request(key: &NewKey) -> Result<Vec<u8>> {
     let comment = key.comment.as_deref().unwrap_or_default();
     check_comment(comment)?;
-    let (policy, key_type) = (key.policy.label(), key.key_type.label());
+    let (policy, key_type, mode) = (key.policy.label(), key.key_type.label(), key.mode.label());
+    if key.create_credential {
+        return encode_strings(&[policy, comment, key_type, mode, CREATE_CREDENTIAL]);
+    }
     match (key.mode, key.key_type) {
         (Mode::Portable, KeyType::Ed25519) => encode_strings(&[policy, comment]),
         (Mode::Portable, KeyType::MlDsa44Ed25519) => encode_strings(&[policy, comment, key_type]),
-        (Mode::Host, _) => encode_strings(&[policy, comment, key_type, Mode::Host.label()]),
+        (Mode::Host, _) => encode_strings(&[policy, comment, key_type, mode]),
     }
 }
 
@@ -1620,7 +1659,8 @@ pub fn new_request(key: &NewKey) -> Result<Vec<u8>> {
 ///
 /// Returns an error for anything but a request [`new_request`] makes.
 pub fn decode_new_request(details: &[u8]) -> Result<NewKey> {
-    let texts = decode_string_list(details, 4)?;
+    let texts = decode_string_list(details, 5)?;
+    let mut create_credential = false;
     let (policy, comment, key_type, mode) = match texts.as_slice() {
         [policy, comment] => (policy, comment, KeyType::Ed25519, Mode::Portable),
         [policy, comment, key_type] => {
@@ -1638,6 +1678,14 @@ pub fn decode_new_request(details: &[u8]) -> Result<NewKey> {
             );
             (policy, comment, key_type.parse()?, Mode::Host)
         }
+        [policy, comment, key_type, mode, create] => {
+            ensure!(
+                create == CREATE_CREDENTIAL,
+                "a request for a new key ends with {CREATE_CREDENTIAL}, if anything"
+            );
+            create_credential = true;
+            (policy, comment, key_type.parse()?, mode.parse()?)
+        }
         _ => bail!(
             "a request for a new key has its policy, its comment, maybe its type and its mode, \
              not {} strings",
@@ -1650,6 +1698,7 @@ pub fn decode_new_request(details: &[u8]) -> Result<NewKey> {
         key_type,
         policy: policy.parse()?,
         comment: Some(comment.clone()).filter(|comment| !comment.is_empty()),
+        create_credential,
     })
 }
 
@@ -1660,6 +1709,43 @@ pub fn decode_new_request(details: &[u8]) -> Result<NewKey> {
 /// Returns an error if the line is too long to send.
 pub fn new_reply(line: &str) -> Result<Vec<u8>> {
     encode_string(line)
+}
+
+/// The reply to a request for a new derived key on a security key that
+/// holds no credential, where creating one wasn't asked for: the security
+/// key's name.
+///
+/// # Errors
+///
+/// Returns an error if it is too long to send.
+pub fn no_credential_reply(missing: &NoCredential) -> Result<Vec<u8>> {
+    encode_strings(&[NO_CREDENTIAL, &missing.security_key])
+}
+
+/// What a request for a new derived key came to: the new key's line, or a
+/// security key without the credential.
+///
+/// # Errors
+///
+/// Returns an error for anything but a reply [`new_reply`] or
+/// [`no_credential_reply`] makes.
+pub fn decode_new_key_reply(details: &[u8]) -> Result<std::result::Result<String, NoCredential>> {
+    match decode_string_list(details, 2)?.as_slice() {
+        [line] => {
+            check_line(line)?;
+            Ok(Ok(line.clone()))
+        }
+        [status, security_key] if status == NO_CREDENTIAL => {
+            ensure!(
+                security_key.len() <= MAX_COMMENT_BYTES,
+                "a security key's name of more than {MAX_COMMENT_BYTES} bytes"
+            );
+            Ok(Err(NoCredential {
+                security_key: security_key.clone(),
+            }))
+        }
+        _ => bail!("not a reply to a request for a new key"),
+    }
 }
 
 /// The public key line a reply to a request for a new derived key (or a

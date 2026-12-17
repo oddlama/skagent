@@ -229,7 +229,7 @@ pkgs.testers.runNixOSTest {
         assert touches() == before[1], "the key was asked"
         # At the touch that creates the credential: cancelled on the key,
         # which takes back what it made.
-        background("skagent ssh new")
+        background("skagent ssh new --create-credential")
         retry(lambda _last_try: created in journal("testkey"), timeout_seconds=15)
         machine.succeed("pkill -f '^skagent ssh new'")
         status, out = finished()
@@ -243,7 +243,7 @@ pkgs.testers.runNixOSTest {
     with subtest("a new key takes the PIN and two touches, and comes with its recovery descriptor"):
         before = counts()
         made = journal("testkey").count(created)
-        status, out = touching("skagent ssh new --comment 'work laptop'", 2)
+        status, out = touching("skagent ssh new --create-credential --comment 'work laptop'", 2)
         assert status == 0, out
         line = out.splitlines()[0]
         assert re.fullmatch(rf"ssh-ed25519 AAAA\S+ {descriptor} work laptop", line), line

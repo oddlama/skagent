@@ -170,7 +170,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a per-host key takes the PIN and two touches, and its descriptor says so"):
         before = counts(here)
-        line = made(here, "skagent ssh new --host --comment here", 2, rf"{host_touch} here")
+        line = made(here, "skagent ssh new --host --create-credential --comment here", 2, rf"{host_touch} here")
         assert counts(here) == (before[0] + 1, before[1] + 2), (before, counts(here))
         alice_ok(here, f"echo {shlex.quote(line)} > ~/host.pub")
         portable = made(

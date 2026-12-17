@@ -820,6 +820,7 @@ impl AgentSession {
             key_type,
             policy,
             comment,
+            create_credential,
         } = derived::decode_new_request(details)?;
         let mut user_id = [0_u8; skagent_fido::AGE_USER_ID_BYTES];
         rustix::rand::getrandom(&mut user_id, rustix::rand::GetRandomFlags::empty())
@@ -832,11 +833,20 @@ impl AgentSession {
             policy,
             id: DerivationId::random()?,
         };
-        let line =
-            Box::pin(self.derive_and_note(Making::New(user_id), descriptor, comment)).await?;
+        let making = Making::New {
+            user_id,
+            create: create_credential,
+        };
+        let reply = match Box::pin(self.derive_and_note(making, descriptor, comment)).await {
+            Ok(line) => derived::new_reply(&line)?,
+            Err(error) => match error.downcast_ref::<derived::NoCredential>() {
+                Some(missing) => derived::no_credential_reply(missing)?,
+                None => return Err(error),
+            },
+        };
         Ok(Extension {
             name: derived::NEW_EXTENSION.to_owned(),
-            details: Unparsed::from(derived::new_reply(&line)?),
+            details: Unparsed::from(reply),
         })
     }
 
@@ -902,7 +912,9 @@ impl AgentSession {
         drop(state);
         created.show_created();
         match making {
-            Making::New(_) => tracing::info!(%fingerprint, %descriptor, "derived a new SSH key"),
+            Making::New { .. } => {
+                tracing::info!(%fingerprint, %descriptor, "derived a new SSH key");
+            }
             Making::Recover(expected) => tracing::info!(
                 %fingerprint,
                 %descriptor,

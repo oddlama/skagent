@@ -349,9 +349,13 @@ impl Job for ConfirmJob<'_> {
 /// What `skagent ssh new` or `skagent ssh recover` asks of a security key.
 #[derive(Debug, Clone)]
 pub(crate) enum Making {
-    /// A new key: the credential is created if the security key holds
-    /// none, with this random user id.
-    New([u8; AGE_USER_ID_BYTES]),
+    /// A new key. Where the security key holds no credential, one is
+    /// created with this random user id if `create`, and the request
+    /// refused if not ([`derived::NoCredential`]).
+    New {
+        user_id: [u8; AGE_USER_ID_BYTES],
+        create: bool,
+    },
     /// A key made before, derived again: the credential has to be there.
     /// Its public key, if the user named it: the key has to be that one.
     Recover(Option<KeyData>),
@@ -360,7 +364,7 @@ pub(crate) enum Making {
 impl Making {
     fn request(&self) -> Request {
         match self {
-            Self::New(_) => Request::CreateSshKey,
+            Self::New { .. } => Request::CreateSshKey,
             Self::Recover(_) => Request::RecoverSshKey,
         }
     }
@@ -369,7 +373,7 @@ impl Making {
     /// a recovery is of, in words.
     fn creating<'a>(&self, recovered: &'a str) -> Creating<'a> {
         match self {
-            Self::New(_) => Creating {
+            Self::New { .. } => Creating {
                 request: self.request(),
                 what: "a new SSH key",
                 doing: "creating",
@@ -1052,7 +1056,7 @@ impl Signer {
         let key = Key {
             emoji: None,
             label: match making {
-                Making::New(_) => "New SSH key",
+                Making::New { .. } => "New SSH key",
                 Making::Recover(_) => "SSH key",
             }
             .to_owned(),
@@ -1145,7 +1149,10 @@ impl Signer {
                 "the security key holds no credential SSH keys are derived from, so no key of it \
                  is recovered from it"
             ),
-            (None, &Making::New(user_id)) => {
+            (None, &Making::New { create: false, .. }) => {
+                return Err(no_credential(security_key.as_ref()));
+            }
+            (None, &Making::New { user_id, .. }) => {
                 let (routed, pin, made) = shown
                     .run(
                         session.as_deref_mut(),
@@ -1284,4 +1291,18 @@ fn key_mismatch(descriptor: &Descriptor) -> anyhow::Error {
              another machine",
         ),
     }
+}
+
+/// The refusal of a new key on `security_key`, which holds no credential SSH
+/// keys are derived from, where creating one wasn't asked for: before any
+/// touch.
+fn no_credential(security_key: Option<&skagent_popup::SecurityKey>) -> anyhow::Error {
+    let security_key =
+        security_key.map_or_else(|| "the security key".to_owned(), |known| known.name.clone());
+    tracing::info!(
+        %security_key,
+        "the security key holds no credential SSH keys are derived from, and creating one \
+         wasn't asked for: nothing is made"
+    );
+    anyhow::Error::new(derived::NoCredential { security_key })
 }
