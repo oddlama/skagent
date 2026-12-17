@@ -1,0 +1,277 @@
+# Per-host derived SSH keys, end to end with swtpm: two machines, each with
+# a TPM of its own, and one virtual security key, whose state is copied
+# from the first to the second. `skagent ssh new --host` makes keys with
+# this machine's TPM: stock ssh logs in with them, an unlocked one holds
+# its seed, and the TPM gives the same keys after a restart. On the other
+# machine the same security key derives the same portable key and another
+# per-host one. Nothing is asked of the security key with TSS2_LOG set or
+# without access to the TPM, and a cleared TPM gives other keys.
+{
+  pkgs,
+  package,
+  testkey,
+}:
+let
+  common = import ./common.nix { inherit pkgs; };
+  pin = "246810";
+  socketDir = "/run/skagent-alice";
+  socket = "${socketDir}/agent.sock";
+  ageSocket = "${socketDir}/agent-age.sock";
+  touchFile = "/run/testkey-touch";
+  answerFile = "${socketDir}/pin";
+  promptLog = "${socketDir}/prompts";
+  # The virtual security key's credentials, which go from one machine to
+  # the other.
+  keyState = "/var/lib/testkey/key.cbor";
+  # What alice's commands need to find the agent.
+  environment = "SKAGENT_AGE_SOCKET=${ageSocket} SSH_AUTH_SOCK=${socket}";
+  machine = {
+    imports = [ common.virtualKeyMachine ];
+    environment.systemPackages = [
+      package
+      testkey
+      common.testAskpass
+      pkgs.libfido2
+      pkgs.openssh
+      pkgs.tpm2-tools
+    ];
+    virtualisation.tpm.enable = true;
+    # /dev/tpmrm0 for the tss group.
+    security.tpm2.enable = true;
+    services.openssh.enable = true;
+    security.polkit.enable = true;
+    # A logind session for alice: PINs are only cached while lock and sleep
+    # can be watched.
+    services.getty.autologinUser = "alice";
+    security.pam.services.login.rules.session.systemd.args = [ "type=wayland" ];
+    users.users.alice = {
+      isNormalUser = true;
+      extraGroups = [ "tss" ];
+    };
+  };
+in
+pkgs.testers.runNixOSTest {
+  name = "skagent-ssh-per-host";
+
+  nodes = {
+    here = machine;
+    there = machine;
+  };
+
+  testScript = ''
+    import base64
+    import re
+    import shlex
+
+    def alice(m: BaseMachine, command: str) -> tuple[int, str]:
+        return m.execute(f"su - alice -c {shlex.quote('export ${environment}; ' + command)} 2>&1")
+
+    def alice_ok(m: BaseMachine, command: str) -> str:
+        status, out = alice(m, command)
+        assert status == 0, f"{command!r} exited {status}: {out}"
+        return out
+
+    def journal(m: BaseMachine, unit: str) -> str:
+        return m.succeed(f"journalctl -u {unit} --no-pager -o cat")
+
+    def messages(m: BaseMachine, unit: str) -> str:
+        # The journal without the time of day: its microseconds are six
+        # digits, and now and then they spell a PIN.
+        return re.sub(r"T\d\d:\d\d:\d\d\.\d+Z", "", journal(m, unit))
+
+    def counts(m: BaseMachine) -> tuple[int, int]:
+        prompted = m.succeed("cat ${promptLog} 2>/dev/null || true").count("Enter PIN")
+        return (prompted, journal(m, "testkey").count("touch requested"))
+
+    def touched(m: BaseMachine) -> None:
+        """Touches the key once it asks, and waits until it took the touch."""
+        m.succeed("touch ${touchFile}")
+        m.wait_until_fails("test -e ${touchFile}", timeout=30)
+
+    def touching(m: BaseMachine, command: str, count: int) -> tuple[int, str]:
+        """Runs `command` as alice, touching the key `count` times, each once the key took the one before."""
+        alice_ok(m, "rm -f ~/job.out ~/job.status")
+        script = f"export ${environment}; {command} > ~/job.out 2>&1; echo $? > ~/job.status"
+        m.succeed(f"su - alice -c {shlex.quote(script)} >/dev/null 2>&1 &")
+        for _ in range(count):
+            touched(m)
+        m.wait_for_file("/home/alice/job.status")
+        return int(m.succeed("cat /home/alice/job.status").strip()), m.succeed("cat /home/alice/job.out")
+
+    def login_command(key: str) -> str:
+        return (
+            f"ssh -o IdentitiesOnly=yes -i ~/{key} -o StrictHostKeyChecking=accept-new"
+            " -o BatchMode=yes localhost echo logged-in"
+        )
+
+    def logged_in(m: BaseMachine, key: str) -> None:
+        """A login with the derived key in `key`, one touch offered."""
+        m.succeed("touch ${touchFile}")
+        status, out = alice(m, login_command(key))
+        assert status == 0 and "logged-in" in out, out
+
+    def quietly(m: BaseMachine, key: str) -> None:
+        """A login with `key` that asks nothing: no PIN, no touch."""
+        before = counts(m)
+        status, out = alice(m, login_command(key))
+        assert status == 0 and "logged-in" in out, out
+        assert counts(m) == before, (before, counts(m))
+
+    def start_key(m: BaseMachine) -> None:
+        m.succeed(
+            "systemd-run --unit testkey --setenv SKAGENT_TESTKEY_PIN=${pin}"
+            " ${testkey}/bin/skagent-testkey --touch file --touch-file ${touchFile}"
+            " --touch-timeout 3 --name 'test key one' --state-file ${keyState}"
+        )
+        m.wait_until_succeeds("fido2-token -L | grep -F 'test key one' >/dev/null")
+
+    def start_agent(m: BaseMachine, unit: str, *setenv: str) -> None:
+        extra = "".join(f" --setenv {variable}" for variable in setenv)
+        m.succeed(
+            f"systemd-run --unit {unit} --uid alice{extra}"
+            " --setenv SKAGENT_TEST_ANSWER_FILE=${answerFile}"
+            " --setenv SKAGENT_TEST_ASKPASS_LOG=${promptLog}"
+            " ${package}/bin/skagent serve --no-pairing --no-touch-notification"
+            " --askpass /run/current-system/sw/bin/test-askpass --socket ${socket}"
+        )
+        m.wait_for_file("${socket}")
+        m.wait_for_file("${ageSocket}")
+        retry(lambda _last_try: "machine sleeps (logind)" in journal(m, unit), timeout_seconds=10)
+
+    def stop_agent(m: BaseMachine, unit: str) -> None:
+        m.succeed(f"systemctl stop {unit}")
+        m.wait_until_fails("test -e ${socket}")
+
+    def made(m: BaseMachine, command: str, touches: int, pattern: str) -> str:
+        status, out = touching(m, command, touches)
+        assert status == 0, out
+        line = out.splitlines()[0]
+        assert re.fullmatch(pattern, line), line
+        return line
+
+    def key_bytes(line: str) -> bytes:
+        return base64.b64decode(line.split()[1])
+
+    host_touch = r"ssh-ed25519 AAAA\S+ skagent:v1:host:touch:[0-9a-f]{32}"
+    units: dict[str, list[str]] = {"here": ["skagent"], "there": ["skagent"]}
+
+    for m in [here, there]:
+        m.wait_for_unit("multi-user.target")
+        m.wait_until_succeeds("loginctl show-user alice -p Sessions --value | grep . >/dev/null")
+        m.wait_for_file("/dev/tpmrm0")
+        assert m.succeed("stat -c %G /dev/tpmrm0").strip() == "tss"
+        m.succeed("install -d -m 0700 /var/lib/testkey")
+        m.succeed("install -d -m 0700 -o alice -g users ${socketDir}")
+        m.succeed("install -m 0600 -o alice -g users /dev/null ${answerFile}")
+        m.succeed("echo ${pin} > ${answerFile}")
+    here.wait_for_unit("sshd.service")
+    start_key(here)
+    start_agent(here, "skagent")
+
+    with subtest("a per-host key takes the PIN and two touches, and its descriptor says so"):
+        before = counts(here)
+        line = made(here, "skagent ssh new --host --comment here", 2, rf"{host_touch} here")
+        assert counts(here) == (before[0] + 1, before[1] + 2), (before, counts(here))
+        alice_ok(here, f"echo {shlex.quote(line)} > ~/host.pub")
+        portable = made(
+            here, "skagent ssh new --comment portable", 1, r"ssh-ed25519 AAAA\S+ skagent:v1:portable:touch:[0-9a-f]{32} portable"
+        )
+        alice_ok(here, f"echo {shlex.quote(portable)} > ~/portable.pub")
+        held = made(
+            here,
+            "skagent ssh new --host --type mldsa44-ed25519 --policy unlocked --comment held",
+            1,
+            r"ssh-mldsa44-ed25519 AAAA\S+ skagent:v1:host:unlocked:mldsa44-ed25519:[0-9a-f]{32} held",
+        )
+        alice_ok(here, f"echo {shlex.quote(held)} > ~/held.pub")
+        alice_ok(here, "install -d -m 700 ~/.ssh && cat ~/host.pub ~/portable.pub ~/held.pub > ~/.ssh/authorized_keys")
+        assert "skagent:v1:host:touch:" in alice_ok(here, "skagent ssh list")
+
+    with subtest("a login with a per-host key takes a touch and the cached PIN"):
+        before = counts(here)
+        logged_in(here, "host.pub")
+        assert counts(here) == (before[0], before[1] + 1), (before, counts(here))
+        assert "signed with a derived key" in journal(here, "skagent")
+
+    with subtest("an unlocked per-host key holds its seed, and signs logins without a touch"):
+        alice_ok(here, "skagent forget --socket ${socket}")
+        before = counts(here)
+        logged_in(here, "held.pub")
+        assert counts(here) == (before[0] + 1, before[1] + 1), (before, counts(here))
+        assert "unlocked the key" in journal(here, "skagent")
+        quietly(here, "held.pub")
+
+    with subtest("after a restart the TPM gives the same keys"):
+        stop_agent(here, "skagent")
+        start_agent(here, "skagent-again")
+        units["here"].append("skagent-again")
+        before = counts(here)
+        logged_in(here, "host.pub")
+        assert counts(here) == (before[0] + 1, before[1] + 1), (before, counts(here))
+        logged_in(here, "held.pub")
+        stop_agent(here, "skagent-again")
+
+    with subtest("with TSS2_LOG set no per-host key is used, and the security key isn't asked"):
+        start_agent(here, "skagent-logging", "TSS2_LOG=all+trace")
+        units["here"].append("skagent-logging")
+        before = counts(here)
+        status, out = alice(here, login_command("host.pub"))
+        assert status != 0 and "logged-in" not in out, out
+        assert counts(here) == before, (before, counts(here))
+        assert "TSS2_LOG is set" in journal(here, "skagent-logging")
+        # Portable keys go on.
+        logged_in(here, "portable.pub")
+        stop_agent(here, "skagent-logging")
+        start_agent(here, "skagent-third")
+        units["here"].append("skagent-third")
+
+    with subtest("without access to the TPM no per-host key is made, before the PIN is asked"):
+        here.succeed("chmod 0600 /dev/tpmrm0")
+        before = counts(here)
+        status, out = alice(here, "skagent ssh new --host")
+        assert status != 0 and "refused; its log says why" in out, out
+        assert counts(here) == before, (before, counts(here))
+        assert "tss group" in journal(here, "skagent-third")
+        here.succeed("chmod 0660 /dev/tpmrm0")
+
+    with subtest("the same security key on another machine: the portable key is the same, the per-host one isn't"):
+        # Through the directory every machine shares.
+        here.succeed("cp ${keyState} /tmp/shared/key.cbor")
+        there.succeed("install -m 0600 /tmp/shared/key.cbor ${keyState}")
+        start_key(there)
+        # The one credential SSH keys are derived from.
+        assert "credentials=1" in journal(there, "testkey"), journal(there, "testkey")
+        start_agent(there, "skagent")
+        before = counts(there)
+        status, out = touching(there, f"skagent ssh recover {shlex.quote(portable)}", 1)
+        assert status == 0 and out.splitlines()[0] == portable, out
+        assert counts(there) == (before[0] + 1, before[1] + 1), (before, counts(there))
+        # The per-host key's line: this machine's TPM derives another key.
+        status, out = touching(there, f"skagent ssh recover {shlex.quote(line)}", 1)
+        assert status != 0, out
+        assert "derives another key than the line's" in journal(there, "skagent")
+        # Its descriptor alone: another key, under the same descriptor.
+        status, out = touching(there, f"skagent ssh recover {line.split()[2]}", 1)
+        assert status == 0, out
+        other = out.splitlines()[0]
+        assert other.split()[2] == line.split()[2] and key_bytes(other) != key_bytes(line), (other, line)
+
+    with subtest("a cleared TPM gives other per-host keys, and portable ones stay"):
+        here.succeed("TPM2TOOLS_TCTI=device:/dev/tpmrm0 tpm2_clear")
+        before = counts(here)
+        status, out = touching(here, login_command("host.pub"), 1)
+        assert status != 0 and "logged-in" not in out, out
+        assert counts(here)[1] == before[1] + 1, (before, counts(here))
+        assert "this machine's TPM was cleared since it was made" in journal(here, "skagent-third")
+        logged_in(here, "portable.pub")
+        renewed = made(here, "skagent ssh new --host --comment renewed", 1, rf"{host_touch} renewed")
+        assert key_bytes(renewed) != key_bytes(line)
+        alice_ok(here, f"echo {shlex.quote(renewed)} > ~/renewed.pub && cat ~/renewed.pub >> ~/.ssh/authorized_keys")
+        logged_in(here, "renewed.pub")
+
+    with subtest("PINs never reach the journal"):
+        for m, name in [(here, "here"), (there, "there")]:
+            for unit in units[name]:
+                assert "${pin}" not in messages(m, unit), (name, unit)
+  '';
+}

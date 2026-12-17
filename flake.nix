@@ -279,6 +279,11 @@
                 package = config.packages.default;
                 testkey = config.packages.testkey;
               };
+              vm-ssh-per-host = import ./nix/tests/ssh-per-host.nix {
+                inherit pkgs;
+                package = config.packages.default;
+                testkey = config.packages.testkey;
+              };
               vm-ssh-batch = import ./nix/tests/ssh-batch.nix {
                 inherit pkgs;
                 package = config.packages.default;
