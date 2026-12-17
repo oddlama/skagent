@@ -317,7 +317,10 @@ leaves a credential, and applied to every PIN stored, so a request that
 started before a stricter key joined stores its PIN under that key's rule
 too. `KeyId` names a derived key by a digest of its whole descriptor. A seed or a grant takes the rule of its own key, and ends
 with every event that clears PINs; a stricter sibling shortens the PIN, not
-the unlock.
+the unlock. Whether anything is kept at all follows the credential's PIN,
+for an unlock as for a batch: where the strictest rule of its keys keeps no
+PIN, no key on it is unlocked and no batch keeps anything for it, and no
+prompt offers either.
 
 ## policies
 
@@ -338,6 +341,11 @@ granted, follows consent.
   without a touch, signed data and forwarded requests where offered and
   granted, other data never, until the unlock ends: its key's lifetime and idle time, what
   clears PINs, removal, and unplugging its security key.
+- **A setting the policy can't follow is refused:** `touch = "always"` or
+  `"batch"` and `touch-data = "batch"` for a key that unlocks, `"local"`
+  for one of the policy `touch`. Where the configuration names the key by
+  its line, it says the policy and the file is refused; otherwise the agent
+  logs it when it starts, and the policy is all the key gets.
 - **`unlocked-detached`:** the same, but unplugging the security key doesn't
   end it. The PIN is dropped as now; the seed stays. For a machine that goes
   on working when its user walks away with the security key. Never a
@@ -527,8 +535,10 @@ other data its touch.
   credential's id and public key, the derivation id, the policy, algorithm,
   per host or not, the public key, and whether it was removed. Nothing
   secret.
-- **Listed** by `REQUEST_IDENTITIES` with the others; held keys, and keys
-  whose security key is plugged in, first.
+- **Listed** by `REQUEST_IDENTITIES` with the others; held keys first where
+  their unlock would sign a login for the connection (from this machine, or
+  through a forwarded agent their unlock covers), keys whose security key is
+  plugged in next.
 - **Signing** through `Signer::run` with a job of its own: routing, bindings,
   pairing, PIN cache, retry guard, tickets, cancellation, `SHOWN` before the
   touch. The rules hold because the code is shared, as for decryptions.
