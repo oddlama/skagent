@@ -48,9 +48,10 @@ impl Signer {
     /// ([`Signer::policy_for_derived`]). Not if the user didn't see that
     /// the touch unlocks the key (`granted`), not for a key whose policy
     /// doesn't unlock, not after anything evicted PINs since the request
-    /// was authorized, not while PINs can't be cached, and not if the
-    /// security key was unplugged meanwhile. Returns the unlock, for
-    /// whoever watches it.
+    /// was authorized, not where its credential's PIN couldn't be cached
+    /// (PINs aren't cached at all, or the strictest policy of the keys on
+    /// it keeps none, as for a batch), and not if the security key was
+    /// unplugged meanwhile. Returns the unlock, for whoever watches it.
     ///
     /// # Errors
     ///
@@ -64,13 +65,16 @@ impl Signer {
         ticket: &SigningTicket,
     ) -> Result<Option<Unlocked>> {
         let policy = key.descriptor().policy;
+        let own = self.policy_for_derived(key);
         let mut state = self.state.lock().await;
         // No awaits from here on: nothing evicts between the checks and the
         // keeping.
         ticket.check()?;
+        // Only where its credential's PIN would be kept (`State::keeps`, as
+        // for a batch); for as long as its own policy says.
         if !granted
             || !policy.unlocks()
-            || state.caching != Caching::Available
+            || !state.keeps(&key.key(), own)
             || !still_plugged_in(&device)
         {
             return Ok(None);
@@ -79,7 +83,7 @@ impl Signer {
             key.key_id(),
             seed,
             (device, policy.detached()),
-            (self.policy_for_derived(key), covers),
+            (own, covers),
             Instant::now(),
         )
     }

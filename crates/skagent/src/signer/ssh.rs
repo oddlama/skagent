@@ -638,8 +638,9 @@ impl Signer {
         }
         let kept = self.policy_for_derived(key);
         let state = self.state.lock().await;
-        if state.caching != Caching::Available
-            || !kept.caches()
+        // Kept where its credential's PIN would be, under the strictest
+        // policy of the keys on it; for as long as its own policy says.
+        if !state.keeps(&key.key(), kept)
             || state
                 .unlocks
                 .is_held(&key.key_id(), Instant::now(), still_plugged_in)
@@ -955,8 +956,8 @@ impl Signer {
             .unlock_offer(key, Reach::Local, may_hold)
             .await
             .context(
-                "PINs can't be cached now (lock and sleep aren't watched), or the key's \
-                 --pin-policy keeps none: nothing can be unlocked",
+                "PINs can't be cached now (lock and sleep aren't watched), or the --pin-policy \
+                 of a key on its credential keeps none: nothing can be unlocked",
             )?;
         let job = self.derived_job(key, Task::Unlock, (Some(offer), None));
         let (Derived { kept, .. }, last_word) = self.run_open(&job, ticket.clone(), None).await?;

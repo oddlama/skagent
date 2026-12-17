@@ -462,3 +462,74 @@ async fn a_derived_key_keeps_to_the_destinations_its_configuration_names() -> Re
     ensure!(listed(local.request_identities().await?).len() == 2);
     running.stop().await
 }
+
+/// An unlock is kept only where its credential's PIN would be: under the
+/// strictest policy of the keys on it, as a batch is. A sibling whose
+/// policy keeps no PIN keeps the key from being unlocked, though its own
+/// policy would keep one.
+#[tokio::test]
+async fn an_unlock_is_kept_only_where_its_credentials_pin_would_be() -> Result<()> {
+    use skagent::pin_cache::{KeyPinPolicy, KeySelector};
+    let unlocking = key(1, Policy::Unlocked)?;
+    let sibling = key(2, Policy::Touch)?;
+    let mut derived = DerivedKeys::default();
+    derived.add(unlocking.clone())?;
+    derived.add(sibling.clone())?;
+    let no_pin = KeyPinPolicy {
+        selector: KeySelector::Fingerprint(sibling.fingerprint()),
+        lifetime: Some(std::time::Duration::ZERO),
+        idle: None,
+    };
+    for (rules, kept) in [(Vec::new(), true), (vec![no_pin], false)] {
+        let signer = Signer::default()
+            .without_security_keys()
+            .with_pin_policies(rules)
+            .with_derived(&derived);
+        signer.set_caching_available(true).await;
+        ensure!(
+            unlock(&signer, &unlocking, 1, plugged_in()?, &signer.ticket()).await? == kept,
+            "kept: {kept}"
+        );
+        ensure!(signer.unlocked_keys().await == usize::from(kept));
+    }
+    Ok(())
+}
+
+/// Where the credential keeps no PIN, no prompt offers an unlock: `skagent
+/// ssh unlock` says why before anything is asked of a security key.
+#[tokio::test]
+async fn no_unlock_is_offered_where_its_credential_keeps_no_pin() -> Result<()> {
+    use skagent::pin_cache::{CachePolicy, KeyPinPolicy, KeySelector};
+    use skagent::prompt::{Askpass, PinPrompt};
+    let unlocking = key(1, Policy::Unlocked)?;
+    let sibling = key(2, Policy::Touch)?;
+    let mut derived = DerivedKeys::default();
+    derived.add(unlocking.clone())?;
+    derived.add(sibling.clone())?;
+    let no_pin = KeyPinPolicy {
+        selector: KeySelector::Fingerprint(sibling.fingerprint()),
+        lifetime: Some(std::time::Duration::ZERO),
+        idle: None,
+    };
+    let signer = Signer::new(
+        Some(PinPrompt::Askpass(Askpass::new(
+            "/nonexistent/askpass".into(),
+        ))),
+        CachePolicy::default(),
+    )
+    .without_security_keys()
+    .with_pin_policies(vec![no_pin])
+    .with_derived(&derived);
+    signer.set_caching_available(true).await;
+    let refused = signer
+        .unlock_derived(&unlocking, signer.ticket(), true)
+        .await
+        .err()
+        .map(|error| format!("{error:#}"))
+        .unwrap_or_default();
+    ensure!(
+        refused.contains("the --pin-policy of a key on its credential keeps none"),
+        "{refused}"
+    );
+    Ok(())
+}
