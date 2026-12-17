@@ -680,6 +680,28 @@ key is unplugged. Only the agent that keeps `ssh.toml` unlocks keys. While a key
 is unlocked, its private key is in skagent's memory, and anything running as
 you can log in with it without you doing anything.
 
+#### A key for this machine
+
+`--host` makes a key with this machine's TPM too: the same security key
+gives every machine another key, and only this one derives it.
+
+```sh
+$ skagent ssh new --host --policy unlocked --comment "build server"
+ssh-ed25519 AAAAC3Nz… skagent:v1:host:unlocked:3f9c… build server
+```
+
+One machine can then keep its key unlocked and another take a touch for
+every login, with one security key. A part of the key never leaves the
+machine, so a recording of the USB traffic, or a relay on it, isn't enough
+to get the key. skagent asks the TPM itself, at `/dev/tpmrm0`: on NixOS
+that takes `security.tpm2.enable = true` and you in the `tss` group.
+
+The key comes from the machine; it isn't bound to it. Whatever could ask
+the TPM as you, or read skagent's memory, can keep what the TPM gave and,
+with your security key, the PIN and a touch, derive the key anywhere.
+Clearing the TPM (a firmware reset, some firmware updates) changes the key
+for good: make a new one then.
+
 #### Many logins with one touch
 
 `skagent batch` serves SSH logins too:

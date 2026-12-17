@@ -1,6 +1,6 @@
 # derived SSH keys: plan
 
-Built: steps 1 to 8. The rest (per-host keys) is a plan. SSH keys derived from a security key's hmac-secret, the way age
+Built: steps 1 to 9; what is open is under open questions. SSH keys derived from a security key's hmac-secret, the way age
 identities are ([`age.md`](age.md)): `ssh-ed25519`, and OpenSSH's
 post-quantum `ssh-mldsa44-ed25519`. Depending on the key, the agent holds one
 for a single signature, for a batch, or while it is unlocked; a key can also
@@ -367,11 +367,16 @@ granted, follows consent.
 ## per-host keys
 
 ```
-s    = HMAC_TPM("skagent/ssh/v1/host/salt/<policy>/" ‖ hex(id))   32 bytes, to the security key
-m    = HMAC_TPM("skagent/ssh/v1/host/mix/<policy>/" ‖ hex(id))    32 bytes, never crosses USB
+s    = HMAC_TPM("skagent/ssh/v1/host/salt/<policy>/[<type>/]" ‖ hex(id))   32 bytes, to the security key
+m    = HMAC_TPM("skagent/ssh/v1/host/mix/<policy>/[<type>/]" ‖ hex(id))    32 bytes, never crosses USB
 out  = hmac-secret(s)
-seed = HKDF-SHA-256(ikm = out, salt = m, info = "skagent/ssh/v1/<algorithm>")
+seed = HKDF-SHA-256(ikm = out, salt = m, info = "skagent/ssh/v1/<type>")
 ```
+
+The type is in both labels where a portable key's salt has it: for any type
+but `ssh-ed25519`. The descriptor says `host`:
+`skagent:v1:host:<policy>[:<type>]:<id>`. `skagent ssh new --host` makes
+one.
 
 - **Chained (`s`):** the security key's answer differs on every machine. Were
   a common answer combined with the TPM's afterwards, every machine the key
@@ -397,19 +402,37 @@ The TPM:
   from its seed and the template every time, so nothing is stored. Clearing
   the TPM (a firmware reset, some updates of firmware TPMs) changes it, and
   with it every per-host key: the new ones are enrolled. Never for age
-  identities, which would lose files.
+  identities, which would lose files. The template
+  (`skagent_tpm::hmac_template`, pinned byte for byte in its tests):
+  `KEYEDHASH`, SHA-256 names, fixedTPM, fixedParent, sensitiveDataOrigin,
+  userWithAuth, noDA and sign, no policy, HMAC with SHA-256, and unique
+  `SHA-256("skagent/ssh/v1/host/key")`, so that it is skagent's key and no
+  other program's of the same template. The owner hierarchy without a
+  password; one that has one is refused.
 - **Who may ask it:** the TPM names the machine; the security key
-  authorizes. The agent may ask the TPM itself, with the user in the `tss`
-  group or through a small service; [`tpm.md`](tpm.md)'s `skagent-tpmd`
-  isn't needed for this. Open.
+  authorizes. The agent asks the TPM itself, through the kernel's resource
+  manager (`/dev/tpmrm0`), which the user has to be allowed to open (on
+  NixOS `security.tpm2.enable` and the `tss` group). It opens the TPM for a
+  request and closes it after, and asks it before anything is asked of the
+  user or the security key: no TPM, no access to it, refuses with nothing
+  asked. A service that alone may ask (like [`tpm.md`](tpm.md)'s
+  `skagent-tpmd`) narrows who can ask, not what they keep: not built.
 - **PCR 7:** not by default (the key belongs to the hardware); as an option,
   which is another key (the template differs), and one that changes with the
   Secure Boot databases ([`tpm.md`](tpm.md), boot state).
 - **A discrete TPM's bus** can be sniffed like USB: the HMAC goes through a
-  salted session with parameter encryption. A firmware TPM has no external
-  bus.
-- **`tss-esapi`** (tpm2-tss underneath), its `unsafe` confined as in the
-  other crates; shared with `tpm.md`'s plan if that is built.
+  session salted with a P-256 primary key, with parameter encryption both
+  ways. The salt key isn't checked against an endorsement: that keeps a
+  listener on the bus out, not a device that answers in the TPM's place. A
+  firmware TPM has no external bus.
+- **`tss-esapi`** 7.7 (tpm2-tss underneath), in `skagent-tpm`, which needs
+  no `unsafe` of its own; shared with `tpm.md`'s plan if that is built.
+- **`TSS2_LOG`** makes tpm2-tss log what it sends and gets, decrypted: the
+  TPM is asked nothing while it is set (`skagent_tpm::ensure_debug_off`),
+  and per-host keys are refused, like libfido2's `FIDO_DEBUG`.
+- **A key that gives another key than the one known** on a derivation says
+  that the TPM was cleared or the key is another machine's: one touch is
+  spent before that shows.
 - **Not `tpm.md`'s keys:** there the key lives in the TPM and a security key
   may unlock it; here the security key's credential is the key and the TPM
   names the machine.
@@ -808,9 +831,16 @@ watch the test fail, restore.
    `ssh.toml` and, on a fresh machine, from the descriptor alone, whose key
    without the type is another one. `ssh-keygen -y` can't check a
    derivation: it reads the public key stored in the file.
-9. **Per-host keys.** The TPM's HMAC key, `s` and `m`, a VM test with swtpm:
-   two machines with one virtual key get different keys, a cleared TPM a new
-   one.
+9. ~~**Per-host keys.**~~ Done: `skagent-tpm` (the HMAC key, the salted
+   session, tested against swtpm in the nix builds: one TPM's answers every
+   time, another's and a cleared one's others, the template pinned),
+   `MachineKey` and `Descriptor::inputs`, `skagent ssh new --host`. The test
+   key keeps its credentials in a file (`--state-file`), so that one key goes
+   into two machines. `vm-ssh-per-host`: two machines with swtpm, logins, an
+   unlocked post-quantum per-host key, the same keys after a restart,
+   `TSS2_LOG` and a closed `/dev/tpmrm0` refusing with nothing asked, the
+   second machine deriving the same portable key and another per-host one,
+   a cleared TPM refusing the old key and making new ones.
 
 ## open questions
 
@@ -818,6 +848,10 @@ watch the test fail, restore.
   names (`touch-data`), until the first key on real hardware fixes them.
 - A socket of its own for forwarding (`ForwardAgent` pointing at it, all of
   it forwarded), for clients that never bind.
-- How the agent reaches the TPM, and PCR 7 as an option.
+- PCR 7 as an option for per-host keys, and a service that alone asks the
+  TPM.
+- Telling a cleared TPM before the touch: a value of the TPM's kept with
+  each per-host key would say it, and would tie the keys of one machine
+  together in `ssh.toml`.
 - The grant's screens and words, for [`pinentry.md`](pinentry.md): the
   designer's brief is [`briefs/touchless.md`](briefs/touchless.md).
