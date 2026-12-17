@@ -563,13 +563,16 @@ touch: for servers that don't take `sk-ssh-ed25519` keys. It prints the key's
 public key line for `authorized_keys`; ssh finds the key in the agent.
 
 ```sh
-$ skagent ssh new --comment "work laptop"
+$ skagent ssh new --create-credential --comment "work laptop"
 ssh-ed25519 AAAAC3Nz… skagent:v1:portable:touch:3f9c… work laptop
 ```
 
 The comment starts with the key's recovery descriptor: keep it with the line.
-The first key on a security key takes two touches (the credential all such
-keys are derived from, then the key); every further one takes one. Unlike an
+All such keys come from one credential on the security key. The first key on
+a security key creates it, with one more touch, and only when asked to:
+`--create-credential`. Without it, a security key without the credential
+makes nothing, so a key plugged in by mistake isn't changed. Every further
+key takes one touch, with or without the flag. Unlike an
 `sk-ssh-ed25519` key, the private key exists in skagent's memory while it
 signs, and the server can't tell whether you touched the key.
 

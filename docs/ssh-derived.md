@@ -573,8 +573,16 @@ other data its touch.
   pairing, PIN cache, retry guard, tickets, cancellation, `SHOWN` before the
   touch. The rules hold because the code is shared, as for decryptions.
 - **Commands:** `skagent ssh new [--policy touch|unlocked|unlocked-detached]
-  [--type ed25519|mldsa44-ed25519] [--host] [--comment …]` makes a key and
-  prints its public key; `skagent ssh recover` takes an id (or a public key
+  [--type ed25519|mldsa44-ed25519] [--host] [--create-credential] [--comment
+  …]` makes a key and prints its public key. It derives from the credential
+  the security key holds; only with `--create-credential` does it create one
+  on a security key that holds none, which changes the security key, takes
+  one of its few slots for discoverable credentials and decides where every
+  later key comes from. Without it, such a security key makes nothing, after
+  the PIN and before a touch, and the command line says which security key
+  it was (a reply of its own, `NoCredential`). The request that allows
+  creating has a form of its own, which agents from before refuse; they
+  created the credential unasked, as they did. `skagent ssh recover` takes an id (or a public key
   line with one) and checks the key against the fingerprint where one is
   known; `skagent ssh list`; `skagent ssh unlock`. `skagent list` shows them
   under their security key.
