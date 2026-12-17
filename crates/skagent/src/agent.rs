@@ -190,6 +190,20 @@ impl SkAgent {
         &self.shared.signer
     }
 
+    /// Serves without watching logind, for tests that say themselves
+    /// whether PINs may be cached ([`SkAgent::set_caching_available`]):
+    /// watching the machine's logind, or failing to, would end what they
+    /// keep at a moment of its own. Caching stays as the caller sets it.
+    pub fn without_logind(&self) {
+        self.shared.without_logind.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether serving watches logind (see [`SkAgent::without_logind`]).
+    #[must_use]
+    pub fn watches_logind(&self) -> bool {
+        !self.shared.without_logind.load(Ordering::SeqCst)
+    }
+
     /// Whether the ssh-agent socket decrypts age files (`--age-forwarding`):
     /// for other machines, through a forwarded agent. Off unless allowed.
     pub fn allow_age_forwarding(&self, allowed: bool) {
@@ -292,6 +306,8 @@ struct Shared {
     own: Option<OwnPrograms>,
     /// Whether the ssh-agent socket decrypts age files (`--age-forwarding`).
     age_forwarding: AtomicBool,
+    /// Serving watches no logind ([`SkAgent::without_logind`]).
+    without_logind: AtomicBool,
     /// The `known_hosts` files hosts are named from, read for each request
     /// that has a host to name: ssh adds to them as it goes.
     host_files: std::sync::Mutex<Arc<Vec<PathBuf>>>,

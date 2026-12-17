@@ -44,8 +44,11 @@ impl RunningAgent {
         Self::start_with(socket, agent()).await
     }
 
-    /// `agent`, served at `socket`.
+    /// `agent`, served at `socket`. Without watching logind: a test says
+    /// itself whether PINs may be cached, and the machine's logind (or its
+    /// absence) would end what it keeps whenever it answers.
     pub async fn start_with(socket: &Path, agent: SkAgent) -> Result<Self> {
+        agent.without_logind();
         let (shutdown, shutdown_received) = oneshot::channel::<()>();
         let path = socket.to_owned();
         let task = tokio::spawn(async move {

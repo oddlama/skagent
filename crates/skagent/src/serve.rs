@@ -491,7 +491,7 @@ where
         result = age_served => result,
         result = sweep_expired(agent.clone()) => result,
         () = watch_plugs(agent.clone()) => Ok(()),
-        result = logind::watch(agent.clone()) => result,
+        result = logind::watch(agent.clone()), if agent.watches_logind() => result,
         result = shutdown => result,
     };
     agent.forget_pins("shutdown").await;

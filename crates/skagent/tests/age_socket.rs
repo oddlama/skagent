@@ -97,6 +97,8 @@ impl Running {
             (known, derived::DerivedKeys::default()),
             Some(own),
         );
+        // Caching is the test's to say, not the machine's logind's.
+        agent.without_logind();
         let served = agent.clone();
         let (shutdown, shutdown_received) = oneshot::channel::<()>();
         let (ssh_path, age_path) = (ssh.clone(), age.clone());
