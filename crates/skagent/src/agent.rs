@@ -974,6 +974,10 @@ impl AgentSession {
                 .any(|cause| cause.downcast_ref::<AnswerMismatch>() == Some(&AnswerMismatch::Key))
         });
         let (mut state, _now) = self.shared.state_now().await;
+        // Only the agent that keeps the file notes anything in it.
+        if !state.derived.owns_file() {
+            return;
+        }
         if another_key {
             match state.derived.let_go(&key.key_data()) {
                 Ok(Some(gone)) => {
