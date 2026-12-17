@@ -66,6 +66,31 @@ impl Derivation {
     }
 }
 
+/// What a security key answered for a confirming touch: its credential's
+/// signature over a random challenge, made with the PIN verified and a
+/// touch, and no secret (`docs/ssh-derived.md`, consent). It stands in for
+/// the touch a derivation would take where the agent holds the key's seed.
+#[derive(Debug)]
+pub struct Confirmation {
+    /// The authenticator data as the credential signed it.
+    pub authenticator_data: Vec<u8>,
+    /// The client data hash the request sent: random, for this request.
+    pub client_data_hash: [u8; 32],
+    /// The credential's Ed25519 signature over both.
+    pub signature: Vec<u8>,
+}
+
+impl Confirmation {
+    /// What the credential signed: the authenticator data, then the client
+    /// data hash.
+    #[must_use]
+    pub fn signed_message(&self) -> Vec<u8> {
+        let mut message = self.authenticator_data.clone();
+        message.extend_from_slice(&self.client_data_hash);
+        message
+    }
+}
+
 /// `bytes` as an age credential's public key, if it is one.
 fn public_key(bytes: &[u8]) -> Option<[u8; AGE_PUBLIC_KEY_BYTES]> {
     bytes.try_into().ok()
@@ -322,6 +347,52 @@ impl Device {
         salt: &[u8; 32],
         pin: &SecretBuffer,
     ) -> Result<Derivation> {
+        let (assertion, signed) = self.signed_assertion(rp, id, Some(salt), pin)?;
+        let secret = assertion
+            .with_hmac_secret(0, SecretBuffer::from_slice)
+            .with_context(|| format!("{} returned no secret for {}", self.path, rp.what))?
+            .context("keeping the derived secret in locked memory")?;
+        ensure!(
+            secret.len() == DERIVED_SECRET_BYTES,
+            "{} derived a secret of {} bytes instead of {DERIVED_SECRET_BYTES}",
+            self.path,
+            secret.len()
+        );
+        let Confirmation {
+            authenticator_data,
+            client_data_hash,
+            signature,
+        } = signed;
+        Ok(Derivation {
+            secret,
+            authenticator_data,
+            client_data_hash,
+            signature,
+        })
+    }
+
+    /// A confirming touch with the credential `id` of `rp`: see
+    /// [`Device::confirm_ssh`].
+    pub(crate) fn confirm_on(
+        &mut self,
+        rp: Deriving,
+        id: &[u8],
+        pin: &SecretBuffer,
+    ) -> Result<Confirmation> {
+        Ok(self.signed_assertion(rp, id, None, pin)?.1)
+    }
+
+    /// One assertion of the credential `id` of `rp` with the PIN and a
+    /// touch, over a random client data hash, and with hmac-secret for
+    /// `salt` if given: the assertion, and what the credential signed. Its
+    /// flags are checked: the PIN verified, a touch seen.
+    fn signed_assertion(
+        &mut self,
+        rp: Deriving,
+        id: &[u8],
+        salt: Option<&[u8; 32]>,
+        pin: &SecretBuffer,
+    ) -> Result<(raw::Assertion, Confirmation)> {
         let terminated = nul_terminated_pin(pin)?;
         let pin = CStr::from_bytes_with_nul(terminated.expose())
             .context("the PIN contains a NUL byte")?;
@@ -343,11 +414,18 @@ impl Device {
         // nothing here asks it to.
         assertion.set_user_presence(raw::Opt::True)?;
         assertion.set_user_verification(raw::Opt::Omit)?;
-        assertion.derive_with(salt)?;
+        if let Some(salt) = salt {
+            assertion.derive_with(salt)?;
+        }
+        let doing = if salt.is_some() {
+            "deriving a secret"
+        } else {
+            "confirming with a touch"
+        };
 
         self.inner
             .get_assert(&mut assertion, Some(pin))
-            .with_context(|| format!("deriving a secret for {} on {}", rp.what, self.path))?;
+            .with_context(|| format!("{doing} for {} on {}", rp.what, self.path))?;
 
         if assertion.count() != 1 {
             bail!(
@@ -365,23 +443,15 @@ impl Device {
                 self.path
             )
         })?;
-        check_derivation_flags(flags).with_context(|| format!("deriving on {}", self.path))?;
-        let secret = assertion
-            .with_hmac_secret(0, SecretBuffer::from_slice)
-            .with_context(|| format!("{} returned no secret for {}", self.path, rp.what))?
-            .context("keeping the derived secret in locked memory")?;
-        ensure!(
-            secret.len() == DERIVED_SECRET_BYTES,
-            "{} derived a secret of {} bytes instead of {DERIVED_SECRET_BYTES}",
-            self.path,
-            secret.len()
-        );
-        Ok(Derivation {
-            secret,
-            authenticator_data,
-            client_data_hash,
-            signature,
-        })
+        check_derivation_flags(flags).with_context(|| format!("{doing} on {}", self.path))?;
+        Ok((
+            assertion,
+            Confirmation {
+                authenticator_data,
+                client_data_hash,
+                signature,
+            },
+        ))
     }
 }
 

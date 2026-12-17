@@ -15,7 +15,7 @@ use anyhow::{Result, ensure};
 use skagent_secret::SecretBuffer;
 
 use crate::age::Deriving;
-use crate::{AGE_PUBLIC_KEY_BYTES, AGE_USER_ID_BYTES, Derivation, Device};
+use crate::{AGE_PUBLIC_KEY_BYTES, AGE_USER_ID_BYTES, Confirmation, Derivation, Device};
 
 /// The relying party of the credential SSH keys are derived from.
 pub const SSH_DERIVED_RP_ID: &str = "skagent:ssh";
@@ -113,5 +113,24 @@ impl Device {
         pin: &SecretBuffer,
     ) -> Result<Derivation> {
         self.derive_on(SSH, &credential.id, salt, pin)
+    }
+
+    /// A confirming touch with `credential`: an assertion with the PIN and
+    /// a touch over a random challenge, which derives nothing. Where the
+    /// agent holds a key's seed it stands in for the derivation a touch
+    /// would otherwise take (`docs/ssh-derived.md`, consent). The flags
+    /// are checked; the caller checks the signature with the credential's
+    /// public key.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the security key refuses (no touch, a wrong
+    /// PIN), or answers without the PIN verified or a touch seen.
+    pub fn confirm_ssh(
+        &mut self,
+        credential: &SshCredential,
+        pin: &SecretBuffer,
+    ) -> Result<Confirmation> {
+        self.confirm_on(SSH, &credential.id, pin)
     }
 }
