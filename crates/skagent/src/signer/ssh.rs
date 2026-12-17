@@ -21,12 +21,14 @@ use skagent_secret::SecretBuffer;
 use ssh_agent_lib::ssh_key::Signature;
 use ssh_agent_lib::ssh_key::public::Ed25519PublicKey;
 
+use super::batch::SshOffer;
 use super::create::{Creating, Opened, Touches};
 use super::{
-    Asked, Caching, Job, Signer, SigningTicket, Work, final_state, popup_request, show_best_effort,
-    still_plugged_in,
+    Asked, Caching, Job, Signer, SigningTicket, Work, final_state, log_started, popup_request,
+    show_best_effort, still_plugged_in,
 };
 use crate::age::{AnswerMismatch, signed_by};
+use crate::batch::{Counted, Keeping, Member, Signed as BatchSigned, UsedUp};
 use crate::derived::{self, DerivedKey, DerivedKeys, Descriptor, Ed25519Seed};
 use crate::destination::{Purpose, Reach};
 use crate::device::DeviceIdentity;
@@ -86,6 +88,9 @@ struct DerivedJob<'a> {
     task: Task<'a>,
     /// What the request offers to unlock, if it does.
     unlock: Option<UnlockOffer>,
+    /// What the request starts for a batch, if it is a member's first with
+    /// the key.
+    batch: Option<SshOffer>,
     credential: CredentialKey,
     popup_key: Key,
     described: String,
@@ -95,7 +100,7 @@ struct DerivedJob<'a> {
 
 /// What a derivation gives: the signature it was for, if any, and the seed
 /// with the plug-in it came from where the request offered to unlock the
-/// key, to be kept if the user saw that.
+/// key or to keep it for a batch, to be kept if the user saw that.
 struct Derived {
     signature: Option<Signature>,
     kept: Option<(Ed25519Seed, DeviceIdentity)>,
@@ -141,15 +146,16 @@ impl Job for DerivedJob<'_> {
             Task::Sign { purpose, .. } => purpose.to_string(),
             Task::Unlock => "unlock it".to_owned(),
         };
-        match (self.unlock, &self.task) {
-            (Some(offer), Task::Sign { .. }) => {
+        match (self.unlock, &self.task, &self.batch) {
+            (Some(offer), Task::Sign { .. }, _) => {
                 format!(
                     "{purpose}, and then keep the key unlocked: {}",
                     offer.grants()
                 )
             }
-            (Some(offer), Task::Unlock) => format!("{purpose}: {}", offer.grants()),
-            (None, _) => purpose,
+            (Some(offer), Task::Unlock, _) => format!("{purpose}: {}", offer.grants()),
+            (None, Task::Sign { .. }, Some(batch)) => format!("{purpose}{}", batch.grants()),
+            (None, _, _) => purpose,
         }
     }
 
@@ -197,7 +203,7 @@ impl Job for DerivedJob<'_> {
         };
         Ok(Derived {
             signature,
-            kept: self.unlock.map(|_| (seed, device.clone())),
+            kept: (self.unlock.is_some() || self.batch.is_some()).then(|| (seed, device.clone())),
         })
     }
 
@@ -210,12 +216,12 @@ impl Job for DerivedJob<'_> {
     }
 
     fn grants(&self) -> bool {
-        self.unlock.is_some()
+        self.unlock.is_some() || self.batch.is_some()
     }
 
     fn popup_shows_grant(&self) -> bool {
-        // The popup has no words for an unlock yet
-        // (`docs/briefs/touchless.md`): never unlocked through it.
+        // The popup has no words for an unlock or a batch of signatures yet
+        // (`docs/briefs/touchless.md`): never unlocked or kept through it.
         false
     }
 }
@@ -443,21 +449,38 @@ impl Signer {
     }
 
     /// What `key` may do without a touch, as its policy and its
-    /// configuration offer it: nothing for a key of the policy `touch`; for
-    /// one that unlocks, logins from this machine and signed data where
-    /// `touch-data` says so. Forwarded requests always take a touch or are
-    /// refused until a confirming touch exists (`docs/ssh-derived.md`,
-    /// forwarded requests): `forwarded = "allow"` counts as `"touch"`.
+    /// configuration offer it. A key of the policy `touch`: logins in
+    /// batches unless `touch = "always"`, signed data in batches where
+    /// `touch-data` says so; its policy is the most it may do, so `"local"`
+    /// counts as `"batch"`. One that unlocks: logins from this machine and
+    /// signed data where `touch-data = "local"` says so; batches play no
+    /// part. Forwarded requests always take a touch or are refused until a
+    /// confirming touch exists (`docs/ssh-derived.md`, forwarded requests):
+    /// `forwarded = "allow"` counts as `"touch"`.
     fn derived_settings(&self, key: &DerivedKey) -> Settings {
         let configured = self.config.key(&key.fingerprint());
         let unlocks = key.descriptor().policy.unlocks();
+        let touch_data = configured.and_then(|configured| configured.touch_data);
+        let (logins, data) = if unlocks {
+            (
+                Touch::Local,
+                touch_data
+                    .filter(|data| *data == Touch::Local)
+                    .unwrap_or(Touch::Always),
+            )
+        } else {
+            let logins = configured
+                .and_then(|configured| configured.touch)
+                .unwrap_or(Touch::Batch);
+            (
+                logins.min(Touch::Batch),
+                touch_data.unwrap_or(Touch::Always).min(Touch::Batch),
+            )
+        };
         Settings {
             verify_required: true,
-            logins: if unlocks { Touch::Local } else { Touch::Always },
-            data: configured
-                .and_then(|configured| configured.touch_data)
-                .filter(|_| unlocks)
-                .unwrap_or(Touch::Always),
+            logins,
+            data,
             forwarded: match configured.and_then(|configured| configured.forwarded) {
                 Some(Forwarded::Refuse) => Forwarded::Refuse,
                 _ => Forwarded::Touch,
@@ -512,7 +535,9 @@ impl Signer {
     /// saw that: then it is held. The PIN of its credential is cached under
     /// the strictest of its keys' policies, whatever this one's is.
     /// `may_hold`: whether this agent may hold seeds, see
-    /// [`crate::derived::DerivedKeys::owns_file`].
+    /// [`crate::derived::DerivedKeys::owns_file`]. `peer`: the client (its
+    /// pid, and a pidfd of it), whose batch a key of the policy `touch`
+    /// signs for ([`Signer::sign`]); the batch keeps the key's seed.
     ///
     /// # Errors
     ///
@@ -525,7 +550,7 @@ impl Signer {
         data: &[u8],
         ticket: SigningTicket,
         (purpose, caller, reach): (&Purpose, Option<&Caller>, Reach),
-        may_hold: bool,
+        (may_hold, peer): (bool, Option<(u32, &std::os::fd::OwnedFd)>),
     ) -> Result<(Signature, Option<Unlocked>)> {
         match touchless::decide(self.derived_settings(key), Kind::of(purpose), reach) {
             Decision::Refuse => bail!(
@@ -542,24 +567,35 @@ impl Signer {
                     return Ok((signature, None));
                 }
             }
-            // Not yet a batch's: derived keys come next.
+            // A batch's seed is held like an unlock's: only by the agent
+            // that writes the key's removal down.
+            Decision::Batch { needs, offers } if may_hold => {
+                if let Some(member) = self.signing_batch(peer).await? {
+                    let task = Task::Sign {
+                        data,
+                        purpose,
+                        caller,
+                    };
+                    let signature = Box::pin(self.sign_derived_as_member(
+                        key,
+                        (task, data),
+                        ticket,
+                        &member,
+                        (needs, offers),
+                    ))
+                    .await?;
+                    return Ok((signature, None));
+                }
+            }
             Decision::Batch { .. } | Decision::Touch => {}
         }
-        let job = DerivedJob {
-            key,
-            task: Task::Sign {
-                data,
-                purpose,
-                caller,
-            },
-            unlock: self.unlock_offer(key, reach, may_hold).await,
-            credential: key.key(),
-            popup_key: self.derived_popup_key(key),
-            described: self.describe_derived(key),
-            // Notifications show it: as safe as an sk key's name.
-            name: display::shown(&self.derived_name(key), MAX_COMMENT_CHARS),
-            policy: self.policy_for_derived(key),
+        let task = Task::Sign {
+            data,
+            purpose,
+            caller,
         };
+        let unlock = self.unlock_offer(key, reach, may_hold).await;
+        let job = self.derived_job(key, task, (unlock, None));
         let (Derived { signature, kept }, last_word) =
             self.run_open(&job, ticket.clone(), None).await?;
         let signature = signature.context("a signature's derivation signed nothing")?;
@@ -568,6 +604,97 @@ impl Signer {
             .await?;
         last_word.done();
         Ok((signature, unlocked))
+    }
+
+    /// A derivation of `key` for `task`, which offers `unlock` or starts
+    /// `batch`, if either.
+    fn derived_job<'a>(
+        &self,
+        key: &'a DerivedKey,
+        task: Task<'a>,
+        (unlock, batch): (Option<UnlockOffer>, Option<SshOffer>),
+    ) -> DerivedJob<'a> {
+        DerivedJob {
+            key,
+            task,
+            unlock,
+            batch,
+            credential: key.key(),
+            popup_key: self.derived_popup_key(key),
+            described: self.describe_derived(key),
+            // Notifications show it: as safe as an sk key's name.
+            name: display::shown(&self.derived_name(key), MAX_COMMENT_CHARS),
+            policy: self.policy_for_derived(key),
+        }
+    }
+
+    /// Signs `data` with `key` for `task`, for `member` of a batch whose
+    /// kept seed has to cover `needs`: with that seed and without the
+    /// security key if it does, else as the member's first with the key,
+    /// whose seed the batch keeps to sign `offers` if the user saw that.
+    /// Members that ask meanwhile wait for it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error where [`Signer::sign_derived`] does, and if the
+    /// batch made its signatures.
+    async fn sign_derived_as_member(
+        &self,
+        key: &DerivedKey,
+        (task, data): (Task<'_>, &[u8]),
+        ticket: SigningTicket,
+        member: &Member,
+        (needs, offers): (Scope, Scope),
+    ) -> Result<Signature> {
+        let key_id = key.key_id();
+        let mut turn = None;
+        loop {
+            match self.sign_in_batch(member.id, &key_id, needs, data).await? {
+                BatchSigned::UsedUp => {
+                    return Err(anyhow::Error::new(UsedUp(Counted::Signatures)));
+                }
+                BatchSigned::Signature(signature) => {
+                    tracing::info!(
+                        key = %self.describe_derived(key),
+                        batch = %member.id,
+                        command = %member.command,
+                        "signed in a batch with its seed, without a touch"
+                    );
+                    return Ok(signature);
+                }
+                BatchSigned::Granted => {
+                    bail!(
+                        "a batch kept a grant for a derived key, which has none: nothing is signed"
+                    )
+                }
+                BatchSigned::NotKept if turn.is_none() => {
+                    turn = Some(Self::batch_turn(member, &ticket).await?);
+                }
+                BatchSigned::NotKept => break,
+            }
+        }
+        let job = self.derived_job(key, task, (None, Some(SshOffer::of(member, offers))));
+        let (Derived { signature, kept }, last_word) =
+            self.run_open(&job, ticket.clone(), None).await?;
+        let signature = signature.context("a signature's derivation signed nothing")?;
+        let granted = last_word.granted() && last_word.touched();
+        let kept = match kept {
+            Some((seed, device)) => {
+                self.keep_for_batch(
+                    (member.id, key_id),
+                    (Keeping::Seed(&seed), offers),
+                    device,
+                    &ticket,
+                    granted,
+                )
+                .await?
+            }
+            None => false,
+        };
+        log_started(&job.described, member, kept, granted);
+        last_word.done();
+        drop(turn);
+        Ok(signature)
     }
 
     /// Holds what `job` kept, if the user saw that its touch unlocks the
@@ -650,16 +777,7 @@ impl Signer {
                 "PINs can't be cached now (lock and sleep aren't watched), or the key's \
                  --pin-policy keeps none: nothing can be unlocked",
             )?;
-        let job = DerivedJob {
-            key,
-            task: Task::Unlock,
-            unlock: Some(offer),
-            credential: key.key(),
-            popup_key: self.derived_popup_key(key),
-            described: self.describe_derived(key),
-            name: display::shown(&self.derived_name(key), MAX_COMMENT_CHARS),
-            policy: self.policy_for_derived(key),
-        };
+        let job = self.derived_job(key, Task::Unlock, (Some(offer), None));
         let (Derived { kept, .. }, last_word) = self.run_open(&job, ticket.clone(), None).await?;
         let unlocked = self
             .unlocked(&job, kept, last_word.granted(), &ticket)
