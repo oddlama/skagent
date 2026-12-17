@@ -696,7 +696,9 @@ does: Stop, the screen lock, sleep, an unplug, `skagent forget`, its time.
   alone no files.
 
 For a derived key skagent keeps the key in memory while the batch runs, as
-for age files; only the agent that keeps `ssh.toml` does.
+for age files; only the agent that keeps `ssh.toml` does. Where your PIN
+isn't cached (`--pin-lifetime 0`, or a `--pin-policy` that keeps none for
+the key), a batch keeps nothing either.
 
 Post-quantum keys are planned ([`docs/ssh-derived.md`](docs/ssh-derived.md)).
 
@@ -773,7 +775,8 @@ is bounded:
   Other programs still get a touch prompt for every file.
 - **It ends with the command,** or after 10 minutes if that comes first.
   `skagent batch --for 2m` asks for less, `skagent serve --batch-lifetime`
-  changes the limit, and `--batch-lifetime 0` turns batches off.
+  changes the limit, and `--batch-lifetime 0` turns batches off. So does
+  `--pin-lifetime 0`: a batch keeps nothing where no PIN is kept.
 - **It ends early** when you lock the screen, the machine goes to sleep, you
   unplug the security key, press Stop or run `skagent forget`. What the
   command decrypts after that takes a touch per file again.

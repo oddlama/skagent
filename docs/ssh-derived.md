@@ -476,9 +476,17 @@ already trusts, not a way to notice relays in general.
 - **What is kept:** a derived key's seed, like an unlock's (only by the
   agent that keeps `ssh.toml`), which signs under the signer's state lock;
   for an sk key, a grant to sign with `up=false`, counted before the
-  security key is asked. A signature made with a grant while the batch
-  ended is thrown away. Members that ask while the first request for a key
-  is at the security key wait for it.
+  security key is asked. A signature made with a grant is thrown away if
+  meanwhile the batch ended, its time is up or its tool is gone, also when
+  the batch did all it was started for. Members that ask while the first
+  request for a key is at the security key wait for it.
+- **Kept where a PIN would be:** only while PINs can be cached and the
+  key's credential keeps its PIN under its policy in effect: with
+  `--pin-lifetime 0` nobody is a batch's member, and no prompt offers one,
+  for signatures and decryptions alike.
+- **Removing a key** lets go of what batches keep for it, of its unlock and
+  of its requests before the removal is written down; if writing fails,
+  the key stays, holding nothing.
 - **Not with the popup** until it has screens for it
   ([`briefs/touchless.md`](briefs/touchless.md)): no member is looked up, and
   the jobs say the popup shows no grant.
