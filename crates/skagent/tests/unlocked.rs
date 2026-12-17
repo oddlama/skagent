@@ -7,13 +7,12 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use signature::Verifier as _;
-use skagent::derived::Ed25519Seed;
+use skagent::derived::{DerivedSeed, KeyType};
 use skagent::device::DeviceIdentity;
 use skagent::pin_cache::{CachePolicy, CredentialKey, KeyId};
 use skagent::touchless::Scope;
 use skagent::unlocked::{Ended, Notice, Progress, Signed, Unlocked, UnlockedKeys};
 use skagent_secret::SecretBuffer;
-use ssh_agent_lib::ssh_key::public::KeyData;
 
 const LOGIN: Scope = Scope {
     logins: true,
@@ -46,8 +45,8 @@ fn key(byte: u8) -> KeyId {
     KeyId::derived(credential(), [byte; 32])
 }
 
-fn seed(byte: u8) -> Result<Ed25519Seed> {
-    Ed25519Seed::from_device_output(&SecretBuffer::from_slice(&[byte; 32])?)
+fn seed(byte: u8) -> Result<DerivedSeed> {
+    DerivedSeed::from_device_output(KeyType::Ed25519, &SecretBuffer::from_slice(&[byte; 32])?)
 }
 
 fn at(start: Instant, seconds: u64) -> Result<Instant> {
@@ -103,7 +102,7 @@ fn signs(
 ) -> Result<bool> {
     match keys.sign(&key(byte), needs, b"data to sign", now, present)? {
         Signed::Signature(signature) => {
-            let public = KeyData::Ed25519(seed(byte)?.public_key()?);
+            let public = seed(byte)?.public_key()?;
             ensure!(
                 public.verify(b"data to sign", &signature).is_ok(),
                 "signed with another key"
@@ -356,7 +355,7 @@ fn a_confirmed_request_signs_with_the_held_seed_whatever_the_grant_covers() -> R
     let confirmed = |keys: &mut UnlockedKeys, now: Instant| -> Result<bool> {
         match keys.sign_confirmed(&key(1), b"data to sign", now, plugged_in)? {
             Signed::Signature(signature) => {
-                let public = KeyData::Ed25519(seed(1)?.public_key()?);
+                let public = seed(1)?.public_key()?;
                 ensure!(public.verify(b"data to sign", &signature).is_ok());
                 Ok(true)
             }

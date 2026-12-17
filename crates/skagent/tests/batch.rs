@@ -15,13 +15,12 @@ use skagent::batch::{
     Batches, Command, Counted, Counts, Ended, Keeping, MAX_BATCHES, Member, Membership, Notice,
     Numbers, Opened, Progress, Served, Signed, UsedUp,
 };
-use skagent::derived::Ed25519Seed;
+use skagent::derived::{DerivedSeed, KeyType};
 use skagent::device::DeviceIdentity;
 use skagent::pin_cache::{CredentialKey, KeyId};
 use skagent::touchless::Scope;
 use skagent_age::{Entry, FileKey, Identity, Recipient, RecipientHash, Seed, Stanza};
 use skagent_secret::SecretBuffer;
-use ssh_agent_lib::ssh_key::public::KeyData;
 
 /// Processes by pid: which one it is (never shared), and its parent's pid.
 #[derive(Clone, Default)]
@@ -890,8 +889,8 @@ fn ssh_key(byte: u8) -> KeyId {
     KeyId::of(CredentialKey::new("ssh:", &[byte; 32]))
 }
 
-fn derived_seed(byte: u8) -> Result<Ed25519Seed> {
-    Ed25519Seed::from_device_output(&SecretBuffer::from_slice(&[byte; 32])?)
+fn derived_seed(byte: u8) -> Result<DerivedSeed> {
+    DerivedSeed::from_device_output(KeyType::Ed25519, &SecretBuffer::from_slice(&[byte; 32])?)
 }
 
 const LOGINS: Scope = Scope {
@@ -911,7 +910,7 @@ const DATA: Scope = Scope {
 fn keep_ssh(
     batches: &mut Batches<Table>,
     opened: &Opened,
-    (byte, seed): (u8, Option<&Ed25519Seed>),
+    (byte, seed): (u8, Option<&DerivedSeed>),
     covers: Scope,
     now: Instant,
 ) -> Result<bool> {
@@ -1042,11 +1041,7 @@ fn an_ssh_key_signs_from_what_the_batch_keeps_for_it() -> Result<()> {
     let Signed::Signature(signature) = sign(&mut batches, &opened, 1, LOGINS, now)? else {
         bail!("the kept seed didn't sign");
     };
-    ensure!(
-        KeyData::Ed25519(seed.public_key()?)
-            .verify(b"to sign", &signature)
-            .is_ok()
-    );
+    ensure!(seed.public_key()?.verify(b"to sign", &signature).is_ok());
     // Signed data, which the derived key's settings didn't cover: ordinary.
     ensure!(matches!(
         sign(&mut batches, &opened, 1, DATA, now)?,

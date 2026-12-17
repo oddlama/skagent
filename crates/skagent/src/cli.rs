@@ -42,9 +42,10 @@ pub enum Command {
     /// are encrypted to an identity's recipient with stock age, and decrypted
     /// through `age-plugin-skagent`, which asks the running agent.
     Age(AgeArgs),
-    /// SSH keys derived from a security key: plain `ssh-ed25519` keys whose
-    /// private key the agent derives from the security key's answer for
-    /// every signature, with the PIN and a touch.
+    /// SSH keys derived from a security key: plain `ssh-ed25519` keys, or
+    /// post-quantum `ssh-mldsa44-ed25519` ones, whose private key the agent
+    /// derives from the security key's answer for every signature, with the
+    /// PIN and a touch.
     Ssh(SshArgs),
     /// Run a command whose age decryptions and SSH signatures take one
     /// touch for each key: the first file its processes decrypt through
@@ -168,6 +169,12 @@ pub enum SshCommand {
         /// A comment of yours, after the descriptor.
         #[arg(long)]
         comment: Option<String>,
+
+        /// The key's type, which is part of the key: `ed25519`
+        /// (`ssh-ed25519`, which every server takes) or `mldsa44-ed25519`
+        /// (`ssh-mldsa44-ed25519`, post-quantum, which OpenSSH 10.6 takes).
+        #[arg(long = "type", value_name = "TYPE", default_value = "ed25519", value_parser = parse_key_type)]
+        key_type: crate::derived::KeyType,
 
         /// What the key may do, which is part of the key: `touch` (a touch
         /// for every signature), `unlocked` (the first use unlocks it, and
@@ -429,6 +436,22 @@ pub fn parse_policy(text: &str) -> Result<crate::derived::Policy, String> {
             "{text:?} is no policy; there are {}",
             crate::derived::Policy::ALL
                 .map(crate::derived::Policy::label)
+                .join(", ")
+        )
+    })
+}
+
+/// Parses a derived key's `--type`.
+///
+/// # Errors
+///
+/// Returns the types there are for anything else.
+pub fn parse_key_type(text: &str) -> Result<crate::derived::KeyType, String> {
+    text.parse().map_err(|_unknown| {
+        format!(
+            "{text:?} is no type of a derived key; there are {}",
+            crate::derived::KeyType::ALL
+                .map(crate::derived::KeyType::label)
                 .join(", ")
         )
     })

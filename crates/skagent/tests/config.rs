@@ -330,11 +330,14 @@ fn derived_line_of(byte: u8, id: u8, policy: skagent::derived::Policy) -> Result
     let key = DerivedKey::new(
         (skagent_fido::SshCredential::new(vec![9; 32])?, [8; 32]),
         Descriptor {
+            key_type: skagent::derived::KeyType::Ed25519,
             mode: Mode::Portable,
             policy,
             id: DerivationId::from([id; 16]),
         },
-        ssh_agent_lib::ssh_key::private::Ed25519Keypair::from_seed(&[byte; 32]).public,
+        ssh_agent_lib::ssh_key::public::KeyData::Ed25519(
+            ssh_agent_lib::ssh_key::private::Ed25519Keypair::from_seed(&[byte; 32]).public,
+        ),
         Some("work laptop".to_owned()),
     )?;
     Ok((key.fingerprint(), key.line()?))

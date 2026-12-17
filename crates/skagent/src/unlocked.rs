@@ -26,7 +26,7 @@ use skagent_secret::strongest_backend;
 use ssh_agent_lib::ssh_key::Signature;
 use tokio::sync::watch;
 
-use crate::derived::Ed25519Seed;
+use crate::derived::DerivedSeed;
 use crate::device::DeviceIdentity;
 use crate::display;
 use crate::pin_cache::{CachePolicy, KeyId};
@@ -177,7 +177,7 @@ pub enum Signed {
 
 /// What the unlock of one key holds.
 struct Held {
-    seed: Ed25519Seed,
+    seed: DerivedSeed,
     /// The plug-in of the security key the seed was derived on.
     device: DeviceIdentity,
     detached: bool,
@@ -251,7 +251,7 @@ impl UnlockedKeys {
     pub fn hold(
         &mut self,
         key: KeyId,
-        seed: &Ed25519Seed,
+        seed: &DerivedSeed,
         (device, detached): (DeviceIdentity, bool),
         (policy, covers): (CachePolicy, Scope),
         now: Instant,

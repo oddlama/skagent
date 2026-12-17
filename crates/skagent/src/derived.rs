@@ -5,13 +5,16 @@
 //!
 //! ```text
 //! id   = 16 random bytes, drawn when the key is made
-//! salt = SHA-256("skagent/ssh/v1/<policy>/" ‖ hex(id))
+//! salt = SHA-256("skagent/ssh/v1/<policy>/" ‖ hex(id))                   ssh-ed25519
+//! salt = SHA-256("skagent/ssh/v1/<policy>/mldsa44-ed25519/" ‖ hex(id))   ssh-mldsa44-ed25519
 //! out  = hmac-secret(salt)                  the PIN and a touch
-//! seed = HKDF-SHA-256(ikm = out, salt = "", info = "skagent/ssh/v1/ed25519")
+//! seed = HKDF-SHA-256(ikm = out, salt = "", info = "skagent/ssh/v1/<type>")
 //! ```
 //!
-//! The labels decide every public key: once a key exists on a real
-//! security key they never change.
+//! The seed is the private key as OpenSSH keeps it: an Ed25519 seed (32
+//! bytes), or ML-DSA-44's key generation seed and an Ed25519 seed (64 bytes,
+//! one expansion). The labels decide every public key: once a key exists on
+//! a real security key they never change (`docs/briefs/mldsa-derivation.md`).
 //!
 //! Known keys are remembered in `$XDG_STATE_HOME/skagent/ssh.toml`: the
 //! credential's id and public key, the key's recovery descriptor, its public
@@ -26,12 +29,13 @@ use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use hkdf::Hkdf;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
+use signature::RandomizedSigner as _;
 use signature::Signer as _;
 use skagent_fido::{AGE_PUBLIC_KEY_BYTES, DERIVED_SECRET_BYTES, SSH_DERIVED_RP_ID, SshCredential};
 use skagent_secret::SecretBuffer;
 use ssh_agent_lib::proto::{Identity, PublicCredential};
-use ssh_agent_lib::ssh_key::private::Ed25519Keypair;
-use ssh_agent_lib::ssh_key::public::{Ed25519PublicKey, KeyData};
+use ssh_agent_lib::ssh_key::private::{Ed25519Keypair, MlDsa44Ed25519Keypair};
+use ssh_agent_lib::ssh_key::public::KeyData;
 use ssh_agent_lib::ssh_key::{HashAlg, PublicKey, Signature};
 use zeroize::Zeroizing;
 
@@ -50,8 +54,16 @@ pub const MAX_COMMENT_BYTES: usize = 256;
 /// Bytes of a derivation id.
 pub const DERIVATION_ID_BYTES: usize = 16;
 
-/// HKDF's `info` from the security key's answer to an Ed25519 key.
+/// HKDF's `info` from the security key's answer to an `ssh-ed25519` key's
+/// 32-byte seed.
 const ED25519_INFO: &[u8] = b"skagent/ssh/v1/ed25519";
+
+/// HKDF's `info` from the security key's answer to an `ssh-mldsa44-ed25519`
+/// key's 64 bytes: ML-DSA-44's key generation seed, then an Ed25519 seed.
+const MLDSA44_ED25519_INFO: &[u8] = b"skagent/ssh/v1/mldsa44-ed25519";
+
+/// The most bytes a seed has: an `ssh-mldsa44-ed25519` key's.
+const MAX_SEED_BYTES: usize = 64;
 
 /// What every salt label starts with.
 const SALT_PREFIX: &str = "skagent/ssh/v1/";
@@ -124,6 +136,83 @@ impl FromStr for Policy {
             .into_iter()
             .find(|policy| policy.label() == text)
             .with_context(|| format!("{text:?} is no policy of a derived key"))
+    }
+}
+
+/// What a derived key is on the wire, which is part of the key: another type
+/// is another salt, and so another key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeyType {
+    /// `ssh-ed25519`, which every server takes.
+    Ed25519,
+    /// `ssh-mldsa44-ed25519`, OpenSSH's post-quantum composite of ML-DSA-44
+    /// and Ed25519.
+    MlDsa44Ed25519,
+}
+
+impl KeyType {
+    /// Every type, in the order they are offered.
+    pub const ALL: [Self; 2] = [Self::Ed25519, Self::MlDsa44Ed25519];
+
+    /// Its name in `--type`, salts and descriptors.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ed25519 => "ed25519",
+            Self::MlDsa44Ed25519 => "mldsa44-ed25519",
+        }
+    }
+
+    /// Its name on the wire and in public key lines.
+    #[must_use]
+    pub fn ssh_name(self) -> &'static str {
+        match self {
+            Self::Ed25519 => "ssh-ed25519",
+            Self::MlDsa44Ed25519 => "ssh-mldsa44-ed25519",
+        }
+    }
+
+    /// The type of `key`, if a derived key can be of it.
+    #[must_use]
+    pub fn of(key: &KeyData) -> Option<Self> {
+        match key {
+            KeyData::Ed25519(_) => Some(Self::Ed25519),
+            KeyData::MlDsa44Ed25519(_) => Some(Self::MlDsa44Ed25519),
+            _ => None,
+        }
+    }
+
+    /// HKDF's `info` for its seed.
+    fn info(self) -> &'static [u8] {
+        match self {
+            Self::Ed25519 => ED25519_INFO,
+            Self::MlDsa44Ed25519 => MLDSA44_ED25519_INFO,
+        }
+    }
+
+    /// Bytes of its seed, the private key as OpenSSH keeps it.
+    fn seed_bytes(self) -> usize {
+        match self {
+            Self::Ed25519 => 32,
+            Self::MlDsa44Ed25519 => MAX_SEED_BYTES,
+        }
+    }
+}
+
+impl fmt::Display for KeyType {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.label())
+    }
+}
+
+impl FromStr for KeyType {
+    type Err = anyhow::Error;
+
+    fn from_str(text: &str) -> Result<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|key_type| key_type.label() == text)
+            .with_context(|| format!("{text:?} is no type of a derived key"))
     }
 }
 
@@ -220,25 +309,16 @@ impl FromStr for DerivationId {
     }
 }
 
-/// The salt the security key is asked for to derive the key with `policy`
-/// and `id`: `SHA-256("skagent/ssh/v1/<policy>/" ‖ hex(id))`.
-#[must_use]
-pub fn salt(policy: Policy, id: &DerivationId) -> [u8; 32] {
-    Sha256::new()
-        .chain_update(SALT_PREFIX)
-        .chain_update(policy.label())
-        .chain_update("/")
-        .chain_update(id.to_string())
-        .finalize()
-        .into()
-}
-
 /// What recovers a derived key, in the comment of its public key:
-/// `skagent:v1:<mode>:<policy>:<id>`. The algorithm is the key line's.
+/// `skagent:v1:<mode>:<policy>:<id>` for an `ssh-ed25519` key, as before
+/// there were other types, and `skagent:v1:<mode>:<policy>:<type>:<id>` for
+/// another type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Descriptor {
     /// Whether a machine's TPM goes into it.
     pub mode: Mode,
+    /// What the key is on the wire.
+    pub key_type: KeyType,
     /// What the key may do.
     pub policy: Policy,
     /// Which of its credential's keys it is.
@@ -272,14 +352,34 @@ impl Descriptor {
 }
 
 impl Descriptor {
-    /// A key of the security key alone, of `policy`, with the id `id`.
+    /// A key of the security key alone, of `key_type` and `policy`, with the
+    /// id `id`.
     #[must_use]
-    pub fn portable(policy: Policy, id: DerivationId) -> Self {
+    pub fn portable(key_type: KeyType, policy: Policy, id: DerivationId) -> Self {
         Self {
             mode: Mode::Portable,
+            key_type,
             policy,
             id,
         }
+    }
+
+    /// The salt the security key is asked for to derive the key:
+    /// `SHA-256("skagent/ssh/v1/<policy>/" ‖ hex(id))` for `ssh-ed25519`,
+    /// `SHA-256("skagent/ssh/v1/<policy>/<type>/" ‖ hex(id))` for another
+    /// type, so that two types of one id never share the security key's
+    /// answer.
+    #[must_use]
+    pub fn salt(&self) -> [u8; 32] {
+        let mut salt = Sha256::new()
+            .chain_update(SALT_PREFIX)
+            .chain_update(self.policy.label())
+            .chain_update("/");
+        if self.key_type != KeyType::Ed25519 {
+            salt.update(self.key_type.label());
+            salt.update("/");
+        }
+        salt.chain_update(self.id.to_string()).finalize().into()
     }
 
     /// A digest of everything that makes the key: what tells two keys of
@@ -298,81 +398,120 @@ impl fmt::Display for Descriptor {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "{DESCRIPTOR_PREFIX}{}:{}:{}",
+            "{DESCRIPTOR_PREFIX}{}:{}:",
             self.mode.label(),
-            self.policy.label(),
-            self.id
-        )
+            self.policy.label()
+        )?;
+        if self.key_type != KeyType::Ed25519 {
+            write!(formatter, "{}:", self.key_type.label())?;
+        }
+        write!(formatter, "{}", self.id)
     }
 }
 
 impl FromStr for Descriptor {
     type Err = anyhow::Error;
 
+    /// Exactly as [`fmt::Display`] writes one: an `ssh-ed25519` key's never
+    /// names its type, so that a key has one descriptor.
     fn from_str(text: &str) -> Result<Self> {
         let rest = text
             .strip_prefix(DESCRIPTOR_PREFIX)
             .context("a recovery descriptor starts with skagent:v1:")?;
         let mut parts = rest.split(':');
-        let (Some(mode), Some(policy), Some(id), None) =
-            (parts.next(), parts.next(), parts.next(), parts.next())
-        else {
-            bail!("a recovery descriptor is skagent:v1:<mode>:<policy>:<id>");
+        let (mode, policy, key_type, id) = match (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) {
+            (Some(mode), Some(policy), Some(id), None, None) => {
+                (mode, policy, KeyType::Ed25519, id)
+            }
+            (Some(mode), Some(policy), Some(key_type), Some(id), None) => {
+                let key_type: KeyType = key_type.parse()?;
+                ensure!(
+                    key_type != KeyType::Ed25519,
+                    "an ssh-ed25519 key's recovery descriptor doesn't name its type"
+                );
+                (mode, policy, key_type, id)
+            }
+            _ => bail!(
+                "a recovery descriptor is skagent:v1:<mode>:<policy>:<id>, or \
+                 skagent:v1:<mode>:<policy>:<type>:<id> for a key that isn't ssh-ed25519"
+            ),
         };
         Ok(Self {
             mode: mode.parse()?,
+            key_type,
             policy: policy.parse()?,
             id: id.parse()?,
         })
     }
 }
 
-/// The private key of a derived Ed25519 key, in locked memory, for as long
-/// as one signature takes.
+/// The private key of a derived key, in locked memory, for as long as one
+/// signature takes, or an unlock or a batch keeps it: an `ssh-ed25519`
+/// key's 32-byte seed, or an `ssh-mldsa44-ed25519` key's 64 bytes, which
+/// are OpenSSH's private key (ML-DSA-44's key generation seed, then an
+/// Ed25519 seed).
 ///
 /// Locked memory holds the seed only. Deriving it and signing with it pass
 /// it through ordinary memory. Wiped on drop for certain, where a buffer is
 /// skagent's or a type wipes itself: the HKDF output (`Zeroizing`), the key
-/// pair `ssh-key` builds for one signature (its own `Drop`), and the signing
-/// key `ed25519-dalek` expands from it (its `zeroize` feature, which the
-/// workspace turns on; this crate doesn't build without it). Not wiped, so
-/// best effort: what `hkdf` keeps inside while it derives (its pseudorandom
-/// key, the expansion blocks) and what the hash functions leave on the
-/// stack. None of it is locked: it may be swapped out while it lives. No
-/// core dump has it: the agent turns them off
-/// (`skagent_secret::harden_process`).
-pub struct Ed25519Seed(SecretBuffer);
+/// pair `ssh-key` builds for one signature (its own `Drop`, `Zeroizing` for
+/// the ML-DSA seed), the ML-DSA signing key and its expanded key (`ml-dsa`'s
+/// `zeroize` feature) and the signing key `ed25519-dalek` expands from a
+/// seed (its `zeroize` feature). The workspace turns both features on, and
+/// this crate doesn't build without them. Not wiped, so best effort: what
+/// `hkdf` keeps inside while it derives (its pseudorandom key, the
+/// expansion blocks) and what the hash functions leave on the stack. None of
+/// it is locked: it may be swapped out while it lives. No core dump has it:
+/// the agent turns them off (`skagent_secret::harden_process`).
+pub struct DerivedSeed {
+    key_type: KeyType,
+    seed: SecretBuffer,
+}
 
-// `ssh-key` signs with an `ed25519-dalek` signing key it builds from the
-// seed for one signature, and that key wipes itself only with the crate's
-// `zeroize` feature, which `ssh-key` doesn't turn on: the workspace does.
-// Without it, this doesn't build.
+// `ssh-key` signs with keys it builds from the seed for one signature, of
+// `ed25519-dalek` and `ml-dsa`, which wipe themselves only with their
+// `zeroize` features: `ssh-key` turns on `ml-dsa`'s and not
+// `ed25519-dalek`'s, the workspace both. Without them, this doesn't build.
 const _: () = {
     const fn wiped_on_drop<T: zeroize::ZeroizeOnDrop>() {}
     wiped_on_drop::<ed25519_dalek::SigningKey>();
+    wiped_on_drop::<ml_dsa::SigningKey<ml_dsa::MlDsa44>>();
+    wiped_on_drop::<ml_dsa::ExpandedSigningKey<ml_dsa::MlDsa44>>();
 };
 
-impl Ed25519Seed {
-    /// The seed derived from a security key's answer `output`:
-    /// `HKDF-SHA-256(ikm = output, salt = "", info = "skagent/ssh/v1/ed25519")`.
+impl DerivedSeed {
+    /// The seed of a key of `key_type` derived from a security key's answer
+    /// `output`: `HKDF-SHA-256(ikm = output, salt = "", info =
+    /// "skagent/ssh/v1/<type>")`, as many bytes as the type's private key
+    /// has.
     ///
     /// # Errors
     ///
     /// Returns an error if `output` isn't 32 bytes, or locked memory can't
     /// be had.
-    pub fn from_device_output(output: &SecretBuffer) -> Result<Self> {
+    pub fn from_device_output(key_type: KeyType, output: &SecretBuffer) -> Result<Self> {
         ensure!(
             output.len() == DERIVED_SECRET_BYTES,
             "a security key's answer has {DERIVED_SECRET_BYTES} bytes, not {}",
             output.len()
         );
-        let mut seed = Zeroizing::new([0_u8; 32]);
+        let mut expanded = Zeroizing::new([0_u8; MAX_SEED_BYTES]);
+        let seed = expanded
+            .get_mut(..key_type.seed_bytes())
+            .context("a seed longer than any")?;
         Hkdf::<Sha256>::new(None, output.expose())
-            .expand(ED25519_INFO, &mut *seed)
+            .expand(key_type.info(), seed)
             .map_err(|error| anyhow!("deriving the key: {error}"))?;
-        Ok(Self(
-            SecretBuffer::from_slice(&*seed).context("keeping the key in locked memory")?,
-        ))
+        Ok(Self {
+            key_type,
+            seed: SecretBuffer::from_slice(seed).context("keeping the key in locked memory")?,
+        })
     }
 
     /// The same seed in a buffer of `backend`'s memory: for an unlock, which
@@ -382,16 +521,25 @@ impl Ed25519Seed {
     ///
     /// Returns an error if such memory can't be had.
     pub fn copy_in(&self, backend: skagent_secret::Backend) -> Result<Self> {
-        SecretBuffer::from_slice_in(self.0.expose(), backend)
-            .map(Self)
+        SecretBuffer::from_slice_in(self.seed.expose(), backend)
+            .map(|seed| Self {
+                key_type: self.key_type,
+                seed,
+            })
             .context("keeping the key in protected memory")
     }
 
-    /// The key pair, for as long as it is used. Its private half is wiped
-    /// when it is dropped.
-    fn keypair(&self) -> Result<Ed25519Keypair> {
+    /// The type of the key it is the seed of.
+    #[must_use]
+    pub fn key_type(&self) -> KeyType {
+        self.key_type
+    }
+
+    /// The `ssh-ed25519` key pair, for as long as it is used. Its private
+    /// half is wiped when it is dropped.
+    fn ed25519(&self) -> Result<Ed25519Keypair> {
         let seed: Zeroizing<[u8; 32]> = Zeroizing::new(
-            self.0
+            self.seed
                 .expose()
                 .try_into()
                 .map_err(|_short| anyhow!("an Ed25519 seed has 32 bytes"))?,
@@ -399,30 +547,52 @@ impl Ed25519Seed {
         Ok(Ed25519Keypair::from_seed(&seed))
     }
 
+    /// The `ssh-mldsa44-ed25519` key pair, for as long as it is used. Its
+    /// private half is wiped when it is dropped.
+    fn mldsa44_ed25519(&self) -> Result<MlDsa44Ed25519Keypair> {
+        let seed: Zeroizing<[u8; MAX_SEED_BYTES]> = Zeroizing::new(
+            self.seed
+                .expose()
+                .try_into()
+                .map_err(|_short| anyhow!("an ML-DSA-44 and Ed25519 seed has 64 bytes"))?,
+        );
+        MlDsa44Ed25519Keypair::from_seed(&seed)
+            .map_err(|error| anyhow!("making the key from its seed: {error}"))
+    }
+
     /// The public key.
     ///
     /// # Errors
     ///
-    /// Returns an error if the seed isn't 32 bytes.
-    pub fn public_key(&self) -> Result<Ed25519PublicKey> {
-        Ok(self.keypair()?.public)
+    /// Returns an error if the seed isn't its type's length.
+    pub fn public_key(&self) -> Result<KeyData> {
+        Ok(match self.key_type {
+            KeyType::Ed25519 => KeyData::Ed25519(self.ed25519()?.public),
+            KeyType::MlDsa44Ed25519 => KeyData::MlDsa44Ed25519(self.mldsa44_ed25519()?.public),
+        })
     }
 
-    /// Signs `data`, as an SSH agent does with an `ssh-ed25519` key.
+    /// Signs `data`, as an SSH agent does with a key of its type: an
+    /// `ssh-mldsa44-ed25519` signature hedged, like OpenSSH's, with 32 bytes
+    /// from the kernel for ML-DSA.
     ///
     /// # Errors
     ///
-    /// Returns an error if signing fails.
+    /// Returns an error if signing fails, or the kernel gives no randomness.
     pub fn sign(&self, data: &[u8]) -> Result<Signature> {
-        self.keypair()?
-            .try_sign(data)
-            .map_err(|error| anyhow!("signing with a derived key: {error}"))
+        match self.key_type {
+            KeyType::Ed25519 => self.ed25519()?.try_sign(data),
+            KeyType::MlDsa44Ed25519 => self
+                .mldsa44_ed25519()?
+                .try_sign_with_rng(&mut getrandom::SysRng, data),
+        }
+        .map_err(|error| anyhow!("signing with a derived key: {error}"))
     }
 }
 
-impl fmt::Debug for Ed25519Seed {
+impl fmt::Debug for DerivedSeed {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("Ed25519Seed(<redacted>)")
+        write!(formatter, "DerivedSeed({}, <redacted>)", self.key_type)
     }
 }
 
@@ -433,7 +603,8 @@ pub struct DerivedKey {
     /// The credential's public key, which checks the security key's answers.
     credential_key: [u8; AGE_PUBLIC_KEY_BYTES],
     descriptor: Descriptor,
-    public: Ed25519PublicKey,
+    /// Its public key, of the descriptor's type.
+    public: KeyData,
     /// The user's comment, after the descriptor.
     comment: Option<String>,
     /// Whether a derivation showed that its credential derives it: not yet
@@ -449,14 +620,16 @@ impl DerivedKey {
     ///
     /// # Errors
     ///
-    /// Returns an error for a comment longer than [`MAX_COMMENT_BYTES`] or
-    /// with control characters.
+    /// Returns an error for a public key of another type than the
+    /// descriptor's, or a comment longer than [`MAX_COMMENT_BYTES`] or with
+    /// control characters.
     pub fn new(
         (credential, credential_key): (SshCredential, [u8; AGE_PUBLIC_KEY_BYTES]),
         descriptor: Descriptor,
-        public: Ed25519PublicKey,
+        public: KeyData,
         comment: Option<String>,
     ) -> Result<Self> {
+        check_type(&public, &descriptor)?;
         if let Some(comment) = &comment {
             check_comment(comment)?;
         }
@@ -507,25 +680,25 @@ impl DerivedKey {
     /// The salt its security key is asked for.
     #[must_use]
     pub fn salt(&self) -> [u8; 32] {
-        salt(self.descriptor.policy, &self.descriptor.id)
+        self.descriptor.salt()
     }
 
     /// Its public key.
     #[must_use]
-    pub fn public(&self) -> &Ed25519PublicKey {
+    pub fn public(&self) -> &KeyData {
         &self.public
     }
 
     /// The public key as it appears on the wire.
     #[must_use]
     pub fn key_data(&self) -> KeyData {
-        KeyData::Ed25519(self.public)
+        self.public.clone()
     }
 
     /// Whether `key` is this key.
     #[must_use]
     pub fn matches(&self, key: &KeyData) -> bool {
-        matches!(key, KeyData::Ed25519(public) if *public == self.public)
+        *key == self.public
     }
 
     /// `SHA256:...`, as `ssh-add -l` shows it.
@@ -555,7 +728,8 @@ impl DerivedKey {
         }
     }
 
-    /// The public key line: `ssh-ed25519 AAAA… skagent:v1:…`.
+    /// The public key line: `ssh-ed25519 AAAA… skagent:v1:…`, or another
+    /// type's.
     ///
     /// # Errors
     ///
@@ -577,6 +751,17 @@ impl DerivedKey {
     pub fn key_id(&self) -> KeyId {
         KeyId::derived(self.key(), self.descriptor.digest())
     }
+}
+
+/// Checks that `public` is of the type `descriptor` names.
+fn check_type(public: &KeyData, descriptor: &Descriptor) -> Result<()> {
+    ensure!(
+        KeyType::of(public) == Some(descriptor.key_type),
+        "the descriptor {descriptor} is of an {} key, and the key is an {}",
+        descriptor.key_type.ssh_name(),
+        public.algorithm()
+    );
+    Ok(())
 }
 
 /// Checks a comment a user gave a derived key: it is shown as it is, so
@@ -1032,7 +1217,7 @@ impl DerivedKeys {
                 DerivedKey::new(
                     (credential.clone(), credential_key),
                     named.descriptor,
-                    named.public,
+                    named.public.clone(),
                     named.comment.clone(),
                 )
                 .map(DerivedKey::unverified)
@@ -1207,14 +1392,11 @@ fn read_remembered(file: &Path) -> Result<(Vec<DerivedKey>, Vec<DerivedKey>, Opt
                 .try_into()
                 .map_err(|_short: Vec<u8>| anyhow!("a credential key has 32 bytes"))?;
         let public = PublicKey::from_openssh(&remembered.public_key).context("public key")?;
-        let KeyData::Ed25519(public) = public.key_data() else {
-            bail!("{} holds a derived key that isn't Ed25519", file.display());
-        };
         let (descriptor, user) = Descriptor::from_comment(&remembered.comment)?;
         let key = DerivedKey::new(
             (credential, credential_key),
             descriptor,
-            *public,
+            public.key_data().clone(),
             user.map(str::to_owned),
         )?;
         let key = if remembered.unverified {
@@ -1271,27 +1453,55 @@ pub const NEW_EXTENSION: &str = "ssh-new@skagent";
 /// length as a big-endian u32.
 const NEW_VERSION: u8 = 2;
 
-/// A request for a new derived key of `policy`, with the user's comment if
-/// any.
+/// A request for a new derived key of `key_type` and `policy`, with the
+/// user's comment if any: its policy and comment, then its type unless it is
+/// `ssh-ed25519`. An `ssh-ed25519` key's request is the one agents knew
+/// before there were other types; the type after it makes them refuse
+/// another type's.
 ///
 /// # Errors
 ///
 /// Returns an error for a comment [`check_comment`] refuses.
-pub fn new_request(policy: Policy, comment: Option<&str>) -> Result<Vec<u8>> {
+pub fn new_request(key_type: KeyType, policy: Policy, comment: Option<&str>) -> Result<Vec<u8>> {
     let comment = comment.unwrap_or_default();
     check_comment(comment)?;
-    encode_strings(&[policy.label(), comment])
+    match key_type {
+        KeyType::Ed25519 => encode_strings(&[policy.label(), comment]),
+        KeyType::MlDsa44Ed25519 => encode_strings(&[policy.label(), comment, key_type.label()]),
+    }
 }
 
-/// The policy and the comment a request for a new derived key carries.
+/// The type, the policy and the comment a request for a new derived key
+/// carries.
 ///
 /// # Errors
 ///
 /// Returns an error for anything but a request [`new_request`] makes.
-pub fn decode_new_request(details: &[u8]) -> Result<(Policy, Option<String>)> {
-    let [policy, comment] = decode_strings(details)?;
+pub fn decode_new_request(details: &[u8]) -> Result<(KeyType, Policy, Option<String>)> {
+    let (policy, comment, key_type) = match <[String; 3]>::try_from(decode_string_list(details, 3)?)
+    {
+        Ok([policy, comment, key_type]) => {
+            let key_type: KeyType = key_type.parse()?;
+            ensure!(
+                key_type != KeyType::Ed25519,
+                "a request for an ssh-ed25519 key doesn't name its type"
+            );
+            (policy, comment, key_type)
+        }
+        Err(texts) => {
+            let [policy, comment] = <[String; 2]>::try_from(texts).map_err(|texts| {
+                anyhow!(
+                    "a request for a new key has its policy, its comment and maybe its type, not \
+                     {} strings",
+                    texts.len()
+                )
+            })?;
+            (policy, comment, KeyType::Ed25519)
+        }
+    };
     check_comment(&comment)?;
     Ok((
+        key_type,
         policy.parse()?,
         Some(comment).filter(|comment| !comment.is_empty()),
     ))
@@ -1307,9 +1517,9 @@ pub fn new_reply(line: &str) -> Result<Vec<u8>> {
 }
 
 /// The public key line a reply to a request for a new derived key (or a
-/// recovered one) carries: one `ssh-ed25519` line whose comment is a
-/// descriptor and a comment [`check_comment`] takes, as the agent writes
-/// it, and nothing else.
+/// recovered one) carries: one line of a derived key's type whose comment
+/// is a descriptor of that type and a comment [`check_comment`] takes, as
+/// the agent writes it, and nothing else.
 ///
 /// # Errors
 ///
@@ -1321,24 +1531,21 @@ pub fn decode_new_reply(details: &[u8]) -> Result<String> {
 }
 
 /// Checks that `line` is one derived key's public key line as the agent
-/// writes it: an `ssh-ed25519` key whose comment is a descriptor and a
-/// comment [`check_comment`] takes. What is printed as a key line, to be
-/// pasted somewhere, is this and nothing else.
+/// writes it: a key of a derived key's type whose comment is a descriptor
+/// of that type and a comment [`check_comment`] takes. What is printed as a
+/// key line, to be pasted somewhere, is this and nothing else.
 ///
 /// # Errors
 ///
 /// Returns an error for anything else.
 pub fn check_line(line: &str) -> Result<()> {
     let public = PublicKey::from_openssh(line).context("not a public key line")?;
-    ensure!(
-        matches!(public.key_data(), KeyData::Ed25519(_)),
-        "not an ssh-ed25519 key"
-    );
     let comment = public
         .comment()
         .as_str()
         .map_err(|error| anyhow::anyhow!("a comment that isn't UTF-8: {error}"))?;
-    let (_, user) = Descriptor::from_comment(comment)?;
+    let (descriptor, user) = Descriptor::from_comment(comment)?;
+    check_type(public.key_data(), &descriptor)?;
     if let Some(user) = user {
         check_comment(user)?;
     }
@@ -1359,8 +1566,8 @@ pub const RECOVER_EXTENSION: &str = "ssh-recover@skagent";
 pub struct Recovery {
     /// The key's descriptor.
     pub descriptor: Descriptor,
-    /// Its public key, if a line was given.
-    pub public: Option<Ed25519PublicKey>,
+    /// Its public key, of the descriptor's type, if a line was given.
+    pub public: Option<KeyData>,
     /// The user's comment after the descriptor, if a line with one was
     /// given.
     pub comment: Option<String>,
@@ -1380,20 +1587,18 @@ impl FromStr for Recovery {
         }
         let public = PublicKey::from_openssh(text)
             .context("neither a descriptor (skagent:v1:…) nor a public key line with one")?;
-        let KeyData::Ed25519(key) = public.key_data() else {
-            bail!("a derived key is an ssh-ed25519 key");
-        };
         let whole = public
             .comment()
             .as_str()
             .map_err(|error| anyhow::anyhow!("a comment that isn't UTF-8: {error}"))?;
         let (descriptor, comment) = Descriptor::from_comment(whole)?;
+        check_type(public.key_data(), &descriptor)?;
         if let Some(comment) = comment {
             check_comment(comment)?;
         }
         Ok(Self {
             descriptor,
-            public: Some(*key),
+            public: Some(public.key_data().clone()),
             comment: comment.map(str::to_owned),
         })
     }
@@ -1428,8 +1633,10 @@ pub fn decode_recover_request(details: &[u8]) -> Result<Recovery> {
 }
 
 /// The longest a recovery request's text is: a public key line with the
-/// longest comment.
-const MAX_RECOVERY_BYTES: usize = 1024;
+/// longest descriptor and comment, room to spare. An `ssh-mldsa44-ed25519`
+/// line has 1848 bytes before its comment, a descriptor at most 86, a
+/// comment [`MAX_COMMENT_BYTES`].
+pub const MAX_RECOVERY_BYTES: usize = 4096;
 
 /// The extension `skagent ssh unlock` asks the agent with, on the socket
 /// for skagent's own programs.
@@ -1528,10 +1735,19 @@ fn decode_string(bytes: &[u8]) -> Result<String> {
 
 /// The `N` strings [`encode_strings`] encoded, and nothing after them.
 fn decode_strings<const N: usize>(bytes: &[u8]) -> Result<[String; N]> {
+    decode_string_list(bytes, N)?
+        .try_into()
+        .map_err(|texts: Vec<String>| anyhow!("a message of {} strings, not {N}", texts.len()))
+}
+
+/// The strings [`encode_strings`] encoded, at most `most` of them, and
+/// nothing after them.
+fn decode_string_list(bytes: &[u8], most: usize) -> Result<Vec<String>> {
     let (&version, mut rest) = bytes.split_first().context("an empty message")?;
     ensure!(version == NEW_VERSION, "version {version} isn't known");
-    let mut texts: [String; N] = std::array::from_fn(|_| String::new());
-    for text in &mut texts {
+    let mut texts = Vec::new();
+    while !rest.is_empty() {
+        ensure!(texts.len() < most, "a message with more after it");
         let (length, after) = rest
             .split_first_chunk::<4>()
             .context("a message cut short")?;
@@ -1540,9 +1756,8 @@ fn decode_strings<const N: usize>(bytes: &[u8]) -> Result<[String; N]> {
         let (bytes, after) = after
             .split_at_checked(length)
             .context("a message cut short")?;
-        *text = String::from_utf8(bytes.to_vec()).context("a message that isn't UTF-8")?;
+        texts.push(String::from_utf8(bytes.to_vec()).context("a message that isn't UTF-8")?);
         rest = after;
     }
-    ensure!(rest.is_empty(), "a message with more after it");
     Ok(texts)
 }

@@ -10,7 +10,7 @@ use skagent::age::AgeIdentities;
 use skagent::agent::SkAgent;
 use skagent::config::Config;
 use skagent::derived::{
-    DerivationId, DerivedKey, DerivedKeys, Descriptor, Ed25519Seed, Mode, Policy,
+    DerivationId, DerivedKey, DerivedKeys, DerivedSeed, Descriptor, KeyType, Mode, Policy,
 };
 use skagent::destination::SESSION_BIND_EXTENSION;
 use skagent::device::DeviceIdentity;
@@ -33,8 +33,8 @@ const LOGIN: Scope = Scope {
     forwarded: false,
 };
 
-fn seed(byte: u8) -> Result<Ed25519Seed> {
-    Ed25519Seed::from_device_output(&SecretBuffer::from_slice(&[byte; 32])?)
+fn seed(byte: u8) -> Result<DerivedSeed> {
+    DerivedSeed::from_device_output(KeyType::Ed25519, &SecretBuffer::from_slice(&[byte; 32])?)
 }
 
 /// The derived key of `seed(byte)`, of `policy`, on one credential.
@@ -43,6 +43,7 @@ fn key(byte: u8, policy: Policy) -> Result<DerivedKey> {
         (SshCredential::new(vec![9; 32])?, [8; 32]),
         Descriptor {
             mode: Mode::Portable,
+            key_type: KeyType::Ed25519,
             policy,
             id: DerivationId::from([byte; 16]),
         },
@@ -585,3 +586,4 @@ async fn an_unlocked_key_is_listed_first_only_where_its_unlock_signs() -> Result
     );
     running.stop().await
 }
+

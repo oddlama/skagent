@@ -9,10 +9,10 @@ use std::os::unix::fs::PermissionsExt as _;
 use anyhow::{Context as _, Result, ensure};
 use signature::Verifier as _;
 use skagent::derived::{
-    DerivationId, DerivedKey, DerivedKeys, Descriptor, Ed25519Seed, MAX_KEYS, Mode, Policy,
-    Recovery, UnlockReply, decode_new_reply, decode_new_request, decode_recover_request,
-    decode_unlock_reply, decode_unlock_request, listed_credential, new_reply, new_request,
-    recover_request, salt, unlock_reply, unlock_request,
+    DerivationId, DerivedKey, DerivedKeys, DerivedSeed, Descriptor, KeyType, MAX_KEYS,
+    MAX_RECOVERY_BYTES, Mode, Policy, Recovery, UnlockReply, decode_new_reply, decode_new_request,
+    decode_recover_request, decode_unlock_reply, decode_unlock_request, listed_credential,
+    new_reply, new_request, recover_request, unlock_reply, unlock_request,
 };
 use skagent::pin_cache::{CredentialKey, KeyId};
 use skagent_fido::SshCredential;
@@ -49,16 +49,22 @@ fn unhex(text: &str) -> Result<Vec<u8>> {
         .collect()
 }
 
+/// The salt of a key of `key_type` and `policy` with the id `id`.
+fn salt(key_type: KeyType, policy: Policy, id: [u8; 16]) -> [u8; 32] {
+    Descriptor::portable(key_type, policy, DerivationId::from(id)).salt()
+}
+
 fn descriptor(byte: u8) -> Descriptor {
     Descriptor {
         mode: Mode::Portable,
+        key_type: KeyType::Ed25519,
         policy: Policy::Touch,
         id: DerivationId::from([byte; 16]),
     }
 }
 
 fn key(byte: u8, comment: Option<&str>) -> Result<DerivedKey> {
-    let public = Ed25519Keypair::from_seed(&[byte; 32]).public;
+    let public = KeyData::Ed25519(Ed25519Keypair::from_seed(&[byte; 32]).public);
     DerivedKey::new(
         (SshCredential::new(vec![9; 32])?, [8; 32]),
         descriptor(byte),
@@ -69,23 +75,24 @@ fn key(byte: u8, comment: Option<&str>) -> Result<DerivedKey> {
 
 #[test]
 fn the_salt_and_the_seed_are_what_the_labels_say() -> Result<()> {
-    let zero = salt(Policy::Touch, &DerivationId::from([0; 16]));
+    let zero = salt(KeyType::Ed25519, Policy::Touch, [0; 16]);
     ensure!(
         zero.to_vec() == unhex(TOUCH_SALT_FOR_ID_ZERO)?,
         "the salt changed"
     );
-    let seed = Ed25519Seed::from_device_output(&SecretBuffer::from_slice(&[1; 32])?)?;
+    let seed =
+        DerivedSeed::from_device_output(KeyType::Ed25519, &SecretBuffer::from_slice(&[1; 32])?)?;
     let expected: [u8; 32] = unhex(SEED_FOR_ANSWER_ONE)?
         .try_into()
         .map_err(|_short| anyhow::anyhow!("32 bytes"))?;
     ensure!(
-        seed.public_key()? == Ed25519Keypair::from_seed(&expected).public,
+        seed.public_key()? == KeyData::Ed25519(Ed25519Keypair::from_seed(&expected).public),
         "the seed changed"
     );
     // Distinct bytes, in their order.
     let counting: [u8; 16] = std::array::from_fn(|index| u8::try_from(index).unwrap_or(0));
     ensure!(
-        salt(Policy::Touch, &DerivationId::from(counting)).to_vec()
+        salt(KeyType::Ed25519, Policy::Touch, counting).to_vec()
             == unhex(TOUCH_SALT_FOR_ID_COUNTING)?,
         "the salt of a counting id changed"
     );
@@ -102,35 +109,40 @@ fn the_salt_and_the_seed_are_what_the_labels_say() -> Result<()> {
         ),
     ] {
         ensure!(
-            salt(policy, &DerivationId::from(counting)).to_vec() == unhex(expected)?,
+            salt(KeyType::Ed25519, policy, counting).to_vec() == unhex(expected)?,
             "the salt of {policy} changed"
         );
         ensure!(policy.label().parse::<Policy>()? == policy);
     }
     ensure!("unlocked-attached".parse::<Policy>().is_err());
     let answer: [u8; 32] = std::array::from_fn(|index| u8::try_from(index).unwrap_or(0));
-    let seed = Ed25519Seed::from_device_output(&SecretBuffer::from_slice(&answer)?)?;
+    let seed =
+        DerivedSeed::from_device_output(KeyType::Ed25519, &SecretBuffer::from_slice(&answer)?)?;
     let expected: [u8; 32] = unhex(SEED_FOR_ANSWER_COUNTING)?
         .try_into()
         .map_err(|_short| anyhow::anyhow!("32 bytes"))?;
     ensure!(
-        seed.public_key()? == Ed25519Keypair::from_seed(&expected).public,
+        seed.public_key()? == KeyData::Ed25519(Ed25519Keypair::from_seed(&expected).public),
         "the seed of a counting answer changed"
     );
     // Another id, another salt.
     ensure!(
-        salt(Policy::Touch, &DerivationId::from([0; 16]))
-            != salt(Policy::Touch, &DerivationId::from([1; 16]))
+        salt(KeyType::Ed25519, Policy::Touch, [0; 16])
+            != salt(KeyType::Ed25519, Policy::Touch, [1; 16])
     );
     // A security key's answer is 32 bytes.
-    ensure!(Ed25519Seed::from_device_output(&SecretBuffer::from_slice(&[1; 31])?).is_err());
+    ensure!(
+        DerivedSeed::from_device_output(KeyType::Ed25519, &SecretBuffer::from_slice(&[1; 31])?)
+            .is_err()
+    );
     Ok(())
 }
 
 #[test]
 fn a_derived_key_signs_as_an_ssh_ed25519_key() -> Result<()> {
-    let seed = Ed25519Seed::from_device_output(&SecretBuffer::from_slice(&[3; 32])?)?;
-    let public = KeyData::Ed25519(seed.public_key()?);
+    let seed =
+        DerivedSeed::from_device_output(KeyType::Ed25519, &SecretBuffer::from_slice(&[3; 32])?)?;
+    let public = seed.public_key()?;
     let signature = seed.sign(b"data to sign")?;
     ensure!(public.verify(b"data to sign", &signature).is_ok());
     ensure!(public.verify(b"other data", &signature).is_err());
@@ -194,7 +206,7 @@ fn derived_keys_are_remembered_in_a_private_file() -> Result<()> {
                 *same_descriptor.credential_key(),
             ),
             descriptor(2),
-            *same_descriptor.public(),
+            same_descriptor.public().clone(),
             None,
         )?;
         ensure!(known.add(same_descriptor).is_err());
@@ -239,11 +251,21 @@ fn every_derived_key_is_a_key_of_its_own() -> Result<()> {
 #[test]
 fn the_messages_of_ssh_new_are_read_strictly() -> Result<()> {
     ensure!(
-        decode_new_request(&new_request(Policy::Unlocked, Some("work laptop"))?)?
-            == (Policy::Unlocked, Some("work laptop".to_owned()))
+        decode_new_request(&new_request(
+            KeyType::Ed25519,
+            Policy::Unlocked,
+            Some("work laptop")
+        )?)? == (
+            KeyType::Ed25519,
+            Policy::Unlocked,
+            Some("work laptop".to_owned())
+        )
     );
-    ensure!(decode_new_request(&new_request(Policy::Touch, None)?)? == (Policy::Touch, None));
-    ensure!(new_request(Policy::Touch, Some("line\nbreak")).is_err());
+    ensure!(
+        decode_new_request(&new_request(KeyType::Ed25519, Policy::Touch, None)?)?
+            == (KeyType::Ed25519, Policy::Touch, None)
+    );
+    ensure!(new_request(KeyType::Ed25519, Policy::Touch, Some("line\nbreak")).is_err());
     // A reply is one key line as the agent writes it, with a descriptor.
     let line = key(1, Some("work laptop"))?.line()?;
     ensure!(decode_new_reply(&new_reply(&line)?)? == line);
@@ -263,18 +285,18 @@ fn the_messages_of_ssh_new_are_read_strictly() -> Result<()> {
         );
     }
 
-    let mut trailing = new_request(Policy::Touch, Some("x"))?;
+    let mut trailing = new_request(KeyType::Ed25519, Policy::Touch, Some("x"))?;
     trailing.push(0);
     let version = |byte| -> Result<Vec<u8>> {
-        let mut request = new_request(Policy::Touch, Some("x"))?;
+        let mut request = new_request(KeyType::Ed25519, Policy::Touch, Some("x"))?;
         *request.first_mut().context("empty")? = byte;
         Ok(request)
     };
-    let cut = new_request(Policy::Touch, Some("xyz"))?
+    let cut = new_request(KeyType::Ed25519, Policy::Touch, Some("xyz"))?
         .get(..6)
         .context("short")?
         .to_vec();
-    let unknown_policy = new_request(Policy::Touch, None)?
+    let unknown_policy = new_request(KeyType::Ed25519, Policy::Touch, None)?
         .iter()
         .map(|&byte| if byte == b't' { b'x' } else { byte })
         .collect();
@@ -299,7 +321,7 @@ fn key_with_credential_key(byte: u8, credential_key: u8) -> Result<DerivedKey> {
     DerivedKey::new(
         (mine.credential().clone(), [credential_key; 32]),
         descriptor(byte),
-        *mine.public(),
+        mine.public().clone(),
         None,
     )
 }
@@ -390,7 +412,7 @@ fn a_full_store_says_so_before_a_key_is_made() -> Result<()> {
                 id: DerivationId::from(id),
                 ..descriptor(0)
             },
-            Ed25519Keypair::from_seed(&seed).public,
+            KeyData::Ed25519(Ed25519Keypair::from_seed(&seed).public),
             None,
         )?)?;
     }
@@ -435,16 +457,16 @@ fn a_comment_hides_nothing() -> Result<()> {
         "a\tb",
     ] {
         ensure!(
-            new_request(Policy::Touch, Some(hidden)).is_err(),
+            new_request(KeyType::Ed25519, Policy::Touch, Some(hidden)).is_err(),
             "a comment with {hidden:?}"
         );
     }
-    ensure!(new_request(Policy::Touch, Some("Ünïcødé ✓ laptop")).is_ok());
+    ensure!(new_request(KeyType::Ed25519, Policy::Touch, Some("Ünïcødé ✓ laptop")).is_ok());
     // A key line's reader drops whitespace at its end: the line has to read
     // back as written.
     for spaced in ["work ", " work", "work\u{a0}", "\u{2003}work", " "] {
         ensure!(
-            new_request(Policy::Touch, Some(spaced)).is_err(),
+            new_request(KeyType::Ed25519, Policy::Touch, Some(spaced)).is_err(),
             "a comment {spaced:?}"
         );
         ensure!(
@@ -475,7 +497,7 @@ fn a_recovery_names_its_key_by_descriptor_or_line() -> Result<()> {
         decode_recover_request(&recover_request(&known.line()?)?)?
             == Recovery {
                 descriptor: descriptor(1),
-                public: Some(*known.public()),
+                public: Some(known.public().clone()),
                 comment: Some("work laptop".to_owned()),
             }
     );
@@ -612,7 +634,7 @@ fn a_key_to_unlock_is_named_or_the_only_one() -> Result<()> {
                 policy: Policy::Unlocked,
                 ..descriptor(byte)
             },
-            *touch.public(),
+            touch.public().clone(),
             None,
         )
     };
@@ -651,7 +673,8 @@ fn a_key_to_unlock_is_named_or_the_only_one() -> Result<()> {
 fn the_messages_of_ssh_unlock_are_read_strictly() -> Result<()> {
     ensure!(decode_unlock_request(&unlock_request(Some(" SHA256:x "))?)? == "SHA256:x");
     ensure!(decode_unlock_request(&unlock_request(None)?)?.is_empty());
-    ensure!(unlock_request(Some(&"x".repeat(2000))).is_err());
+    ensure!(unlock_request(Some(&"x".repeat(MAX_RECOVERY_BYTES))).is_ok());
+    ensure!(unlock_request(Some(&"x".repeat(MAX_RECOVERY_BYTES + 1))).is_err());
     for reply in [
         UnlockReply {
             seconds: 28_800,
@@ -683,7 +706,7 @@ fn configured(byte: u8, security_key: Option<&str>) -> Result<skagent::config::C
     Ok(skagent::config::ConfiguredDerived {
         fingerprint: key.fingerprint(),
         descriptor: *key.descriptor(),
-        public: *key.public(),
+        public: key.public().clone(),
         comment: key.user_comment().map(str::to_owned),
         security_key: security_key.map(str::to_owned),
     })
@@ -798,7 +821,7 @@ fn key_on_its_own(byte: u8) -> Result<DerivedKey> {
     if let Some(first) = seed.first_mut() {
         *first = byte;
     }
-    let public = Ed25519Keypair::from_seed(&seed).public;
+    let public = KeyData::Ed25519(Ed25519Keypair::from_seed(&seed).public);
     DerivedKey::new(
         (SshCredential::new(vec![9; 32])?, [8; 32]),
         Descriptor {

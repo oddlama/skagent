@@ -815,13 +815,13 @@ impl AgentSession {
     /// and returns its public key line.
     async fn ssh_new(&self, details: &[u8]) -> Result<Extension> {
         self.age_peer(Program::Agent)?;
-        let (policy, comment) = derived::decode_new_request(details)?;
+        let (key_type, policy, comment) = derived::decode_new_request(details)?;
         let mut user_id = [0_u8; skagent_fido::AGE_USER_ID_BYTES];
         rustix::rand::getrandom(&mut user_id, rustix::rand::GetRandomFlags::empty())
             .ok()
             .filter(|&written| written == user_id.len())
             .context("getting random bytes for the credential's user id")?;
-        let descriptor = Descriptor::portable(policy, DerivationId::random()?);
+        let descriptor = Descriptor::portable(key_type, policy, DerivationId::random()?);
         let line =
             Box::pin(self.derive_and_note(Making::New(user_id), descriptor, comment)).await?;
         Ok(Extension {
@@ -853,13 +853,13 @@ impl AgentSession {
             self.hangup.as_ref(),
             self.shared
                 .signer
-                .create_ssh_key((making, descriptor), &known, ticket),
+                .create_ssh_key((making.clone(), descriptor), &known, ticket),
         )
         .await?;
         let key = DerivedKey::new(
             (created.credential.clone(), created.credential_key),
             descriptor,
-            created.public,
+            created.public.clone(),
             comment,
         )?;
         let line = key.line()?;
@@ -1082,7 +1082,8 @@ impl AgentSession {
             ensure!(
                 recovery
                     .public
-                    .is_none_or(|public| public == *known.public()),
+                    .as_ref()
+                    .is_none_or(|public| public == known.public()),
                 "the line's key isn't the one this descriptor gives"
             );
             return Ok(Extension {
@@ -1090,14 +1091,14 @@ impl AgentSession {
                 details: Unparsed::from(derived::new_reply(&known.line()?)?),
             });
         }
-        if let Some(public) = recovery.public {
+        if let Some(public) = &recovery.public {
             let removed = state
                 .derived
                 .removed()
                 .iter()
                 .find(|removed| *removed.descriptor() == recovery.descriptor);
             ensure!(
-                removed.is_none_or(|removed| *removed.public() == public),
+                removed.is_none_or(|removed| removed.public() == public),
                 "the line's key isn't the one this descriptor gives"
             );
         }
@@ -1111,7 +1112,7 @@ impl AgentSession {
                 .configured_derived_key(&recovery.descriptor);
             let expected = recovery
                 .public
-                .or_else(|| configured.as_ref().map(|named| named.public));
+                .or_else(|| configured.as_ref().map(|named| named.public.clone()));
             let comment = recovery
                 .comment
                 .or_else(|| configured.and_then(|named| named.comment));

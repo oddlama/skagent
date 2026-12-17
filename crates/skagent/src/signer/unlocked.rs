@@ -9,7 +9,7 @@ use tokio::sync::watch;
 
 use super::indicator::{Indicator, STOP, Showing, Words};
 use super::{Caching, Signer, SigningTicket, still_plugged_in};
-use crate::derived::{DerivedKey, Ed25519Seed};
+use crate::derived::{DerivedKey, DerivedSeed};
 use crate::destination::Reach;
 use crate::device::DeviceIdentity;
 use crate::display::{self, MAX_COMMENT_CHARS};
@@ -61,7 +61,7 @@ impl Signer {
     pub async fn keep_unlocked(
         &self,
         key: &DerivedKey,
-        (seed, device): (&Ed25519Seed, DeviceIdentity),
+        (seed, device): (&DerivedSeed, DeviceIdentity),
         (covers, granted): (Scope, bool),
         ticket: &SigningTicket,
     ) -> Result<Option<Unlocked>> {

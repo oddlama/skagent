@@ -198,13 +198,13 @@ pub async fn age_new(socket: &Path, another: bool) -> Result<Recipient> {
 /// something else than a public key line.
 pub async fn ssh_new(
     socket: &Path,
-    policy: crate::derived::Policy,
+    (key_type, policy): (crate::derived::KeyType, crate::derived::Policy),
     comment: Option<&str>,
 ) -> Result<String> {
     let details = age_request(
         socket,
         crate::derived::NEW_EXTENSION,
-        crate::derived::new_request(policy, comment)?,
+        crate::derived::new_request(key_type, policy, comment)?,
     )
     .await?;
     crate::derived::decode_new_reply(&details)

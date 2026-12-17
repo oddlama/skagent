@@ -175,11 +175,12 @@ fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
         SshCommand::New {
             socket,
             comment,
+            key_type,
             policy,
         } => {
             let line = runtime.block_on(client::ssh_new(
                 &age_socket(socket)?,
-                policy,
+                (key_type, policy),
                 comment.as_deref(),
             ))?;
             writeln!(io::stdout(), "{line}").context("writing the new key's public key line")?;

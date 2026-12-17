@@ -143,8 +143,8 @@ pub struct ConfiguredDerived {
     pub fingerprint: String,
     /// What derives it.
     pub descriptor: crate::derived::Descriptor,
-    /// Its public key.
-    pub public: ssh_agent_lib::ssh_key::public::Ed25519PublicKey,
+    /// Its public key, of the descriptor's type.
+    pub public: ssh_agent_lib::ssh_key::public::KeyData,
     /// The comment after the descriptor, if any.
     pub comment: Option<String>,
     /// The security key that holds it, as the configuration names it: a
@@ -190,7 +190,7 @@ fn configured_derived(line: &str, security_key: Option<&str>) -> Result<Configur
         .public
         .context("a public key line without its key")?;
     Ok(ConfiguredDerived {
-        fingerprint: ssh_agent_lib::ssh_key::public::KeyData::Ed25519(public)
+        fingerprint: public
             .fingerprint(ssh_agent_lib::ssh_key::HashAlg::Sha256)
             .to_string(),
         descriptor: recovery.descriptor,

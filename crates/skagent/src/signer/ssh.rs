@@ -19,7 +19,7 @@ use skagent_fido::{
 use skagent_popup::{Caller, Key, Queued, Request, State as Shown};
 use skagent_secret::SecretBuffer;
 use ssh_agent_lib::ssh_key::Signature;
-use ssh_agent_lib::ssh_key::public::Ed25519PublicKey;
+use ssh_agent_lib::ssh_key::public::KeyData;
 
 use super::batch::SshOffer;
 use super::create::{Creating, Opened, Touches};
@@ -29,7 +29,7 @@ use super::{
 };
 use crate::age::{AnswerMismatch, confirmed_by, signed_by};
 use crate::batch::{Counted, Keeping, Member, Signed as BatchSigned, UsedUp};
-use crate::derived::{self, DerivedKey, DerivedKeys, Descriptor, Ed25519Seed};
+use crate::derived::{self, DerivedKey, DerivedKeys, DerivedSeed, Descriptor};
 use crate::destination::{Purpose, Reach};
 use crate::device::DeviceIdentity;
 use crate::display::{self, MAX_COMMENT_CHARS};
@@ -111,7 +111,7 @@ struct DerivedJob<'a> {
 /// key or to keep it for a batch, to be kept if the user saw that.
 struct Derived {
     signature: Option<Signature>,
-    kept: Option<(Ed25519Seed, DeviceIdentity)>,
+    kept: Option<(DerivedSeed, DeviceIdentity)>,
 }
 
 impl Job for DerivedJob<'_> {
@@ -200,7 +200,7 @@ impl Job for DerivedJob<'_> {
         if !signed_by(&answer, self.key.credential_key()) {
             return Err(anyhow::Error::new(AnswerMismatch::Signature));
         }
-        let seed = Ed25519Seed::from_device_output(&answer.secret)?;
+        let seed = DerivedSeed::from_device_output(self.key.descriptor().key_type, &answer.secret)?;
         drop(answer);
         if seed.public_key()? != *self.key.public() {
             return Err(anyhow::Error::new(AnswerMismatch::Key));
@@ -340,18 +340,18 @@ impl Job for ConfirmJob<'_> {
 }
 
 /// What `skagent ssh new` or `skagent ssh recover` asks of a security key.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) enum Making {
     /// A new key: the credential is created if the security key holds
     /// none, with this random user id.
     New([u8; AGE_USER_ID_BYTES]),
     /// A key made before, derived again: the credential has to be there.
     /// Its public key, if the user named it: the key has to be that one.
-    Recover(Option<Ed25519PublicKey>),
+    Recover(Option<KeyData>),
 }
 
 impl Making {
-    fn request(self) -> Request {
+    fn request(&self) -> Request {
         match self {
             Self::New(_) => Request::CreateSshKey,
             Self::Recover(_) => Request::RecoverSshKey,
@@ -360,7 +360,7 @@ impl Making {
 
     /// What is made, as its prompt and errors say it; `recovered`: the key
     /// a recovery is of, in words.
-    fn creating(self, recovered: &str) -> Creating<'_> {
+    fn creating<'a>(&self, recovered: &'a str) -> Creating<'a> {
         match self {
             Self::New(_) => Creating {
                 request: self.request(),
@@ -389,7 +389,7 @@ pub(crate) struct CreatedSshKey {
     /// The credential's public key.
     pub credential_key: [u8; AGE_PUBLIC_KEY_BYTES],
     /// The new key's public key, from an answer the credential signed.
-    pub public: Ed25519PublicKey,
+    pub public: KeyData,
     pin: SecretBuffer,
     routed: RoutedDevice,
     retries: u32,
@@ -893,7 +893,7 @@ impl Signer {
     async fn unlocked(
         &self,
         job: &DerivedJob<'_>,
-        kept: Option<(Ed25519Seed, DeviceIdentity)>,
+        kept: Option<(DerivedSeed, DeviceIdentity)>,
         granted: bool,
         ticket: &SigningTicket,
     ) -> Result<Option<Unlocked>> {
@@ -1099,13 +1099,13 @@ impl Signer {
             creating: &creating,
             security_key: security_key.clone(),
         };
-        let (routed, pin, (credential, credential_key), again) = match (listed, making) {
+        let (routed, pin, (credential, credential_key), again) = match (listed, &making) {
             (Some(found), _) => (routed, pin, found, false),
             (None, Making::Recover(_)) => bail!(
                 "the security key holds no credential SSH keys are derived from, so no key of it \
                  is recovered from it"
             ),
-            (None, Making::New(user_id)) => {
+            (None, &Making::New(user_id)) => {
                 let (routed, pin, made) = shown
                     .run(
                         session.as_deref_mut(),
@@ -1124,7 +1124,7 @@ impl Signer {
             }
         };
 
-        let salt = derived::salt(descriptor.policy, &descriptor.id);
+        let salt = descriptor.salt();
         let derived_from = credential.clone();
         let (routed, pin, (answer, retries)) = shown
             .run(session, again, routed, pin, move |device, pin| {
@@ -1142,13 +1142,14 @@ impl Signer {
             return Err(anyhow::Error::new(AnswerMismatch::Signature))
                 .context("deriving the SSH key");
         }
-        let public = Ed25519Seed::from_device_output(&answer.secret)?.public_key()?;
+        let public =
+            DerivedSeed::from_device_output(descriptor.key_type, &answer.secret)?.public_key()?;
         drop(answer);
         // A recovery mismatch recovers nothing: another security key, or
         // another descriptor than the line's.
-        if let Making::Recover(Some(expected)) = making {
+        if let Making::Recover(Some(expected)) = &making {
             ensure!(
-                public == expected,
+                public == *expected,
                 "this security key derives another key than the line's for {descriptor}: \
                  nothing is recovered"
             );

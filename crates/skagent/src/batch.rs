@@ -40,7 +40,7 @@ use skagent_secret::strongest_backend;
 use tokio::sync::watch;
 
 use crate::ancestry::{NotProven, Pinned, Processes, descends};
-use crate::derived::Ed25519Seed;
+use crate::derived::DerivedSeed;
 use crate::device::DeviceIdentity;
 use crate::display;
 use crate::pin_cache::KeyId;
@@ -418,14 +418,14 @@ pub enum Signed {
 /// What a batch keeps for one SSH key.
 pub enum Keeping<'a> {
     /// A derived key's seed, to sign with.
-    Seed(&'a Ed25519Seed),
+    Seed(&'a DerivedSeed),
     /// A native key's grant, to sign with `up=false`.
     Grant,
 }
 
 /// What a batch holds for one SSH key.
 enum Held {
-    Seed(Ed25519Seed),
+    Seed(DerivedSeed),
     Grant,
 }
 
