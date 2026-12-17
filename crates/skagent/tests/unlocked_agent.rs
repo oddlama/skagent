@@ -610,13 +610,9 @@ async fn an_unlocked_key_is_listed_first_only_where_its_unlock_signs() -> Result
     running.stop().await
 }
 
-/// An `ssh-mldsa44-ed25519` key through the protocol: listed as one, with
-/// its descriptor, and once unlocked it signs a login into a session bound
-/// to a post-quantum host key, hedged, verifiable with its public key.
-#[tokio::test]
-async fn a_post_quantum_key_signs_logins_through_the_protocol() -> Result<()> {
-    use signature::Verifier as _;
-    let dir = tempfile::tempdir()?;
+/// An agent at `socket` that knows the `ssh-mldsa44-ed25519` key of the
+/// seed of answer 7, unlocked for logins.
+async fn post_quantum_agent(socket: &std::path::Path) -> Result<(RunningAgent, DerivedKey)> {
     let seed = DerivedSeed::from_device_output(
         KeyType::MlDsa44Ed25519,
         &SecretBuffer::from_slice(&[7; 32])?,
@@ -640,7 +636,7 @@ async fn a_post_quantum_key_signs_logins_through_the_protocol() -> Result<()> {
         (AgeIdentities::default(), derived),
         None,
     );
-    let running = RunningAgent::start_with(&dir.path().join("agent.sock"), agent.clone()).await?;
+    let running = RunningAgent::start_with(socket, agent.clone()).await?;
     agent.signer().set_caching_available(true).await;
     let signer = agent.signer();
     ensure!(
@@ -654,7 +650,17 @@ async fn a_post_quantum_key_signs_logins_through_the_protocol() -> Result<()> {
             .await?
             .is_some()
     );
+    Ok((running, post_quantum))
+}
 
+/// An `ssh-mldsa44-ed25519` key through the protocol: listed as one, with
+/// its descriptor, and once unlocked it signs a login into a session bound
+/// to a post-quantum host key, hedged, verifiable with its public key.
+#[tokio::test]
+async fn a_post_quantum_key_signs_logins_through_the_protocol() -> Result<()> {
+    use signature::Verifier as _;
+    let dir = tempfile::tempdir()?;
+    let (running, post_quantum) = post_quantum_agent(&dir.path().join("agent.sock")).await?;
     let mut client = running.client().await?;
     let identities = client.request_identities().await?;
     let [identity] = identities.as_slice() else {
@@ -689,5 +695,115 @@ async fn a_post_quantum_key_signs_logins_through_the_protocol() -> Result<()> {
             .verify(&request.data, &again)
             .is_ok()
     );
+    running.stop().await
+}
+
+/// A `SIGN_REQUEST` (13) on a raw connection for the key blob `blob`, of a
+/// login with `key` into the session `id` with `host_key`.
+fn raw_sign_request(
+    blob: &[u8],
+    (id, key, host_key): (&[u8], &KeyData, &KeyData),
+) -> Result<Vec<u8>> {
+    let mut payload = vec![13_u8];
+    blob.to_vec().encode(&mut payload)?;
+    login(id, key, host_key)?.data.encode(&mut payload)?;
+    0_u32.encode(&mut payload)?;
+    let mut message = u32::try_from(payload.len())?.to_be_bytes().to_vec();
+    message.extend(payload);
+    Ok(message)
+}
+
+/// What the agent answers on `raw`: a message's body, or nothing if it
+/// hung up.
+async fn raw_answer(raw: &mut tokio::net::UnixStream) -> Result<Option<Vec<u8>>> {
+    use tokio::io::AsyncReadExt as _;
+    let read = async {
+        let mut length = [0_u8; 4];
+        if raw.read_exact(&mut length).await.is_err() {
+            return Ok(None);
+        }
+        let mut body = vec![0_u8; usize::try_from(u32::from_be_bytes(length))?];
+        raw.read_exact(&mut body).await?;
+        Ok::<_, anyhow::Error>(Some(body))
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), read).await?
+}
+
+/// A raw connection to `socket`, bound to the session `id` with the
+/// post-quantum host key of seed 3: that host key.
+async fn raw_bound(
+    socket: &std::path::Path,
+    id: &[u8],
+) -> Result<(tokio::net::UnixStream, KeyData)> {
+    use tokio::io::AsyncWriteExt as _;
+    let mut raw = tokio::net::UnixStream::connect(socket).await?;
+    let (host_key, on_host) = bound_post_quantum(3, id)?;
+    let mut bind = vec![27_u8];
+    SESSION_BIND_EXTENSION.encode(&mut bind)?;
+    bind.extend(on_host.details.as_ref());
+    let mut message = u32::try_from(bind.len())?.to_be_bytes().to_vec();
+    message.extend(bind);
+    raw.write_all(&message).await?;
+    ensure!(
+        raw_answer(&mut raw).await? == Some(vec![6]),
+        "the bind wasn't taken"
+    );
+    Ok((raw, host_key))
+}
+
+/// Malformed encodings of a post-quantum key sign nothing: its blob a byte
+/// short, or under another type's name, where the well-formed request on
+/// the same kind of connection signs. The agent answers `FAILURE` or hangs
+/// up, and serves the next connection. A byte after the key in its string
+/// ssh-agent-lib drops, for every type (AGENTS.md, known ssh-agent-lib
+/// behavior): that request signs what the well-formed one does, with the
+/// same key, and this says when that changes.
+#[tokio::test]
+async fn malformed_post_quantum_keys_on_the_wire_sign_nothing() -> Result<()> {
+    use tokio::io::AsyncWriteExt as _;
+    let dir = tempfile::tempdir()?;
+    let socket = dir.path().join("agent.sock");
+    let (running, post_quantum) = post_quantum_agent(&socket).await?;
+    let key = post_quantum.key_data();
+    let mut blob = Vec::new();
+    key.encode(&mut blob)?;
+    let short = blob
+        .get(..blob.len().saturating_sub(1))
+        .unwrap_or_default()
+        .to_vec();
+    let long = [blob.as_slice(), &[0]].concat();
+    let mut renamed = Vec::new();
+    "ssh-ed25519".encode(&mut renamed)?;
+    renamed.extend(blob.get(4 + 19..).unwrap_or_default());
+    for (what, malformed) in [("a byte short", short), ("renamed", renamed)] {
+        let (mut raw, host_key) = raw_bound(&socket, what.as_bytes()).await?;
+        raw.write_all(&raw_sign_request(
+            &malformed,
+            (what.as_bytes(), &key, &host_key),
+        )?)
+        .await?;
+        let answer = raw_answer(&mut raw).await?;
+        ensure!(
+            answer.as_deref().is_none_or(|body| body == [5]),
+            "{what}: answered {:?}",
+            answer.as_deref().and_then(|body| body.first())
+        );
+    }
+    // The same request, well formed, signs (SIGN_RESPONSE, 14); so does
+    // the one with a byte after the key.
+    for (what, request) in [("well formed", blob), ("a byte long", long)] {
+        let (mut raw, host_key) = raw_bound(&socket, what.as_bytes()).await?;
+        raw.write_all(&raw_sign_request(
+            &request,
+            (what.as_bytes(), &key, &host_key),
+        )?)
+        .await?;
+        let answer = raw_answer(&mut raw).await?;
+        ensure!(
+            answer.as_deref().and_then(|body| body.first()) == Some(&14),
+            "{what}: {:?}",
+            answer.as_deref().and_then(|body| body.first())
+        );
+    }
     running.stop().await
 }

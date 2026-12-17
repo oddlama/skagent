@@ -91,6 +91,7 @@ nix build                # release binary
 - Unknown message types (e.g. the SSH1 `REMOVE_ALL_RSA_IDENTITIES` = 9 that `ssh-add -D` still sends) are answered with `FAILURE` and the connection goes on; skagent answers them without the library's error in the log (`AgentSession::unknown_message`).
 - Every refused request (default `Session` methods) is logged at `ERROR` by the library. That's noisy but contains no secrets.
 - `listen()` ends on the first `accept` error. `PeerCheckedListener` retries transient errors so that can't happen for resource exhaustion.
+- A key blob in a request (`SIGN_REQUEST`, `REMOVE_IDENTITY`) may carry bytes after the key inside its string: `PublicCredential::decode` decodes the key and drops them, for every key type, where OpenSSH's `sshkey_froms` refuses. The key is matched by what was decoded and the data is signed as sent, so such a request does what the well-formed one would. `tests/unlocked_agent.rs` pins it; the fix belongs upstream.
 - The codec buffers whatever length a message announces (up to 4 GiB) before it decodes the message, within its frame. `PeerCheckedListener` hands out `frames::BoundedStream`s, which end a connection whose message announces more than OpenSSH's 256 KiB.
 
 ## destinations
