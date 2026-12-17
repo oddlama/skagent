@@ -10,7 +10,7 @@ use anyhow::{Context as _, Result, ensure};
 use signature::Verifier as _;
 use skagent::derived::{
     DerivationId, DerivedKey, DerivedKeys, DerivedSeed, Descriptor, KeyType, MAX_KEYS,
-    MAX_RECOVERY_BYTES, Mode, NewKey, Policy, Recovery, UnlockReply, decode_new_reply,
+    MAX_RECOVERY_BYTES, MachineKey, Mode, NewKey, Policy, Recovery, UnlockReply, decode_new_reply,
     decode_new_request, decode_recover_request, decode_unlock_reply, decode_unlock_request,
     listed_credential, new_reply, new_request, recover_request, unlock_reply, unlock_request,
 };
@@ -66,6 +66,61 @@ const POST_QUANTUM_FOR_ANSWER_COUNTING: (&str, &str, &str) = (
     "d0bd5e2be812ad1310006af9ca37f25ac1fd594be9dc2bf58761bd2beafe8695",
     "f57de0279b8ea85aed6e3eeac68a773013f3b7b0dd70d5d941e977a28f7d686b",
     "SHA256:b5N1ivv9p0/BbwJPbGXshEoSMzkeRolMdBhEr/cZCBY",
+);
+
+/// The stand-in for a machine's TPM: HMAC-SHA-256 under 32 bytes of 0x42.
+#[derive(Debug)]
+struct StandIn;
+
+impl MachineKey for StandIn {
+    fn hmacs(&self, labels: &[&[u8]]) -> Result<Vec<SecretBuffer>> {
+        use hmac::Mac as _;
+        labels
+            .iter()
+            .map(|label| {
+                let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(&[0x42; 32])?;
+                mac.update(label);
+                SecretBuffer::from_slice(&mac.finalize().into_bytes())
+            })
+            .collect()
+    }
+}
+
+/// A machine that answers what it shouldn't: a buffer of each length.
+#[derive(Debug)]
+struct Broken(&'static [usize]);
+
+impl MachineKey for Broken {
+    fn hmacs(&self, _labels: &[&[u8]]) -> Result<Vec<SecretBuffer>> {
+        self.0
+            .iter()
+            .map(|&bytes| SecretBuffer::from_slice(&vec![1; bytes]))
+            .collect()
+    }
+}
+
+/// The stand-in's HMACs of the per-host labels of a `touch` key and an
+/// `unlocked` post-quantum one with the id of 16 zero bytes, computed
+/// apart: `(salt, mix)`.
+const HOST_TOUCH_ZERO: (&str, &str) = (
+    "eeb5ec354815bf09f232f6e8ae5b9cea0ad6d502927a36f1141e39c5c20e2a9e",
+    "8525c35cef3d5bebbc61bd2acabab2111dea47514df7b44e3fda71a91c6be394",
+);
+const HOST_UNLOCKED_POST_QUANTUM_ZERO: (&str, &str) = (
+    "9873fed2972a546c621af2f579e2dfbc3e3951ebb1979ebe420fa3676a9c5af2",
+    "d13b40aabcc14c7583eae5ef6f20944fb6a0cba004bd3f824d2aa4303b1a8519",
+);
+
+/// HKDF-SHA-256 of 32 bytes of 1 with the touch key's mix as its salt and
+/// info `skagent/ssh/v1/ed25519`, computed apart.
+const HOST_SEED_FOR_ANSWER_ONE: &str =
+    "b1b30007d9fcadfd720bbe9732a4079c1512c59778ccf39ac20da111d86095ec";
+
+/// The same to 64 bytes with the post-quantum key's mix and info
+/// `skagent/ssh/v1/mldsa44-ed25519`: ML-DSA's seed, the Ed25519 seed.
+const HOST_POST_QUANTUM_FOR_ANSWER_ONE: (&str, &str) = (
+    "71b3db6d72d2b0b91225e9e91f03d5f79c083b804367a90144ea72e3e6e7faff",
+    "b153078679a60c85584e08c248054a13b1d6bfc344789f803216a65fe4f15eb8",
 );
 
 fn unhex(text: &str) -> Result<Vec<u8>> {
@@ -468,6 +523,169 @@ fn the_messages_of_ssh_new_are_read_strictly() -> Result<()> {
         unknown_policy,
         Vec::new(),
         vec![1, 0, 0, 0, 1, b'\n'],
+    ] {
+        ensure!(decode_new_request(&wrong).is_err(), "accepted {wrong:?}");
+    }
+    Ok(())
+}
+
+/// A per-host key's descriptor of `key_type` and `policy`, the id 16 zero
+/// bytes.
+fn host(key_type: KeyType, policy: Policy) -> Descriptor {
+    Descriptor {
+        mode: Mode::Host,
+        key_type,
+        policy,
+        id: DerivationId::from([0; 16]),
+    }
+}
+
+/// A per-host key: the machine's HMACs of its labels, the type in them as
+/// in a portable key's, chained into the salt and mixed into HKDF's salt.
+#[test]
+fn a_per_host_key_is_what_the_labels_and_the_machine_say() -> Result<()> {
+    let machine = StandIn;
+    for (descriptor, (salt, mix)) in [
+        (host(KeyType::Ed25519, Policy::Touch), HOST_TOUCH_ZERO),
+        (
+            host(KeyType::MlDsa44Ed25519, Policy::Unlocked),
+            HOST_UNLOCKED_POST_QUANTUM_ZERO,
+        ),
+    ] {
+        let inputs = descriptor.inputs(Some(&machine))?;
+        ensure!(
+            inputs.salt.to_vec() == unhex(salt)?,
+            "{descriptor}: the salt"
+        );
+        let given = inputs.mix.as_ref().context("no mix")?;
+        ensure!(given.expose() == unhex(mix)?, "{descriptor}: the mix");
+        // Not the portable key's salt of the same id.
+        let portable = Descriptor {
+            mode: Mode::Portable,
+            ..descriptor
+        };
+        ensure!(*portable.inputs(Some(&machine))?.salt != *inputs.salt);
+        ensure!(portable.inputs(Some(&machine))?.mix.is_none());
+    }
+
+    // The mix is HKDF's salt.
+    let answer = SecretBuffer::from_slice(&[1; 32])?;
+    let touch = host(KeyType::Ed25519, Policy::Touch).inputs(Some(&machine))?;
+    let seed = DerivedSeed::derive(KeyType::Ed25519, &answer, touch.mix.as_ref())?;
+    let expected: [u8; 32] = unhex(HOST_SEED_FOR_ANSWER_ONE)?
+        .try_into()
+        .map_err(|_short| anyhow::anyhow!("32 bytes"))?;
+    ensure!(
+        seed.public_key()? == KeyData::Ed25519(Ed25519Keypair::from_seed(&expected).public),
+        "the per-host seed changed"
+    );
+    ensure!(
+        seed.public_key()?
+            != DerivedSeed::from_device_output(KeyType::Ed25519, &answer)?.public_key()?,
+        "the mix changed nothing"
+    );
+    let post_quantum = host(KeyType::MlDsa44Ed25519, Policy::Unlocked).inputs(Some(&machine))?;
+    let seed = DerivedSeed::derive(KeyType::MlDsa44Ed25519, &answer, post_quantum.mix.as_ref())?;
+    let (mldsa, ed25519) = HOST_POST_QUANTUM_FOR_ANSWER_ONE;
+    let mut private = unhex(mldsa)?;
+    private.extend(unhex(ed25519)?);
+    let private: [u8; 64] = private
+        .try_into()
+        .map_err(|_short| anyhow::anyhow!("64 bytes"))?;
+    ensure!(
+        seed.public_key()?
+            == KeyData::MlDsa44Ed25519(MlDsa44Ed25519Keypair::from_seed(&private)?.public),
+        "the per-host post-quantum seed changed"
+    );
+
+    // No machine, or one that answers wrongly: nothing.
+    ensure!(host(KeyType::Ed25519, Policy::Touch).inputs(None).is_err());
+    for broken in [
+        Broken(&[32]),
+        Broken(&[32, 32, 32]),
+        Broken(&[31, 32]),
+        Broken(&[32, 31]),
+    ] {
+        ensure!(
+            host(KeyType::Ed25519, Policy::Touch)
+                .inputs(Some(&broken))
+                .is_err(),
+            "{broken:?}"
+        );
+    }
+    ensure!(
+        DerivedSeed::derive(
+            KeyType::Ed25519,
+            &answer,
+            Some(&SecretBuffer::from_slice(&[1; 31])?)
+        )
+        .is_err(),
+        "a short mix"
+    );
+    Ok(())
+}
+
+/// A per-host key's descriptor says `host`, with the type where a portable
+/// key's has it, and is another key than the portable one of its id.
+#[test]
+fn a_per_host_key_has_a_descriptor_of_its_own() -> Result<()> {
+    let id = "0123456789abcdef0123456789abcdef";
+    for (text, key_type) in [
+        (format!("skagent:v1:host:touch:{id}"), KeyType::Ed25519),
+        (
+            format!("skagent:v1:host:unlocked:mldsa44-ed25519:{id}"),
+            KeyType::MlDsa44Ed25519,
+        ),
+    ] {
+        let parsed: Descriptor = text.parse()?;
+        ensure!(parsed.mode == Mode::Host && parsed.key_type == key_type);
+        ensure!(parsed.to_string() == text);
+        let portable = Descriptor {
+            mode: Mode::Portable,
+            ..parsed
+        };
+        ensure!(parsed.digest() != portable.digest());
+    }
+    ensure!(
+        format!("skagent:v1:host:touch:ed25519:{id}")
+            .parse::<Descriptor>()
+            .is_err()
+    );
+    Ok(())
+}
+
+/// `skagent ssh new --host`: the type and `host` after the policy and the
+/// comment, which agents without per-host keys refuse as more than they
+/// read; the type is named for ssh-ed25519 too.
+#[test]
+fn a_request_for_a_per_host_key_names_its_mode() -> Result<()> {
+    for key_type in KeyType::ALL {
+        let key = NewKey {
+            mode: Mode::Host,
+            ..NewKey::portable(key_type, Policy::Touch, Some("here"))
+        };
+        let request = new_request(&key)?;
+        ensure!(decode_new_request(&request)? == key);
+        let portable = new_request(&NewKey::portable(key_type, Policy::Touch, Some("here")))?;
+        ensure!(
+            request.starts_with(&portable) && request.len() > portable.len(),
+            "{key_type}: the mode isn't after what an older agent reads"
+        );
+    }
+    let with = |extra: &[&str]| -> Result<Vec<u8>> {
+        let mut request = new_request(&NewKey::portable(KeyType::Ed25519, Policy::Touch, None))?;
+        for text in extra {
+            request.extend(u32::try_from(text.len())?.to_be_bytes());
+            request.extend(text.as_bytes());
+        }
+        Ok(request)
+    };
+    ensure!(decode_new_request(&with(&["ed25519", "host"])?)?.mode == Mode::Host);
+    for wrong in [
+        with(&["ed25519", "portable"])?,
+        with(&["mldsa44-ed25519", "portable"])?,
+        with(&["ed25519", "machine"])?,
+        with(&["ed25519", "host", "more"])?,
     ] {
         ensure!(decode_new_request(&wrong).is_err(), "accepted {wrong:?}");
     }
