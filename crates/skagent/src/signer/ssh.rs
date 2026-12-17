@@ -562,6 +562,15 @@ impl Signer {
         self.config.derived_destinations()
     }
 
+    /// Why a setting the configuration has for `key` can't apply to it, if
+    /// one can't ([`crate::config::inapplicable`]): what its policy allows
+    /// is all it gets.
+    #[must_use]
+    pub fn inapplicable_settings(&self, key: &DerivedKey) -> Option<String> {
+        let configured = self.config.key(&key.fingerprint())?;
+        crate::config::inapplicable(key.descriptor().policy, configured)
+    }
+
     /// The derived keys the configuration names.
     pub(crate) fn configured_derived(&self) -> Vec<crate::config::ConfiguredDerived> {
         self.config.derived_keys()

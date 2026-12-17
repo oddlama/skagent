@@ -152,6 +152,35 @@ pub struct ConfiguredDerived {
     pub security_key: Option<String>,
 }
 
+/// Why a setting of `key`, a derived key of `policy`, can't apply, if one
+/// can't: the policy is part of the key and the most it may do. A key that
+/// unlocks signs its logins without a touch once unlocked, and batches play
+/// no part for it; a key of the policy `touch` goes without a touch only in
+/// batches. The settings that say otherwise would be dropped.
+#[must_use]
+pub fn inapplicable(policy: crate::derived::Policy, key: &KeyConfig) -> Option<String> {
+    if policy.unlocks() {
+        if matches!(key.touch, Some(Touch::Always | Touch::Batch)) {
+            return Some(format!(
+                "a key of the policy {policy} signs its logins without a touch once unlocked: \
+                 touch can only be \"local\" for it"
+            ));
+        }
+        if key.touch_data == Some(Touch::Batch) {
+            return Some(format!(
+                "batches play no part for a key of the policy {policy}: touch-data is \"always\" \
+                 or \"local\" for it"
+            ));
+        }
+    } else if key.touch == Some(Touch::Local) || key.touch_data == Some(Touch::Local) {
+        return Some(format!(
+            "a key of the policy {policy} goes without a touch only in batches: touch and \
+             touch-data are \"always\" or \"batch\" for it"
+        ));
+    }
+    None
+}
+
 /// The derived key `line` names, if it is one derived key's line as skagent
 /// writes it, on `security_key` if named.
 fn configured_derived(line: &str, security_key: Option<&str>) -> Result<ConfiguredDerived> {
@@ -218,6 +247,9 @@ impl Config {
                     "two derived keys are derived by {}",
                     named.descriptor
                 );
+                if let Some(problem) = inapplicable(named.descriptor.policy, key) {
+                    bail!("key {fingerprint}: {problem}");
+                }
                 descriptors.push(named.descriptor);
             }
             if let Some(named) = &key.destinations {

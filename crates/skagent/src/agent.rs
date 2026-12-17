@@ -159,6 +159,17 @@ impl SkAgent {
         // A credential the keys share keeps its PIN under the strictest of
         // their policies from the start.
         let signer = signer.with_derived(&derived);
+        // A line in the configuration says the policy, and a setting that
+        // can't apply is refused there; for the others, it is said here.
+        for key in derived.all() {
+            if let Some(problem) = signer.inapplicable_settings(key) {
+                tracing::warn!(
+                    fingerprint = %key.fingerprint(),
+                    %problem,
+                    "a setting in the configuration can't apply to this derived key and is ignored"
+                );
+            }
+        }
         // Without host keys until the agent is told its files.
         let destinations = resolve_destinations(&signer, &KnownHosts::default());
         Self {
