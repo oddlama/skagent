@@ -1235,3 +1235,32 @@ fn what_a_batch_granted_is_handed_out_only_while_it_serves() -> Result<()> {
     ensure!(!batches.still_serves(used_up.id, now));
     Ok(())
 }
+
+/// A member's prompt offers what is left of the batch's number, not the
+/// number: a second key's first signature comes after the first key's.
+#[test]
+fn a_member_is_offered_what_is_left() -> Result<()> {
+    let now = Instant::now();
+    let mut batches = Batches::new(Table::usual(), LIMIT);
+    let numbers = Numbers {
+        files: Some(3),
+        signatures: Some(5),
+    };
+    let opened = open_with(&mut batches, 10, numbers, now)?;
+    let allowed = |batches: &mut Batches<Table>, what| -> Result<Option<u64>> {
+        let (pid, pin) = process(30);
+        match batches.member(Pinned { pid, pin: &pin }, what, now) {
+            Some(Membership::Running(member)) => Ok(member.allowed),
+            other => bail!("{other:?}"),
+        }
+    };
+    ensure!(allowed(&mut batches, Counted::Signatures)? == Some(5));
+    ensure!(keep_ssh(&mut batches, &opened, (1, None), LOGINS, now)?);
+    ensure!(matches!(
+        sign(&mut batches, &opened, 1, LOGINS, now)?,
+        Signed::Granted
+    ));
+    ensure!(allowed(&mut batches, Counted::Signatures)? == Some(3));
+    ensure!(allowed(&mut batches, Counted::Files)? == Some(3));
+    Ok(())
+}

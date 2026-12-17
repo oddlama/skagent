@@ -343,8 +343,8 @@ pub struct Member {
     pub directory: Option<String>,
     /// How long the batch still lasts at most.
     pub remaining: Duration,
-    /// How many of what the member asks for the batch serves at most, if it
-    /// was started with a number for that.
+    /// How many more of what the member asks for the batch serves at most,
+    /// if it was started with a number for that: what a prompt offers.
     pub allowed: Option<u64>,
     /// Held while a member derives a seed or asks for a grant for the
     /// batch, so the others wait for it instead of asking for touches of
@@ -751,7 +751,11 @@ impl<T: Processes> Batches<T> {
                         command: batch.command.words.clone(),
                         directory: batch.command.directory.clone(),
                         remaining: batch.deadline.saturating_duration_since(now),
-                        allowed: batch.counts.numbers.of(what),
+                        allowed: batch
+                            .counts
+                            .numbers
+                            .of(what)
+                            .map(|number| number.saturating_sub(batch.counts.of(what))),
                         turn: Arc::clone(&batch.turn),
                     }));
                 }
