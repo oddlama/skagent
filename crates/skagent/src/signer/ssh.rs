@@ -975,9 +975,12 @@ impl Signer {
             .await?
             .context("nothing showed that the touch unlocks the key, so nothing is kept")?;
         last_word.done();
-        let ends = self
-            .unlock_ends(&key.key_id())
-            .await
+        // From the unlock itself, without another await: nothing may come
+        // between holding the seed and handing the unlock to its watcher.
+        let ends = unlocked
+            .progress
+            .borrow()
+            .ends_at
             .context("the unlock ended right away")?;
         Ok((ends, Some(unlocked)))
     }

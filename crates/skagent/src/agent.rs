@@ -792,11 +792,15 @@ impl AgentSession {
             ),
         )
         .await;
+        // An unlock that began is watched before anything else is awaited.
+        let signature = signature.map(|(signature, unlocked)| {
+            if let Some(unlocked) = unlocked {
+                self.watch_unlock(unlocked, key.clone());
+            }
+            signature
+        });
         self.derived_by(key, signature.as_ref().map(|_| ())).await;
-        let (signature, unlocked) = signature?;
-        if let Some(unlocked) = unlocked {
-            self.watch_unlock(unlocked, key.clone());
-        }
+        let signature = signature?;
         tracing::info!(
             fingerprint = %key.fingerprint(),
             descriptor = %key.descriptor(),
@@ -1034,13 +1038,17 @@ impl AgentSession {
             self.shared.signer.unlock_derived(&key, ticket, may_hold),
         )
         .await;
+        // An unlock that began is watched before anything else is awaited.
+        let unlocking = unlocking.map(|(ends, unlocked)| {
+            let now = unlocked.is_some();
+            if let Some(unlocked) = unlocked {
+                self.watch_unlock(unlocked, key.clone());
+            }
+            (ends, now)
+        });
         self.derived_by(&key, unlocking.as_ref().map(|_| ())).await;
-        let (ends, unlocked) = unlocking?;
+        let (ends, now) = unlocking?;
         let seconds = ends.saturating_duration_since(Instant::now()).as_secs();
-        let now = unlocked.is_some();
-        if let Some(unlocked) = unlocked {
-            self.watch_unlock(unlocked, key);
-        }
         Ok(Extension {
             name: derived::UNLOCK_EXTENSION.to_owned(),
             details: Unparsed::from(derived::unlock_reply(derived::UnlockReply {
