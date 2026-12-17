@@ -696,7 +696,8 @@ impl Signer {
             // A batch's seed is held like an unlock's: only by the agent
             // that writes the key's removal down.
             Decision::Batch { needs, offers } if may_hold => {
-                if let Some(member) = self.signing_batch(peer).await? {
+                let kept_under = (&key.key(), self.policy_for_derived(key));
+                if let Some(member) = self.signing_batch(peer, kept_under).await? {
                     let task = Task::Sign {
                         data,
                         purpose,
@@ -863,7 +864,7 @@ impl Signer {
                 self.keep_for_batch(
                     (member.id, key_id),
                     (Keeping::Seed(&seed), offers),
-                    device,
+                    (device, (&job.credential, job.policy)),
                     &ticket,
                     granted,
                 )

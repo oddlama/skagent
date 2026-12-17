@@ -20,7 +20,7 @@ use crate::batch::{
 use crate::device::DeviceIdentity;
 use crate::display::{self, MAX_COMMAND_CHARS};
 use crate::notify::{Answer, Notifier};
-use crate::pin_cache::KeyId;
+use crate::pin_cache::{CachePolicy, CredentialKey, KeyId};
 use crate::touchless::Scope;
 
 /// What became of the request whose seed a batch is to keep.
@@ -158,16 +158,18 @@ impl Signer {
     }
 
     /// The batch the process `pid`, pinned by `peer`, is a member of for
-    /// `what` it asks. A running one not while PINs can't be cached: what a
-    /// batch keeps is worth more than a PIN, and is kept under the same
-    /// conditions. One that did what it was started for refuses its members
-    /// whatever is cached.
+    /// `what` it asks. A running one not while PINs can't be cached, nor
+    /// for decryptions whose PIN policy keeps none: what a batch keeps is
+    /// worth more than a PIN, and is kept under the same conditions. One
+    /// that did what it was started for refuses its members whatever is
+    /// cached.
     pub async fn batch_of(&self, pid: u32, peer: &OwnedFd, what: Counted) -> Option<Membership> {
         let mut state = self.state.lock().await;
         if state.batches.is_empty() {
             return None;
         }
         let caching = state.caching;
+        let kept = what != Counted::Files || self.age_policy().caches();
         match state
             .batches
             .member(Pinned { pid, pin: peer }, what, Instant::now())?
@@ -175,6 +177,13 @@ impl Signer {
             Membership::Running(_) if caching != Caching::Available => {
                 tracing::info!(
                     "not using a batch: lock and sleep events aren't watched, so nothing is kept"
+                );
+                None
+            }
+            Membership::Running(_) if !kept => {
+                tracing::info!(
+                    "not using a batch: the PIN policy for age identities keeps no PIN, so \
+                     nothing is kept"
                 );
                 None
             }
@@ -238,6 +247,7 @@ impl Signer {
         if !outcome.decrypted
             || !outcome.granted
             || state.caching != Caching::Available
+            || !self.age_policy().caches()
             || !still_plugged_in(&device)
         {
             return Ok(false);
@@ -248,9 +258,11 @@ impl Signer {
     }
 
     /// The running batch the client `peer` (its pid, and a pidfd of it)
-    /// belongs to for its signatures, if any: never with the popup, which
-    /// can't show what a batch's grant is yet, and never for a client the
-    /// kernel couldn't pin.
+    /// belongs to for its signatures with a key of `credential`, whose PIN
+    /// is cached under `policy`, if any: never with the popup, which can't
+    /// show what a batch's grant is yet, never for a client the kernel
+    /// couldn't pin, and never where that PIN couldn't be cached: what the
+    /// batch would keep is kept under the same conditions.
     ///
     /// # Errors
     ///
@@ -259,6 +271,7 @@ impl Signer {
     pub(crate) async fn signing_batch(
         &self,
         peer: Option<(u32, &OwnedFd)>,
+        (credential, policy): (&CredentialKey, CachePolicy),
     ) -> Result<Option<Member>> {
         if self.popup.is_some() {
             return Ok(None);
@@ -268,7 +281,18 @@ impl Signer {
         };
         match self.batch_of(pid, pidfd, Counted::Signatures).await {
             None => Ok(None),
-            Some(Membership::Running(member)) => Ok(Some(member)),
+            Some(Membership::Running(member)) => {
+                if self.state.lock().await.keeps(credential, policy) {
+                    Ok(Some(member))
+                } else {
+                    tracing::info!(
+                        batch = %member.id,
+                        "not using the batch: the key's PIN policy keeps no PIN, so nothing is \
+                         kept; every signature takes a touch"
+                    );
+                    Ok(None)
+                }
+            }
             Some(Membership::UsedUp { id, number }) => {
                 tracing::warn!(
                     batch = %id,
@@ -344,8 +368,10 @@ impl Signer {
     /// what lets the key sign `covers` without a touch for the batch
     /// `id`, if the user saw that the touch starts the batch for the key
     /// (`granted`). Not after anything evicted PINs since the request was
-    /// authorized, not while PINs can't be cached, and not if the security
-    /// key was unplugged meanwhile. Returns whether it is kept.
+    /// authorized, not where the PIN of the key's credential couldn't be
+    /// cached under `kept_under` (PINs aren't cached at all, or its policy
+    /// keeps none), and not if the security key was unplugged meanwhile.
+    /// Returns whether it is kept.
     ///
     /// # Errors
     ///
@@ -356,7 +382,7 @@ impl Signer {
         &self,
         (id, key): (BatchId, KeyId),
         (keeping, covers): (Keeping<'_>, Scope),
-        device: DeviceIdentity,
+        (device, kept_under): (DeviceIdentity, (&CredentialKey, CachePolicy)),
         ticket: &SigningTicket,
         granted: bool,
     ) -> Result<bool> {
@@ -372,7 +398,8 @@ impl Signer {
             .batches
             .count(id, Counted::Signatures)
             .map_err(anyhow::Error::new)?;
-        if state.caching != Caching::Available || !still_plugged_in(&device) {
+        let (credential, policy) = kept_under;
+        if !state.keeps(credential, policy) || !still_plugged_in(&device) {
             return Ok(false);
         }
         state

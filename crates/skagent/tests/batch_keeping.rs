@@ -12,7 +12,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use skagent::ancestry::{Proc, Processes as _};
 use skagent::batch::{Counted, Ended, Membership, Numbers, Opened, Served};
 use skagent::device::DeviceIdentity;
-use skagent::pin_cache::{CredentialKey, KeyId};
+use skagent::pin_cache::{CachePolicy, CredentialKey, KeyId};
 use skagent::signer::{BatchOutcome, Signer};
 use skagent_age::{FileKey, Seed, Stanza};
 
@@ -386,5 +386,47 @@ async fn the_watcher_ends_a_batch_when_its_time_is_up() -> Result<()> {
     tokio::time::timeout(Duration::from_secs(5), watcher)
         .await
         .context("the watcher outlived its batch")??;
+    Ok(())
+}
+
+/// Where the PIN policy for age identities keeps no PIN (`--pin-lifetime
+/// 0`), a batch keeps no seed either: nobody is its member for
+/// decryptions, so no prompt offers it, and nothing would be kept. The
+/// same child is a member where the policy keeps PINs.
+#[tokio::test]
+async fn a_policy_that_keeps_no_pin_keeps_no_seed() -> Result<()> {
+    let child = Sleeper::start()?;
+    let pid = child.0.id();
+    let pinned = Proc.pin(pid).context("a pidfd of the child")?;
+    let keeps = Signer::default().without_security_keys();
+    keeps.set_caching_available(true).await;
+    open(&keeps).await?;
+    ensure!(
+        matches!(
+            keeps.batch_of(pid, &pinned, Counted::Files).await,
+            Some(Membership::Running(_))
+        ),
+        "not a member where PINs are kept"
+    );
+
+    let signer = Signer::new(
+        None,
+        CachePolicy {
+            lifetime: Duration::ZERO,
+            idle_timeout: None,
+        },
+    )
+    .without_security_keys();
+    signer.set_caching_available(true).await;
+    let opened = open(&signer).await?;
+    ensure!(
+        signer
+            .batch_of(pid, &pinned, Counted::Files)
+            .await
+            .is_none(),
+        "a member where nothing is kept"
+    );
+    ensure!(!keep(&signer, &opened, plugged_in()?).await?);
+    ensure!(signer.kept_seeds().await == 0);
     Ok(())
 }

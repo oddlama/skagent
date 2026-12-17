@@ -193,11 +193,15 @@ impl State {
     /// would be stored with. A grant lives on the PIN; where none is kept,
     /// the request is an ordinary one, with a touch.
     fn grantable<J: Job>(&self, job: &J) -> bool {
-        self.caching == Caching::Available
-            && self
-                .cache
-                .effective(job.credential(), job.policy())
-                .caches()
+        self.keeps(job.credential(), job.policy())
+    }
+
+    /// Whether what lives with a PIN of `credential` cached under `policy`
+    /// can be kept: PINs are cached at all, and that one under the policy
+    /// in effect for it. A grant or a batch's seed or grant is kept under
+    /// no other conditions.
+    fn keeps(&self, credential: &CredentialKey, policy: CachePolicy) -> bool {
+        self.caching == Caching::Available && self.cache.effective(credential, policy).caches()
     }
 }
 
@@ -1382,9 +1386,12 @@ impl Signer {
                 Decision::Touchless { needs, offers } => (Some(Touchless { needs, offers }), None),
                 Decision::Batch { needs, offers } => (
                     None,
-                    self.signing_batch(peer)
-                        .await?
-                        .map(|member| (member, needs, offers)),
+                    self.signing_batch(
+                        peer,
+                        (&credential_key(identity), self.policy_for(identity)),
+                    )
+                    .await?
+                    .map(|member| (member, needs, offers)),
                 ),
                 Decision::Refuse => bail!(
                     "{} refuses requests through a forwarded agent (forwarded = \"refuse\" in the \
@@ -1465,7 +1472,7 @@ impl Signer {
             .keep_for_batch(
                 (member.id, key),
                 (Keeping::Grant, offers),
-                device,
+                (device, (&job.credential, job.policy)),
                 &ticket,
                 granted,
             )

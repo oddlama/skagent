@@ -437,6 +437,20 @@ pkgs.testers.runNixOSTest {
         assert "the batch started for the key" not in journal("skagent-always")
         stop_agent("skagent-always")
 
+    with subtest("with a PIN policy that keeps no PIN, no batch keeps anything, and no prompt offers one"):
+        start_agent("skagent-uncached", "--pin-lifetime 0")
+        for key in ["derived.pub", "id_sk.pub"]:
+            before = counts()
+            status, out = touching(f"skagent batch -- ./logins {key} 2", 2)
+            assert status == 0 and out.count("logged-in") == 2, out
+            # The PIN and a touch, each time.
+            assert counts() == (before[0] + 2, before[1] + 2), (key, before, counts())
+            assert "(a batch)" not in latest_prompt(), latest_prompt()
+        agent_log = journal("skagent-uncached")
+        assert "the key's PIN policy keeps no PIN, so nothing is kept" in agent_log, agent_log
+        assert "the batch started for the key" not in agent_log, agent_log
+        stop_agent("skagent-uncached")
+
     with subtest("with the popup, which can't show a batch yet, every login takes a touch"):
         start_agent("skagent-popup", popup=True)
         mark = len(machine.succeed("cat ${popupLog} 2>/dev/null || true").splitlines())
@@ -451,7 +465,7 @@ pkgs.testers.runNixOSTest {
         stop_agent("skagent-popup")
 
     with subtest("PINs never reach the journal"):
-        for unit in ["skagent", "skagent-second", "skagent-always", "skagent-popup"]:
+        for unit in ["skagent", "skagent-second", "skagent-always", "skagent-uncached", "skagent-popup"]:
             assert "${pin}" not in messages(unit), unit
   '';
 }
