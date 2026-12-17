@@ -269,6 +269,11 @@
                 package = config.packages.default;
                 testkey = config.packages.testkey;
               };
+              vm-ssh-batch = import ./nix/tests/ssh-batch.nix {
+                inherit pkgs;
+                package = config.packages.default;
+                testkey = config.packages.testkey;
+              };
               vm-destinations = import ./nix/tests/destinations.nix {
                 inherit pkgs;
                 package = config.packages.default;

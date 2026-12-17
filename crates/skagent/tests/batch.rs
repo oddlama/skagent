@@ -1200,3 +1200,29 @@ fn the_notification_counts_signatures_next_to_files() {
          command, after its last file and signature, or in 10 minutes at most."
     );
 }
+
+/// A signature the batch granted is handed out while the batch runs, and
+/// once it did all it was started for (the signature counted), never once
+/// it ended otherwise or is gone.
+#[test]
+fn what_a_batch_granted_is_handed_out_only_while_it_serves() -> Result<()> {
+    let now = Instant::now();
+    let mut batches = Batches::new(Table::usual(), LIMIT);
+    let running = open(&mut batches, 10, now)?;
+    ensure!(batches.still_serves(running.id));
+    let one = Numbers {
+        files: None,
+        signatures: Some(1),
+    };
+    let used_up = open_with(&mut batches, 10, one, now)?;
+    // Its one signature is counted: it did all it was for, and keeps
+    // nothing for more.
+    ensure!(!keep_ssh(&mut batches, &used_up, (2, None), LOGINS, now)?);
+    ensure!(used_up.progress.borrow().ended == Some(Ended::UsedUp));
+    ensure!(batches.still_serves(used_up.id));
+    ensure!(batches.end(running.id, Ended::Stopped));
+    ensure!(!batches.still_serves(running.id));
+    ensure!(batches.close(used_up.id).is_some());
+    ensure!(!batches.still_serves(used_up.id));
+    Ok(())
+}
