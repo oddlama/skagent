@@ -2138,6 +2138,7 @@ dependencies = [
  "skagent-fido",
  "skagent-popup",
  "skagent-secret",
+ "skagent-tpm",
  "ssh-agent-lib",
  "ssh-key",
  "tempfile",

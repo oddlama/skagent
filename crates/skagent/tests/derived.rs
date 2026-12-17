@@ -10,9 +10,9 @@ use anyhow::{Context as _, Result, ensure};
 use signature::Verifier as _;
 use skagent::derived::{
     DerivationId, DerivedKey, DerivedKeys, DerivedSeed, Descriptor, KeyType, MAX_KEYS,
-    MAX_RECOVERY_BYTES, Mode, Policy, Recovery, UnlockReply, decode_new_reply, decode_new_request,
-    decode_recover_request, decode_unlock_reply, decode_unlock_request, listed_credential,
-    new_reply, new_request, recover_request, unlock_reply, unlock_request,
+    MAX_RECOVERY_BYTES, Mode, NewKey, Policy, Recovery, UnlockReply, decode_new_reply,
+    decode_new_request, decode_recover_request, decode_unlock_reply, decode_unlock_request,
+    listed_credential, new_reply, new_request, recover_request, unlock_reply, unlock_request,
 };
 use skagent::pin_cache::{CredentialKey, KeyId};
 use skagent_fido::SshCredential;
@@ -78,9 +78,12 @@ fn unhex(text: &str) -> Result<Vec<u8>> {
         .collect()
 }
 
-/// The salt of a key of `key_type` and `policy` with the id `id`.
+/// The salt of a portable key of `key_type` and `policy` with the id
+/// `id`; all zeros if there is none, which no vector is.
 fn salt(key_type: KeyType, policy: Policy, id: [u8; 16]) -> [u8; 32] {
-    Descriptor::portable(key_type, policy, DerivationId::from(id)).salt()
+    Descriptor::portable(key_type, policy, DerivationId::from(id))
+        .inputs(None)
+        .map_or([0; 32], |inputs| *inputs.salt)
 }
 
 fn descriptor(byte: u8) -> Descriptor {
@@ -296,7 +299,8 @@ fn a_descriptor_is_versioned_and_read_strictly() -> Result<()> {
     ensure!(back == parsed && user == Some("work laptop"));
     // Another key than the ssh-ed25519 one of its id.
     let classic: Descriptor = text.parse()?;
-    ensure!(parsed.digest() != classic.digest() && parsed.salt() != classic.salt());
+    ensure!(parsed.digest() != classic.digest());
+    ensure!(*parsed.inputs(None)?.salt != *classic.inputs(None)?.salt);
 
     for wrong in [
         format!("skagent:v1:portable:touch:ed25519:{id}"),
@@ -305,7 +309,7 @@ fn a_descriptor_is_versioned_and_read_strictly() -> Result<()> {
         format!("skagent:v1:portable:touch:mldsa44-ed25519:{id}:more"),
         "skagent:v1:portable:touch:mldsa44-ed25519".to_owned(),
         format!("skagent:v2:portable:touch:{id}"),
-        format!("skagent:v1:host:touch:{id}"),
+        format!("skagent:v1:machine:touch:{id}"),
         format!("skagent:v1:portable:unlocked-forever:{id}"),
         format!("skagent:v1:portable:touch:{}", id.to_uppercase()),
         format!("skagent:v1:portable:touch:{id}00"),
@@ -387,21 +391,29 @@ fn every_derived_key_is_a_key_of_its_own() -> Result<()> {
 #[test]
 fn the_messages_of_ssh_new_are_read_strictly() -> Result<()> {
     ensure!(
-        decode_new_request(&new_request(
+        decode_new_request(&new_request(&NewKey::portable(
             KeyType::Ed25519,
             Policy::Unlocked,
             Some("work laptop")
-        )?)? == (
-            KeyType::Ed25519,
-            Policy::Unlocked,
-            Some("work laptop".to_owned())
-        )
+        ))?)?
+            == NewKey::portable(KeyType::Ed25519, Policy::Unlocked, Some("work laptop"))
     );
     ensure!(
-        decode_new_request(&new_request(KeyType::Ed25519, Policy::Touch, None)?)?
-            == (KeyType::Ed25519, Policy::Touch, None)
+        decode_new_request(&new_request(&NewKey::portable(
+            KeyType::Ed25519,
+            Policy::Touch,
+            None
+        ))?)?
+            == NewKey::portable(KeyType::Ed25519, Policy::Touch, None)
     );
-    ensure!(new_request(KeyType::Ed25519, Policy::Touch, Some("line\nbreak")).is_err());
+    ensure!(
+        new_request(&NewKey::portable(
+            KeyType::Ed25519,
+            Policy::Touch,
+            Some("line\nbreak")
+        ))
+        .is_err()
+    );
     // A reply is one key line as the agent writes it, with a descriptor.
     let line = key(1, Some("work laptop"))?.line()?;
     ensure!(decode_new_reply(&new_reply(&line)?)? == line);
@@ -421,18 +433,30 @@ fn the_messages_of_ssh_new_are_read_strictly() -> Result<()> {
         );
     }
 
-    let mut trailing = new_request(KeyType::Ed25519, Policy::Touch, Some("x"))?;
+    let mut trailing = new_request(&NewKey::portable(
+        KeyType::Ed25519,
+        Policy::Touch,
+        Some("x"),
+    ))?;
     trailing.push(0);
     let version = |byte| -> Result<Vec<u8>> {
-        let mut request = new_request(KeyType::Ed25519, Policy::Touch, Some("x"))?;
+        let mut request = new_request(&NewKey::portable(
+            KeyType::Ed25519,
+            Policy::Touch,
+            Some("x"),
+        ))?;
         *request.first_mut().context("empty")? = byte;
         Ok(request)
     };
-    let cut = new_request(KeyType::Ed25519, Policy::Touch, Some("xyz"))?
-        .get(..6)
-        .context("short")?
-        .to_vec();
-    let unknown_policy = new_request(KeyType::Ed25519, Policy::Touch, None)?
+    let cut = new_request(&NewKey::portable(
+        KeyType::Ed25519,
+        Policy::Touch,
+        Some("xyz"),
+    ))?
+    .get(..6)
+    .context("short")?
+    .to_vec();
+    let unknown_policy = new_request(&NewKey::portable(KeyType::Ed25519, Policy::Touch, None))?
         .iter()
         .map(|&byte| if byte == b't' { b'x' } else { byte })
         .collect();
@@ -538,16 +562,20 @@ fn a_post_quantum_key_line_reads_back() -> Result<()> {
 /// such an agent refuses as a message with more after it.
 #[test]
 fn a_request_for_a_new_key_names_its_type_unless_ssh_ed25519() -> Result<()> {
-    let post_quantum = new_request(KeyType::MlDsa44Ed25519, Policy::Unlocked, Some("pq"))?;
+    let post_quantum = new_request(&NewKey::portable(
+        KeyType::MlDsa44Ed25519,
+        Policy::Unlocked,
+        Some("pq"),
+    ))?;
     ensure!(
         decode_new_request(&post_quantum)?
-            == (
-                KeyType::MlDsa44Ed25519,
-                Policy::Unlocked,
-                Some("pq".to_owned())
-            )
+            == NewKey::portable(KeyType::MlDsa44Ed25519, Policy::Unlocked, Some("pq"))
     );
-    let classic = new_request(KeyType::Ed25519, Policy::Unlocked, Some("pq"))?;
+    let classic = new_request(&NewKey::portable(
+        KeyType::Ed25519,
+        Policy::Unlocked,
+        Some("pq"),
+    ))?;
     ensure!(
         post_quantum.starts_with(&classic) && post_quantum.len() > classic.len(),
         "the type isn't after what an older agent reads"
@@ -561,7 +589,7 @@ fn a_request_for_a_new_key_names_its_type_unless_ssh_ed25519() -> Result<()> {
         }
         Ok(request)
     };
-    ensure!(decode_new_request(&with(&["mldsa44-ed25519"])?)?.0 == KeyType::MlDsa44Ed25519);
+    ensure!(decode_new_request(&with(&["mldsa44-ed25519"])?)?.key_type == KeyType::MlDsa44Ed25519);
     for wrong in [
         with(&["ed25519"])?,
         with(&["mldsa65-ed448"])?,
@@ -755,16 +783,33 @@ fn a_comment_hides_nothing() -> Result<()> {
         "a\tb",
     ] {
         ensure!(
-            new_request(KeyType::Ed25519, Policy::Touch, Some(hidden)).is_err(),
+            new_request(&NewKey::portable(
+                KeyType::Ed25519,
+                Policy::Touch,
+                Some(hidden)
+            ))
+            .is_err(),
             "a comment with {hidden:?}"
         );
     }
-    ensure!(new_request(KeyType::Ed25519, Policy::Touch, Some("Ünïcødé ✓ laptop")).is_ok());
+    ensure!(
+        new_request(&NewKey::portable(
+            KeyType::Ed25519,
+            Policy::Touch,
+            Some("Ünïcødé ✓ laptop")
+        ))
+        .is_ok()
+    );
     // A key line's reader drops whitespace at its end: the line has to read
     // back as written.
     for spaced in ["work ", " work", "work\u{a0}", "\u{2003}work", " "] {
         ensure!(
-            new_request(KeyType::Ed25519, Policy::Touch, Some(spaced)).is_err(),
+            new_request(&NewKey::portable(
+                KeyType::Ed25519,
+                Policy::Touch,
+                Some(spaced)
+            ))
+            .is_err(),
             "a comment {spaced:?}"
         );
         ensure!(

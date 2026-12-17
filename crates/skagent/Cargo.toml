@@ -42,6 +42,7 @@ skagent-fds.workspace = true
 skagent-fido.workspace = true
 skagent-popup.workspace = true
 skagent-secret.workspace = true
+skagent-tpm.workspace = true
 ssh-agent-lib.workspace = true
 ssh-key.workspace = true
 ml-dsa.workspace = true

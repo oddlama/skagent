@@ -11,6 +11,16 @@
 //! seed = HKDF-SHA-256(ikm = out, salt = "", info = "skagent/ssh/v1/<type>")
 //! ```
 //!
+//! A per-host key chains this machine's TPM into the salt and mixes it into
+//! the seed ([`MachineKey`]), the type in both labels as above:
+//!
+//! ```text
+//! s    = HMAC_TPM("skagent/ssh/v1/host/salt/<policy>/" ‖ hex(id))   to the security key
+//! m    = HMAC_TPM("skagent/ssh/v1/host/mix/<policy>/" ‖ hex(id))    never crosses USB
+//! out  = hmac-secret(s)
+//! seed = HKDF-SHA-256(ikm = out, salt = m, info = "skagent/ssh/v1/<type>")
+//! ```
+//!
 //! The seed is the private key as OpenSSH keeps it: an Ed25519 seed (32
 //! bytes), or ML-DSA-44's key generation seed and an Ed25519 seed (64 bytes,
 //! one expansion). The labels decide every public key: once a key exists on
@@ -67,6 +77,17 @@ const MAX_SEED_BYTES: usize = 64;
 
 /// What every salt label starts with.
 const SALT_PREFIX: &str = "skagent/ssh/v1/";
+
+/// What the label of a per-host key's salt starts with, which the TPM
+/// answers.
+const HOST_SALT_PREFIX: &str = "skagent/ssh/v1/host/salt/";
+
+/// What the label of a per-host key's mix starts with, which the TPM
+/// answers.
+const HOST_MIX_PREFIX: &str = "skagent/ssh/v1/host/mix/";
+
+/// The bytes of a salt, and of a per-host key's mix.
+const SALT_BYTES: usize = 32;
 
 /// What a recovery descriptor starts with, and its version.
 const DESCRIPTOR_PREFIX: &str = "skagent:v1:";
@@ -217,11 +238,15 @@ impl FromStr for KeyType {
 }
 
 /// Whether a derived key comes from the security key alone, or with a
-/// machine's TPM too (not built).
+/// machine's TPM too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Mode {
     /// The security key alone: the same key on every machine.
     Portable,
+    /// The security key and this machine's TPM: another key on every
+    /// machine, and one that this machine alone derives, until its TPM is
+    /// cleared.
+    Host,
 }
 
 impl Mode {
@@ -230,6 +255,7 @@ impl Mode {
     pub fn label(self) -> &'static str {
         match self {
             Self::Portable => "portable",
+            Self::Host => "host",
         }
     }
 }
@@ -240,8 +266,46 @@ impl FromStr for Mode {
     fn from_str(text: &str) -> Result<Self> {
         match text {
             "portable" => Ok(Self::Portable),
+            "host" => Ok(Self::Host),
             other => bail!("{other:?} is no mode of a derived key"),
         }
+    }
+}
+
+/// What a machine adds to its per-host keys: HMAC-SHA-256 under a key that
+/// only its TPM computes (`skagent_tpm::Tpm`; a stand-in in tests).
+pub trait MachineKey: Send + Sync + fmt::Debug {
+    /// The HMAC of each of `labels`, in their order, 32 bytes each.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the machine can't be asked.
+    fn hmacs(&self, labels: &[&[u8]]) -> Result<Vec<SecretBuffer>>;
+}
+
+impl MachineKey for skagent_tpm::Tpm {
+    fn hmacs(&self, labels: &[&[u8]]) -> Result<Vec<SecretBuffer>> {
+        skagent_tpm::Tpm::hmacs(self, labels)
+    }
+}
+
+/// What a key's derivation needs besides its security key.
+pub struct Inputs {
+    /// What the security key is asked for: the SHA-256 of the key's label,
+    /// or for a per-host key the TPM's HMAC of its salt label.
+    pub salt: Zeroizing<[u8; SALT_BYTES]>,
+    /// For a per-host key: the TPM's HMAC of its mix label, HKDF's salt,
+    /// which never leaves this machine.
+    pub mix: Option<SecretBuffer>,
+}
+
+impl fmt::Debug for Inputs {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Inputs")
+            .field("salt", &"<redacted>")
+            .field("mix", &self.mix)
+            .finish()
     }
 }
 
@@ -364,22 +428,60 @@ impl Descriptor {
         }
     }
 
-    /// The salt the security key is asked for to derive the key:
-    /// `SHA-256("skagent/ssh/v1/<policy>/" ‖ hex(id))` for `ssh-ed25519`,
-    /// `SHA-256("skagent/ssh/v1/<policy>/<type>/" ‖ hex(id))` for another
-    /// type, so that two types of one id never share the security key's
-    /// answer.
-    #[must_use]
-    pub fn salt(&self) -> [u8; 32] {
-        let mut salt = Sha256::new()
-            .chain_update(SALT_PREFIX)
-            .chain_update(self.policy.label())
-            .chain_update("/");
+    /// What the key's labels end with, after their prefix: `<policy>/`,
+    /// `<type>/` for a type other than `ssh-ed25519`, so that two types of
+    /// one id never share the security key's answer, and `hex(id)`.
+    fn label(&self, prefix: &str) -> String {
+        let mut label = format!("{prefix}{}/", self.policy.label());
         if self.key_type != KeyType::Ed25519 {
-            salt.update(self.key_type.label());
-            salt.update("/");
+            label.push_str(self.key_type.label());
+            label.push('/');
         }
-        salt.chain_update(self.id.to_string()).finalize().into()
+        label.push_str(&self.id.to_string());
+        label
+    }
+
+    /// What deriving the key needs besides its security key. A portable
+    /// key's salt is `SHA-256("skagent/ssh/v1/<policy>/[<type>/]" ‖
+    /// hex(id))`. A per-host key's salt and mix are `machine`'s HMACs of
+    /// `"skagent/ssh/v1/host/salt/<policy>/[<type>/]" ‖ hex(id)` and of
+    /// `"skagent/ssh/v1/host/mix/…"`, asked for together.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a per-host key without a machine to ask, or if
+    /// the machine fails or answers something else than two HMACs.
+    pub fn inputs(&self, machine: Option<&dyn MachineKey>) -> Result<Inputs> {
+        match self.mode {
+            Mode::Portable => Ok(Inputs {
+                salt: Zeroizing::new(Sha256::digest(self.label(SALT_PREFIX)).into()),
+                mix: None,
+            }),
+            Mode::Host => {
+                let machine = machine.with_context(|| {
+                    format!("{self} is a per-host key, which takes this machine's TPM")
+                })?;
+                let (salt, mix) = (self.label(HOST_SALT_PREFIX), self.label(HOST_MIX_PREFIX));
+                let answers = machine
+                    .hmacs(&[salt.as_bytes(), mix.as_bytes()])
+                    .with_context(|| format!("asking this machine's TPM for {self}"))?;
+                let [salt, mix] = <[SecretBuffer; 2]>::try_from(answers).map_err(|answers| {
+                    anyhow!("the TPM gave {} answers for two labels", answers.len())
+                })?;
+                ensure!(
+                    salt.len() == SALT_BYTES && mix.len() == SALT_BYTES,
+                    "the TPM's answers aren't {SALT_BYTES} bytes each"
+                );
+                let salt: [u8; SALT_BYTES] = salt
+                    .expose()
+                    .try_into()
+                    .map_err(|_short| anyhow!("a salt has {SALT_BYTES} bytes"))?;
+                Ok(Inputs {
+                    salt: Zeroizing::new(salt),
+                    mix: Some(mix),
+                })
+            }
+        }
     }
 
     /// A digest of everything that makes the key: what tells two keys of
@@ -486,26 +588,44 @@ const _: () = {
 };
 
 impl DerivedSeed {
-    /// The seed of a key of `key_type` derived from a security key's answer
-    /// `output`: `HKDF-SHA-256(ikm = output, salt = "", info =
-    /// "skagent/ssh/v1/<type>")`, as many bytes as the type's private key
-    /// has.
+    /// The seed of a portable key of `key_type` derived from a security
+    /// key's answer `output`, see [`DerivedSeed::derive`].
     ///
     /// # Errors
     ///
-    /// Returns an error if `output` isn't 32 bytes, or locked memory can't
-    /// be had.
+    /// Returns an error where [`DerivedSeed::derive`] does.
     pub fn from_device_output(key_type: KeyType, output: &SecretBuffer) -> Result<Self> {
+        Self::derive(key_type, output, None)
+    }
+
+    /// The seed of a key of `key_type` derived from a security key's answer
+    /// `output`: `HKDF-SHA-256(ikm = output, salt = mix or "", info =
+    /// "skagent/ssh/v1/<type>")`, as many bytes as the type's private key
+    /// has. `mix`: a per-host key's ([`Inputs::mix`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `output` or `mix` isn't 32 bytes, or locked
+    /// memory can't be had.
+    pub fn derive(
+        key_type: KeyType,
+        output: &SecretBuffer,
+        mix: Option<&SecretBuffer>,
+    ) -> Result<Self> {
         ensure!(
             output.len() == DERIVED_SECRET_BYTES,
             "a security key's answer has {DERIVED_SECRET_BYTES} bytes, not {}",
             output.len()
         );
+        ensure!(
+            mix.is_none_or(|mix| mix.len() == SALT_BYTES),
+            "a per-host key's mix has {SALT_BYTES} bytes"
+        );
         let mut expanded = Zeroizing::new([0_u8; MAX_SEED_BYTES]);
         let seed = expanded
             .get_mut(..key_type.seed_bytes())
             .context("a seed longer than any")?;
-        Hkdf::<Sha256>::new(None, output.expose())
+        Hkdf::<Sha256>::new(mix.map(SecretBuffer::expose), output.expose())
             .expand(key_type.info(), seed)
             .map_err(|error| anyhow!("deriving the key: {error}"))?;
         Ok(Self {
@@ -675,12 +795,6 @@ impl DerivedKey {
     #[must_use]
     pub fn descriptor(&self) -> &Descriptor {
         &self.descriptor
-    }
-
-    /// The salt its security key is asked for.
-    #[must_use]
-    pub fn salt(&self) -> [u8; 32] {
-        self.descriptor.salt()
     }
 
     /// Its public key.
@@ -1453,58 +1567,90 @@ pub const NEW_EXTENSION: &str = "ssh-new@skagent";
 /// length as a big-endian u32.
 const NEW_VERSION: u8 = 2;
 
-/// A request for a new derived key of `key_type` and `policy`, with the
-/// user's comment if any: its policy and comment, then its type unless it is
-/// `ssh-ed25519`. An `ssh-ed25519` key's request is the one agents knew
-/// before there were other types; the type after it makes them refuse
-/// another type's.
+/// What `skagent ssh new` asks for: everything of the key's descriptor
+/// but its id, which the agent draws, and the user's comment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewKey {
+    /// Whether this machine's TPM goes into it.
+    pub mode: Mode,
+    /// What it is on the wire.
+    pub key_type: KeyType,
+    /// What it may do.
+    pub policy: Policy,
+    /// The user's comment, after the descriptor.
+    pub comment: Option<String>,
+}
+
+impl NewKey {
+    /// A key of the security key alone.
+    #[must_use]
+    pub fn portable(key_type: KeyType, policy: Policy, comment: Option<&str>) -> Self {
+        Self {
+            mode: Mode::Portable,
+            key_type,
+            policy,
+            comment: comment.map(str::to_owned),
+        }
+    }
+}
+
+/// A request for the new derived key `key`: its policy and comment; then
+/// its type for a portable key that isn't `ssh-ed25519`; then its type and
+/// `host` for a per-host key. A portable `ssh-ed25519` key's request is the
+/// one agents knew before there were types and per-host keys; what comes
+/// after it makes those agents refuse the others.
 ///
 /// # Errors
 ///
 /// Returns an error for a comment [`check_comment`] refuses.
-pub fn new_request(key_type: KeyType, policy: Policy, comment: Option<&str>) -> Result<Vec<u8>> {
-    let comment = comment.unwrap_or_default();
+pub fn new_request(key: &NewKey) -> Result<Vec<u8>> {
+    let comment = key.comment.as_deref().unwrap_or_default();
     check_comment(comment)?;
-    match key_type {
-        KeyType::Ed25519 => encode_strings(&[policy.label(), comment]),
-        KeyType::MlDsa44Ed25519 => encode_strings(&[policy.label(), comment, key_type.label()]),
+    let (policy, key_type) = (key.policy.label(), key.key_type.label());
+    match (key.mode, key.key_type) {
+        (Mode::Portable, KeyType::Ed25519) => encode_strings(&[policy, comment]),
+        (Mode::Portable, KeyType::MlDsa44Ed25519) => encode_strings(&[policy, comment, key_type]),
+        (Mode::Host, _) => encode_strings(&[policy, comment, key_type, Mode::Host.label()]),
     }
 }
 
-/// The type, the policy and the comment a request for a new derived key
-/// carries.
+/// The key a request for a new derived key asks for.
 ///
 /// # Errors
 ///
 /// Returns an error for anything but a request [`new_request`] makes.
-pub fn decode_new_request(details: &[u8]) -> Result<(KeyType, Policy, Option<String>)> {
-    let (policy, comment, key_type) = match <[String; 3]>::try_from(decode_string_list(details, 3)?)
-    {
-        Ok([policy, comment, key_type]) => {
+pub fn decode_new_request(details: &[u8]) -> Result<NewKey> {
+    let texts = decode_string_list(details, 4)?;
+    let (policy, comment, key_type, mode) = match texts.as_slice() {
+        [policy, comment] => (policy, comment, KeyType::Ed25519, Mode::Portable),
+        [policy, comment, key_type] => {
             let key_type: KeyType = key_type.parse()?;
             ensure!(
                 key_type != KeyType::Ed25519,
-                "a request for an ssh-ed25519 key doesn't name its type"
+                "a request for a portable ssh-ed25519 key doesn't name its type"
             );
-            (policy, comment, key_type)
+            (policy, comment, key_type, Mode::Portable)
         }
-        Err(texts) => {
-            let [policy, comment] = <[String; 2]>::try_from(texts).map_err(|texts| {
-                anyhow!(
-                    "a request for a new key has its policy, its comment and maybe its type, not \
-                     {} strings",
-                    texts.len()
-                )
-            })?;
-            (policy, comment, KeyType::Ed25519)
+        [policy, comment, key_type, mode] => {
+            ensure!(
+                mode.parse::<Mode>()? == Mode::Host,
+                "a request names its mode for a per-host key only"
+            );
+            (policy, comment, key_type.parse()?, Mode::Host)
         }
+        _ => bail!(
+            "a request for a new key has its policy, its comment, maybe its type and its mode, \
+             not {} strings",
+            texts.len()
+        ),
     };
-    check_comment(&comment)?;
-    Ok((
+    check_comment(comment)?;
+    Ok(NewKey {
+        mode,
         key_type,
-        policy.parse()?,
-        Some(comment).filter(|comment| !comment.is_empty()),
-    ))
+        policy: policy.parse()?,
+        comment: Some(comment.clone()).filter(|comment| !comment.is_empty()),
+    })
 }
 
 /// The reply to a request for a new derived key: its public key line.

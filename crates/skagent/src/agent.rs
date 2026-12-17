@@ -815,13 +815,23 @@ impl AgentSession {
     /// and returns its public key line.
     async fn ssh_new(&self, details: &[u8]) -> Result<Extension> {
         self.age_peer(Program::Agent)?;
-        let (key_type, policy, comment) = derived::decode_new_request(details)?;
+        let derived::NewKey {
+            mode,
+            key_type,
+            policy,
+            comment,
+        } = derived::decode_new_request(details)?;
         let mut user_id = [0_u8; skagent_fido::AGE_USER_ID_BYTES];
         rustix::rand::getrandom(&mut user_id, rustix::rand::GetRandomFlags::empty())
             .ok()
             .filter(|&written| written == user_id.len())
             .context("getting random bytes for the credential's user id")?;
-        let descriptor = Descriptor::portable(key_type, policy, DerivationId::random()?);
+        let descriptor = Descriptor {
+            mode,
+            key_type,
+            policy,
+            id: DerivationId::random()?,
+        };
         let line =
             Box::pin(self.derive_and_note(Making::New(user_id), descriptor, comment)).await?;
         Ok(Extension {

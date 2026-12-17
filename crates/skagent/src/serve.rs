@@ -312,7 +312,9 @@ pub async fn run(args: ServeArgs, activated: Activated) -> Result<()> {
         .with_config(Arc::new(config))
         .with_plug_in_timeout(args.plug_in_timeout)
         .with_batch_lifetime(args.batch_lifetime)
-        .with_pairing(!args.no_pairing);
+        .with_pairing(!args.no_pairing)
+        // Opened only when a per-host key is made or used.
+        .with_machine_key(Arc::new(skagent_tpm::Tpm::device()));
     match default_bindings_path(
         std::env::var_os("XDG_STATE_HOME").as_deref(),
         std::env::var_os("HOME").as_deref(),

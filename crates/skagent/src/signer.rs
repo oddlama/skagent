@@ -101,6 +101,9 @@ pub struct Signer {
     /// Plug-ins pairing failed on or the user declined it for: not asked
     /// again until replugged.
     pairing_skipped: std::sync::Mutex<HashSet<DeviceIdentity>>,
+    /// This machine's TPM, which per-host derived keys take; none unless
+    /// given, and they are refused then.
+    machine: Option<Arc<dyn crate::derived::MachineKey>>,
 }
 
 /// Captured while the agent authorizes a request, before it queues for the
@@ -636,7 +639,16 @@ impl Signer {
             popup: None,
             pairing: true,
             pairing_skipped: std::sync::Mutex::default(),
+            machine: None,
         }
+    }
+
+    /// The same signer, deriving per-host keys with `machine`: this
+    /// machine's TPM.
+    #[must_use]
+    pub fn with_machine_key(mut self, machine: Arc<dyn crate::derived::MachineKey>) -> Self {
+        self.machine = Some(machine);
+        self
     }
 
     /// The same signer, pairing with security keys on first use or not.

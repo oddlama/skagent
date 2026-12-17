@@ -37,6 +37,7 @@ skagent-fds = { path = "crates/skagent-fds" }
 skagent-fido = { path = "crates/skagent-fido" }
 skagent-popup = { path = "crates/skagent-popup" }
 skagent-secret = { path = "crates/skagent-secret" }
+skagent-tpm = { path = "crates/skagent-tpm" }
 sha1 = "0.10"
 sha2 = "0.10"
 # AGPL-3.0, test-only: only skagent-testkey may depend on these.

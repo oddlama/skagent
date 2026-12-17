@@ -29,7 +29,7 @@ use super::{
 };
 use crate::age::{AnswerMismatch, confirmed_by, signed_by};
 use crate::batch::{Counted, Keeping, Member, Signed as BatchSigned, UsedUp};
-use crate::derived::{self, DerivedKey, DerivedKeys, DerivedSeed, Descriptor};
+use crate::derived::{self, DerivedKey, DerivedKeys, DerivedSeed, Descriptor, Inputs, Mode};
 use crate::destination::{Purpose, Reach};
 use crate::device::DeviceIdentity;
 use crate::display::{self, MAX_COMMENT_CHARS};
@@ -104,6 +104,8 @@ struct DerivedJob<'a> {
     described: String,
     name: String,
     policy: CachePolicy,
+    /// What the security key is asked for, and a per-host key's mix.
+    inputs: Inputs,
 }
 
 /// What a derivation gives: the signature it was for, if any, and the seed
@@ -187,7 +189,7 @@ impl Job for DerivedJob<'_> {
         // Always with a touch: the security key refuses hmac-secret without
         // one, and is never asked (`skagent_fido::Device::derive_ssh`).
         let credential = self.key.credential().clone();
-        let salt = self.key.salt();
+        let salt = self.inputs.salt.clone();
         Box::new(move |device, pin| {
             let pin = pin.context("a derived key is never used without the PIN")?;
             device.derive_ssh(&credential, &salt, pin)
@@ -200,10 +202,15 @@ impl Job for DerivedJob<'_> {
         if !signed_by(&answer, self.key.credential_key()) {
             return Err(anyhow::Error::new(AnswerMismatch::Signature));
         }
-        let seed = DerivedSeed::from_device_output(self.key.descriptor().key_type, &answer.secret)?;
+        let descriptor = self.key.descriptor();
+        let seed = DerivedSeed::derive(
+            descriptor.key_type,
+            &answer.secret,
+            self.inputs.mix.as_ref(),
+        )?;
         drop(answer);
         if seed.public_key()? != *self.key.public() {
-            return Err(anyhow::Error::new(AnswerMismatch::Key));
+            return Err(key_mismatch(descriptor));
         }
         let signature = match self.task {
             Task::Sign { data, .. } => Some(seed.sign(data)?),
@@ -740,7 +747,7 @@ impl Signer {
             caller,
         };
         let unlock = self.unlock_offer(key, reach, may_hold).await;
-        let job = self.derived_job(key, task, (unlock, None));
+        let job = self.derived_job(key, task, (unlock, None)).await?;
         let (Derived { signature, kept }, last_word) =
             self.run_open(&job, ticket.clone(), None).await?;
         let signature = signature.context("a signature's derivation signed nothing")?;
@@ -797,15 +804,41 @@ impl Signer {
         Ok(signature)
     }
 
+    /// What deriving the key `descriptor` describes needs besides its
+    /// security key ([`Descriptor::inputs`]): for a per-host key asked of
+    /// this machine's TPM, on a blocking thread, before anything is asked of
+    /// the user or a security key.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a per-host key if this signer has no TPM or the
+    /// TPM fails.
+    async fn derivation_inputs(&self, descriptor: Descriptor) -> Result<Inputs> {
+        if descriptor.mode == Mode::Portable {
+            return descriptor.inputs(None);
+        }
+        let machine = self.machine.clone().with_context(|| {
+            format!("{descriptor} is a per-host key, and this agent asks no TPM")
+        })?;
+        tokio::task::spawn_blocking(move || descriptor.inputs(Some(&*machine)))
+            .await
+            .context("asking this machine's TPM")?
+    }
+
     /// A derivation of `key` for `task`, which offers `unlock` or starts
     /// `batch`, if either.
-    fn derived_job<'a>(
+    ///
+    /// # Errors
+    ///
+    /// Returns an error where [`Signer::derivation_inputs`] does.
+    async fn derived_job<'a>(
         &self,
         key: &'a DerivedKey,
         task: Task<'a>,
         (unlock, batch): (Option<UnlockOffer>, Option<SshOffer>),
-    ) -> DerivedJob<'a> {
-        DerivedJob {
+    ) -> Result<DerivedJob<'a>> {
+        let inputs = self.derivation_inputs(*key.descriptor()).await?;
+        Ok(DerivedJob {
             key,
             task,
             unlock,
@@ -816,7 +849,8 @@ impl Signer {
             // Notifications show it: as safe as an sk key's name.
             name: display::shown(&self.derived_name(key), MAX_COMMENT_CHARS),
             policy: self.policy_for_derived(key),
-        }
+            inputs,
+        })
     }
 
     /// Signs `data` with `key` for `task`, for `member` of a batch whose
@@ -864,7 +898,9 @@ impl Signer {
                 BatchSigned::NotKept => break,
             }
         }
-        let job = self.derived_job(key, task, (None, Some(SshOffer::of(member, offers))));
+        let job = self
+            .derived_job(key, task, (None, Some(SshOffer::of(member, offers))))
+            .await?;
         let (Derived { signature, kept }, last_word) =
             self.run_open(&job, ticket.clone(), None).await?;
         let signature = signature.context("a signature's derivation signed nothing")?;
@@ -968,7 +1004,9 @@ impl Signer {
                 "PINs can't be cached now (lock and sleep aren't watched), or the --pin-policy \
                  of a key on its credential keeps none: nothing can be unlocked",
             )?;
-        let job = self.derived_job(key, Task::Unlock, (Some(offer), None));
+        let job = self
+            .derived_job(key, Task::Unlock, (Some(offer), None))
+            .await?;
         let (Derived { kept, .. }, last_word) = self.run_open(&job, ticket.clone(), None).await?;
         let unlocked = self
             .unlocked(&job, kept, last_word.granted(), &ticket)
@@ -1009,6 +1047,8 @@ impl Signer {
         ticket: SigningTicket,
     ) -> Result<CreatedSshKey> {
         let request = making.request();
+        // A per-host key's TPM, before anything is asked or shown.
+        let inputs = self.derivation_inputs(descriptor).await?;
         let key = Key {
             emoji: None,
             label: match making {
@@ -1036,7 +1076,7 @@ impl Signer {
         let mut security_key = None;
         let created = self
             .create_ssh_on_device(
-                (making, descriptor),
+                (making, descriptor, inputs),
                 known,
                 &ticket,
                 &key,
@@ -1064,7 +1104,7 @@ impl Signer {
 
     async fn create_ssh_on_device(
         &self,
-        (making, descriptor): (Making, Descriptor),
+        (making, descriptor, inputs): (Making, Descriptor, Inputs),
         known: &[(SshCredential, [u8; AGE_PUBLIC_KEY_BYTES])],
         ticket: &SigningTicket,
         key: &Key,
@@ -1124,7 +1164,7 @@ impl Signer {
             }
         };
 
-        let salt = descriptor.salt();
+        let salt = inputs.salt.clone();
         let derived_from = credential.clone();
         let (routed, pin, (answer, retries)) = shown
             .run(session, again, routed, pin, move |device, pin| {
@@ -1142,8 +1182,8 @@ impl Signer {
             return Err(anyhow::Error::new(AnswerMismatch::Signature))
                 .context("deriving the SSH key");
         }
-        let public =
-            DerivedSeed::from_device_output(descriptor.key_type, &answer.secret)?.public_key()?;
+        let public = DerivedSeed::derive(descriptor.key_type, &answer.secret, inputs.mix.as_ref())?
+            .public_key()?;
         drop(answer);
         // A recovery mismatch recovers nothing: another security key, or
         // another descriptor than the line's.
@@ -1230,5 +1270,18 @@ impl Signer {
             );
         }
         Ok(())
+    }
+}
+
+/// A derivation that gave another key than `descriptor`'s known one: for a
+/// per-host key, also what a cleared TPM, or another machine's, gives.
+fn key_mismatch(descriptor: &Descriptor) -> anyhow::Error {
+    let mismatch = anyhow::Error::new(AnswerMismatch::Key);
+    match descriptor.mode {
+        Mode::Portable => mismatch,
+        Mode::Host => mismatch.context(
+            "a per-host key: this machine's TPM was cleared since it was made, or it was made on \
+             another machine",
+        ),
     }
 }

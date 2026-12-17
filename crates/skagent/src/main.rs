@@ -177,12 +177,19 @@ fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
             comment,
             key_type,
             policy,
+            host,
         } => {
-            let line = runtime.block_on(client::ssh_new(
-                &age_socket(socket)?,
-                (key_type, policy),
-                comment.as_deref(),
-            ))?;
+            let key = skagent::derived::NewKey {
+                mode: if host {
+                    skagent::derived::Mode::Host
+                } else {
+                    skagent::derived::Mode::Portable
+                },
+                key_type,
+                policy,
+                comment,
+            };
+            let line = runtime.block_on(client::ssh_new(&age_socket(socket)?, &key))?;
             writeln!(io::stdout(), "{line}").context("writing the new key's public key line")?;
             writeln!(
                 io::stderr(),

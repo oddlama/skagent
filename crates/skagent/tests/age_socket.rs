@@ -288,7 +288,11 @@ async fn the_plugin_may_ask_for_file_keys_and_nothing_else() -> Result<()> {
         Running::ask(
             &agent.age,
             derived::NEW_EXTENSION,
-            derived::new_request(derived::KeyType::Ed25519, derived::Policy::Touch, None)?
+            derived::new_request(&derived::NewKey::portable(
+                derived::KeyType::Ed25519,
+                derived::Policy::Touch,
+                None
+            ))?
         )
         .await?
         .is_none(),
@@ -423,7 +427,11 @@ async fn a_stranger_is_answered_nothing() -> Result<()> {
         Running::ask(
             &agent.age,
             derived::NEW_EXTENSION,
-            derived::new_request(derived::KeyType::Ed25519, derived::Policy::Touch, None)?
+            derived::new_request(&derived::NewKey::portable(
+                derived::KeyType::Ed25519,
+                derived::Policy::Touch,
+                None
+            ))?
         )
         .await?
         .is_none()
@@ -537,7 +545,11 @@ async fn the_ssh_agent_socket_answers_no_age_request() -> Result<()> {
         (listing::EXTENSION, wire::simple_request()),
         (
             derived::NEW_EXTENSION,
-            derived::new_request(derived::KeyType::Ed25519, derived::Policy::Touch, None)?,
+            derived::new_request(&derived::NewKey::portable(
+                derived::KeyType::Ed25519,
+                derived::Policy::Touch,
+                None,
+            ))?,
         ),
         (
             derived::RECOVER_EXTENSION,
@@ -590,7 +602,11 @@ async fn with_age_forwarding_the_ssh_agent_socket_decrypts_and_nothing_more() ->
         (listing::EXTENSION, wire::simple_request()),
         (
             derived::NEW_EXTENSION,
-            derived::new_request(derived::KeyType::Ed25519, derived::Policy::Touch, None)?,
+            derived::new_request(&derived::NewKey::portable(
+                derived::KeyType::Ed25519,
+                derived::Policy::Touch,
+                None,
+            ))?,
         ),
         (
             derived::RECOVER_EXTENSION,

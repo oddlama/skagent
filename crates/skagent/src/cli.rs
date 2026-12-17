@@ -183,6 +183,12 @@ pub enum SshCommand {
         /// also with the security key unplugged).
         #[arg(long, default_value = "touch", value_parser = parse_policy)]
         policy: crate::derived::Policy,
+
+        /// Derive it with this machine's TPM too: another key on every
+        /// machine, which only this one derives, and none once its TPM is
+        /// cleared. Takes access to /dev/tpmrm0.
+        #[arg(long)]
+        host: bool,
     },
     /// Bring back a derived key and print its public key line: one that was
     /// removed (`ssh-add -d`, `-D`), which the agent remembers, or one this
