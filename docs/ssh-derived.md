@@ -260,10 +260,12 @@ seed = HKDF-SHA-256(ikm = out, salt = "", info = "skagent/ssh/v1/<algorithm>")  
 
 - **`ssh-ed25519`:** `info = "skagent/ssh/v1/ed25519"`, the seed is the
   Ed25519 private key (RFC 8032).
-- **`ssh-mldsa44-ed25519`:** `info = "skagent/ssh/v1/mldsa44-ed25519"`,
-  `SHAKE256(seed, 64)` gives ML-DSA-44's key generation seed and an Ed25519
-  private key, 32 bytes each: what OpenSSH generates its keys from
-  (`crypto_sign_mldsa44_ed25519_keygen_seeded`). The public key is 1344
+- **`ssh-mldsa44-ed25519`:** proposed, and under review before any key
+  exists ([`briefs/mldsa-derivation.md`](briefs/mldsa-derivation.md)): HKDF
+  with `info = "skagent/ssh/v1/mldsa44-ed25519"` expands to 64 bytes,
+  ML-DSA-44's key generation seed and an Ed25519 seed, which is OpenSSH's
+  private key as it is (OpenSSH draws the two independently,
+  `crypto_sign_mldsa44_ed25519_keygen`). The public key is 1344
   bytes, ML-DSA-44's 1312 and Ed25519's 32 (`string "ssh-mldsa44-ed25519"`
   and a `string` of 1344 bytes, as `ssh-keygen` writes it).
 - **Policies** (below): `touch`, `unlocked`, `unlocked-detached`.
