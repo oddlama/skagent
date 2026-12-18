@@ -564,8 +564,14 @@ or has to compare.
    the new form.~~ Done: `Request::Batch` is gone, a batch is its first
    request with a card; `skagent batch` stands in front of its command
    where who asked is shown (`peer::asked`); `vm-ssh-batch`, `vm-batch`.
-6. **Failures with words:** their reasons and values, the failure before
-   any question, failures that stay.
+6. ~~**Failures with words:** their reasons and values, the failure before
+   any question, failures that stay.~~ Done: `final_state` maps the
+   errors (`OtherThanNamed`, `MachineKeyChanged`, `TpmUnavailable`,
+   `Spent`, `NoCredentialOn`, a changed answer), `fail_before_asking`
+   opens the popup for a request that would have, `State::stays` and
+   `PopupSession::hold` keep a failure until it is closed, a request takes
+   the popup, or 10 minutes passed; `vm-ssh-per-host`, `vm-ssh-batch`,
+   `vm-ssh-derived`.
 7. **Making keys and kinds of key:** create or finish, the command the
    user ran, the pinentry and askpass words, the key's kind.
 8. ~~**The wizard's words and order.**~~ Done; `vm-wizard`.
