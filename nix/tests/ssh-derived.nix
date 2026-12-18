@@ -1026,15 +1026,63 @@ pkgs.testers.runNixOSTest {
         touched_again("detached.pub")
         stop_agent("skagent-short")
 
-    with subtest("with the popup, a key that unlocks takes a touch every time and isn't unlocked"):
+    def popup_lines() -> list[str]:
+        return machine.succeed("cat ${popupLog} 2>/dev/null || true").splitlines()
+
+    def popup_states(since: int) -> list[dict]:
+        """The states the fake popup was shown after its line `since`."""
+        sent = [json.loads(line) for line in popup_lines()[since:] if line.startswith("{")]
+        return [message["state"] for message in sent if message["type"] == "show"]
+
+    with subtest("in the popup, the PIN and the touch say that they unlock the key, which then signs with nothing on the screen"):
+        mark = len(popup_lines())
         start_agent("skagent-popup-unlock", popup=True)
         touched_before = touches()
         logged_in("unlocking.pub")
-        logged_in("unlocking.pub")
-        assert touches() == touched_before + 2
-        status, out = alice(f"skagent ssh unlock {fingerprint('unlocking.pub')}")
-        assert status != 0, out
-        assert "popup can't show what an unlock grants" in journal("skagent-popup-unlock")
+        states = popup_states(mark)
+        assert [popup_state["name"] for popup_state in states] == ["finding", "pin", "touch", "signed"], states
+        # The PIN's and the touch's card say what they unlock, the last
+        # screen that it is unlocked.
+        for popup_state in states[1:]:
+            assert popup_state["grant"]["what"] == {"kind": "unlock", "scope": {"logins": True}}, popup_state
+            assert 0 < popup_state["grant"]["lasts_ms"] <= 8 * 3600 * 1000, popup_state
+        assert touches() == touched_before + 1
+        mark = len(popup_lines())
+        quietly("unlocking.pub")
+        assert popup_lines()[mark:] == [], popup_lines()[mark:]
+
+    with subtest("in the popup, a remote host using the unlocked key is a warning on the touch that confirms it"):
+        unlocking_login = "-o IdentitiesOnly=yes -i ~/unlocking.pub -o BatchMode=yes localhost"
+        from_there = shlex.quote(f"ssh {unlocking_login} echo inner")
+        confirmed = "signed with the unlocked key after a confirming touch"
+        signed_before = journal("skagent-popup-unlock").count(confirmed)
+        mark = len(popup_lines())
+        status, out = touching(f"ssh -A {unlocking_login} {from_there}", 1)
+        assert status == 0 and "inner" in out, out
+        warned = [popup_state for popup_state in popup_states(mark) if popup_state["name"] == "touch"]
+        assert warned and warned[0].get("warning") == "remote-uses-unlocked", warned
+        assert "grant" not in warned[0], warned
+        assert journal("skagent-popup-unlock").count(confirmed) == signed_before + 1
+        # Esc on it: no signature for the remote host, and the unlock stays.
+        machine.succeed("touch ${socketDir}/cancel-touch")
+        status, out = alice(f"ssh -A {unlocking_login} {from_there}")
+        machine.succeed("rm ${socketDir}/cancel-touch")
+        assert status != 0 or "inner" not in out, out
+        assert journal("skagent-popup-unlock").count(confirmed) == signed_before + 1
+        quietly("unlocking.pub")
+
+    with subtest("in the popup, skagent ssh unlock is a request of its own, and a detached unlock says it lasts unplugged"):
+        mark = len(popup_lines())
+        status, out = touching(f"skagent ssh unlock {fingerprint('detached.pub')}", 1)
+        assert status == 0, out
+        states = popup_states(mark)
+        # The keys share their credential: its PIN is cached by now.
+        asked = [popup_state for popup_state in states if popup_state["name"] in ("pin", "touch", "signed")]
+        assert [popup_state["name"] for popup_state in asked if popup_state["name"] != "pin"] == ["touch", "signed"], states
+        for popup_state in asked:
+            assert popup_state["request"]["kind"] == "unlock", popup_state
+            assert popup_state["grant"]["what"] == {"kind": "unlock", "scope": {"logins": True}, "detached": True}, popup_state
+        quietly("detached.pub")
         stop_agent("skagent-popup-unlock")
 
     with subtest("creating a key pairs with its security key, the next one finds the pairing, and the key proves it after a replug"):
