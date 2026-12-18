@@ -187,11 +187,20 @@ pub enum SshCommand {
         #[arg(long, default_value = "touch", value_parser = parse_policy)]
         policy: crate::derived::Policy,
 
-        /// Derive it with this machine's TPM too: another key on every
-        /// machine, which only this one derives, and none once its TPM is
-        /// cleared. Takes access to /dev/tpmrm0.
+        /// Derive it with this machine's TPM too, in its Secure Boot state:
+        /// another key on every machine, which only this one derives, only
+        /// booted with the Secure Boot keys and databases it has now, and
+        /// none once its TPM is cleared. Takes Secure Boot and access to
+        /// /dev/tpmrm0.
         #[arg(long)]
         host: bool,
+
+        /// Derive it with this machine's TPM too, in any boot: whoever
+        /// boots the machine otherwise, from a USB stick say, derives the
+        /// key with the security key and its PIN. For machines without
+        /// Secure Boot; `--host` binds it to the Secure Boot state.
+        #[arg(long, conflicts_with = "host")]
+        host_in_any_boot_state: bool,
 
         /// Create the credential SSH keys are derived from if the security
         /// key holds none: the first key on each security key, one more
@@ -430,6 +439,13 @@ pub struct ServeArgs {
     /// before are still checked.
     #[arg(long)]
     pub no_pairing: bool,
+
+    /// For tests on machines without Secure Boot only: bind per-host keys
+    /// of the mode `host` to this PCR instead of PCR 7, without asking for
+    /// Secure Boot. A test PCR (16) can be reset by any program that may
+    /// open the TPM: such keys are bound to nothing.
+    #[arg(long, value_name = "PCR", hide = true, value_parser = clap::value_parser!(u8).range(0..24))]
+    pub tpm_boot_pcr_for_tests: Option<u8>,
 }
 
 /// Where secrets live (`--secret-memory`).

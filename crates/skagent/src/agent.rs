@@ -889,6 +889,12 @@ impl AgentSession {
                         permit,
                     })?
                 }
+                None if error
+                    .chain()
+                    .any(<dyn std::error::Error>::is::<skagent_tpm::NoSecureBoot>) =>
+                {
+                    derived::no_secure_boot_reply()?
+                }
                 None => return Err(error),
             },
         };
@@ -936,6 +942,10 @@ impl AgentSession {
             created.public.clone(),
             comment,
         )?;
+        let key = match created.boot {
+            Some(boot) => key.in_boot_state(boot)?,
+            None => key,
+        };
         let line = key.line()?;
         // The line as the client reads it: if it wouldn't take it, nothing
         // is committed.

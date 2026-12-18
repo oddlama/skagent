@@ -12,14 +12,19 @@
 //! ```
 //!
 //! A per-host key chains this machine's TPM into the salt and mixes it into
-//! the seed ([`MachineKey`]), the type in both labels as above:
+//! the seed ([`MachineKey`]), the type in both labels as above, `<mode>`
+//! `host` or `host-any-boot`:
 //!
 //! ```text
-//! s    = HMAC_TPM("skagent/ssh/v1/host/salt/<policy>/" ‖ hex(id))   to the security key
-//! m    = HMAC_TPM("skagent/ssh/v1/host/mix/<policy>/" ‖ hex(id))    never crosses USB
+//! s    = HMAC_TPM("skagent/ssh/v1/<mode>/salt/<policy>/" ‖ hex(id))   to the security key
+//! m    = HMAC_TPM("skagent/ssh/v1/<mode>/mix/<policy>/" ‖ hex(id))    never crosses USB
 //! out  = hmac-secret(s)
 //! seed = HKDF-SHA-256(ikm = out, salt = m, info = "skagent/ssh/v1/<type>")
 //! ```
+//!
+//! A key of the mode `host` takes the TPM's key bound to this machine's
+//! Secure Boot state (PCR 7), whose value when the key was made is kept
+//! with it; one of `host-any-boot` the TPM's key for any boot.
 //!
 //! The seed is the private key as OpenSSH keeps it: an Ed25519 seed (32
 //! bytes), or ML-DSA-44's key generation seed and an Ed25519 seed (64 bytes,
@@ -43,6 +48,7 @@ use signature::RandomizedSigner as _;
 use signature::Signer as _;
 use skagent_fido::{AGE_PUBLIC_KEY_BYTES, DERIVED_SECRET_BYTES, SSH_DERIVED_RP_ID, SshCredential};
 use skagent_secret::SecretBuffer;
+use skagent_tpm::Binding;
 use ssh_agent_lib::proto::{Identity, PublicCredential};
 use ssh_agent_lib::ssh_key::private::{Ed25519Keypair, MlDsa44Ed25519Keypair};
 use ssh_agent_lib::ssh_key::public::KeyData;
@@ -89,13 +95,15 @@ const MAX_SEED_BYTES: usize = 64;
 /// What every salt label starts with.
 const SALT_PREFIX: &str = "skagent/ssh/v1/";
 
-/// What the label of a per-host key's salt starts with, which the TPM
-/// answers.
-const HOST_SALT_PREFIX: &str = "skagent/ssh/v1/host/salt/";
+/// What the labels of a per-host key's salt and mix start with, which the
+/// TPM answers: a key bound to the Secure Boot state.
+const HOST_PREFIXES: (&str, &str) = ("skagent/ssh/v1/host/salt/", "skagent/ssh/v1/host/mix/");
 
-/// What the label of a per-host key's mix starts with, which the TPM
-/// answers.
-const HOST_MIX_PREFIX: &str = "skagent/ssh/v1/host/mix/";
+/// The same for a per-host key of any boot.
+const HOST_ANY_BOOT_PREFIXES: (&str, &str) = (
+    "skagent/ssh/v1/host-any-boot/salt/",
+    "skagent/ssh/v1/host-any-boot/mix/",
+);
 
 /// The bytes of a salt, and of a per-host key's mix.
 const SALT_BYTES: usize = 32;
@@ -190,8 +198,8 @@ impl Descriptor {
         skagent_popup::KeyKind {
             algorithm: self.key_type.ssh_name().to_owned(),
             post_quantum: self.key_type == KeyType::MlDsa44Ed25519,
-            this_machine: self.mode == Mode::Host,
-            any_boot: false,
+            this_machine: self.mode.per_host(),
+            any_boot: self.mode == Mode::HostAnyBoot,
             touch: Some(match self.policy {
                 Policy::Touch => skagent_popup::TouchPolicy::EverySignature,
                 Policy::Unlocked => skagent_popup::TouchPolicy::Unlocked,
@@ -273,10 +281,15 @@ impl FromStr for KeyType {
 pub enum Mode {
     /// The security key alone: the same key on every machine.
     Portable,
-    /// The security key and this machine's TPM: another key on every
-    /// machine, and one that this machine alone derives, until its TPM is
-    /// cleared.
+    /// The security key and this machine's TPM, in the Secure Boot state
+    /// the key was made in: another key on every machine, and one that
+    /// this machine alone derives, booted as it was then, until its TPM is
+    /// cleared. Made only with Secure Boot on.
     Host,
+    /// The same in any boot of the machine: whoever boots it otherwise
+    /// (from a USB stick, say) derives the key with the security key and
+    /// its PIN. Only ever made when asked for by name.
+    HostAnyBoot,
 }
 
 impl Mode {
@@ -286,6 +299,23 @@ impl Mode {
         match self {
             Self::Portable => "portable",
             Self::Host => "host",
+            Self::HostAnyBoot => "host-any-boot",
+        }
+    }
+
+    /// Whether this machine's TPM goes into the key.
+    #[must_use]
+    pub fn per_host(self) -> bool {
+        self != Self::Portable
+    }
+
+    /// What the labels of the salt and the mix start with, for a per-host
+    /// key.
+    fn host_prefixes(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::Portable => None,
+            Self::Host => Some(HOST_PREFIXES),
+            Self::HostAnyBoot => Some(HOST_ANY_BOOT_PREFIXES),
         }
     }
 }
@@ -297,25 +327,44 @@ impl FromStr for Mode {
         match text {
             "portable" => Ok(Self::Portable),
             "host" => Ok(Self::Host),
+            "host-any-boot" => Ok(Self::HostAnyBoot),
             other => bail!("{other:?} is no mode of a derived key"),
         }
     }
 }
 
+/// The value of the PCR a key of the mode `host` is bound to (PCR 7, the
+/// Secure Boot state) when it was made: what the TPM's key for it is made
+/// from, and what tells a changed boot state before anything else is
+/// asked. Not secret; kept with the key in `ssh.toml`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct BootState(pub [u8; 32]);
+
+impl fmt::Debug for BootState {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "BootState({})", hex(&self.0))
+    }
+}
+
 /// What a machine adds to its per-host keys: HMAC-SHA-256 under a key that
-/// only its TPM computes (`skagent_tpm::Tpm`; a stand-in in tests).
+/// only its TPM computes (`skagent_tpm::Tpm`; a stand-in in tests), for
+/// any boot or bound to its boot state.
 pub trait MachineKey: Send + Sync + fmt::Debug {
-    /// The HMAC of each of `labels`, in their order, 32 bytes each.
+    /// The HMAC of each of `labels`, in their order, 32 bytes each, under
+    /// the key for `binding`, and the boot state it is bound to.
     ///
     /// # Errors
     ///
-    /// Returns an error if the machine can't be asked.
-    fn hmacs(&self, labels: &[&[u8]]) -> Result<Vec<SecretBuffer>>;
+    /// Returns an error if the machine can't be asked, or isn't in the
+    /// boot state `binding` expects (`skagent_tpm::BootStateChanged`), or
+    /// is to make a key bound to a boot state without Secure Boot
+    /// (`skagent_tpm::NoSecureBoot`).
+    fn hmacs(&self, labels: &[&[u8]], binding: Binding) -> Result<skagent_tpm::Answers>;
 }
 
 impl MachineKey for skagent_tpm::Tpm {
-    fn hmacs(&self, labels: &[&[u8]]) -> Result<Vec<SecretBuffer>> {
-        skagent_tpm::Tpm::hmacs(self, labels)
+    fn hmacs(&self, labels: &[&[u8]], binding: Binding) -> Result<skagent_tpm::Answers> {
+        skagent_tpm::Tpm::hmacs(self, labels, binding)
     }
 }
 
@@ -327,6 +376,9 @@ pub struct Inputs {
     /// For a per-host key: the TPM's HMAC of its mix label, HKDF's salt,
     /// which never leaves this machine.
     pub mix: Option<SecretBuffer>,
+    /// For a key bound to the boot state: the value of the PCR it is bound
+    /// to, which the TPM answered under.
+    pub boot: Option<BootState>,
 }
 
 impl fmt::Debug for Inputs {
@@ -335,6 +387,7 @@ impl fmt::Debug for Inputs {
             .debug_struct("Inputs")
             .field("salt", &"<redacted>")
             .field("mix", &self.mix)
+            .field("boot", &self.boot)
             .finish()
     }
 }
@@ -474,44 +527,66 @@ impl Descriptor {
     /// What deriving the key needs besides its security key. A portable
     /// key's salt is `SHA-256("skagent/ssh/v1/<policy>/[<type>/]" ‖
     /// hex(id))`. A per-host key's salt and mix are `machine`'s HMACs of
-    /// `"skagent/ssh/v1/host/salt/<policy>/[<type>/]" ‖ hex(id)` and of
-    /// `"skagent/ssh/v1/host/mix/…"`, asked for together.
+    /// `"skagent/ssh/v1/<mode>/salt/<policy>/[<type>/]" ‖ hex(id)` and of
+    /// `"skagent/ssh/v1/<mode>/mix/…"`, asked for together: for the mode
+    /// `host` under the TPM's key bound to the boot state `boot` (where the
+    /// key was made, if it is known; else the one the machine is in), for
+    /// `host-any-boot` under its key for any boot.
     ///
     /// # Errors
     ///
-    /// Returns an error for a per-host key without a machine to ask, or if
-    /// the machine fails or answers something else than two HMACs.
-    pub fn inputs(&self, machine: Option<&dyn MachineKey>) -> Result<Inputs> {
-        match self.mode {
-            Mode::Portable => Ok(Inputs {
+    /// Returns an error for a per-host key without a machine to ask, a boot
+    /// state for a key that isn't bound to one, or if the machine fails,
+    /// isn't in the boot state `boot`, or answers something else than two
+    /// HMACs.
+    pub fn inputs(
+        &self,
+        machine: Option<&dyn MachineKey>,
+        boot: Option<BootState>,
+    ) -> Result<Inputs> {
+        ensure!(
+            boot.is_none() || self.mode == Mode::Host,
+            "{self} isn't bound to a boot state"
+        );
+        let Some((salt, mix)) = self.mode.host_prefixes() else {
+            return Ok(Inputs {
                 salt: Zeroizing::new(Sha256::digest(self.label(SALT_PREFIX)).into()),
                 mix: None,
-            }),
-            Mode::Host => {
-                let machine = machine.with_context(|| {
-                    format!("{self} is a per-host key, which takes this machine's TPM")
-                })?;
-                let (salt, mix) = (self.label(HOST_SALT_PREFIX), self.label(HOST_MIX_PREFIX));
-                let answers = machine
-                    .hmacs(&[salt.as_bytes(), mix.as_bytes()])
-                    .with_context(|| format!("asking this machine's TPM for {self}"))?;
-                let [salt, mix] = <[SecretBuffer; 2]>::try_from(answers).map_err(|answers| {
-                    anyhow!("the TPM gave {} answers for two labels", answers.len())
-                })?;
-                ensure!(
-                    salt.len() == SALT_BYTES && mix.len() == SALT_BYTES,
-                    "the TPM's answers aren't {SALT_BYTES} bytes each"
-                );
-                let salt: [u8; SALT_BYTES] = salt
-                    .expose()
-                    .try_into()
-                    .map_err(|_short| anyhow!("a salt has {SALT_BYTES} bytes"))?;
-                Ok(Inputs {
-                    salt: Zeroizing::new(salt),
-                    mix: Some(mix),
-                })
-            }
-        }
+                boot: None,
+            });
+        };
+        let machine = machine
+            .with_context(|| format!("{self} is a per-host key, which takes this machine's TPM"))?;
+        let binding = match self.mode {
+            Mode::Host => Binding::Boot {
+                expected: boot.map(|boot| boot.0),
+            },
+            Mode::Portable | Mode::HostAnyBoot => Binding::AnyBoot,
+        };
+        let (salt, mix) = (self.label(salt), self.label(mix));
+        let answers = machine
+            .hmacs(&[salt.as_bytes(), mix.as_bytes()], binding)
+            .with_context(|| format!("asking this machine's TPM for {self}"))?;
+        ensure!(
+            answers.boot.is_some() == matches!(binding, Binding::Boot { .. }),
+            "the TPM's answers are bound to another boot state than asked"
+        );
+        let boot = answers.boot.map(BootState);
+        let [salt, mix] = <[SecretBuffer; 2]>::try_from(answers.hmacs)
+            .map_err(|answers| anyhow!("the TPM gave {} answers for two labels", answers.len()))?;
+        ensure!(
+            salt.len() == SALT_BYTES && mix.len() == SALT_BYTES,
+            "the TPM's answers aren't {SALT_BYTES} bytes each"
+        );
+        let salt: [u8; SALT_BYTES] = salt
+            .expose()
+            .try_into()
+            .map_err(|_short| anyhow!("a salt has {SALT_BYTES} bytes"))?;
+        Ok(Inputs {
+            salt: Zeroizing::new(salt),
+            mix: Some(mix),
+            boot,
+        })
     }
 
     /// A digest of everything that makes the key: what tells two keys of
@@ -761,6 +836,11 @@ pub struct DerivedKey {
     /// for a key a load added from the configuration, whose credential is
     /// only the one the security key listed.
     verified: bool,
+    /// For a key of the mode `host`: the boot state it was made (or
+    /// recovered) in, if this machine knows it. Not for one the
+    /// configuration names: that one is derived in the state the machine
+    /// is in.
+    boot: Option<BootState>,
 }
 
 impl DerivedKey {
@@ -790,7 +870,32 @@ impl DerivedKey {
             public,
             comment: comment.filter(|comment| !comment.is_empty()),
             verified: true,
+            boot: None,
         })
+    }
+
+    /// The same key, made (or recovered) in the boot state `boot`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the key isn't bound to a boot state.
+    pub fn in_boot_state(self, boot: BootState) -> Result<Self> {
+        ensure!(
+            self.descriptor.mode == Mode::Host,
+            "{} isn't bound to a boot state",
+            self.descriptor
+        );
+        Ok(Self {
+            boot: Some(boot),
+            ..self
+        })
+    }
+
+    /// The boot state it was made in, for a key bound to one, where it is
+    /// known.
+    #[must_use]
+    pub fn boot(&self) -> Option<BootState> {
+        self.boot
     }
 
     /// The same key, not yet shown to be derived from its credential: one a
@@ -1561,6 +1666,9 @@ struct Remembered {
     /// Added from the configuration, and not yet derived.
     #[serde(default)]
     unverified: bool,
+    /// For a key bound to the boot state: the PCR's value when it was
+    /// made, in hex.
+    boot_state: Option<String>,
 }
 
 /// The keys in `file`, known and removed, checked like keys added one by
@@ -1598,6 +1706,16 @@ fn read_remembered(file: &Path) -> Result<(Vec<DerivedKey>, Vec<DerivedKey>, Opt
         } else {
             key
         };
+        let key = match &remembered.boot_state {
+            Some(boot) => {
+                let boot: [u8; 32] = parse_hex(boot, 32)
+                    .context("boot state")?
+                    .try_into()
+                    .map_err(|_short: Vec<u8>| anyhow!("a boot state has 32 bytes"))?;
+                key.in_boot_state(BootState(boot))?
+            }
+            None => key,
+        };
         known.check_consistent(&key)?;
         if remembered.removed {
             known.removed.push(key);
@@ -1633,6 +1751,10 @@ fn remembered_text(known: &[DerivedKey], removed: &[DerivedKey]) -> Result<Strin
         }
         if !key.verified {
             text.push_str("unverified = true\n");
+        }
+        if let Some(boot) = key.boot {
+            writeln!(text, "boot-state = \"{}\"", hex(&boot.0))
+                .context("formatting the remembered derived keys")?;
         }
     }
     Ok(text)
@@ -1739,6 +1861,28 @@ const CREATE_CREDENTIAL: &str = "create-credential";
 /// are derived from and creating one wasn't asked for.
 const NO_CREDENTIAL: &str = "no-credential";
 
+/// What `skagent ssh new` and `skagent new` say every time they make a key
+/// of the mode `host-any-boot`, before anything is asked.
+pub const ANY_BOOT_WARNING: &str = "This key isn't bound to this machine's Secure Boot state: any \
+     boot of the machine derives it. Whoever boots it otherwise, from a USB stick, with Secure \
+     Boot off or with other keys enrolled, and has your security key and its PIN, derives the key \
+     too. A key made with --host is bound to the Secure Boot state; this one only to the TPM.";
+
+/// What a reply says when a key bound to the Secure Boot state was asked
+/// for on a machine without Secure Boot.
+const NO_SECURE_BOOT: &str = "no-secure-boot";
+
+/// Why the agent made no new key where the user can do something about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotMade {
+    /// The security key holds no credential SSH keys are derived from.
+    NoCredential(NoCredential),
+    /// A key bound to the Secure Boot state, and this machine doesn't boot
+    /// with Secure Boot: the binding would mean nothing. Nothing was asked
+    /// of the user or the security key.
+    NoSecureBoot,
+}
+
 /// A security key that holds no credential SSH keys are derived from, for a
 /// request that didn't ask to create one: nothing was made, nor touched
 /// for.
@@ -1801,7 +1945,7 @@ pub fn new_request(key: &NewKey) -> Result<Vec<u8>> {
     match (key.mode, key.key_type) {
         (Mode::Portable, KeyType::Ed25519) => encode_strings(&[policy, comment]),
         (Mode::Portable, KeyType::MlDsa44Ed25519) => encode_strings(&[policy, comment, key_type]),
-        (Mode::Host, _) => encode_strings(&[policy, comment, key_type, mode]),
+        (Mode::Host | Mode::HostAnyBoot, _) => encode_strings(&[policy, comment, key_type, mode]),
     }
 }
 
@@ -1825,11 +1969,12 @@ pub fn decode_new_request(details: &[u8]) -> Result<NewKey> {
             (policy, comment, key_type, Mode::Portable)
         }
         [policy, comment, key_type, mode] => {
+            let mode: Mode = mode.parse()?;
             ensure!(
-                mode.parse::<Mode>()? == Mode::Host,
+                mode.per_host(),
                 "a request names its mode for a per-host key only"
             );
-            (policy, comment, key_type.parse()?, Mode::Host)
+            (policy, comment, key_type.parse()?, mode)
         }
         [policy, comment, key_type, mode, create, rest @ ..] => {
             ensure!(
@@ -1885,15 +2030,26 @@ pub fn no_credential_reply(missing: &NoCredential) -> Result<Vec<u8>> {
     ])
 }
 
-/// What a request for a new derived key came to: the new key's line, or a
-/// security key without the credential.
+/// The reply to a request for a key bound to the Secure Boot state on a
+/// machine without Secure Boot.
 ///
 /// # Errors
 ///
-/// Returns an error for anything but a reply [`new_reply`] or
-/// [`no_credential_reply`] makes.
-pub fn decode_new_key_reply(details: &[u8]) -> Result<std::result::Result<String, NoCredential>> {
+/// Never in practice; for the encoding's sake.
+pub fn no_secure_boot_reply() -> Result<Vec<u8>> {
+    encode_strings(&[NO_SECURE_BOOT])
+}
+
+/// What a request for a new derived key came to: the new key's line, or
+/// why none was made ([`NotMade`]).
+///
+/// # Errors
+///
+/// Returns an error for anything but a reply [`new_reply`],
+/// [`no_credential_reply`] or [`no_secure_boot_reply`] makes.
+pub fn decode_new_key_reply(details: &[u8]) -> Result<std::result::Result<String, NotMade>> {
     match decode_string_list(details, 3)?.as_slice() {
+        [status] if status == NO_SECURE_BOOT => Ok(Err(NotMade::NoSecureBoot)),
         [line] => {
             check_line(line)?;
             Ok(Ok(line.clone()))
@@ -1903,10 +2059,10 @@ pub fn decode_new_key_reply(details: &[u8]) -> Result<std::result::Result<String
                 security_key.len() <= MAX_COMMENT_BYTES,
                 "a security key's name of more than {MAX_COMMENT_BYTES} bytes"
             );
-            Ok(Err(NoCredential {
+            Ok(Err(NotMade::NoCredential(NoCredential {
                 security_key: security_key.clone(),
                 permit: permit.parse()?,
-            }))
+            })))
         }
         _ => bail!("not a reply to a request for a new key"),
     }

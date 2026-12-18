@@ -191,8 +191,10 @@ pub async fn age_new(socket: &Path, another: bool) -> Result<NewReply> {
 /// Asks the agent to derive the new SSH key `key` from a security key
 /// (and for a per-host key, this machine's TPM). The agent asks for the
 /// PIN, and the key for a touch (two where it creates the credential).
-/// Returns the new key's public key line, or the security key that holds no
-/// credential where creating one wasn't asked for.
+/// Returns the new key's public key line, or why none was made where the
+/// user can do something about it: the security key that holds no
+/// credential where creating one wasn't asked for, or a key bound to the
+/// Secure Boot state on a machine without it.
 ///
 /// # Errors
 ///
@@ -201,7 +203,7 @@ pub async fn age_new(socket: &Path, another: bool) -> Result<NewReply> {
 pub async fn ssh_new(
     socket: &Path,
     key: &crate::derived::NewKey,
-) -> Result<std::result::Result<String, crate::derived::NoCredential>> {
+) -> Result<std::result::Result<String, crate::derived::NotMade>> {
     let details = age_request(
         socket,
         crate::derived::NEW_EXTENSION,

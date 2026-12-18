@@ -3346,6 +3346,13 @@ fn to_act_on(error: &anyhow::Error) -> Option<Failure> {
     {
         return Some(Failure::TpmOtherKey);
     }
+    // A key made with Secure Boot on and used without it is one in another
+    // state.
+    if any(<dyn std::error::Error>::is::<skagent_tpm::BootStateChanged>)
+        || any(<dyn std::error::Error>::is::<skagent_tpm::NoSecureBoot>)
+    {
+        return Some(Failure::BootStateChanged);
+    }
     if error.downcast_ref::<TpmUnavailable>().is_some() {
         return Some(Failure::TpmUnavailable);
     }

@@ -15,6 +15,14 @@
 //! The agent asks the TPM itself, through the kernel's resource manager
 //! (`/dev/tpmrm0`): the user has to be allowed to open it (on NixOS,
 //! `security.tpm2.enable` and the `tss` group).
+//!
+//! A key bound to the boot state ([`Binding::Boot`]) is another HMAC key:
+//! its template carries a policy on the boot PCR (Secure Boot's, PCR 7, in
+//! the SHA-256 bank) with the value it had when the key was made, and it is
+//! used through a policy session alone. Booted otherwise (Secure Boot off,
+//! other keys enrolled, another `dbx`), the TPM computes nothing for it.
+//! The value isn't secret; it is remembered to tell a changed boot state
+//! apart before anything else is asked ([`BootStateChanged`]).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![forbid(unsafe_code)]
 
@@ -31,9 +39,9 @@ use tss_esapi::handles::{KeyHandle, ObjectHandle, SessionHandle};
 use tss_esapi::interface_types::algorithm::{HashingAlgorithm, PublicAlgorithm};
 use tss_esapi::interface_types::ecc::EccCurve;
 use tss_esapi::interface_types::resource_handles::Hierarchy;
-use tss_esapi::interface_types::session_handles::AuthSession;
+use tss_esapi::interface_types::session_handles::{AuthSession, PolicySession};
 use tss_esapi::structures::{
-    Digest, EccPoint, KeyedHashScheme, MaxBuffer, Public, PublicBuilder,
+    Digest, EccPoint, KeyedHashScheme, MaxBuffer, PcrSelectionList, PcrSlot, Public, PublicBuilder,
     PublicEccParametersBuilder, PublicKeyedHashParameters, SymmetricDefinition,
     SymmetricDefinitionObject,
 };
@@ -56,6 +64,96 @@ pub const HMAC_BYTES: usize = 32;
 
 /// tpm2-tss logs what it sends and receives, decrypted, while this is set.
 const DEBUG_VARIABLE: &str = "TSS2_LOG";
+
+/// The PCR that holds the Secure Boot state: whether it is on, its keys
+/// and databases (PK, KEK, `db`, `dbx`). Kernel and initrd updates leave it
+/// alone.
+pub const SECURE_BOOT_PCR: u8 = 7;
+
+/// UEFI's variable that says whether Secure Boot is on, in efivarfs.
+const SECURE_BOOT_VARIABLE: &str =
+    "/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c";
+
+/// `TPM_CC_PolicyPCR`, in a policy digest.
+const POLICY_PCR: u32 = 0x0000_017F;
+
+/// What a key is bound to besides this machine's TPM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Binding {
+    /// Any boot of the machine: the owner hierarchy alone.
+    AnyBoot,
+    /// The boot state: the value the TPM's boot PCR holds. `expected`: the
+    /// value a key was made under, if it is known: a TPM whose PCR holds
+    /// another is asked nothing more ([`BootStateChanged`]).
+    Boot {
+        /// The PCR's value when the key was made.
+        expected: Option<[u8; 32]>,
+    },
+}
+
+/// What the TPM answered: the HMACs, in their labels' order, and the boot
+/// PCR's value they are bound to, for a key bound to the boot state.
+pub struct Answers {
+    /// The HMACs, in locked memory.
+    pub hmacs: Vec<SecretBuffer>,
+    /// The boot PCR's value, for [`Binding::Boot`].
+    pub boot: Option<[u8; 32]>,
+}
+
+/// The machine is in another boot state than the key was made under: its
+/// boot PCR holds another value (a Secure Boot update, Secure Boot turned
+/// off, keys enrolled). Nothing was asked of the TPM's key.
+#[derive(Debug, Clone, Copy)]
+pub struct BootStateChanged {
+    /// The PCR.
+    pub pcr: u8,
+}
+
+impl std::fmt::Display for BootStateChanged {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.pcr == SECURE_BOOT_PCR {
+            formatter.write_str(
+                "this machine's Secure Boot state changed since the key was made (PCR 7 holds \
+                 another value: a Secure Boot update, Secure Boot turned off, or keys enrolled)",
+            )
+        } else {
+            write!(
+                formatter,
+                "this machine's boot state changed since the key was made (PCR {} holds another \
+                 value)",
+                self.pcr
+            )
+        }
+    }
+}
+
+impl std::error::Error for BootStateChanged {}
+
+/// A key bound to the Secure Boot state, on a machine that doesn't boot
+/// with Secure Boot: PCR 7 holds the same value whatever boots, and the
+/// binding would mean nothing. Nothing was asked of the TPM.
+#[derive(Debug, Clone, Copy)]
+pub struct NoSecureBoot;
+
+impl std::fmt::Display for NoSecureBoot {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(
+            "this machine doesn't boot with Secure Boot, so a key can't be bound to its Secure \
+             Boot state: PCR 7 holds the same value whatever boots",
+        )
+    }
+}
+
+impl std::error::Error for NoSecureBoot {}
+
+/// Whether this machine booted with Secure Boot on, as UEFI's `SecureBoot`
+/// variable says: not on a machine without UEFI, or where it can't be read.
+#[must_use]
+pub fn secure_boot() -> bool {
+    std::fs::read(SECURE_BOOT_VARIABLE)
+        // Four bytes of attributes, then the value.
+        .is_ok_and(|bytes| bytes.get(4) == Some(&1))
+}
 
 /// Where the TPM is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,13 +197,28 @@ impl std::fmt::Display for Tcti {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tpm {
     tcti: Tcti,
+    /// The PCR keys bound to the boot state are bound to.
+    boot_pcr: u8,
 }
 
 impl Tpm {
-    /// The TPM at `tcti`.
+    /// The TPM at `tcti`, binding keys to the boot state of
+    /// [`SECURE_BOOT_PCR`].
     #[must_use]
     pub fn new(tcti: Tcti) -> Self {
-        Self { tcti }
+        Self {
+            tcti,
+            boot_pcr: SECURE_BOOT_PCR,
+        }
+    }
+
+    /// The same, binding keys to the boot state of PCR `pcr` instead: for
+    /// tests, on machines without Secure Boot (the resettable PCR 16).
+    /// Secure Boot isn't asked for then.
+    #[must_use]
+    pub fn bound_to_pcr(mut self, pcr: u8) -> Self {
+        self.boot_pcr = pcr;
+        self
     }
 
     /// The TPM behind the kernel's resource manager, [`DEFAULT_DEVICE`].
@@ -120,15 +233,26 @@ impl Tpm {
         &self.tcti
     }
 
-    /// HMAC-SHA-256 of each of `labels` under this machine's key, in one
-    /// session: what the TPM answers, in locked memory.
+    /// HMAC-SHA-256 of each of `labels` under this machine's key for
+    /// `binding`, in one session: what the TPM answers, in locked memory,
+    /// and for a key bound to the boot state the boot PCR's value.
     ///
     /// # Errors
     ///
     /// Returns an error if tpm2-tss would log (`TSS2_LOG`), there is no
     /// label or one is too long, the TPM can't be opened, its owner
-    /// hierarchy wants a password, or a command fails.
-    pub fn hmacs(&self, labels: &[&[u8]]) -> Result<Vec<SecretBuffer>> {
+    /// hierarchy wants a password, a command fails, or the boot PCR holds
+    /// another value than `binding` expects ([`BootStateChanged`]). A key
+    /// bound to the Secure Boot state that no value is expected for (it is
+    /// made, or recovered) is refused without Secure Boot ([`NoSecureBoot`]),
+    /// before the TPM is opened.
+    pub fn hmacs(&self, labels: &[&[u8]], binding: Binding) -> Result<Answers> {
+        if binding == (Binding::Boot { expected: None })
+            && self.boot_pcr == SECURE_BOOT_PCR
+            && !secure_boot()
+        {
+            return Err(anyhow::Error::new(NoSecureBoot));
+        }
         ensure_debug_off()?;
         ensure!(!labels.is_empty(), "no label to ask the TPM for");
         let buffers = labels
@@ -147,33 +271,146 @@ impl Tpm {
         }
         let mut context = Context::new(self.tcti.name_conf()?)
             .map_err(|error| anyhow!("opening the TPM at {}: {error}", self.tcti))?;
-        let answers = ask(&mut context, buffers);
+        let answers = match binding {
+            Binding::AnyBoot => {
+                ask(&mut context, buffers, None).map(|hmacs| Answers { hmacs, boot: None })
+            }
+            Binding::Boot { expected } => {
+                bound_to_boot(&mut context, buffers, (self.boot_pcr, expected))
+            }
+        };
         drop(context);
         answers.with_context(|| format!("asking the TPM at {}", self.tcti))
     }
 }
 
-/// Creates the keys, asks for each HMAC, and flushes what it made.
-fn ask(context: &mut Context, labels: Vec<MaxBuffer>) -> Result<Vec<SecretBuffer>> {
+/// [`ask`] with the key bound to PCR `pcr` holding `expected`, where that
+/// is known, else the value it holds now. Another value now is refused
+/// twice: here, saying why, and by the TPM, whose policy session can't be
+/// satisfied for the key made from `expected` (if the PCR changes after it
+/// was read).
+fn bound_to_boot(
+    context: &mut Context,
+    labels: Vec<MaxBuffer>,
+    (pcr, expected): (u8, Option<[u8; 32]>),
+) -> Result<Answers> {
+    let value = read_pcr(context, pcr)?;
+    let bound_to = expected.unwrap_or(value);
+    if bound_to != value {
+        return Err(anyhow::Error::new(BootStateChanged { pcr }));
+    }
+    let hmacs = ask(context, labels, Some((pcr, bound_to)))?;
+    Ok(Answers {
+        hmacs,
+        boot: Some(bound_to),
+    })
+}
+
+/// PCR `pcr`'s value in the SHA-256 bank.
+fn read_pcr(context: &mut Context, pcr: u8) -> Result<[u8; 32]> {
+    let selection = pcr_selection(pcr)?;
+    let (_, _, values) = context
+        .pcr_read(selection)
+        .map_err(|error| anyhow!("reading PCR {pcr}: {error}"))?;
+    let value = values
+        .value()
+        .first()
+        .with_context(|| format!("the TPM has no SHA-256 bank with PCR {pcr}"))?;
+    value
+        .value()
+        .try_into()
+        .map_err(|_| anyhow!("PCR {pcr} of the SHA-256 bank isn't 32 bytes"))
+}
+
+/// PCR `pcr` of the SHA-256 bank, as the TPM selects it.
+fn pcr_selection(pcr: u8) -> Result<PcrSelectionList> {
+    let slot = 1_u32
+        .checked_shl(u32::from(pcr))
+        .and_then(|bit| PcrSlot::try_from(bit).ok())
+        .with_context(|| format!("there is no PCR {pcr}"))?;
+    PcrSelectionList::builder()
+        .with_selection(HashingAlgorithm::Sha256, &[slot])
+        .build()
+        .map_err(|error| anyhow!("selecting PCR {pcr}: {error}"))
+}
+
+/// The policy digest of `TPM2_PolicyPCR` on PCR `pcr` of the SHA-256 bank
+/// holding `value`, from an empty policy: what a key bound to it carries in
+/// its template, as the TPM computes it.
+#[must_use]
+pub fn boot_policy(pcr: u8, value: &[u8; 32]) -> [u8; 32] {
+    // TPML_PCR_SELECTION: one selection of the SHA-256 bank (0x000B), three
+    // bytes of PCR bits.
+    let mut select = [0_u8; 3];
+    if let Some(byte) = select.get_mut(usize::from(pcr / 8)) {
+        *byte = 1 << (pcr % 8);
+    }
+    let selection = [
+        &1_u32.to_be_bytes()[..],
+        &0x000B_u16.to_be_bytes(),
+        &[3],
+        &select,
+    ]
+    .concat();
+    let values: [u8; 32] = Sha256::digest(value).into();
+    Sha256::new()
+        .chain_update([0_u8; 32])
+        .chain_update(POLICY_PCR.to_be_bytes())
+        .chain_update(selection)
+        .chain_update(values)
+        .finalize()
+        .into()
+}
+
+/// Creates the keys, asks for each HMAC, and flushes what it made. `boot`:
+/// the key is bound to PCR `.0` holding `.1`, and used through a policy
+/// session on it.
+fn ask(
+    context: &mut Context,
+    labels: Vec<MaxBuffer>,
+    boot: Option<(u8, [u8; 32])>,
+) -> Result<Vec<SecretBuffer>> {
     let salt = context
         .execute_with_nullauth_session(|context| {
             context.create_primary(Hierarchy::Owner, salt_template()?, None, None, None, None)
         })
         .map_err(|error| owner_error("creating the session's salt key", error))?
         .key_handle;
-    let session = salted_session(context, salt);
+    let session = salted_session(context, salt, SessionType::Hmac);
+    let policy = boot.map(|(pcr, value)| boot_policy(pcr, &value));
     let key = session.and_then(|session| {
         context
             .execute_with_session(Some(session), |context| {
-                context.create_primary(Hierarchy::Owner, hmac_template()?, None, None, None, None)
+                context.create_primary(
+                    Hierarchy::Owner,
+                    hmac_template(policy)?,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
             })
             .map_err(|error| owner_error("creating the HMAC key", error))
             .map(|created| (session, created.key_handle))
     });
-    let answers = key.and_then(|(session, key)| {
+    // A key bound to the boot state is used through a policy session on its
+    // PCR, salted like the other.
+    let session = key.and_then(|(session, key)| {
+        if boot.is_none() {
+            return Ok((session, key));
+        }
+        flush(context, ObjectHandle::from(SessionHandle::from(session)));
+        salted_session(context, salt, SessionType::Policy)
+            .map(|policy| (policy, key))
+            .inspect_err(|_| flush(context, ObjectHandle::from(key)))
+    });
+    let answers = session.and_then(|(session, key)| {
         let answers = labels
             .into_iter()
             .map(|label| {
+                if let Some((pcr, value)) = boot {
+                    satisfy_boot_policy(context, session, (pcr, &value))?;
+                }
                 let digest = context
                     .execute_with_session(Some(session), |context| {
                         context.hmac(ObjectHandle::from(key), label, HashingAlgorithm::Sha256)
@@ -196,15 +433,43 @@ fn ask(context: &mut Context, labels: Vec<MaxBuffer>) -> Result<Vec<SecretBuffer
     answers
 }
 
-/// An HMAC session salted with `salt`, which encrypts the first parameter
-/// of what is asked and of what the TPM answers.
-fn salted_session(context: &mut Context, salt: KeyHandle) -> Result<AuthSession> {
+/// Puts the policy session `session` in the state the key bound to PCR
+/// `pcr` holding `value` asks for: from the start, then `TPM2_PolicyPCR`,
+/// which the TPM refuses if the PCR holds anything else now. A command the
+/// session authorized leaves it to be satisfied again.
+fn satisfy_boot_policy(
+    context: &mut Context,
+    session: AuthSession,
+    (pcr, value): (u8, &[u8; 32]),
+) -> Result<()> {
+    let policy = PolicySession::try_from(session)
+        .map_err(|error| anyhow!("not a policy session: {error}"))?;
+    context
+        .policy_restart(policy)
+        .map_err(|error| anyhow!("restarting the policy session: {error}"))?;
+    let values: [u8; 32] = Sha256::digest(value).into();
+    let values = Digest::try_from(values.to_vec())
+        .map_err(|error| anyhow!("PCR {pcr}'s digest: {error}"))?;
+    context
+        .policy_pcr(policy, values, pcr_selection(pcr)?)
+        .map_err(|error| {
+            anyhow!("PCR {pcr} holds another value than the key was made under: {error}")
+        })
+}
+
+/// A session of `kind` salted with `salt`, which encrypts the first
+/// parameter of what is asked and of what the TPM answers.
+fn salted_session(
+    context: &mut Context,
+    salt: KeyHandle,
+    kind: SessionType,
+) -> Result<AuthSession> {
     let session = context
         .start_auth_session(
             Some(salt),
             None,
             None,
-            SessionType::Hmac,
+            kind,
             SymmetricDefinition::AES_128_CFB,
             HashingAlgorithm::Sha256,
         )
@@ -239,33 +504,41 @@ fn owner_error(doing: &str, error: tss_esapi::Error) -> anyhow::Error {
 }
 
 /// The HMAC key's template: a keyed-hash HMAC-SHA-256 key, fixed to this
-/// TPM, its secret made by the TPM, used without a password and outside
-/// dictionary-attack lockout, unique to skagent. The TPM derives the same
-/// key from it every time; another template is another key, so it never
-/// changes once a key exists on a real TPM.
+/// TPM, its secret made by the TPM, outside dictionary-attack lockout,
+/// unique to skagent. Without `policy`, used without a password, in any
+/// boot. With `policy` (a [`boot_policy`]), used through that policy alone:
+/// never with a password, and only while the boot PCR holds the value it
+/// names. The TPM derives the same key from a template every time; another
+/// template is another key, so it never changes once a key exists on a
+/// real TPM.
 ///
 /// # Errors
 ///
 /// Returns an error if tss-esapi refuses the template.
-pub fn hmac_template() -> tss_esapi::Result<Public> {
+pub fn hmac_template(policy: Option<[u8; 32]>) -> tss_esapi::Result<Public> {
     let attributes = ObjectAttributesBuilder::new()
         .with_fixed_tpm(true)
         .with_fixed_parent(true)
         .with_sensitive_data_origin(true)
-        .with_user_with_auth(true)
+        .with_user_with_auth(policy.is_none())
         .with_no_da(true)
         .with_sign_encrypt(true)
         .build()?;
     let unique: [u8; 32] = Sha256::digest(KEY_LABEL).into();
-    PublicBuilder::new()
+    let builder = PublicBuilder::new()
         .with_public_algorithm(PublicAlgorithm::KeyedHash)
         .with_name_hashing_algorithm(HashingAlgorithm::Sha256)
         .with_object_attributes(attributes)
         .with_keyed_hash_parameters(PublicKeyedHashParameters::new(
             KeyedHashScheme::HMAC_SHA_256,
         ))
-        .with_keyed_hash_unique_identifier(Digest::try_from(unique.to_vec())?)
-        .build()
+        .with_keyed_hash_unique_identifier(Digest::try_from(unique.to_vec())?);
+    match policy {
+        Some(policy) => builder
+            .with_auth_policy(Digest::try_from(policy.to_vec())?)
+            .build(),
+        None => builder.build(),
+    }
 }
 
 /// [`hmac_template`] as the TPM gets it (`TPM2B_PUBLIC`'s contents): what
@@ -274,8 +547,8 @@ pub fn hmac_template() -> tss_esapi::Result<Public> {
 /// # Errors
 ///
 /// Returns an error if it can't be marshalled.
-pub fn hmac_template_bytes() -> Result<Vec<u8>> {
-    hmac_template()
+pub fn hmac_template_bytes(policy: Option<[u8; 32]>) -> Result<Vec<u8>> {
+    hmac_template(policy)
         .and_then(|template| template.marshall())
         .map_err(|error| anyhow!("marshalling the HMAC key's template: {error}"))
 }

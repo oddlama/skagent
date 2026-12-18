@@ -29,7 +29,9 @@ use super::{
 };
 use crate::age::{AnswerMismatch, confirmed_by, signed_by};
 use crate::batch::{Keeping, Member, Signed as BatchSigned};
-use crate::derived::{self, DerivedKey, DerivedKeys, DerivedSeed, Descriptor, Inputs, Mode};
+use crate::derived::{
+    self, BootState, DerivedKey, DerivedKeys, DerivedSeed, Descriptor, Inputs, Mode,
+};
 use crate::destination::{Purpose, Reach};
 use crate::device::DeviceIdentity;
 use crate::display::{self, MAX_COMMENT_CHARS};
@@ -234,7 +236,7 @@ impl Job for DerivedJob<'_> {
         )?;
         drop(answer);
         if seed.public_key()? != *self.key.public() {
-            return Err(key_mismatch(descriptor));
+            return Err(key_mismatch(descriptor, self.key.boot()));
         }
         let signature = match self.task {
             Task::Sign { data, .. } => Some(seed.sign(data)?),
@@ -450,16 +452,25 @@ impl std::fmt::Display for OtherThanNamed {
 impl std::error::Error for OtherThanNamed {}
 
 /// A per-host key derived as another key than the one known: this
-/// machine's TPM was cleared, or the key was made on another machine.
+/// machine's TPM was cleared, or the key was made on another machine, or,
+/// for a key bound to the boot state that this machine didn't know it
+/// for, its Secure Boot state changed.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct MachineKeyChanged;
+pub(crate) struct MachineKeyChanged {
+    /// Bound to the boot state, without knowing which.
+    pub boot_unknown: bool,
+}
 
 impl std::fmt::Display for MachineKeyChanged {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(
             "a per-host key: this machine's TPM was cleared since it was made, or it was made on \
              another machine",
-        )
+        )?;
+        if self.boot_unknown {
+            formatter.write_str(", or this machine's Secure Boot state changed")?;
+        }
+        Ok(())
     }
 }
 
@@ -549,6 +560,8 @@ pub(crate) struct CreatedSshKey {
     pub credential_key: [u8; AGE_PUBLIC_KEY_BYTES],
     /// The new key's public key, from an answer the credential signed.
     pub public: KeyData,
+    /// For a key bound to the boot state: the one it was made in.
+    pub boot: Option<BootState>,
     pin: SecretBuffer,
     routed: RoutedDevice,
     retries: u32,
@@ -975,23 +988,41 @@ impl Signer {
     /// What deriving the key `descriptor` describes needs besides its
     /// security key ([`Descriptor::inputs`]): for a per-host key asked of
     /// this machine's TPM, on a blocking thread, before anything is asked of
-    /// the user or a security key.
+    /// the user or a security key; for one bound to the boot state, in the
+    /// boot state `boot` it was made in, where that is known.
     ///
     /// # Errors
     ///
     /// Returns an error for a per-host key if this signer has no TPM or the
-    /// TPM fails.
-    async fn derivation_inputs(&self, descriptor: Descriptor) -> Result<Inputs> {
-        if descriptor.mode == Mode::Portable {
-            return descriptor.inputs(None);
+    /// TPM fails, the machine is in another boot state than `boot`, or a
+    /// key bound to it is made without Secure Boot.
+    async fn derivation_inputs(
+        &self,
+        descriptor: Descriptor,
+        boot: Option<BootState>,
+    ) -> Result<Inputs> {
+        if !descriptor.mode.per_host() {
+            return descriptor.inputs(None, None);
         }
         let machine = self.machine.clone().with_context(|| {
             format!("{descriptor} is a per-host key, and this agent asks no TPM")
         })?;
-        tokio::task::spawn_blocking(move || descriptor.inputs(Some(&*machine)))
+        let inputs = tokio::task::spawn_blocking(move || descriptor.inputs(Some(&*machine), boot))
             .await
-            .context("asking this machine's TPM")?
-            .context(super::TpmUnavailable)
+            .context("asking this machine's TPM")?;
+        // The TPM answered where the boot state refuses: it is no TPM that
+        // couldn't be asked.
+        inputs.map_err(|error| {
+            let boot = |cause: &(dyn std::error::Error + 'static)| {
+                cause.is::<skagent_tpm::BootStateChanged>()
+                    || cause.is::<skagent_tpm::NoSecureBoot>()
+            };
+            if error.chain().any(boot) {
+                error
+            } else {
+                error.context(super::TpmUnavailable)
+            }
+        })
     }
 
     /// A derivation of `key` for `task`, which offers `unlock` or starts
@@ -1006,7 +1037,7 @@ impl Signer {
         (unlock, batch): (Option<UnlockOffer>, Option<SshOffer>),
         ticket: &SigningTicket,
     ) -> Result<DerivedJob<'a>> {
-        let inputs = match self.derivation_inputs(*key.descriptor()).await {
+        let inputs = match self.derivation_inputs(*key.descriptor(), key.boot()).await {
             Ok(inputs) => inputs,
             Err(error) => {
                 // The popup would have opened: it says why it didn't ask.
@@ -1238,8 +1269,10 @@ impl Signer {
         made_as: MadeAs,
     ) -> Result<CreatedSshKey> {
         let request = making.request(made_as.command);
-        // A per-host key's TPM, before anything is asked or shown.
-        let inputs = self.derivation_inputs(descriptor).await?;
+        // A per-host key's TPM, before anything is asked or shown: one bound
+        // to the boot state is made (or recovered) in the one the machine
+        // is in.
+        let inputs = self.derivation_inputs(descriptor, None).await?;
         // Named by its comment, where it has one, and its kind.
         let key = Key {
             emoji: None,
@@ -1391,6 +1424,7 @@ impl Signer {
             credential,
             credential_key,
             public,
+            boot: inputs.boot,
             pin,
             routed,
             retries,
@@ -1468,11 +1502,14 @@ impl Signer {
 
 /// A derivation that gave another key than `descriptor`'s known one: for a
 /// per-host key, also what a cleared TPM, or another machine's, gives.
-fn key_mismatch(descriptor: &Descriptor) -> anyhow::Error {
+/// `boot`: the boot state it was derived for, as known.
+fn key_mismatch(descriptor: &Descriptor, boot: Option<BootState>) -> anyhow::Error {
     let mismatch = anyhow::Error::new(AnswerMismatch::Key);
     match descriptor.mode {
         Mode::Portable => mismatch,
-        Mode::Host => mismatch.context(MachineKeyChanged),
+        Mode::Host | Mode::HostAnyBoot => mismatch.context(MachineKeyChanged {
+            boot_unknown: descriptor.mode == Mode::Host && boot.is_none(),
+        }),
     }
 }
 
@@ -1522,8 +1559,19 @@ fn made_key(
     if let Making::Recover(Some(expected)) = making {
         ensure!(
             public == *expected,
-            "this security key derives another key than the line's for {descriptor}: nothing is \
-             recovered"
+            "this security key derives another key than the line's for {descriptor}{}: nothing \
+             is recovered",
+            match descriptor.mode {
+                Mode::Portable => "",
+                Mode::Host => {
+                    " (or, for a key of this machine, its TPM was cleared, the key was made on \
+                     another machine, or in another Secure Boot state)"
+                }
+                Mode::HostAnyBoot => {
+                    " (or, for a key of this machine, its TPM was cleared, or the key was made \
+                     on another machine)"
+                }
+            }
         );
     }
     Ok(public)

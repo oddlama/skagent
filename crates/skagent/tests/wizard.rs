@@ -75,6 +75,10 @@ fn the_command_without_questions_makes_the_same_key() -> Result<()> {
             create_credential: true,
             ..NewKey::portable(KeyType::Ed25519, Policy::Unlocked, Some("work-laptop"))
         },
+        NewKey {
+            mode: Mode::HostAnyBoot,
+            ..NewKey::portable(KeyType::Ed25519, Policy::Touch, Some("lab"))
+        },
         NewKey::portable(KeyType::Ed25519, Policy::Touch, Some("--help")),
         NewKey::portable(KeyType::Ed25519, Policy::Touch, Some("-prod")),
     ];
@@ -92,6 +96,7 @@ fn the_command_without_questions_makes_the_same_key() -> Result<()> {
                 key_type,
                 policy,
                 host,
+                host_in_any_boot_state,
                 create_credential,
             } = args.command
             else {
@@ -100,7 +105,12 @@ fn the_command_without_questions_makes_the_same_key() -> Result<()> {
             ensure!(given.age_socket.as_deref() == named, "{command}");
             ensure!(
                 NewKey {
-                    mode: if host { Mode::Host } else { Mode::Portable },
+                    mode: match (host, host_in_any_boot_state) {
+                        (true, false) => Mode::Host,
+                        (false, true) => Mode::HostAnyBoot,
+                        (false, false) => Mode::Portable,
+                        (true, true) => bail!("{command}: both"),
+                    },
                     key_type,
                     policy,
                     comment,

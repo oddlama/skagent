@@ -17,7 +17,7 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
 
-use crate::derived::{KeyType, Mode, NewKey, NoCredential, Policy, check_comment};
+use crate::derived::{ANY_BOOT_WARNING, KeyType, Mode, NewKey, NotMade, Policy, check_comment};
 use crate::display::{MAX_COMMENT_CHARS, plain};
 use crate::listing::Listing;
 
@@ -58,8 +58,10 @@ pub fn ssh_command(key: &NewKey, named: Option<&Path>) -> String {
         command.push_str(" --policy ");
         command.push_str(key.policy.label());
     }
-    if key.mode == Mode::Host {
-        command.push_str(" --host");
+    match key.mode {
+        Mode::Portable => {}
+        Mode::Host => command.push_str(" --host"),
+        Mode::HostAnyBoot => command.push_str(" --host-in-any-boot-state"),
     }
     if key.create_credential {
         command.push_str(" --create-credential");
@@ -248,9 +250,14 @@ fn new_ssh_key(
         )?;
     }
     key.create_credential = first;
+    if key.mode == Mode::HostAnyBoot {
+        // Every time, before anything is asked.
+        cliclack::log::warning(ANY_BOOT_WARNING)?;
+    }
     let line = match make_ssh_key(runtime, socket, &key)? {
         Ok(line) => line,
-        Err(missing) => {
+        Err(NotMade::NoSecureBoot) => bail!(NO_SECURE_BOOT),
+        Err(NotMade::NoCredential(missing)) => {
             let named = plain(&missing.security_key, MAX_COMMENT_CHARS);
             let go = ask(cliclack::select(format!(
                 "{named} has no credential for SSH keys yet. The SSH keys skagent knows were \
@@ -268,8 +275,13 @@ fn new_ssh_key(
             // There and nowhere else: the agent refuses another plug-in.
             key.create_credential = true;
             key.permit = Some(missing.permit);
-            make_ssh_key(runtime, socket, &key)?
-                .map_err(|missing| anyhow::Error::new(missing).context("creating the credential"))?
+            match make_ssh_key(runtime, socket, &key)? {
+                Ok(line) => line,
+                Err(NotMade::NoSecureBoot) => bail!(NO_SECURE_BOOT),
+                Err(NotMade::NoCredential(missing)) => {
+                    return Err(anyhow::Error::new(missing).context("creating the credential"));
+                }
+            }
         }
     };
     cliclack::log::remark(format!(
@@ -299,10 +311,74 @@ fn after_ssh_key(mode: Mode) -> &'static str {
         }
         Mode::Host => {
             "The descriptor isn't secret: with it, the security key makes the key again on this \
+             machine (skagent ssh recover), as long as its TPM isn't cleared and its Secure Boot \
+             keys and databases stay as they are: an update of them, which firmware updates \
+             bring now and then, ends the key. Make a key on a second security key too, as a \
+             backup? Add both to your servers."
+        }
+        Mode::HostAnyBoot => {
+            "The descriptor isn't secret: with it, the security key makes the key again on this \
              machine (skagent ssh recover), as long as its TPM isn't cleared. Make a key on a \
              second security key too, as a backup? Add both to your servers."
         }
     }
+}
+
+/// What the wizard says when the agent refuses a key bound to the Secure
+/// Boot state on a machine without Secure Boot.
+const NO_SECURE_BOOT: &str = "This machine doesn't boot with Secure Boot, so nothing was made: a \
+     key for this machine alone is bound to its Secure Boot state, which means nothing without \
+     it. Run skagent new again and choose another kind.";
+
+/// Which machines can use the key, asked where this machine's TPM can be
+/// opened: any; this one, booted as now (the default for a key of this
+/// machine); or this one in any boot, an item of its own with what it
+/// gives up as its hint. Without Secure Boot the second isn't offered, and
+/// a word says why.
+fn ask_mode() -> Result<Mode> {
+    if !skagent_tpm::usable() {
+        cliclack::log::remark(
+            "It works on any machine you plug the security key into. A key for this machine \
+             alone takes its TPM (/dev/tpmrm0), which you can't open.",
+        )?;
+        return Ok(Mode::Portable);
+    }
+    let any_boot_hint = "whoever boots it otherwise, from a USB stick say, can make it with your security key \
+         and PIN";
+    if skagent_tpm::secure_boot() {
+        return ask(cliclack::select("Which machines can use it?")
+            .item(
+                Mode::Portable,
+                "Any machine you plug the security key into",
+                "",
+            )
+            .item(
+                Mode::Host,
+                "Only this one",
+                "with its TPM, booted with its Secure Boot keys as now: each machine gets its own \
+                 key",
+            )
+            .item(
+                Mode::HostAnyBoot,
+                "Only this one, in any boot",
+                any_boot_hint,
+            ));
+    }
+    cliclack::log::remark(
+        "This machine doesn't boot with Secure Boot, so a key for it alone can't be bound to how \
+         it boots.",
+    )?;
+    ask(cliclack::select("Which machines can use it?")
+        .item(
+            Mode::Portable,
+            "Any machine you plug the security key into",
+            "",
+        )
+        .item(
+            Mode::HostAnyBoot,
+            "Only this one, in any boot",
+            any_boot_hint,
+        ))
 }
 
 /// What the SSH key is to be, asked: when it takes a touch, for which
@@ -322,25 +398,7 @@ fn ssh_key_questions() -> Result<NewKey> {
             "Once, then not until you lock the screen, even unplugged",
             "",
         ))?;
-    let mode = if skagent_tpm::usable() {
-        ask(cliclack::select("Which machines can use it?")
-            .item(
-                Mode::Portable,
-                "Any machine you plug the security key into",
-                "",
-            )
-            .item(
-                Mode::Host,
-                "Only this one",
-                "it uses this machine's TPM: each machine gets its own key",
-            ))?
-    } else {
-        cliclack::log::remark(
-            "It works on any machine you plug the security key into. A key for this machine \
-             alone takes its TPM (/dev/tpmrm0), which you can't open.",
-        )?;
-        Mode::Portable
-    };
+    let mode = ask_mode()?;
     let key_type = ask(cliclack::select("Which kind of SSH key?")
         .item(KeyType::Ed25519, "ssh-ed25519", "every server accepts it")
         .item(
@@ -370,13 +428,16 @@ fn make_ssh_key(
     runtime: &tokio::runtime::Runtime,
     socket: &Path,
     key: &NewKey,
-) -> Result<std::result::Result<String, NoCredential>> {
+) -> Result<std::result::Result<String, NotMade>> {
     let waiting = cliclack::spinner();
     waiting.start(BLINKS);
     let made = runtime.block_on(crate::client::ssh_new(socket, key));
     match &made {
         Ok(Ok(_)) => waiting.stop("Made the key"),
-        Ok(Err(_)) => waiting.stop("The security key has no credential for SSH keys yet"),
+        Ok(Err(NotMade::NoCredential(_))) => {
+            waiting.stop("The security key has no credential for SSH keys yet");
+        }
+        Ok(Err(NotMade::NoSecureBoot)) => waiting.error("No Secure Boot"),
         Err(_) => waiting.error("Failed"),
     }
     made

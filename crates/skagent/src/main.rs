@@ -184,14 +184,26 @@ fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
             key_type,
             policy,
             host,
+            host_in_any_boot_state,
             create_credential,
         } => {
+            let mode = match (host, host_in_any_boot_state) {
+                (true, _) => skagent::derived::Mode::Host,
+                (false, true) => skagent::derived::Mode::HostAnyBoot,
+                (false, false) => skagent::derived::Mode::Portable,
+            };
+            if mode == skagent::derived::Mode::HostAnyBoot {
+                // Every time, before anything is asked.
+                writeln!(
+                    io::stderr(),
+                    "{} {}",
+                    output::warning_label(),
+                    skagent::derived::ANY_BOOT_WARNING
+                )
+                .context("writing the warning")?;
+            }
             let key = skagent::derived::NewKey {
-                mode: if host {
-                    skagent::derived::Mode::Host
-                } else {
-                    skagent::derived::Mode::Portable
-                },
+                mode,
                 key_type,
                 policy,
                 comment,
@@ -200,7 +212,15 @@ fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
             };
             let line = match runtime.block_on(client::ssh_new(&age_socket(socket)?, &key))? {
                 Ok(line) => line,
-                Err(missing) => bail!(
+                Err(skagent::derived::NotMade::NoSecureBoot) => bail!(
+                    "This machine doesn't boot with Secure Boot, so nothing was made: a key made \
+                     with --host is bound to the machine's Secure Boot state, which means \
+                     nothing without it. Turn Secure Boot on, or make a key that any boot of \
+                     this machine derives with --host-in-any-boot-state (whoever boots it \
+                     otherwise, from a USB stick say, derives that key with the security key and \
+                     its PIN), or a portable key without either."
+                ),
+                Err(skagent::derived::NotMade::NoCredential(missing)) => bail!(
                     "{} holds no credential SSH keys are derived from, so nothing was made. \
                      `skagent ssh new --create-credential` creates one on it, with one more \
                      touch: once on each security key, for its first key.",

@@ -9,16 +9,17 @@ use std::os::unix::fs::PermissionsExt as _;
 use anyhow::{Context as _, Result, ensure};
 use signature::Verifier as _;
 use skagent::derived::{
-    DerivationId, DerivedKey, DerivedKeys, DerivedSeed, Descriptor, KeyType, MAX_COMMENT_BYTES,
-    MAX_IDENTITY_BYTES, MAX_KEYS, MAX_LISTED_BYTES, MAX_RECOVERY_BYTES, MachineKey, Mode, NewKey,
-    NoCredential, Permit, Policy, Recovery, UnlockReply, decode_new_key_reply, decode_new_reply,
-    decode_new_request, decode_recover_request, decode_unlock_reply, decode_unlock_request,
-    listed_credential, new_reply, new_request, no_credential_reply, recover_request, unlock_reply,
-    unlock_request,
+    BootState, DerivationId, DerivedKey, DerivedKeys, DerivedSeed, Descriptor, KeyType,
+    MAX_COMMENT_BYTES, MAX_IDENTITY_BYTES, MAX_KEYS, MAX_LISTED_BYTES, MAX_RECOVERY_BYTES,
+    MachineKey, Mode, NewKey, NoCredential, NotMade, Permit, Policy, Recovery, UnlockReply,
+    decode_new_key_reply, decode_new_reply, decode_new_request, decode_recover_request,
+    decode_unlock_reply, decode_unlock_request, listed_credential, new_reply, new_request,
+    no_credential_reply, no_secure_boot_reply, recover_request, unlock_reply, unlock_request,
 };
 use skagent::pin_cache::{CredentialKey, KeyId};
 use skagent_fido::SshCredential;
 use skagent_secret::SecretBuffer;
+use skagent_tpm::{Answers, Binding, BootStateChanged};
 use ssh_agent_lib::ssh_key::private::{Ed25519Keypair, MlDsa44Ed25519Keypair};
 use ssh_agent_lib::ssh_key::public::KeyData;
 use ssh_agent_lib::ssh_key::{Algorithm, HashAlg};
@@ -70,34 +71,72 @@ const POST_QUANTUM_FOR_ANSWER_COUNTING: (&str, &str, &str) = (
     "SHA256:b5N1ivv9p0/BbwJPbGXshEoSMzkeRolMdBhEr/cZCBY",
 );
 
-/// The stand-in for a machine's TPM: HMAC-SHA-256 under 32 bytes of 0x42.
+/// The stand-in for a machine's TPM in the boot state of 32 zero bytes:
+/// HMAC-SHA-256 under 32 bytes of 0x42 bound to that state, under 32 bytes
+/// of 0x24 for any boot. In another boot state than expected it refuses.
 #[derive(Debug)]
 struct StandIn;
 
 impl MachineKey for StandIn {
-    fn hmacs(&self, labels: &[&[u8]]) -> Result<Vec<SecretBuffer>> {
+    fn hmacs(&self, labels: &[&[u8]], binding: Binding) -> Result<Answers> {
         use hmac::Mac as _;
-        labels
+        let (key, boot) = match binding {
+            Binding::AnyBoot => (0x24, None),
+            Binding::Boot { expected } => {
+                if expected.is_some_and(|expected| expected != [0; 32]) {
+                    return Err(anyhow::Error::new(BootStateChanged { pcr: 7 }));
+                }
+                (0x42, Some([0; 32]))
+            }
+        };
+        let hmacs = labels
             .iter()
             .map(|label| {
-                let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(&[0x42; 32])?;
+                let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(&[key; 32])?;
                 mac.update(label);
                 SecretBuffer::from_slice(&mac.finalize().into_bytes())
             })
-            .collect()
+            .collect::<Result<_>>()?;
+        Ok(Answers { hmacs, boot })
     }
 }
 
-/// A machine that answers what it shouldn't: a buffer of each length.
+/// A machine that answers what it shouldn't: a buffer of each length, and
+/// a boot state or none whatever was asked.
 #[derive(Debug)]
-struct Broken(&'static [usize]);
+struct Broken(&'static [usize], Option<[u8; 32]>);
 
 impl MachineKey for Broken {
-    fn hmacs(&self, _labels: &[&[u8]]) -> Result<Vec<SecretBuffer>> {
-        self.0
+    fn hmacs(&self, _labels: &[&[u8]], _binding: Binding) -> Result<Answers> {
+        let hmacs = self
+            .0
             .iter()
             .map(|&bytes| SecretBuffer::from_slice(&vec![1; bytes]))
-            .collect()
+            .collect::<Result<_>>()?;
+        Ok(Answers {
+            hmacs,
+            boot: self.1,
+        })
+    }
+}
+
+/// A machine that notes what it was asked, and answers like [`StandIn`].
+#[derive(Debug, Default)]
+struct Recording(std::sync::Mutex<Vec<(Vec<String>, Binding)>>);
+
+impl MachineKey for Recording {
+    fn hmacs(&self, labels: &[&[u8]], binding: Binding) -> Result<Answers> {
+        self.0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("poisoned"))?
+            .push((
+                labels
+                    .iter()
+                    .map(|label| String::from_utf8_lossy(label).into_owned())
+                    .collect(),
+                binding,
+            ));
+        StandIn.hmacs(labels, binding)
     }
 }
 
@@ -139,7 +178,7 @@ fn unhex(text: &str) -> Result<Vec<u8>> {
 /// `id`; all zeros if there is none, which no vector is.
 fn salt(key_type: KeyType, policy: Policy, id: [u8; 16]) -> [u8; 32] {
     Descriptor::portable(key_type, policy, DerivationId::from(id))
-        .inputs(None)
+        .inputs(None, None)
         .map_or([0; 32], |inputs| *inputs.salt)
 }
 
@@ -357,7 +396,7 @@ fn a_descriptor_is_versioned_and_read_strictly() -> Result<()> {
     // Another key than the ssh-ed25519 one of its id.
     let classic: Descriptor = text.parse()?;
     ensure!(parsed.digest() != classic.digest());
-    ensure!(*parsed.inputs(None)?.salt != *classic.inputs(None)?.salt);
+    ensure!(*parsed.inputs(None, None)?.salt != *classic.inputs(None, None)?.salt);
 
     for wrong in [
         format!("skagent:v1:portable:touch:ed25519:{id}"),
@@ -554,7 +593,7 @@ fn a_per_host_key_is_what_the_labels_and_the_machine_say() -> Result<()> {
             HOST_UNLOCKED_POST_QUANTUM_ZERO,
         ),
     ] {
-        let inputs = descriptor.inputs(Some(&machine))?;
+        let inputs = descriptor.inputs(Some(&machine), None)?;
         ensure!(
             inputs.salt.to_vec() == unhex(salt)?,
             "{descriptor}: the salt"
@@ -566,13 +605,13 @@ fn a_per_host_key_is_what_the_labels_and_the_machine_say() -> Result<()> {
             mode: Mode::Portable,
             ..descriptor
         };
-        ensure!(*portable.inputs(Some(&machine))?.salt != *inputs.salt);
-        ensure!(portable.inputs(Some(&machine))?.mix.is_none());
+        ensure!(*portable.inputs(Some(&machine), None)?.salt != *inputs.salt);
+        ensure!(portable.inputs(Some(&machine), None)?.mix.is_none());
     }
 
     // The mix is HKDF's salt.
     let answer = SecretBuffer::from_slice(&[1; 32])?;
-    let touch = host(KeyType::Ed25519, Policy::Touch).inputs(Some(&machine))?;
+    let touch = host(KeyType::Ed25519, Policy::Touch).inputs(Some(&machine), None)?;
     let seed = DerivedSeed::derive(KeyType::Ed25519, &answer, touch.mix.as_ref())?;
     let expected: [u8; 32] = unhex(HOST_SEED_FOR_ANSWER_ONE)?
         .try_into()
@@ -586,7 +625,8 @@ fn a_per_host_key_is_what_the_labels_and_the_machine_say() -> Result<()> {
             != DerivedSeed::from_device_output(KeyType::Ed25519, &answer)?.public_key()?,
         "the mix changed nothing"
     );
-    let post_quantum = host(KeyType::MlDsa44Ed25519, Policy::Unlocked).inputs(Some(&machine))?;
+    let post_quantum =
+        host(KeyType::MlDsa44Ed25519, Policy::Unlocked).inputs(Some(&machine), None)?;
     let seed = DerivedSeed::derive(KeyType::MlDsa44Ed25519, &answer, post_quantum.mix.as_ref())?;
     let (mldsa, ed25519) = HOST_POST_QUANTUM_FOR_ANSWER_ONE;
     let mut private = unhex(mldsa)?;
@@ -601,16 +641,22 @@ fn a_per_host_key_is_what_the_labels_and_the_machine_say() -> Result<()> {
     );
 
     // No machine, or one that answers wrongly: nothing.
-    ensure!(host(KeyType::Ed25519, Policy::Touch).inputs(None).is_err());
+    ensure!(
+        host(KeyType::Ed25519, Policy::Touch)
+            .inputs(None, None)
+            .is_err()
+    );
     for broken in [
-        Broken(&[32]),
-        Broken(&[32, 32, 32]),
-        Broken(&[31, 32]),
-        Broken(&[32, 31]),
+        Broken(&[32], Some([0; 32])),
+        Broken(&[32, 32, 32], Some([0; 32])),
+        Broken(&[31, 32], Some([0; 32])),
+        Broken(&[32, 31], Some([0; 32])),
+        // A key bound to the boot state, answered for any boot.
+        Broken(&[32, 32], None),
     ] {
         ensure!(
             host(KeyType::Ed25519, Policy::Touch)
-                .inputs(Some(&broken))
+                .inputs(Some(&broken), None)
                 .is_err(),
             "{broken:?}"
         );
@@ -653,17 +699,141 @@ fn a_per_host_key_has_a_descriptor_of_its_own() -> Result<()> {
             .parse::<Descriptor>()
             .is_err()
     );
+    // Any boot's: a mode, and a key, of its own.
+    let any_boot: Descriptor = format!("skagent:v1:host-any-boot:touch:{id}").parse()?;
+    ensure!(any_boot.mode == Mode::HostAnyBoot);
+    ensure!(any_boot.to_string() == format!("skagent:v1:host-any-boot:touch:{id}"));
+    let bound = Descriptor {
+        mode: Mode::Host,
+        ..any_boot
+    };
+    ensure!(any_boot.digest() != bound.digest());
+    ensure!(any_boot.shown_kind().this_machine && bound.shown_kind().this_machine);
+    Ok(())
+}
+
+/// A key of the mode `host` asks the TPM's key bound to the boot state, in
+/// the state it was made in where that is known; one of `host-any-boot`
+/// the TPM's key for any boot. Each mode has labels of its own, so even
+/// one TPM key would give two keys.
+#[test]
+fn each_per_host_mode_asks_the_tpm_for_its_own() -> Result<()> {
+    let id = "00".repeat(16);
+    let machine = Recording::default();
+    let bound = host(KeyType::Ed25519, Policy::Touch);
+    let any_boot = Descriptor {
+        mode: Mode::HostAnyBoot,
+        ..bound
+    };
+    let made = bound.inputs(Some(&machine), None)?;
+    ensure!(made.boot == Some(BootState([0; 32])), "{:?}", made.boot);
+    let again = bound.inputs(Some(&machine), made.boot)?;
+    ensure!(*again.salt == *made.salt && again.boot == made.boot);
+    let other = any_boot.inputs(Some(&machine), None)?;
+    ensure!(other.boot.is_none() && *other.salt != *made.salt);
+    let asked = machine
+        .0
+        .lock()
+        .map_err(|_| anyhow::anyhow!("poisoned"))?
+        .clone();
+    let labels = |mode: &str| {
+        vec![
+            format!("skagent/ssh/v1/{mode}/salt/touch/{id}"),
+            format!("skagent/ssh/v1/{mode}/mix/touch/{id}"),
+        ]
+    };
+    ensure!(
+        asked
+            == [
+                (labels("host"), Binding::Boot { expected: None }),
+                (
+                    labels("host"),
+                    Binding::Boot {
+                        expected: Some([0; 32])
+                    }
+                ),
+                (labels("host-any-boot"), Binding::AnyBoot),
+            ],
+        "{asked:?}"
+    );
+    // Another boot state than the key was made in: refused, saying why.
+    let refused = bound
+        .inputs(Some(&machine), Some(BootState([1; 32])))
+        .err()
+        .context("derived in another boot state")?;
+    ensure!(
+        refused
+            .chain()
+            .any(<dyn std::error::Error>::is::<BootStateChanged>),
+        "{refused:#}"
+    );
+    // A boot state goes with a key bound to one alone.
+    for descriptor in [any_boot, descriptor(1)] {
+        ensure!(
+            descriptor
+                .inputs(Some(&machine), Some(BootState([0; 32])))
+                .is_err(),
+            "{descriptor}"
+        );
+    }
+    Ok(())
+}
+
+/// The boot state a key of the mode `host` was made in is remembered with
+/// it, and only with such a key.
+#[test]
+fn the_boot_state_is_remembered_with_the_key() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let file = directory.path().join("ssh.toml");
+    let made = key(1, None)?;
+    let bound = DerivedKey::new(
+        (made.credential().clone(), *made.credential_key()),
+        host(KeyType::Ed25519, Policy::Touch),
+        made.public().clone(),
+        None,
+    )?;
+    ensure!(bound.boot().is_none());
+    let bound = bound.in_boot_state(BootState([7; 32]))?;
+    ensure!(
+        made.in_boot_state(BootState([7; 32])).is_err(),
+        "a portable key"
+    );
+    {
+        let mut known = DerivedKeys::remembered_in(file.clone());
+        known.add(bound.clone())?;
+    }
+    let text = std::fs::read_to_string(&file)?;
+    ensure!(
+        text.contains(&format!("boot-state = \"{}\"", "07".repeat(32))),
+        "{text}"
+    );
+    let known = DerivedKeys::remembered_in(file.clone());
+    let read = known.find(&bound.key_data()).context("not remembered")?;
+    ensure!(read.boot() == Some(BootState([7; 32])));
+    // Not with a portable key, nor of another length.
+    for wrong in [
+        text.replace("skagent:v1:host:", "skagent:v1:portable:"),
+        text.replace(&"07".repeat(32), &"07".repeat(31)),
+    ] {
+        std::fs::write(&file, wrong)?;
+        let known = DerivedKeys::remembered_in(file.clone());
+        ensure!(known.check_room().is_err(), "read a wrong boot state");
+    }
     Ok(())
 }
 
 /// `skagent ssh new --host`: the type and `host` after the policy and the
 /// comment, which agents without per-host keys refuse as more than they
-/// read; the type is named for ssh-ed25519 too.
+/// read; the type is named for ssh-ed25519 too. The same for
+/// `host-any-boot`.
 #[test]
 fn a_request_for_a_per_host_key_names_its_mode() -> Result<()> {
-    for key_type in KeyType::ALL {
+    for (key_type, mode) in KeyType::ALL
+        .into_iter()
+        .flat_map(|key_type| [(key_type, Mode::Host), (key_type, Mode::HostAnyBoot)])
+    {
         let key = NewKey {
-            mode: Mode::Host,
+            mode,
             ..NewKey::portable(key_type, Policy::Touch, Some("here"))
         };
         let request = new_request(&key)?;
@@ -683,10 +853,12 @@ fn a_request_for_a_per_host_key_names_its_mode() -> Result<()> {
         Ok(request)
     };
     ensure!(decode_new_request(&with(&["ed25519", "host"])?)?.mode == Mode::Host);
+    ensure!(decode_new_request(&with(&["ed25519", "host-any-boot"])?)?.mode == Mode::HostAnyBoot);
     for wrong in [
         with(&["ed25519", "portable"])?,
         with(&["mldsa44-ed25519", "portable"])?,
         with(&["ed25519", "machine"])?,
+        with(&["ed25519", "host-any"])?,
         with(&["ed25519", "host", "more"])?,
     ] {
         ensure!(decode_new_request(&wrong).is_err(), "accepted {wrong:?}");
@@ -771,7 +943,11 @@ fn a_reply_says_which_security_key_holds_no_credential() -> Result<()> {
         security_key: "work key".to_owned(),
         permit: Permit::random()?,
     };
-    ensure!(decode_new_key_reply(&no_credential_reply(&missing)?)? == Err(missing.clone()));
+    ensure!(
+        decode_new_key_reply(&no_credential_reply(&missing)?)?
+            == Err(NotMade::NoCredential(missing.clone()))
+    );
+    ensure!(decode_new_key_reply(&no_secure_boot_reply()?)? == Err(NotMade::NoSecureBoot));
     ensure!(
         !format!("{missing:?}").contains(&missing.permit.to_string()),
         "the permit in Debug"
@@ -1691,7 +1867,8 @@ fn a_configured_key_is_checked_by_its_first_derivation() -> Result<()> {
 }
 
 /// What kind of key a descriptor describes, as the popup marks it: its
-/// type, post-quantum, bound to this machine, and its policy.
+/// type, post-quantum, bound to this machine (in any boot or not), and its
+/// policy.
 #[test]
 fn a_descriptor_says_what_kind_of_key_it_is() -> Result<()> {
     for (key_type, mode, policy, (algorithm, post_quantum, this_machine, touch)) in [
@@ -1728,6 +1905,17 @@ fn a_descriptor_says_what_kind_of_key_it_is() -> Result<()> {
                 skagent_popup::TouchPolicy::UnlockedDetached,
             ),
         ),
+        (
+            KeyType::Ed25519,
+            Mode::HostAnyBoot,
+            Policy::Touch,
+            (
+                "ssh-ed25519",
+                false,
+                true,
+                skagent_popup::TouchPolicy::EverySignature,
+            ),
+        ),
     ] {
         let kind = Descriptor {
             key_type,
@@ -1741,7 +1929,7 @@ fn a_descriptor_says_what_kind_of_key_it_is() -> Result<()> {
                 algorithm: algorithm.to_owned(),
                 post_quantum,
                 this_machine,
-                any_boot: false,
+                any_boot: mode == Mode::HostAnyBoot,
                 touch: Some(touch),
             },
             "{kind:?}"
