@@ -438,6 +438,11 @@ pub struct KeyKind {
     /// Derived with this machine's TPM as well: no other machine has it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub this_machine: bool,
+    /// Of this machine, in any boot of it: not bound to its Secure Boot
+    /// state, which a key of this machine is unless the user asked for
+    /// this by name.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub any_boot: bool,
     /// When a key derived from a security key takes a touch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub touch: Option<TouchPolicy>,
@@ -891,6 +896,10 @@ pub enum Failure {
     /// The key is bound to this machine, and its TPM can't be opened.
     /// Nothing was asked of the security key.
     TpmUnavailable,
+    /// The key is bound to this machine's Secure Boot state, which changed
+    /// since it was made (a Secure Boot update, Secure Boot turned off,
+    /// keys enrolled). Nothing was asked of the security key.
+    BootStateChanged,
     /// The popup had no room to show what agreeing to the request also
     /// does (its window couldn't grow for the card): nothing was asked.
     NoRoom,
@@ -914,6 +923,7 @@ impl Failure {
                 | Self::TpmOtherKey
                 | Self::BatchUsedUp
                 | Self::TpmUnavailable
+                | Self::BootStateChanged
         )
     }
 }

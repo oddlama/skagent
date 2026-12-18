@@ -1987,9 +1987,14 @@ fn kind_rows(kind: &skagent_popup::KeyKind, row: &mut impl FnMut(&'static str, V
         row("Kind", Value::Text(kind.algorithm.clone()));
     }
     if kind.this_machine {
+        let said = if kind.any_boot {
+            "This one only, with its TPM, in any boot"
+        } else {
+            "This one only, with its TPM and Secure Boot"
+        };
         row(
             "Machines",
-            Value::Marked("This one only, with its TPM".to_owned(), Mark::ThisMachine),
+            Value::Marked(said.to_owned(), Mark::ThisMachine),
         );
     } else if kind.touch.is_some() {
         row(
@@ -2972,6 +2977,9 @@ fn failed(
         Failure::TpmOtherKey => format!("This machine’s TPM gives another key than {label}"),
         Failure::BatchUsedUp => "The batch made what it was started for".to_owned(),
         Failure::TpmUnavailable => "This machine’s TPM can’t be opened".to_owned(),
+        Failure::BootStateChanged => {
+            format!("This machine’s Secure Boot state changed since {label} was made")
+        }
         Failure::NoRoom => "The screen had no room to show what agreeing allows".to_owned(),
         Failure::Other => "Something went wrong. See skagent’s log.".to_owned(),
     };
@@ -3059,6 +3067,21 @@ fn to_act_on(
                     "Nothing was asked of {the_key}. The agent’s log says why the TPM couldn’t be \
                      opened."
                 ))]],
+            ),
+        ),
+        Failure::BootStateChanged => (
+            context.doing.failed(),
+            format!("This machine’s Secure Boot state changed since {label} was made"),
+            Note::info(
+                format!("{label} works only in the Secure Boot state it was made in."),
+                vec![vec![
+                    Span::text(format!(
+                        "Nothing was asked of {the_key}. Turning Secure Boot back on brings the \
+                         key back. After an update of Secure Boot’s keys, make a new one with "
+                    )),
+                    Span::code("skagent ssh new --host"),
+                    Span::text(format!(" and replace {label} on your servers.")),
+                ]],
             ),
         ),
         Failure::Unplugged

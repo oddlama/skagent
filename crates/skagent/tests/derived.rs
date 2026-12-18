@@ -1741,6 +1741,7 @@ fn a_descriptor_says_what_kind_of_key_it_is() -> Result<()> {
                 algorithm: algorithm.to_owned(),
                 post_quantum,
                 this_machine,
+                any_boot: false,
                 touch: Some(touch),
             },
             "{kind:?}"

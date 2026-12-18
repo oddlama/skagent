@@ -760,6 +760,7 @@ impl Signer {
                 algorithm: "sk-ssh-ed25519@openssh.com".to_owned(),
                 post_quantum: false,
                 this_machine: false,
+                any_boot: false,
                 touch: None,
             }),
         }

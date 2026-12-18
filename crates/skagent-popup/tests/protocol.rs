@@ -447,6 +447,7 @@ fn failure_reasons_have_their_names_on_the_wire() -> Result<()> {
         (Failure::TpmOtherKey, "tpm-other-key"),
         (Failure::BatchUsedUp, "batch-used-up"),
         (Failure::TpmUnavailable, "tpm-unavailable"),
+        (Failure::BootStateChanged, "boot-state-changed"),
         (Failure::NoRoom, "no-room"),
         (Failure::Other, "other"),
     ] {
@@ -1086,6 +1087,7 @@ fn a_key_says_its_kind_where_the_agent_knows_it() -> Result<()> {
         algorithm: "ssh-mldsa44-ed25519".to_owned(),
         post_quantum: true,
         this_machine: true,
+        any_boot: false,
         touch: Some(TouchPolicy::UnlockedDetached),
     };
     let message = Message::Queue {
@@ -1109,6 +1111,7 @@ fn a_key_says_its_kind_where_the_agent_knows_it() -> Result<()> {
                     algorithm: "sk-ssh-ed25519@openssh.com".to_owned(),
                     post_quantum: false,
                     this_machine: false,
+                    any_boot: false,
                     touch: None,
                 }),
                 ..key()
@@ -1121,6 +1124,27 @@ fn a_key_says_its_kind_where_the_agent_knows_it() -> Result<()> {
         "{line}"
     );
     ensure!(decode_message(&line)? == plain, "{line}");
+    // Of this machine in any boot.
+    let any_boot = Message::Queue {
+        waiting: vec![Queued {
+            key: Some(Key {
+                kind: Some(KeyKind {
+                    algorithm: "ssh-ed25519".to_owned(),
+                    post_quantum: false,
+                    this_machine: true,
+                    any_boot: true,
+                    touch: Some(TouchPolicy::EverySignature),
+                }),
+                ..key()
+            }),
+        }],
+    };
+    let line = line_of(&any_boot)?;
+    ensure!(
+        line.contains(r#""this_machine":true,"any_boot":true,"touch":"every-signature""#),
+        "{line}"
+    );
+    ensure!(decode_message(&line)? == any_boot, "{line}");
     Ok(())
 }
 
@@ -1185,6 +1209,7 @@ fn what_the_user_has_to_act_on_stays() -> Result<()> {
         Failure::TpmOtherKey,
         Failure::BatchUsedUp,
         Failure::TpmUnavailable,
+        Failure::BootStateChanged,
     ] {
         ensure!(reason.to_act_on() && failed(reason).stays(), "{reason:?}");
     }

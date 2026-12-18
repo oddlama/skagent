@@ -61,13 +61,17 @@ LONG_LABEL = key("🐙", "infrastructure-deploy-production-eu-west-1-bastion-acc
 IDENTITY = {"emoji": None, "label": "age identity", "fingerprint": "age1pq1x34nzs…fzv49zc0k"}
 
 
-def of_kind(base: dict, algorithm: str = "ssh-ed25519", post_quantum: bool = False, this_machine: bool = False, touch: str | None = "unlocked") -> dict:
+def of_kind(
+    base: dict, algorithm: str = "ssh-ed25519", post_quantum: bool = False, this_machine: bool = False, touch: str | None = "unlocked", any_boot: bool = False
+) -> dict:
     """A key with what kind of key it is."""
     kind: dict = {"algorithm": algorithm}
     if post_quantum:
         kind["post_quantum"] = True
     if this_machine:
         kind["this_machine"] = True
+    if any_boot:
+        kind["any_boot"] = True
     if touch:
         kind["touch"] = touch
     return {**base, "kind": kind}
@@ -500,11 +504,13 @@ VARIANTS: list[tuple[str, dict, list[dict], str]] = [
         "",
     ),
     ("failed-tpm-unavailable", failed("tpm-unavailable", LAPTOP_HERE), [], ""),
+    ("failed-boot-state-changed", failed("boot-state-changed", LAPTOP_HERE), [], ""),
     # Kinds of key: marks after the label.
     ("key-post-quantum", pin(LAPTOP_PQ), [], ""),
     ("key-this-machine", touch(LAPTOP_HERE), [], ""),
     ("key-both-long-label", pin(LONG_LAPTOP), [], ""),
     ("key-details", pin(LAPTOP_BOTH), [], "-M alt -m alt"),
+    ("key-any-boot-details", pin(of_kind(key("💼", "work laptop"), this_machine=True, touch="every-signature", any_boot=True)), [], "-M alt -m alt"),
     # A new identity.
     ("create-pin", pin(NEW_IDENTITY, CREATE), [], ""),
     ("create-touch", touch(NEW_IDENTITY, CREATE), [], ""),
@@ -735,7 +741,7 @@ ASKING = {"finding", "pin", "touch", "select", "wrong-key", "any-key", "no-key",
 
 
 # The failures that stay with a card that says what to do.
-TO_ACT_ON = {"no-credential", "other-security-key", "answer-changed", "tpm-other-key", "batch-used-up", "tpm-unavailable"}
+TO_ACT_ON = {"no-credential", "other-security-key", "answer-changed", "tpm-other-key", "batch-used-up", "tpm-unavailable", "boot-state-changed"}
 
 
 def has_card(state: dict) -> bool:

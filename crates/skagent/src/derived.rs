@@ -191,6 +191,7 @@ impl Descriptor {
             algorithm: self.key_type.ssh_name().to_owned(),
             post_quantum: self.key_type == KeyType::MlDsa44Ed25519,
             this_machine: self.mode == Mode::Host,
+            any_boot: false,
             touch: Some(match self.policy {
                 Policy::Touch => skagent_popup::TouchPolicy::EverySignature,
                 Policy::Unlocked => skagent_popup::TouchPolicy::Unlocked,

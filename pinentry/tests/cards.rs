@@ -284,6 +284,7 @@ fn laptop(detached: bool) -> Key {
             algorithm: "ssh-ed25519".to_owned(),
             post_quantum: false,
             this_machine: false,
+            any_boot: false,
             touch: Some(if detached {
                 TouchPolicy::UnlockedDetached
             } else {
@@ -536,6 +537,7 @@ fn failures_to_act_on_stay_with_what_to_do() -> Result<()> {
             algorithm: "ssh-ed25519".to_owned(),
             post_quantum: false,
             this_machine: true,
+            any_boot: false,
             touch: Some(TouchPolicy::EverySignature),
         }),
         ..key(Some("💼"), "work laptop")
@@ -572,10 +574,16 @@ fn failures_to_act_on_stay_with_what_to_do() -> Result<()> {
             "Start another batch to go on.",
         ),
         (
-            failed(Some(here), github(), Failure::TpmUnavailable),
+            failed(Some(here.clone()), github(), Failure::TpmUnavailable),
             "Couldn’t log in to github.com",
             "This machine’s TPM can’t be opened",
             "work laptop works on this machine only, with its TPM.",
+        ),
+        (
+            failed(Some(here), github(), Failure::BootStateChanged),
+            "Couldn’t log in to github.com",
+            "This machine’s Secure Boot state changed since work laptop was made",
+            "work laptop works only in the Secure Boot state it was made in.",
         ),
     ] {
         let screen = Screen::of(&state);
@@ -701,6 +709,7 @@ fn a_keys_kind_is_marked_after_its_label_and_spelled_out_in_details() -> Result<
             algorithm: "ssh-mldsa44-ed25519".to_owned(),
             post_quantum: true,
             this_machine: true,
+            any_boot: false,
             touch: Some(TouchPolicy::Unlocked),
         }),
         ..key(Some("💼"), "work laptop")
@@ -739,7 +748,10 @@ fn a_keys_kind_is_marked_after_its_label_and_spelled_out_in_details() -> Result<
             ),
             (
                 "Machines",
-                &Value::Marked("This one only, with its TPM".to_owned(), Mark::ThisMachine)
+                &Value::Marked(
+                    "This one only, with its TPM and Secure Boot".to_owned(),
+                    Mark::ThisMachine
+                )
             ),
             ("Touch", &Value::Text("Once, then unlocked".to_owned())),
         ],
@@ -752,6 +764,7 @@ fn a_keys_kind_is_marked_after_its_label_and_spelled_out_in_details() -> Result<
                 algorithm: "sk-ssh-ed25519@openssh.com".to_owned(),
                 post_quantum: false,
                 this_machine: false,
+                any_boot: false,
                 touch: None,
             }),
             ..octopus()
@@ -768,6 +781,47 @@ fn a_keys_kind_is_marked_after_its_label_and_spelled_out_in_details() -> Result<
             .is_some_and(|identity| identity.marks.is_empty())
     );
     ensure!(!sk.details.iter().any(|detail| detail.label == "Touch"));
+    Ok(())
+}
+
+/// A key of this machine in any boot has the same mark, and Details says
+/// what it isn't bound to.
+#[test]
+fn a_key_of_any_boot_says_so_in_details() -> Result<()> {
+    let any_boot = Screen::of(&State::Pin {
+        key: Key {
+            kind: Some(KeyKind {
+                algorithm: "ssh-ed25519".to_owned(),
+                post_quantum: false,
+                this_machine: true,
+                any_boot: true,
+                touch: Some(TouchPolicy::EverySignature),
+            }),
+            ..key(Some("💼"), "work laptop")
+        },
+        request: github(),
+        security_key: Some(desk()),
+        mistake: None,
+        grant: None,
+        warning: None,
+    });
+    ensure!(
+        any_boot
+            .identity
+            .as_ref()
+            .is_some_and(|identity| identity.marks == [Mark::ThisMachine])
+    );
+    ensure!(
+        any_boot
+            .details
+            .iter()
+            .any(|detail| detail.label == "Machines"
+                && detail.value
+                    == Value::Marked(
+                        "This one only, with its TPM, in any boot".to_owned(),
+                        Mark::ThisMachine
+                    ))
+    );
     Ok(())
 }
 

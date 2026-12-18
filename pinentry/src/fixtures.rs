@@ -19,7 +19,7 @@ pub fn preview_time() -> Zoned {
 }
 
 /// The screens, by name.
-pub const NAMES: [&str; 70] = [
+pub const NAMES: [&str; 71] = [
     "finding",
     "finding-unknown",
     "pin",
@@ -77,6 +77,7 @@ pub const NAMES: [&str; 70] = [
     "failed-tpm-other-key",
     "failed-batch-used-up",
     "failed-tpm-unavailable",
+    "failed-boot-state-changed",
     "new-pin-other-make",
     "locked-other-make",
     "pair-unnamed",
@@ -461,6 +462,7 @@ fn laptop() -> Key {
             algorithm: "ssh-ed25519".to_owned(),
             post_quantum: false,
             this_machine: false,
+            any_boot: false,
             touch: Some(TouchPolicy::Unlocked),
         }),
         ..key("💼", "work laptop")
@@ -479,6 +481,7 @@ fn of_kind(post_quantum: bool, this_machine: bool, long: bool) -> Key {
             .to_owned(),
             post_quantum,
             this_machine,
+            any_boot: false,
             touch: Some(TouchPolicy::Unlocked),
         }),
         ..key(
@@ -771,6 +774,9 @@ fn making(name: &str) -> Option<State> {
             Failure::BatchUsedUp,
         ),
         "failed-tpm-unavailable" => failing(Some(this_machine), github(), Failure::TpmUnavailable),
+        "failed-boot-state-changed" => {
+            failing(Some(this_machine), github(), Failure::BootStateChanged)
+        }
         "new-pin-other-make" => State::NewPin {
             key: Some(octopus()),
             security_key: Some(SecurityKey::named("Nitrokey 3")),
