@@ -177,7 +177,13 @@ pkgs.testers.runNixOSTest {
         remembered = alice_ok("cat ~/.local/state/skagent/bindings.toml")
         assert "serial = 12345678" in remembered and "pairing-key = " in remembered, remembered
         pairing_key = next(line for line in remembered.splitlines() if line.startswith("pairing-key"))
-        assert pin_state["key"] == {"emoji": "🦊", "label": "github-work", "fingerprint": fingerprint}, pin_state
+        assert pin_state["key"] == {
+            "emoji": "🦊",
+            "label": "github-work",
+            "fingerprint": fingerprint,
+            # An sk key says its algorithm, and nothing else of its kind.
+            "kind": {"algorithm": "sk-ssh-ed25519@openssh.com"},
+        }, pin_state
         # Who asks: ssh-keygen, run by the service manager, in /, with its
         # command line, the program by its name and not its path.
         by = dict(pin_state["request"]["by"])

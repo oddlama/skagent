@@ -938,10 +938,7 @@ impl<'state> Doing<'state> {
     const fn age(&self) -> bool {
         matches!(
             self,
-            Self::Decrypt { .. }
-                | Self::DecryptFor { .. }
-                | Self::Create
-                | Self::Finish
+            Self::Decrypt { .. } | Self::DecryptFor { .. } | Self::Create | Self::Finish
         )
     }
 }
