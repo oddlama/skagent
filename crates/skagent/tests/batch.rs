@@ -1010,6 +1010,42 @@ fn a_batch_serves_what_it_has_a_number_for() -> Result<()> {
     Ok(())
 }
 
+/// A credential whose PIN can't be cached any more takes what batches keep
+/// for its keys with it, a seed and a grant alike; the batch goes on, and
+/// keeps what it keeps for other credentials.
+#[test]
+fn a_credential_that_keeps_no_pin_takes_what_batches_keep_for_it() -> Result<()> {
+    let now = Instant::now();
+    let mut batches = Batches::new(Table::usual(), LIMIT);
+    let opened = open(&mut batches, 10, now)?;
+    let seed = derived_seed(1)?;
+    ensure!(keep_ssh(
+        &mut batches,
+        &opened,
+        (1, Some(&seed)),
+        LOGINS,
+        now
+    )?);
+    ensure!(keep_ssh(&mut batches, &opened, (2, None), LOGINS, now)?);
+    ensure!(batches.forget_credential(&CredentialKey::new("ssh:", &[9; 32])) == 0);
+    ensure!(batches.forget_credential(ssh_key(1).credential()) == 1);
+    ensure!(matches!(
+        sign(&mut batches, &opened, 1, LOGINS, now)?,
+        Signed::NotKept
+    ));
+    ensure!(matches!(
+        sign(&mut batches, &opened, 2, LOGINS, now)?,
+        Signed::Granted
+    ));
+    ensure!(batches.forget_credential(ssh_key(2).credential()) == 1);
+    ensure!(matches!(
+        sign(&mut batches, &opened, 2, LOGINS, now)?,
+        Signed::NotKept
+    ));
+    ensure!(batches.seeds() == 0 && opened.progress.borrow().ended.is_none());
+    Ok(())
+}
+
 /// What a batch keeps for an SSH key after its first signature: a derived
 /// key's seed signs, a native key's grant lets it sign with `up=false`;
 /// each only what its settings covered, and only for its own key.

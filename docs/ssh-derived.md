@@ -324,7 +324,12 @@ with every event that clears PINs; a stricter sibling shortens the PIN, not
 the unlock. Whether anything is kept at all follows the credential's PIN,
 for an unlock as for a batch: where the strictest rule of its keys keeps no
 PIN, no key on it is unlocked and no batch keeps anything for it, and no
-prompt offers either.
+prompt offers either. That holds when it changes, too: a key that keeps no
+PIN joining the credential (made, recovered, added by a load) ends the
+unlocks of its keys and takes what batches keep for them at once, in the
+same step that sets the credential's new limit (`State::limit_credential`,
+which every change of a limit goes through), and an unlocked key checks the
+rule again before it signs.
 
 ## policies
 

@@ -8,7 +8,7 @@ use anyhow::Result;
 use tokio::sync::watch;
 
 use super::indicator::{Indicator, STOP, Showing, Words};
-use super::{Caching, Signer, SigningTicket, still_plugged_in};
+use super::{Caching, Signer, SigningTicket, State, still_plugged_in};
 use crate::derived::{DerivedKey, DerivedSeed};
 use crate::destination::Reach;
 use crate::device::DeviceIdentity;
@@ -103,12 +103,31 @@ impl Signer {
         data: &[u8],
     ) -> Result<Signed> {
         let mut state = self.state.lock().await;
-        if state.caching != Caching::Available {
+        if !self.still_kept(&mut state, key) {
             return Ok(Signed::NotHeld);
         }
         state
             .unlocks
             .sign(&key.key_id(), needs, data, Instant::now(), still_plugged_in)
+    }
+
+    /// Whether `key`'s unlock may still sign: PINs are cached, and its
+    /// credential's PIN could be, under the strictest rule of its keys now.
+    /// An unlock that may not any more ends here, whatever let it stay.
+    fn still_kept(&self, state: &mut State, key: &DerivedKey) -> bool {
+        if state.caching != Caching::Available {
+            return false;
+        }
+        if state.keeps(&key.key(), self.policy_for_derived(key)) {
+            return true;
+        }
+        if state.unlocks.end(&key.key_id(), Ended::NotKept) {
+            tracing::info!(
+                key = %self.describe_derived(key),
+                "ended the unlock: a key on its credential keeps no PIN"
+            );
+        }
+        false
     }
 
     /// Signs `data` with `key`'s held seed for a request a confirming touch
@@ -128,7 +147,7 @@ impl Signer {
     ) -> Result<Signed> {
         let mut state = self.state.lock().await;
         ticket.check()?;
-        if state.caching != Caching::Available {
+        if !self.still_kept(&mut state, key) {
             return Ok(Signed::NotHeld);
         }
         state

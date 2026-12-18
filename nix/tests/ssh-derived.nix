@@ -1070,6 +1070,33 @@ pkgs.testers.runNixOSTest {
         assert all(state["request"] == {"kind": "create-ssh-key"} for state in states), states
         stop_agent("skagent-popup")
 
+    with subtest("a key that keeps no PIN joining the credential of an unlocked key ends the unlock at once"):
+        # Every key on the credential keeps the PIN for an hour; the one
+        # that joins keeps none.
+        rules = []
+        for public in re.findall(r'public-key = "([^"]+)"', machine.succeed(f"cat {state}")):
+            machine.succeed(f"echo {shlex.quote(public)} > /tmp/public.pub")
+            rules.append(f"--pin-policy fingerprint={machine.succeed('ssh-keygen -lf /tmp/public.pub').split()[1]},lifetime=1h")
+        start_agent("skagent-joined", "--pin-lifetime 0", *rules)
+        before = counts()
+        logged_in("unlocking.pub")
+        assert counts() == (before[0] + 1, before[1] + 1), (before, counts())
+        unlocks_made = journal("skagent-joined").count("unlocked the key")
+        assert unlocks_made == 1
+        quietly("unlocking.pub")
+        status, out = touching("skagent ssh new --comment joins", 1)
+        assert status == 0, out
+        alice_ok(f"echo {shlex.quote(out.splitlines()[0])} > ~/joins.pub")
+        assert "a key on the credential keeps no PIN: its unlocks ended" in journal("skagent-joined")
+        # The key it held derives again, with the PIN and a touch, and isn't
+        # unlocked again.
+        before = counts()
+        logged_in("unlocking.pub")
+        assert counts() == (before[0] + 1, before[1] + 1), (before, counts())
+        assert journal("skagent-joined").count("unlocked the key") == unlocks_made
+        alice_ok("ssh-add -d ~/joins.pub")
+        stop_agent("skagent-joined")
+
     with subtest("PINs never reach the journal"):
         for unit in [
             "skagent",
@@ -1096,6 +1123,7 @@ pkgs.testers.runNixOSTest {
             "skagent-ends",
             "skagent-short",
             "skagent-popup-unlock",
+            "skagent-joined",
         ]:
             assert "${pin}" not in messages(unit), unit
   '';

@@ -206,6 +206,34 @@ impl State {
     fn keeps(&self, credential: &CredentialKey, policy: CachePolicy) -> bool {
         self.caching == Caching::Available && self.cache.effective(credential, policy).caches()
     }
+
+    /// Keeps the PINs of `credential` under `limit` from `now` on
+    /// ([`PinCache::limit`]). Where that keeps no PIN, what lives with one
+    /// goes with it at once: the unlocks of the keys on the credential end,
+    /// and batches let go of what they keep for them. Every change of a
+    /// credential's limit goes through here.
+    fn limit_credential(
+        &mut self,
+        credential: &CredentialKey,
+        limit: Option<CachePolicy>,
+        now: Instant,
+    ) {
+        self.cache.limit(credential, limit, now);
+        if limit.is_some_and(|limit| !limit.caches()) {
+            let ended = self
+                .unlocks
+                .end_credential(credential, UnlockEnded::NotKept);
+            let forgotten = self.batches.forget_credential(credential);
+            if ended > 0 || forgotten > 0 {
+                tracing::info!(
+                    ended,
+                    batches = forgotten,
+                    "a key on the credential keeps no PIN: its unlocks ended, and batches let \
+                     go of what they kept for it"
+                );
+            }
+        }
+    }
 }
 
 /// Whether PINs may be cached, which depends on watching logind.
@@ -1024,7 +1052,7 @@ impl Signer {
         let now = Instant::now();
         for credential in credentials {
             bindings.forget(credential);
-            state.cache.limit(credential, None, now);
+            state.limit_credential(credential, None, now);
         }
         state.last_failure.clear();
         state.revocations.clear();
@@ -1343,7 +1371,7 @@ impl Signer {
         note()?;
         // Nothing fails from here on.
         if let Some((key, limit)) = &derived_key {
-            state.cache.limit(key, Some(*limit), Instant::now());
+            state.limit_credential(key, Some(*limit), Instant::now());
         }
         for key in identities
             .iter()

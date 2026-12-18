@@ -29,7 +29,7 @@ use tokio::sync::watch;
 use crate::derived::DerivedSeed;
 use crate::device::DeviceIdentity;
 use crate::display;
-use crate::pin_cache::{CachePolicy, KeyId};
+use crate::pin_cache::{CachePolicy, CredentialKey, KeyId};
 use crate::touchless::Scope;
 
 /// Why an unlock is over.
@@ -48,6 +48,9 @@ pub enum Ended {
     PinsEvicted,
     /// The key was removed.
     Removed,
+    /// A key on its credential keeps no PIN (`--pin-policy`): one that
+    /// joined it, the strictest rule of its keys deciding.
+    NotKept,
 }
 
 impl fmt::Display for Ended {
@@ -59,6 +62,7 @@ impl fmt::Display for Ended {
             Self::Unplugged => "the security key was unplugged",
             Self::PinsEvicted => "PINs were dropped (lock, sleep or a request to forget them)",
             Self::Removed => "the key was removed",
+            Self::NotKept => "a key on its credential keeps no PIN",
         })
     }
 }
@@ -393,6 +397,18 @@ impl UnlockedKeys {
         held.tell();
         // Dropped: the seed is wiped, and the sender closes the channel.
         true
+    }
+
+    /// Ends the unlocks of the keys derived from `credential` for `reason`.
+    /// Returns how many there were.
+    pub fn end_credential(&mut self, credential: &CredentialKey, reason: Ended) -> usize {
+        let keys: Vec<KeyId> = self
+            .by_key
+            .keys()
+            .filter(|key| key.credential() == credential)
+            .cloned()
+            .collect();
+        keys.iter().filter(|key| self.end(key, reason)).count()
     }
 
     /// Ends every unlock for `reason`. Returns how many there were.

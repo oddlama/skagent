@@ -506,7 +506,7 @@ impl Signer {
         let now = Instant::now();
         let state = self.state.get_mut();
         for (key, limit) in limits {
-            state.cache.limit(&key, limit, now);
+            state.limit_credential(&key, limit, now);
         }
         self
     }
@@ -518,8 +518,7 @@ impl Signer {
         self.state
             .lock()
             .await
-            .cache
-            .limit(key, limit, Instant::now());
+            .limit_credential(key, limit, Instant::now());
     }
 
     /// Lets go of everything the derived key `key` holds, as its removal
@@ -551,7 +550,7 @@ impl Signer {
         state.unlocks.end(&key.key_id(), UnlockEnded::Removed);
         state.batches.forget(&key.key_id());
         let credential = key.key();
-        state.cache.limit(&credential, limit, Instant::now());
+        state.limit_credential(&credential, limit, Instant::now());
         if limit.is_some() {
             return false;
         }
@@ -1258,7 +1257,7 @@ impl Signer {
         note()?;
         // Nothing fails from here on.
         let now = Instant::now();
-        state.cache.limit(&key, Some(limit), now);
+        state.limit_credential(&key, Some(limit), now);
         bindings.bind(
             &key,
             device.clone(),

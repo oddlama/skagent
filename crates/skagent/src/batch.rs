@@ -43,7 +43,7 @@ use crate::ancestry::{NotProven, Pinned, Processes, descends};
 use crate::derived::DerivedSeed;
 use crate::device::DeviceIdentity;
 use crate::display;
-use crate::pin_cache::KeyId;
+use crate::pin_cache::{CredentialKey, KeyId};
 use crate::touchless::Scope;
 
 /// How many batches there can be at once. Each is a running `skagent batch`.
@@ -645,6 +645,22 @@ impl<T: Processes> Batches<T> {
             let seed = batch.seeds.remove(key).is_some();
             let kept = batch.keys.remove(key).is_some();
             if seed || kept {
+                forgotten = forgotten.saturating_add(1);
+                batch.tell();
+            }
+        }
+        forgotten
+    }
+
+    /// Lets go of what every batch keeps for the SSH keys of `credential`,
+    /// whose PIN can't be cached any more: their seeds, their grants. The
+    /// batches go on. Returns how many kept something.
+    pub fn forget_credential(&mut self, credential: &CredentialKey) -> usize {
+        let mut forgotten = 0_usize;
+        for batch in self.by_id.values_mut() {
+            let kept = batch.keys.len();
+            batch.keys.retain(|key, _| key.credential() != credential);
+            if batch.keys.len() != kept {
                 forgotten = forgotten.saturating_add(1);
                 batch.tell();
             }

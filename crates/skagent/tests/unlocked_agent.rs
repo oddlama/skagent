@@ -524,6 +524,44 @@ async fn an_unlock_is_kept_only_where_its_credentials_pin_would_be() -> Result<(
     Ok(())
 }
 
+/// A key that keeps no PIN joining the credential of an unlocked key ends
+/// that unlock as the credential's new limit is set, and the held seed signs
+/// nothing more: what lives with a PIN goes where the PIN can't be cached,
+/// whatever kept it before.
+#[tokio::test]
+async fn an_unlock_ends_when_a_key_that_keeps_no_pin_joins_its_credential() -> Result<()> {
+    use skagent::pin_cache::{KeyPinPolicy, KeySelector};
+    let unlocking = key(1, Policy::Unlocked)?;
+    let joining = key(2, Policy::Touch)?;
+    let mut derived = DerivedKeys::default();
+    derived.add(unlocking.clone())?;
+    let no_pin = KeyPinPolicy {
+        selector: KeySelector::Fingerprint(joining.fingerprint()),
+        lifetime: Some(std::time::Duration::ZERO),
+        idle: None,
+    };
+    let signer = Signer::default()
+        .without_security_keys()
+        .with_pin_policies(vec![no_pin])
+        .with_derived(&derived);
+    signer.set_caching_available(true).await;
+    ensure!(unlock(&signer, &unlocking, 1, plugged_in()?, &signer.ticket()).await?);
+    ensure!(signs(&signer, &unlocking).await?);
+    // It joins: the credential's PIN is kept under the strictest rule of
+    // both keys, which keeps none.
+    let limit = signer
+        .policy_for_derived(&joining)
+        .stricter(signer.policy_for_derived(&unlocking));
+    signer.limit_derived(&unlocking.key(), Some(limit)).await;
+    ensure!(
+        signer.unlocked_keys().await == 0,
+        "the unlock outlived its credential's PIN"
+    );
+    ensure!(!signs(&signer, &unlocking).await?);
+    ensure!(!unlock(&signer, &unlocking, 1, plugged_in()?, &signer.ticket()).await?);
+    Ok(())
+}
+
 /// Where the credential keeps no PIN, no prompt offers an unlock: `skagent
 /// ssh unlock` says why before anything is asked of a security key.
 #[tokio::test]
