@@ -364,6 +364,8 @@ pub enum Membership {
         id: BatchId,
         /// How many it was for.
         number: u64,
+        /// The command it is for, as shown.
+        command: String,
     },
 }
 
@@ -759,6 +761,7 @@ impl<T: Processes> Batches<T> {
                             .numbers
                             .of(what)
                             .unwrap_or_else(|| batch.counts.of(what)),
+                        command: batch.command.words.clone(),
                     });
                 }
                 Ok(()) => {

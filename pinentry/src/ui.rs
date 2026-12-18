@@ -354,15 +354,18 @@ impl Popup {
                 tracing::debug!(seq = shown.seq, "cancelled");
             }
             Close::Close => {
-                // A final screen: on to what's next, or gone.
+                // A final screen: on to what's next, or gone. The agent
+                // hears of it: it may keep the popup for a failure that
+                // stays until closed.
                 if let Some((seq, state, received)) = self.pending.take() {
                     self.apply(seq, &state, received);
-                } else if self.ended {
-                    cx.quit();
                 } else {
-                    self.answers
-                        .send(skagent_popup::cancel_line(shown.seq).as_bytes());
+                    if !self.ended {
+                        self.answers
+                            .send(skagent_popup::cancel_line(shown.seq).as_bytes());
+                    }
                     tracing::debug!(seq = shown.seq, "closed");
+                    cx.quit();
                 }
             }
         }

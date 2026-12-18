@@ -11,7 +11,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail, ensure};
 use skagent::popup::{Popup, cancelled_in_popup, not_shown};
 use skagent_popup::style::{Renderer, Style};
-use skagent_popup::{Key, Message, Queued, Request, State, decode_message};
+use skagent_popup::{Failure, Key, Message, Queued, Request, State, decode_message};
 
 const SOON: Duration = Duration::from_secs(5);
 
@@ -22,7 +22,7 @@ const SOON: Duration = Duration::from_secs(5);
 /// after 400 ms), answers PIN states with `1234%` (sent escaped) and
 /// timeouts with RETRY or, if `dir/cancel` exists, cancels them and touch
 /// states. With `dir/leave` it exits after its first state, like a popup
-/// the user closed.
+/// the user closed; with `dir/close-failed` the user closes a failure.
 fn fake_popup(dir: &Path) -> Result<PathBuf> {
     let dir = dir.display();
     let version = skagent_popup::VERSION;
@@ -53,6 +53,8 @@ while IFS= read -r line; do
       if [ -e {dir}/cancel ]; then echo "CANCEL $seq"; fi ;;
     *'"name":"timeout"'*)
       if [ -e {dir}/cancel ]; then echo "CANCEL $seq"; else echo "RETRY $seq"; fi ;;
+    *'"name":"failed"'*)
+      if [ -e {dir}/close-failed ]; then echo "CANCEL $seq"; fi ;;
   esac
 done
 echo exit >> {dir}/log"#
@@ -386,6 +388,57 @@ async fn the_popup_closes_a_moment_after_its_last_request() -> Result<()> {
         "closed after {} ms",
         kept.as_millis()
     );
+    Ok(())
+}
+
+/// A failure the user has to act on, which stays until closed.
+fn failure_to_act_on() -> State {
+    State::Failed {
+        key: Some(key()),
+        security_key: None,
+        reason: Failure::NoCredential,
+        request: Some(Request::CreateSshKey { command: None }),
+        named: None,
+        used_up: None,
+    }
+}
+
+/// A failure to act on stays after its request ended (design v7.2): the
+/// popup isn't closed after a moment, and the next request takes it.
+#[tokio::test]
+async fn a_failure_to_act_on_keeps_the_popup_for_the_next_request() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let popup = popup(dir.path())?;
+    let mut first = popup.session(SOON, queued()).await?;
+    first.start().await?;
+    first.show(failure_to_act_on())?;
+    drop(first);
+    tokio::time::sleep(skagent::popup::KEEP_OPEN.saturating_mul(3)).await;
+    let text = log(dir.path());
+    ensure!(!text.ends_with("exit\n"), "closed: {text}");
+    // The next request has it, and the failure until it shows its own.
+    let mut second = popup.session(SOON, queued()).await?;
+    second.start().await?;
+    second.show_visibly(pin_state()).await?;
+    let text = log(dir.path());
+    ensure!(text.matches("start").count() == 1, "{text}");
+    // Ended ordinarily: closed a moment later, as always.
+    drop(second);
+    log_until(dir.path(), |text| text.ends_with("exit\n")).await?;
+    Ok(())
+}
+
+/// A failure to act on goes once the user closes it.
+#[tokio::test]
+async fn a_failure_to_act_on_goes_once_it_is_closed() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("close-failed"), "")?;
+    let popup = popup(dir.path())?;
+    let mut session = popup.session(SOON, queued()).await?;
+    session.start().await?;
+    session.show(failure_to_act_on())?;
+    drop(session);
+    log_until(dir.path(), |text| text.ends_with("exit\n")).await?;
     Ok(())
 }
 

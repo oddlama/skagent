@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, bail};
 use skagent_fido::PairingCredential;
 use skagent_popup::{Key, Mistake, Request, SecurityKey, State as Shown};
 use skagent_secret::SecretBuffer;
@@ -79,7 +79,7 @@ impl Signer {
         ticket: &SigningTicket,
         mut session: Option<&mut PopupSession>,
         (key, creating): (&Key, &Creating<'_>),
-        (security_key, only): (&mut Option<SecurityKey>, Option<&DeviceIdentity>),
+        (security_key, only): (&mut Option<SecurityKey>, Option<(&DeviceIdentity, &str)>),
         (list, goes_on): (Arc<Operation<T>>, impl FnOnce(&T) -> bool + Send),
     ) -> Result<Opened<T>> {
         let mut routed = self
@@ -220,17 +220,21 @@ impl Signer {
     fn stays_on(
         &self,
         routed: &RoutedDevice,
-        only: Option<&DeviceIdentity>,
+        only: Option<(&DeviceIdentity, &str)>,
         creating: &Creating<'_>,
     ) -> Result<()> {
-        if let Some(only) = only {
-            ensure!(
-                routed.identity == *only,
+        if let Some((only, named)) = only
+            && routed.identity != *only
+        {
+            return Err(anyhow::Error::new(super::ssh::OtherThanNamed {
+                named: named.to_owned(),
+            })
+            .context(format!(
                 "{} isn't the security key that was named: that one was unplugged since, or \
                  another one was chosen; nothing is {} on it",
                 self.device_name(routed),
                 creating.done
-            );
+            )));
         }
         Ok(())
     }

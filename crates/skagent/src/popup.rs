@@ -56,6 +56,10 @@ pub const CLOSE_TIMEOUT: Duration = LONGEST_LINGER.saturating_add(Duration::from
 /// machine. Nothing is at stake while waiting: no key blinks yet.
 pub const SHOW_TIMEOUT: Duration = LONGEST_LINGER.saturating_add(Duration::from_secs(5));
 
+/// How long a popup that shows a failure to act on stays at most, after its
+/// request ended, when nobody closes it.
+pub const STAYS_AT_MOST: Duration = Duration::from_mins(10);
+
 /// How long a popup stays after its last request ended, for a request that
 /// follows at once to go on in the same window: the signature after
 /// `skagent git-signing-key` chose its key, the next hop of `ssh -J`.
@@ -323,6 +327,7 @@ impl PopupSession {
         Ok(Shower {
             popup: Arc::clone(&self.popup),
             lines: running.lines.downgrade(),
+            staying: Arc::clone(&running.staying),
             shown: running.shown.clone(),
             broken: Arc::clone(&running.broken),
             started: self.started,
@@ -434,12 +439,56 @@ impl Drop for PopupSession {
             return;
         }
         if self.popup.waiting.borrow().is_empty() {
-            self.close_soon();
+            let staying = self
+                .guard
+                .as_ref()
+                .map_or(0, |running| running.staying.load(Ordering::SeqCst));
+            if staying == 0 {
+                self.close_soon();
+            } else {
+                self.hold(staying);
+            }
         }
     }
 }
 
 impl PopupSession {
+    /// Keeps the popup, which shows a failure the user has to act on (state
+    /// `seq`), until they close it, a request takes the popup, or
+    /// [`STAYS_AT_MOST`] passed.
+    fn hold(&mut self, seq: u64) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            // Shutting down: closed now.
+            if let Some(running) = self.guard.take() {
+                running.close();
+            }
+            return;
+        };
+        let popup = Arc::clone(&self.popup);
+        drop(runtime.spawn(async move {
+            let mut current = Arc::clone(&popup.current).lock_owned().await;
+            let mut waiting = popup.waiting.subscribe();
+            let Some(running) = current.as_mut() else {
+                return;
+            };
+            // A request that took it meanwhile showed something else; its
+            // own end decides.
+            if running.staying.load(Ordering::SeqCst) != seq {
+                return;
+            }
+            let over = tokio::select! {
+                () = closed_by_user(&mut running.intents, seq) => true,
+                // Waiting requests take it, showing the failure until they
+                // show their own.
+                _ = waiting.wait_for(|list| !list.is_empty()) => false,
+                () = tokio::time::sleep(STAYS_AT_MOST) => true,
+            };
+            if over && let Some(running) = current.take() {
+                running.close();
+            }
+        }));
+    }
+
     /// Closes the popup once it was kept open for [`Popup::keeping_open`]
     /// without a request taking it. One that starts waiting meanwhile gets
     /// it; one that comes later starts a new popup.
@@ -478,11 +527,26 @@ impl PopupSession {
     }
 }
 
+/// Completes when the user closes state `seq` or one after it, or the
+/// popup exits.
+async fn closed_by_user(intents: &mut mpsc::Receiver<Intent>, seq: u64) {
+    loop {
+        match intents.recv().await {
+            Some(Intent::Cancel { seq: closed }) if closed >= seq => return,
+            Some(_) => {}
+            None => return,
+        }
+    }
+}
+
 /// Shows states on a session's popup without borrowing the session.
 #[derive(Debug, Clone)]
 pub struct Shower {
     popup: Arc<Popup>,
     lines: mpsc::WeakUnboundedSender<Vec<u8>>,
+    /// The state shown last, if it stays until the user closes it; 0 if
+    /// not.
+    staying: Arc<AtomicU64>,
     /// The highest state the popup said it shows.
     shown: watch::Receiver<u64>,
     /// Set when the popup didn't show a state in time.
@@ -541,6 +605,7 @@ impl Shower {
     /// Returns an error if the popup exited.
     pub fn show(&self, state: State) -> Result<u64> {
         let seq = self.popup.next_seq();
+        let stays = state.stays();
         tracing::debug!(
             seq,
             state = state.name(),
@@ -557,6 +622,8 @@ impl Shower {
             .context("the popup exited")?
             .send(line)
             .map_err(|_closed| anyhow!("the popup exited"))?;
+        self.staying
+            .store(if stays { seq } else { 0 }, Ordering::SeqCst);
         Ok(seq)
     }
 }
@@ -574,6 +641,9 @@ struct Running {
     shown: watch::Receiver<u64>,
     /// The popup didn't show a state in time: it isn't used again.
     broken: Arc<AtomicBool>,
+    /// The state shown last, if it stays until the user closes it; 0 if
+    /// not.
+    staying: Arc<AtomicU64>,
     /// Forwards changes of the waiting count.
     queue: JoinHandle<()>,
 }
@@ -635,6 +705,7 @@ impl Running {
             intents,
             shown,
             broken: Arc::default(),
+            staying: Arc::default(),
             queue,
         })
     }

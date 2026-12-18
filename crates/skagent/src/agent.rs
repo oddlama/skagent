@@ -879,7 +879,11 @@ impl AgentSession {
                         .permits
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
-                        .grant(permit.clone(), missing.device.clone(), Instant::now());
+                        .grant(
+                            permit.clone(),
+                            (missing.device.clone(), missing.security_key.clone()),
+                            Instant::now(),
+                        );
                     derived::no_credential_reply(&derived::NoCredential {
                         security_key: missing.security_key.clone(),
                         permit,
@@ -1442,7 +1446,7 @@ impl AgentSession {
                     None => None,
                 };
                 match membership {
-                    Some(Membership::UsedUp { id, number }) => {
+                    Some(Membership::UsedUp { id, number, .. }) => {
                         tracing::warn!(
                             batch = %id,
                             files = number,

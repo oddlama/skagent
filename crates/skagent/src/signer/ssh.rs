@@ -28,7 +28,7 @@ use super::{
     show_best_effort, still_plugged_in,
 };
 use crate::age::{AnswerMismatch, confirmed_by, signed_by};
-use crate::batch::{Counted, Keeping, Member, Signed as BatchSigned, UsedUp};
+use crate::batch::{Keeping, Member, Signed as BatchSigned};
 use crate::derived::{self, DerivedKey, DerivedKeys, DerivedSeed, Descriptor, Inputs, Mode};
 use crate::destination::{Purpose, Reach};
 use crate::device::DeviceIdentity;
@@ -105,6 +105,18 @@ enum Task<'a> {
     Unlock,
 }
 
+impl Task<'_> {
+    /// What the popup asks for it.
+    fn shown(&self) -> Request {
+        match *self {
+            Self::Sign {
+                purpose, caller, ..
+            } => popup_request(purpose, caller),
+            Self::Unlock => Request::Unlock { command: None },
+        }
+    }
+}
+
 /// A derivation of a derived SSH key: for a signature, or to unlock it.
 struct DerivedJob<'a> {
     key: &'a DerivedKey,
@@ -144,12 +156,7 @@ impl Job for DerivedJob<'_> {
     }
 
     fn popup_request(&self) -> Request {
-        match self.task {
-            Task::Sign {
-                purpose, caller, ..
-            } => popup_request(purpose, caller),
-            Task::Unlock => Request::Unlock { command: None },
-        }
+        self.task.shown()
     }
 
     fn described(&self) -> &str {
@@ -404,8 +411,43 @@ pub(crate) enum Create {
     /// On whichever security key is chosen (`--create-credential`).
     Anywhere,
     /// Only on this plug-in, which a refusal named and the user confirmed
-    /// creating it on: no other security key is asked anything.
-    On(DeviceIdentity),
+    /// creating it on (with its name): no other security key is asked
+    /// anything.
+    On(crate::permits::Named),
+}
+
+/// Another security key than the one named was chosen to create the
+/// credential on: nothing was asked of it.
+#[derive(Debug)]
+pub(crate) struct OtherThanNamed {
+    /// The security key that was named, as the refusal named it.
+    pub named: String,
+}
+
+impl std::fmt::Display for OtherThanNamed {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "another security key than {} was chosen",
+            display::shown(&self.named, MAX_COMMENT_CHARS)
+        )
+    }
+}
+
+impl std::error::Error for OtherThanNamed {}
+
+/// A per-host key derived as another key than the one known: this
+/// machine's TPM was cleared, or the key was made on another machine.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct MachineKeyChanged;
+
+impl std::fmt::Display for MachineKeyChanged {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(
+            "a per-host key: this machine's TPM was cleared since it was made, or it was made on \
+             another machine",
+        )
+    }
 }
 
 /// The refusal of a new key on the plug-in `device` of the security key
@@ -442,13 +484,13 @@ impl Making {
         )
     }
 
-    /// The one plug-in it may happen on, where it names one.
-    fn only_on(&self) -> Option<&DeviceIdentity> {
+    /// The one plug-in it may happen on, where it names one, and its name.
+    fn only_on(&self) -> Option<(&DeviceIdentity, &str)> {
         match self {
             Self::New {
-                create: Create::On(device),
+                create: Create::On((device, named)),
                 ..
-            } => Some(device),
+            } => Some((device, named)),
             Self::New { .. } | Self::Recover(_) => None,
         }
     }
@@ -810,7 +852,16 @@ impl Signer {
             // that writes the key's removal down.
             Decision::Batch { needs, offers } if may_hold => {
                 let kept_under = (&key.key(), self.policy_for_derived(key));
-                if let Some(member) = self.signing_batch(peer, kept_under).await? {
+                let member = match self.signing_batch(peer, kept_under).await {
+                    Ok(member) => member,
+                    Err(error) => {
+                        let shown = (self.derived_popup_key(key), popup_request(purpose, caller));
+                        self.fail_before_asking(&ticket, shown, (&key.key(), &error))
+                            .await;
+                        return Err(error);
+                    }
+                };
+                if let Some(member) = member {
                     let task = Task::Sign {
                         data,
                         purpose,
@@ -843,7 +894,9 @@ impl Signer {
             caller,
         };
         let unlock = self.unlock_offer(key, reach, may_hold).await;
-        let job = self.derived_job(key, task, (unlock, None)).await?;
+        let job = self
+            .derived_job((key, task), (unlock, None), &ticket)
+            .await?;
         let (Derived { signature, kept }, last_word) =
             self.run_open(&job, ticket.clone(), None).await?;
         let signature = signature.context("a signature's derivation signed nothing")?;
@@ -925,6 +978,7 @@ impl Signer {
         tokio::task::spawn_blocking(move || descriptor.inputs(Some(&*machine)))
             .await
             .context("asking this machine's TPM")?
+            .context(super::TpmUnavailable)
     }
 
     /// A derivation of `key` for `task`, which offers `unlock` or starts
@@ -935,11 +989,20 @@ impl Signer {
     /// Returns an error where [`Signer::derivation_inputs`] does.
     async fn derived_job<'a>(
         &self,
-        key: &'a DerivedKey,
-        task: Task<'a>,
+        (key, task): (&'a DerivedKey, Task<'a>),
         (unlock, batch): (Option<UnlockOffer>, Option<SshOffer>),
+        ticket: &SigningTicket,
     ) -> Result<DerivedJob<'a>> {
-        let inputs = self.derivation_inputs(*key.descriptor()).await?;
+        let inputs = match self.derivation_inputs(*key.descriptor()).await {
+            Ok(inputs) => inputs,
+            Err(error) => {
+                // The popup would have opened: it says why it didn't ask.
+                let shown = (self.derived_popup_key(key), task.shown());
+                self.fail_before_asking(ticket, shown, (&key.key(), &error))
+                    .await;
+                return Err(error);
+            }
+        };
         Ok(DerivedJob {
             key,
             task,
@@ -978,7 +1041,11 @@ impl Signer {
         loop {
             match self.sign_in_batch(member.id, &key_id, needs, data).await? {
                 BatchSigned::UsedUp => {
-                    return Err(anyhow::Error::new(UsedUp(Counted::Signatures)));
+                    let error = anyhow::Error::new(super::batch::Spent::of(member));
+                    let shown = (self.derived_popup_key(key), task.shown());
+                    self.fail_before_asking(&ticket, shown, (&key.key(), &error))
+                        .await;
+                    return Err(error);
                 }
                 BatchSigned::Signature(signature) => {
                     tracing::info!(
@@ -1002,7 +1069,7 @@ impl Signer {
         }
         let offer = SshOffer::of(member, offers);
         let job = self
-            .derived_job(key, task, (None, Some(offer.clone())))
+            .derived_job((key, task), (None, Some(offer.clone())), &ticket)
             .await?;
         let (Derived { signature, kept }, mut last_word) =
             self.run_open(&job, ticket.clone(), None).await?;
@@ -1104,7 +1171,7 @@ impl Signer {
                  of a key on its credential keeps none: nothing can be unlocked",
             )?;
         let job = self
-            .derived_job(key, Task::Unlock, (Some(offer), None))
+            .derived_job((key, Task::Unlock), (Some(offer), None), &ticket)
             .await?;
         let (Derived { kept, .. }, mut last_word) =
             self.run_open(&job, ticket.clone(), None).await?;
@@ -1376,10 +1443,7 @@ fn key_mismatch(descriptor: &Descriptor) -> anyhow::Error {
     let mismatch = anyhow::Error::new(AnswerMismatch::Key);
     match descriptor.mode {
         Mode::Portable => mismatch,
-        Mode::Host => mismatch.context(
-            "a per-host key: this machine's TPM was cleared since it was made, or it was made on \
-             another machine",
-        ),
+        Mode::Host => mismatch.context(MachineKeyChanged),
     }
 }
 

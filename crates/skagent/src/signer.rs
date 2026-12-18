@@ -46,8 +46,9 @@ use skagent_secret::SecretBuffer;
 use ssh_agent_lib::ssh_key::{Algorithm, Signature};
 use tokio::sync::{Mutex, watch};
 
+use crate::age::AnswerMismatch;
 use crate::ancestry::Proc;
-use crate::batch::{Batches, Counted, Ended as BatchEnded, Keeping, Member, Signed, UsedUp};
+use crate::batch::{Batches, Ended as BatchEnded, Keeping, Member, Signed};
 use crate::bindings::{
     Bindings, Missing, NotPluggedIn, Presence, SerialClaimedTwice, Unrecognized, present_first,
 };
@@ -1478,15 +1479,22 @@ impl Signer {
             match touchless::decide(self.touch_settings(identity), Kind::of(purpose), reach) {
                 Decision::Touch => (None, None),
                 Decision::Touchless { needs, offers } => (Some(Touchless { needs, offers }), None),
-                Decision::Batch { needs, offers } => (
-                    None,
-                    self.signing_batch(
-                        peer,
-                        (&credential_key(identity), self.policy_for(identity)),
-                    )
-                    .await?
-                    .map(|member| (member, needs, offers)),
-                ),
+                Decision::Batch { needs, offers } => {
+                    let credential = credential_key(identity);
+                    let member = match self
+                        .signing_batch(peer, (&credential, self.policy_for(identity)))
+                        .await
+                    {
+                        Ok(member) => member,
+                        Err(error) => {
+                            let shown = (self.popup_key(identity), popup_request(purpose, caller));
+                            self.fail_before_asking(&ticket, shown, (&credential, &error))
+                                .await;
+                            return Err(error);
+                        }
+                    };
+                    (None, member.map(|member| (member, needs, offers)))
+                }
                 Decision::Refuse => bail!(
                     "{} refuses requests through a forwarded agent (forwarded = \"refuse\" in the \
                  configuration)",
@@ -1535,7 +1543,13 @@ impl Signer {
         let mut turn = None;
         loop {
             match self.sign_in_batch(member.id, &key, needs, job.data).await? {
-                Signed::UsedUp => return Err(anyhow::Error::new(UsedUp(Counted::Signatures))),
+                Signed::UsedUp => {
+                    let error = anyhow::Error::new(self::batch::Spent::of(member));
+                    let shown = (job.popup_key(), job.popup_request());
+                    self.fail_before_asking(&ticket, shown, (&job.credential, &error))
+                        .await;
+                    return Err(error);
+                }
                 Signed::Signature(_) => {
                     bail!("a batch kept a seed for a key that has none: nothing is signed")
                 }
@@ -1693,6 +1707,32 @@ impl Signer {
                 }
                 Err(error)
             }
+        }
+    }
+
+    /// Shows `error` in the popup, for a request of `key` for `request` on
+    /// `credential` that would have opened it and fails before anything is
+    /// asked (design v7.2): a per-host key whose TPM can't be asked, a
+    /// batch's number reached. Only for failures the user has to act on;
+    /// others stay with the client, as they did.
+    pub(crate) async fn fail_before_asking(
+        &self,
+        ticket: &SigningTicket,
+        (key, request): (Key, Request),
+        (credential, error): (&CredentialKey, &anyhow::Error),
+    ) {
+        if self.popup.is_none() || to_act_on(error).is_none() {
+            return;
+        }
+        let queued = Queued {
+            key: Some(key.clone()),
+        };
+        let Ok(Some(mut session)) = self.popup_session(ticket, queued).await else {
+            return;
+        };
+        let security_key = self.bound(credential).await;
+        if let Some(state) = final_state(error, ticket, Some(key), security_key, Some(request)) {
+            show_best_effort(&mut session, state);
         }
     }
 
@@ -3231,8 +3271,16 @@ fn final_state(
             security_key,
             reason: failure(error, kind),
             request,
-            named: None,
-            used_up: None,
+            // The security key the user agreed to, where another came.
+            named: error
+                .chain()
+                .find_map(|cause| cause.downcast_ref::<self::ssh::OtherThanNamed>())
+                .map(|other| SecurityKey::named(other.named.clone())),
+            // The batch whose number was reached.
+            used_up: error
+                .chain()
+                .find_map(|cause| cause.downcast_ref::<self::batch::Spent>())
+                .map(self::batch::Spent::shown),
         },
     })
 }
@@ -3263,11 +3311,57 @@ fn failure(error: &anyhow::Error, kind: Option<ErrorKind>) -> Failure {
     if unrecognized.is_some() {
         return Failure::Unrecognized;
     }
+    if let Some(failure) = to_act_on(error) {
+        return failure;
+    }
     match kind {
         Some(ErrorKind::Transport) => Failure::Unplugged,
         Some(ErrorKind::NoCredentials) => Failure::NotOnKey,
         Some(ErrorKind::PinNotSet) => Failure::NoPin,
         _ => Failure::Other,
+    }
+}
+
+/// Why a request failed where the user has to do something about it:
+/// the popup says what (design v7.2), and the failure stays until closed.
+fn to_act_on(error: &anyhow::Error) -> Option<Failure> {
+    let any = |is: fn(&(dyn std::error::Error + 'static)) -> bool| error.chain().any(is);
+    // A context of a per-host key's mismatch is found by its type.
+    if error
+        .downcast_ref::<self::ssh::MachineKeyChanged>()
+        .is_some()
+    {
+        return Some(Failure::TpmOtherKey);
+    }
+    if error.downcast_ref::<TpmUnavailable>().is_some() {
+        return Some(Failure::TpmUnavailable);
+    }
+    if any(<dyn std::error::Error>::is::<self::ssh::OtherThanNamed>) {
+        return Some(Failure::OtherSecurityKey);
+    }
+    if any(<dyn std::error::Error>::is::<self::ssh::NoCredentialOn>) {
+        return Some(Failure::NoCredential);
+    }
+    if any(<dyn std::error::Error>::is::<self::batch::Spent>) {
+        return Some(Failure::BatchUsedUp);
+    }
+    let changed = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<AnswerMismatch>());
+    (changed == Some(&AnswerMismatch::Signature)).then_some(Failure::AnswerChanged)
+}
+
+/// This machine's TPM, which a per-host key is derived with, couldn't be
+/// asked: nothing was asked of the user or the security key.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TpmUnavailable;
+
+impl fmt::Display for TpmUnavailable {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(
+            "a per-host key: this machine's TPM couldn't be asked, so nothing was asked of the \
+             security key",
+        )
     }
 }
 

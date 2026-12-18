@@ -50,6 +50,56 @@ impl Showing for Progress {
     }
 }
 
+/// A batch made the signatures it was started for: the request is refused,
+/// and the popup says so with the batch's number and command.
+#[derive(Debug)]
+pub(crate) struct Spent {
+    /// How many it was started for.
+    pub number: u64,
+    /// Its command, as shown.
+    pub command: String,
+    /// What it was.
+    pub used_up: UsedUp,
+}
+
+impl Spent {
+    /// What `member`'s batch was started for, now used up.
+    pub fn of(member: &Member) -> Self {
+        Self {
+            number: member.allowed.unwrap_or_default(),
+            command: member.command.clone(),
+            used_up: UsedUp(Counted::Signatures),
+        }
+    }
+
+    /// As the popup's failure says it.
+    pub fn shown(&self) -> skagent_popup::UsedUp {
+        skagent_popup::UsedUp {
+            of: match self.used_up.0 {
+                Counted::Signatures => skagent_popup::Counted::Signatures,
+                Counted::Files => skagent_popup::Counted::Files,
+            },
+            count: self.number,
+            command: skagent_popup::CommandLine {
+                wrappers: Vec::new(),
+                words: self.command.split_whitespace().map(str::to_owned).collect(),
+            },
+        }
+    }
+}
+
+impl std::fmt::Display for Spent {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.used_up.fmt(formatter)
+    }
+}
+
+impl std::error::Error for Spent {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.used_up)
+    }
+}
+
 /// What the first signature of a batch's member with a key asks the user
 /// for besides itself: the key signs what `covers` names for the batch's
 /// command from then on without a touch, for a limited time.
@@ -310,13 +360,21 @@ impl Signer {
                     Ok(None)
                 }
             }
-            Some(Membership::UsedUp { id, number }) => {
+            Some(Membership::UsedUp {
+                id,
+                number,
+                command,
+            }) => {
                 tracing::warn!(
                     batch = %id,
                     signatures = number,
                     "refused to sign: the batch made the signatures it was started for"
                 );
-                Err(anyhow::Error::new(UsedUp(Counted::Signatures)))
+                Err(anyhow::Error::new(Spent {
+                    number,
+                    command,
+                    used_up: UsedUp(Counted::Signatures),
+                }))
             }
         }
     }

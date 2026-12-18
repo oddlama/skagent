@@ -334,6 +334,18 @@ pub enum State {
 }
 
 impl State {
+    /// Whether it stays on the screen until the user closes it: a failure
+    /// to act on, a locked PIN, one to change (design v7.2). The agent
+    /// keeps such a popup running after its request ended.
+    #[must_use]
+    pub fn stays(&self) -> bool {
+        match self {
+            Self::Failed { reason, .. } => reason.to_act_on(),
+            Self::Locked { .. } | Self::NewPin { .. } => true,
+            _ => false,
+        }
+    }
+
     /// The state's name on the wire (its `name` field), for logs.
     #[must_use]
     pub fn name(&self) -> &'static str {
@@ -882,6 +894,24 @@ pub enum Failure {
     /// popup doesn't know yet.
     #[serde(other)]
     Other,
+}
+
+impl Failure {
+    /// Whether the user has to do something about it, which the popup's
+    /// card says: it stays until closed. Those a retry fixes close by
+    /// themselves.
+    #[must_use]
+    pub const fn to_act_on(self) -> bool {
+        matches!(
+            self,
+            Self::NoCredential
+                | Self::OtherSecurityKey
+                | Self::AnswerChanged
+                | Self::TpmOtherKey
+                | Self::BatchUsedUp
+                | Self::TpmUnavailable
+        )
+    }
 }
 
 /// A message from the popup to the agent.

@@ -1163,3 +1163,64 @@ fn finishing_an_identity_is_creating_one_that_says_so() -> Result<()> {
     );
     Ok(())
 }
+
+/// A failure the user has to act on stays until closed, and so do a locked
+/// PIN and one to change; those a retry fixes, and results, close by
+/// themselves.
+#[test]
+fn what_the_user_has_to_act_on_stays() -> Result<()> {
+    let failed = |reason| State::Failed {
+        key: None,
+        security_key: None,
+        reason,
+        request: None,
+        named: None,
+        used_up: None,
+    };
+    for reason in [
+        Failure::NoCredential,
+        Failure::OtherSecurityKey,
+        Failure::AnswerChanged,
+        Failure::TpmOtherKey,
+        Failure::BatchUsedUp,
+        Failure::TpmUnavailable,
+    ] {
+        ensure!(reason.to_act_on() && failed(reason).stays(), "{reason:?}");
+    }
+    for reason in [
+        Failure::Unplugged,
+        Failure::Refused,
+        Failure::NotOnKey,
+        Failure::NoPin,
+        Failure::NotPluggedIn,
+        Failure::Duplicate,
+        Failure::Unrecognized,
+        Failure::NotForIdentity,
+        Failure::AnotherIdentity,
+        Failure::Other,
+    ] {
+        ensure!(!reason.to_act_on() && !failed(reason).stays(), "{reason:?}");
+    }
+    ensure!(
+        State::Locked {
+            key: None,
+            security_key: Some(desk()),
+            request: None,
+        }
+        .stays()
+    );
+    ensure!(
+        State::NewPin {
+            key: None,
+            security_key: Some(desk()),
+            request: None,
+        }
+        .stays()
+    );
+    ensure!(
+        !every_state()
+            .iter()
+            .any(|state| matches!(state, State::Signed { .. }) && state.stays())
+    );
+    Ok(())
+}

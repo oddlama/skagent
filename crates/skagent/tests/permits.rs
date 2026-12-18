@@ -19,15 +19,15 @@ fn a_permit_names_its_plug_in_once() -> Result<()> {
     let now = Instant::now();
     let mut permits = Permits::default();
     let (one, two) = (Permit::random()?, Permit::random()?);
-    permits.grant(one.clone(), plug_in(1), now);
-    permits.grant(two.clone(), plug_in(2), now);
+    permits.grant(one.clone(), (plug_in(1), "key 1".to_owned()), now);
+    permits.grant(two.clone(), (plug_in(2), "key 2".to_owned()), now);
     ensure!(
         permits.take(&Permit::random()?, now).is_none(),
         "an unknown permit"
     );
-    ensure!(permits.take(&two, now) == Some(plug_in(2)));
+    ensure!(permits.take(&two, now) == Some((plug_in(2), "key 2".to_owned())));
     ensure!(permits.take(&two, now).is_none(), "a permit used twice");
-    ensure!(permits.take(&one, now) == Some(plug_in(1)));
+    ensure!(permits.take(&one, now) == Some((plug_in(1), "key 1".to_owned())));
     Ok(())
 }
 
@@ -36,7 +36,7 @@ fn a_permit_lasts_its_time_and_the_oldest_go_first() -> Result<()> {
     let now = Instant::now();
     let mut permits = Permits::default();
     let late = Permit::random()?;
-    permits.grant(late.clone(), plug_in(1), now);
+    permits.grant(late.clone(), (plug_in(1), "key 1".to_owned()), now);
     let after = now
         .checked_add(PERMIT_LIFETIME)
         .ok_or_else(|| anyhow::anyhow!("no time after"))?;
@@ -45,16 +45,20 @@ fn a_permit_lasts_its_time_and_the_oldest_go_first() -> Result<()> {
         "a permit past its time"
     );
     let just = Permit::random()?;
-    permits.grant(just.clone(), plug_in(2), now);
+    permits.grant(just.clone(), (plug_in(2), "key 2".to_owned()), now);
     let before = after
         .checked_sub(Duration::from_secs(1))
         .ok_or_else(|| anyhow::anyhow!("no time before"))?;
-    ensure!(permits.take(&just, before) == Some(plug_in(2)));
+    ensure!(permits.take(&just, before) == Some((plug_in(2), "key 2".to_owned())));
 
     let first = Permit::random()?;
-    permits.grant(first.clone(), plug_in(0), now);
+    permits.grant(first.clone(), (plug_in(0), "key 0".to_owned()), now);
     for number in 1..=MAX_PERMITS {
-        permits.grant(Permit::random()?, plug_in(u64::try_from(number)?), now);
+        permits.grant(
+            Permit::random()?,
+            (plug_in(u64::try_from(number)?), format!("key {number}")),
+            now,
+        );
     }
     ensure!(
         permits.take(&first, now).is_none(),
