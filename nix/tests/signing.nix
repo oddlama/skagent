@@ -36,6 +36,7 @@ pkgs.testers.runNixOSTest {
       common.testAskpass
       common.testPinentry
       common.fakeNotifications
+      common.fakePopup
       pkgs.libfido2
       pkgs.openssh
     ];
@@ -54,6 +55,7 @@ pkgs.testers.runNixOSTest {
   };
 
   testScript = ''
+    import json
     import re
     import shlex
     import time
@@ -121,6 +123,7 @@ pkgs.testers.runNixOSTest {
             " --setenv SKAGENT_TEST_ASKPASS_GATE=${socketDir}/hold-prompt"
             " --setenv SKAGENT_TEST_PINENTRY_LOG=${pinentryLog}"
             " --setenv SKAGENT_TEST_CONFIRM_FILE=${socketDir}/confirm"
+            " --setenv SKAGENT_TEST_POPUP_DIR=${socketDir}"
             " --setenv DBUS_SESSION_BUS_ADDRESS=${notifications.address}"
             # No pairing: its first-use touch is vm-popup's subject.
             f" ${package}/bin/skagent serve --no-pairing --socket ${socket} {' '.join(args)}"
@@ -561,6 +564,96 @@ pkgs.testers.runNixOSTest {
         assert counts() == (before[0] + 1, before[1]), (before, counts())
         assert latest_prompt().endswith("until the PIN is forgotten"), latest_prompt()
         stop_agent("skagent-touchless")
+
+    def popup_lines() -> list[str]:
+        return machine.succeed("cat ${socketDir}/log 2>/dev/null || true").splitlines()
+
+    def popup_states(since: int) -> list[dict]:
+        """The states the fake popup was shown after its line `since`."""
+        return [
+            json.loads(line)["state"]
+            for line in popup_lines()[since:]
+            if line.startswith("{") and json.loads(line)["type"] == "show"
+        ]
+
+    def state_names(since: int) -> list[str]:
+        return [state["name"] for state in popup_states(since)]
+
+    logins_granted = {"kind": "no-touch", "scope": {"logins": True}}
+
+    with subtest("in the popup, the PIN says what typing it grants, and the next logins show nothing"):
+        start_agent("skagent-popup-grant", "--popup /run/current-system/sw/bin/fake-popup")
+        alice_ok("SSH_AUTH_SOCK=${socket} ssh-add ~/id_nt")
+        mark = len(popup_lines())
+        touched = touches()
+        status, out = login("id_nt")
+        assert status == 0 and "logged-in" in out, out
+        # The PIN, on a screen that says what it grants, and no touch.
+        states = popup_states(mark)
+        assert [state["name"] for state in states] == ["finding", "pin", "signed"], states
+        assert states[1]["grant"]["what"] == logins_granted, states[1]
+        assert 0 < states[1]["grant"]["lasts_ms"] <= 8 * 3600 * 1000, states[1]
+        assert touches() == touched
+        # The last screen says it is in place.
+        assert states[2]["grant"]["what"] == logins_granted, states[2]
+        # Its notification counts what it signs, and has a Stop button.
+        retry(lambda _last_try: "1 login signed without a touch" in notifications(), timeout_seconds=10)
+        mark = len(popup_lines())
+        for _ in range(2):
+            status, out = login("id_nt")
+            assert status == 0 and "logged-in" in out, out
+        # Nothing shows: the popup doesn't open.
+        assert popup_lines()[mark:] == [], popup_lines()[mark:]
+        assert touches() == touched
+        retry(lambda _last_try: "3 logins signed without a touch" in notifications(), timeout_seconds=10)
+        # A forwarded login isn't in the grant: a touch, and nothing granted.
+        mark = len(popup_lines())
+        touch()
+        status, out = login("id_nt", inner, forward=True)
+        assert status == 0 and "inner" in out, out
+        assert touches() == touched + 1
+        forwarded = [state for state in popup_states(mark) if state["name"] == "touch"]
+        assert forwarded and "grant" not in forwarded[0], forwarded
+
+    with subtest("Stop in the notification ends the grant and keeps the PIN; Esc on the touch grants nothing"):
+        # The askpass agent's grant before ended too: count this one.
+        ended = notifications().count("takes a touch again")
+        machine.succeed("echo stop > ${socketDir}/notifications.press")
+        retry(lambda _last_try: notifications().count("takes a touch again") > ended, timeout_seconds=10)
+        retry(
+            lambda _last_try: "reason=stopped in its notification" in journal("skagent-popup-grant"),
+            timeout_seconds=5,
+        )
+        # With the PIN cached, the touch screen says what the touch grants:
+        # Esc ends the request, and nothing is granted.
+        machine.succeed("touch ${socketDir}/cancel-touch")
+        mark = len(popup_lines())
+        touched = touches()
+        status, out = login("id_nt")
+        assert status != 0, out
+        assert state_names(mark) == ["finding", "touch"], state_names(mark)
+        assert popup_states(mark)[1]["grant"]["what"] == logins_granted, popup_states(mark)
+        machine.succeed("rm ${socketDir}/cancel-touch")
+        # The touch it shows agrees: this login takes it, the next none.
+        mark = len(popup_lines())
+        touch()
+        status, out = login("id_nt")
+        assert status == 0 and "logged-in" in out, out
+        assert state_names(mark) == ["finding", "touch", "signed"], state_names(mark)
+        assert "grant" in popup_states(mark)[2], popup_states(mark)
+        assert touches() == touched + 2, (touched, touches())
+        mark = len(popup_lines())
+        status, out = login("id_nt")
+        assert status == 0 and popup_lines()[mark:] == [], popup_lines()[mark:]
+        # The PIN was never asked for again.
+        assert not any(state["name"] == "pin" for state in popup_states(0)[3:]), popup_states(0)
+        # Signed data isn't in the grant: its touch screen grants nothing.
+        mark = len(popup_lines())
+        touch()
+        alice_ok("rm -f ~/msg.sig && SSH_AUTH_SOCK=${socket} ssh-keygen -Y sign -f ~/id_nt.pub -n test ~/msg")
+        touches_shown = [state for state in popup_states(mark) if state["name"] == "touch"]
+        assert touches_shown and "grant" not in touches_shown[0], touches_shown
+        stop_agent("skagent-popup-grant")
 
     with subtest("forwarded = refuse in the configuration refuses forwarded requests"):
         fingerprint = alice_ok("ssh-keygen -lf ~/id_nt.pub").split()[1]
