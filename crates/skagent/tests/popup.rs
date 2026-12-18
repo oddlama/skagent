@@ -70,6 +70,8 @@ fn pin_state() -> State {
         },
         security_key: None,
         mistake: None,
+        grant: None,
+        warning: None,
     }
 }
 
@@ -80,6 +82,8 @@ fn touch_state() -> State {
         security_key: None,
         timeout_ms: 15_000,
         again: false,
+        grant: None,
+        warning: None,
     }
 }
 
@@ -92,6 +96,7 @@ fn key() -> Key {
         emoji: Some("🦊".to_owned()),
         label: "github-work".to_owned(),
         fingerprint: "SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ".to_owned(),
+        kind: None,
     }
 }
 

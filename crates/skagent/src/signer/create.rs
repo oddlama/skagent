@@ -253,6 +253,8 @@ impl Signer {
                 request: creating.request.clone(),
                 security_key,
                 mistake,
+                grant: None,
+                warning: None,
             };
             return tokio::select! {
                 biased;
@@ -347,6 +349,8 @@ impl Touches<'_> {
                 security_key: self.security_key.clone(),
                 timeout_ms: u64::try_from(TOUCH_TIMEOUT_HINT.as_millis()).unwrap_or(u64::MAX),
                 again,
+                grant: None,
+                warning: None,
             };
             // The security key blinks once the user was told what for.
             tokio::select! {

@@ -46,6 +46,7 @@ fn key(emoji: &str, label: &str) -> Key {
         emoji: Some(emoji.to_owned()),
         label: label.to_owned(),
         fingerprint: "SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ".to_owned(),
+        kind: None,
     }
 }
 
@@ -86,6 +87,7 @@ fn identity() -> Key {
         emoji: None,
         label: "age identity".to_owned(),
         fingerprint: "age1pq1x34nzs…fzv49zc0k".to_owned(),
+        kind: None,
     }
 }
 
@@ -221,6 +223,8 @@ fn touch(key: Key, request: Request, security_key: SecurityKey, again: bool) -> 
         security_key: Some(security_key),
         timeout_ms: 15_000,
         again,
+        grant: None,
+        warning: None,
     }
 }
 
@@ -237,6 +241,8 @@ fn signing(name: &str) -> Option<State> {
             request: github(),
             security_key: Some(desk()),
             mistake: (name == "wrong-pin").then_some(Mistake { tries_left: 6 }),
+            grant: None,
+            warning: None,
         },
         "pin-host-key" => State::Pin {
             key: octopus(),
@@ -245,12 +251,16 @@ fn signing(name: &str) -> Option<State> {
             }),
             security_key: Some(desk()),
             mistake: None,
+            grant: None,
+            warning: None,
         },
         "pin-via-hops" | "pin-via-hops-details" => State::Pin {
             key: key("🛰️", "deploy-prod"),
             request: hops(),
             security_key: Some(desk()),
             mistake: None,
+            grant: None,
+            warning: None,
         },
         "touch" | "touch-again" => touch(octopus(), github(), desk(), name == "touch-again"),
         "touch-unnamed-yubikey" => touch(octopus(), github(), unnamed(), false),
@@ -258,6 +268,7 @@ fn signing(name: &str) -> Option<State> {
             key: octopus(),
             request: commit(),
             security_key: Some(desk()),
+            grant: None,
         },
         "select" => State::Select {
             key: Some(octopus()),
@@ -279,6 +290,7 @@ fn others(name: &str) -> Option<State> {
             key: identity(),
             request: rekey(),
             security_key: Some(desk()),
+            grant: None,
         },
         "select-load" => State::Select {
             key: None,
@@ -369,6 +381,8 @@ fn waiting(name: &str) -> Option<State> {
             security_key: Some(desk()),
             reason: Failure::Unplugged,
             request: Some(github()),
+            named: None,
+            used_up: None,
         },
         _ => return None,
     })
@@ -389,6 +403,8 @@ fn queue() -> (State, Vec<Queued>) {
         request: github(),
         security_key: Some(desk()),
         mistake: None,
+        grant: None,
+        warning: None,
     };
     (state, waiting)
 }

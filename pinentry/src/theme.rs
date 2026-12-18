@@ -119,6 +119,14 @@ pub struct Theme {
     pub card: Hsla,
     /// `card-border`.
     pub card_border: Hsla,
+    /// `card-line`.
+    pub card_line: Hsla,
+    /// `card-line-soft`.
+    pub card_line_soft: Hsla,
+    /// `mark`.
+    pub mark: Hsla,
+    /// `mark-text`.
+    pub mark_text: Hsla,
     /// `accent-text`.
     pub accent_text: Hsla,
     /// `warning-text`.
@@ -207,6 +215,10 @@ impl Theme {
             chip_warning: hsla(palette.chip_warning),
             card: hsla(palette.card),
             card_border: hsla(palette.card_border),
+            card_line: hsla(palette.card_line),
+            card_line_soft: hsla(palette.card_line_soft),
+            mark: hsla(palette.mark),
+            mark_text: hsla(palette.mark_text),
             accent_text: hsla(palette.accent_text),
             warning_text: hsla(palette.warning_text),
             error_text: hsla(palette.error_text),

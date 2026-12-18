@@ -422,6 +422,7 @@ impl LastWord {
                     key: self.key,
                     request: self.request,
                     security_key: self.security_key,
+                    grant: None,
                 },
             );
         }
@@ -438,6 +439,8 @@ impl LastWord {
                     security_key: self.security_key,
                     reason,
                     request: Some(self.request),
+                    named: None,
+                    used_up: None,
                 },
             );
         }
@@ -629,6 +632,7 @@ impl Job for SignJob<'_> {
             key: self.popup_key(),
             request: self.popup_request(),
             security_key,
+            grant: None,
         }
     }
 }
@@ -707,6 +711,7 @@ impl Signer {
                 MAX_COMMENT_CHARS,
             ),
             fingerprint,
+            kind: None,
         }
     }
 
@@ -2146,6 +2151,8 @@ impl Signer {
                     security_key: running.security_key.clone(),
                     timeout_ms: u64::try_from(TOUCH_TIMEOUT_HINT.as_millis()).unwrap_or(u64::MAX),
                     again,
+                    grant: None,
+                    warning: None,
                 })
                 .await?;
             return Ok(None);
@@ -2261,6 +2268,8 @@ impl Signer {
                             security_key: None,
                             reason: Failure::NotPluggedIn,
                             request: Some(request),
+                            named: None,
+                            used_up: None,
                         },
                     );
                 }
@@ -2575,6 +2584,8 @@ impl Signer {
                     request: job.popup_request(),
                     security_key,
                     mistake,
+                    grant: None,
+                    warning: None,
                 })
                 .await?;
             // The popup doesn't say what a grant is yet: none.
@@ -3079,6 +3090,8 @@ fn final_state(
             security_key,
             reason: failure(error, kind),
             request,
+            named: None,
+            used_up: None,
         },
     })
 }

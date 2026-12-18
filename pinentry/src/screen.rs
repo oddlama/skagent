@@ -612,6 +612,7 @@ enum Doing<'state> {
     Create,
     CreateSshKey,
     RecoverSshKey,
+    Unlock,
     Load,
 }
 
@@ -635,9 +636,10 @@ impl<'state> Doing<'state> {
                 seconds: *seconds,
                 files: *files,
             },
-            Some(Request::Create) => Self::Create,
-            Some(Request::CreateSshKey) => Self::CreateSshKey,
-            Some(Request::RecoverSshKey) => Self::RecoverSshKey,
+            Some(Request::Create { .. }) => Self::Create,
+            Some(Request::CreateSshKey { .. }) => Self::CreateSshKey,
+            Some(Request::RecoverSshKey { .. }) => Self::RecoverSshKey,
+            Some(Request::Unlock { .. }) => Self::Unlock,
             None => Self::Load,
         }
     }
@@ -672,6 +674,10 @@ impl<'state> Doing<'state> {
             ],
             Self::RecoverSshKey => vec![
                 Words::plain("Recover "),
+                Words::target("an SSH key", Breaks::Spaces),
+            ],
+            Self::Unlock => vec![
+                Words::plain("Unlock "),
                 Words::target("an SSH key", Breaks::Spaces),
             ],
             Self::Load => match security_key {
@@ -721,6 +727,10 @@ impl<'state> Doing<'state> {
                 Words::plain("Recovered "),
                 Words::target("an SSH key", Breaks::Spaces),
             ],
+            Self::Unlock => vec![
+                Words::plain("Unlocked "),
+                Words::target("an SSH key", Breaks::Spaces),
+            ],
             Self::Load => vec![
                 Words::plain("Loaded "),
                 Words::target(counted(loaded, "key", "keys"), Breaks::Spaces),
@@ -757,6 +767,7 @@ impl<'state> Doing<'state> {
             Self::Create => vec![Words::plain("Couldn’t create the identity")],
             Self::CreateSshKey => vec![Words::plain("Couldn’t create the key")],
             Self::RecoverSshKey => vec![Words::plain("Couldn’t recover the key")],
+            Self::Unlock => vec![Words::plain("Couldn’t unlock the key")],
             Self::Load => vec![Words::plain("Couldn’t load keys")],
         }
     }
@@ -1145,22 +1156,28 @@ impl<'state> Context<'state> {
                 let words: Vec<String> = command.split_whitespace().map(str::to_owned).collect();
                 Command::of(directory.as_deref(), &[], &words).map(Line::Command)
             }
-            Request::Create => Command::of(
+            Request::Create { .. } => Command::of(
                 None,
                 &[],
                 &["skagent".to_owned(), "age".to_owned(), "new".to_owned()],
             )
             .map(Line::Command),
-            Request::CreateSshKey => Command::of(
+            Request::CreateSshKey { .. } => Command::of(
                 None,
                 &[],
                 &["skagent".to_owned(), "ssh".to_owned(), "new".to_owned()],
             )
             .map(Line::Command),
-            Request::RecoverSshKey => Command::of(
+            Request::RecoverSshKey { .. } => Command::of(
                 None,
                 &[],
                 &["skagent".to_owned(), "ssh".to_owned(), "recover".to_owned()],
+            )
+            .map(Line::Command),
+            Request::Unlock { .. } => Command::of(
+                None,
+                &[],
+                &["skagent".to_owned(), "ssh".to_owned(), "unlock".to_owned()],
             )
             .map(Line::Command),
         }
@@ -1517,7 +1534,10 @@ fn request_details(request: &Request, row: &mut impl FnMut(&'static str, Value))
                 )),
             );
         }
-        Request::Create | Request::CreateSshKey | Request::RecoverSshKey => {}
+        Request::Create { .. }
+        | Request::CreateSshKey { .. }
+        | Request::RecoverSshKey { .. }
+        | Request::Unlock { .. } => {}
     }
 }
 
@@ -1676,6 +1696,7 @@ fn compose(state: &State) -> Screen {
             request,
             security_key,
             mistake,
+            ..
         } => {
             let context = Context::new(Some(request), Some(key), security_key.as_ref());
             pin(&context, *mistake)
@@ -1696,6 +1717,7 @@ fn compose(state: &State) -> Screen {
             security_key,
             timeout_ms,
             again,
+            ..
         } => {
             let context = Context::new(Some(request), Some(key), security_key.as_ref());
             let warning = context.warning();
@@ -1759,6 +1781,7 @@ fn compose(state: &State) -> Screen {
             key,
             request,
             security_key,
+            ..
         } => {
             let context = Context::new(Some(request), Some(key), security_key.as_ref());
             context.ending(
@@ -1992,6 +2015,7 @@ fn compose(state: &State) -> Screen {
             security_key,
             reason,
             request,
+            ..
         } => failed(
             key.as_ref(),
             security_key.as_ref(),
@@ -2209,6 +2233,12 @@ fn failed(
             }
             (None, _) => "No security key was plugged in".to_owned(),
         },
+        Failure::NoCredential => format!("{named} holds no credential for SSH keys"),
+        Failure::OtherSecurityKey => "Another security key was touched".to_owned(),
+        Failure::AnswerChanged => format!("{named}’s answer was changed on its way"),
+        Failure::TpmOtherKey => format!("This machine’s TPM gives another key than {label}"),
+        Failure::BatchUsedUp => "The batch made what it was started for".to_owned(),
+        Failure::TpmUnavailable => "This machine’s TPM can’t be opened".to_owned(),
         Failure::Other => "Something went wrong. See skagent’s log.".to_owned(),
     };
     context.ending(

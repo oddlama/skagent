@@ -56,7 +56,7 @@ def next_pin():
 with open(path("args"), "w") as file:
     file.write(" ".join(sys.argv[1:]) + "\n")
 log("start")
-say("READY 3")
+say("READY 4")
 for line in sys.stdin:
     line = line.rstrip("\n")
     log(line)

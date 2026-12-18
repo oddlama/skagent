@@ -237,8 +237,18 @@ pub struct Palette {
     pub chip_warning: Color,
     /// The card under the popup with a host key's fingerprint.
     pub card: Color,
-    /// That card's edge.
+    /// That card's edge, and an attached card's in the warning tone.
     pub card_border: Color,
+    /// An attached card's edge: what agreeing also grants, what to do
+    /// after a failure.
+    pub card_line: Color,
+    /// The divider inside an attached card.
+    pub card_line_soft: Color,
+    /// Behind a key's marks in the footer: post-quantum, this machine
+    /// only.
+    pub mark: Color,
+    /// A key's marks.
+    pub mark_text: Color,
     /// The accent as text: a command's program, the touch.
     pub accent_text: Color,
     /// Warning text on the surface: the warning colour, dark enough to read.
@@ -283,6 +293,10 @@ impl Palette {
         chip_warning: Color::rgb(0x00ff_f3da),
         card: Color::rgb(0x00ff_f8ea),
         card_border: Color::rgb(0x00f1_d9a6),
+        card_line: Color::rgb(0x00e3_e5e9),
+        card_line_soft: Color::rgb(0x00ec_eef1),
+        mark: Color::rgb(0x00ee_f0f3),
+        mark_text: Color::rgb(0x003b_3e44),
         accent_text: Color::rgb(0x001a_4fb5),
         warning_text: Color::rgb(0x009a_5800),
         error_text: Color::rgb(0x00c4_2a22),
@@ -322,6 +336,10 @@ impl Palette {
         chip_warning: Color::rgb(0x003a_3020),
         card: Color::rgb(0x002c_2820),
         card_border: Color::rgb(0x0054_4223),
+        card_line: Color::rgb(0x002c_2f36),
+        card_line_soft: Color::rgb(0x002c_2f36),
+        mark: Color::rgb(0x002a_2c32),
+        mark_text: Color::rgb(0x00c9_ccd2),
         accent_text: Color::rgb(0x00a8_c6ff),
         warning_text: Color::rgb(0x00f2_b24c),
         error_text: Color::rgb(0x00ff_6b5e),
@@ -363,6 +381,10 @@ impl Palette {
             Token::ChipWarning => self.chip_warning,
             Token::Card => self.card,
             Token::CardBorder => self.card_border,
+            Token::CardLine => self.card_line,
+            Token::CardLineSoft => self.card_line_soft,
+            Token::Mark => self.mark,
+            Token::MarkText => self.mark_text,
             Token::AccentText => self.accent_text,
             Token::WarningText => self.warning_text,
             Token::ErrorText => self.error_text,
@@ -403,6 +425,10 @@ impl Palette {
             Token::ChipWarning => &mut self.chip_warning,
             Token::Card => &mut self.card,
             Token::CardBorder => &mut self.card_border,
+            Token::CardLine => &mut self.card_line,
+            Token::CardLineSoft => &mut self.card_line_soft,
+            Token::Mark => &mut self.mark,
+            Token::MarkText => &mut self.mark_text,
             Token::AccentText => &mut self.accent_text,
             Token::WarningText => &mut self.warning_text,
             Token::ErrorText => &mut self.error_text,
@@ -502,6 +528,14 @@ pub enum Token {
     Card,
     /// `card-border`
     CardBorder,
+    /// `card-line`
+    CardLine,
+    /// `card-line-soft`
+    CardLineSoft,
+    /// `mark`
+    Mark,
+    /// `mark-text`
+    MarkText,
     /// `accent-text`
     AccentText,
     /// `warning-text`
@@ -582,7 +616,7 @@ impl Rule {
 
 impl Token {
     /// Every colour, each after the ones it's made from.
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 39] = [
         Self::Surface,
         Self::Text,
         Self::Accent,
@@ -614,6 +648,10 @@ impl Token {
         Self::ChipWarning,
         Self::Card,
         Self::CardBorder,
+        Self::CardLine,
+        Self::CardLineSoft,
+        Self::Mark,
+        Self::MarkText,
         Self::AccentText,
         Self::WarningText,
         Self::ErrorText,
@@ -655,6 +693,10 @@ impl Token {
             Self::ChipWarning => "chip-warning",
             Self::Card => "card",
             Self::CardBorder => "card-border",
+            Self::CardLine => "card-line",
+            Self::CardLineSoft => "card-line-soft",
+            Self::Mark => "mark",
+            Self::MarkText => "mark-text",
             Self::AccentText => "accent-text",
             Self::WarningText => "warning-text",
             Self::ErrorText => "error-text",
@@ -684,9 +726,9 @@ impl Token {
             Self::SecondaryText => tint(Self::Text, 75),
             Self::MutedText => tint(Self::Text, 64),
             Self::FaintText => tint(Self::Text, 57),
-            Self::MessageText => tint(Self::Text, 81),
+            Self::MessageText | Self::MarkText => tint(Self::Text, 81),
             Self::Placeholder => tint(Self::Text, 55),
-            Self::Border => tint(Self::Text, 11),
+            Self::Border | Self::CardLine => tint(Self::Text, 11),
             Self::Field => tint(Self::Text, 4),
             Self::FieldError => tint(Self::Error, 6),
             Self::FieldWarning => tint(Self::Warning, 5),
@@ -695,7 +737,7 @@ impl Token {
             Self::OnWarning => Rule::On(Self::Warning),
             Self::Avatar => tint(Self::Warning, 11),
             Self::AvatarMissing => tint(Self::Text, 35),
-            Self::Device | Self::RingCloseTrack => tint(Self::Text, 7),
+            Self::Device | Self::RingCloseTrack | Self::CardLineSoft => tint(Self::Text, 7),
             Self::RingTrack => tint(Self::Accent, 14),
             Self::RingClose => tint(Self::Text, 38),
             Self::Fuse => tint(Self::Text, 53),
@@ -705,6 +747,7 @@ impl Token {
             Self::ChipWarning => tint(Self::Warning, 15),
             Self::Card => tint(Self::Warning, 8),
             Self::CardBorder => tint(Self::Warning, 33),
+            Self::Mark => tint(Self::Text, 6),
             Self::AccentText => Rule::Readable(Self::Accent),
             Self::WarningText => Rule::Readable(Self::Warning),
             Self::ErrorText => Rule::Readable(Self::Error),

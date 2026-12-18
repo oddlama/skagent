@@ -11,6 +11,7 @@ pub fn key(emoji: Option<&str>, label: &str) -> Key {
         emoji: emoji.map(str::to_owned),
         label: label.to_owned(),
         fingerprint: "SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ".to_owned(),
+        kind: None,
     }
 }
 
@@ -24,6 +25,7 @@ pub fn identity() -> Key {
         emoji: None,
         label: "age identity".to_owned(),
         fingerprint: "age1pq1x34nzs…fzv49zc0k".to_owned(),
+        kind: None,
     }
 }
 
@@ -142,6 +144,8 @@ pub fn pin(request: Request) -> State {
         request,
         security_key: Some(desk()),
         mistake: None,
+        grant: None,
+        warning: None,
     }
 }
 
@@ -152,6 +156,8 @@ pub fn touch(request: Request, security_key: Option<SecurityKey>) -> State {
         security_key,
         timeout_ms: 15_000,
         again: false,
+        grant: None,
+        warning: None,
     }
 }
 

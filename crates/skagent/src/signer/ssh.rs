@@ -227,6 +227,7 @@ impl Job for DerivedJob<'_> {
             key: self.popup_key(),
             request: self.popup_request(),
             security_key,
+            grant: None,
         }
     }
 
@@ -338,6 +339,7 @@ impl Job for ConfirmJob<'_> {
             key: self.popup_key(),
             request: self.popup_request(),
             security_key,
+            grant: None,
         }
     }
 
@@ -420,8 +422,8 @@ impl Making {
 
     fn request(&self) -> Request {
         match self {
-            Self::New { .. } => Request::CreateSshKey,
-            Self::Recover(_) => Request::RecoverSshKey,
+            Self::New { .. } => Request::CreateSshKey { command: None },
+            Self::Recover(_) => Request::RecoverSshKey { command: None },
         }
     }
 
@@ -484,6 +486,7 @@ impl CreatedSshKey {
                     key: self.popup_key.clone(),
                     request: self.request.clone(),
                     security_key: self.security_key.clone(),
+                    grant: None,
                 },
             );
         }
@@ -499,6 +502,7 @@ impl Signer {
             emoji: configured.and_then(|configured| configured.emoji.clone()),
             label: display::plain(&self.derived_name(key), MAX_COMMENT_CHARS),
             fingerprint,
+            kind: None,
         }
     }
 
@@ -1118,6 +1122,7 @@ impl Signer {
             }
             .to_owned(),
             fingerprint: String::new(),
+            kind: None,
         };
         let queued = Queued {
             key: Some(key.clone()),

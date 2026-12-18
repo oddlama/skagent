@@ -38,8 +38,12 @@ pub mod style;
 
 /// The protocol version in `READY`. Changes that alter the meaning of a
 /// message bump it; new optional fields don't. Version 2 has `SHOWN`,
-/// which the agent waits for; version 3 the state [`State::Finding`].
-pub const VERSION: u32 = 3;
+/// which the agent waits for; version 3 the state [`State::Finding`];
+/// version 4 what agreeing also grants ([`Grant`]), which a popup has to
+/// show wherever the agent sends it, and design v7.2's other data. The
+/// agent refuses a popup of another version: one that doesn't know
+/// grants would take a PIN or a touch for more than it says.
+pub const VERSION: u32 = 4;
 
 /// The longest a popup keeps a final state up after the agent closed its
 /// input: a failure stays that long, to be read. The agent waits this long
@@ -133,6 +137,13 @@ pub enum State {
         security_key: Option<SecurityKey>,
         /// Set after a wrong PIN.
         mistake: Option<Mistake>,
+        /// What typing the PIN also grants: the popup says it with the PIN
+        /// field, and the PIN agrees to it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grant: Option<Grant>,
+        /// What the user has to see before they agree to the request.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        warning: Option<Warning>,
     },
     /// Enter the PIN to load the resident keys of a security key. Answered
     /// with `PIN` or `CANCEL`.
@@ -154,6 +165,13 @@ pub enum State {
         timeout_ms: u64,
         /// The key was just selected by touch, so this is the second one.
         again: bool,
+        /// What the touch also grants: the popup says it with the touch,
+        /// and the touch agrees to it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grant: Option<Grant>,
+        /// What the user has to see before they touch.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        warning: Option<Warning>,
     },
     /// Touch the security key once more: skagent pairs with it, once, to
     /// tell it from a device claiming to be it later. Comes right after a
@@ -173,6 +191,10 @@ pub enum State {
         /// The security key that did it, if known.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         security_key: Option<SecurityKey>,
+        /// What the request granted, now in place: the popup says until
+        /// when, and how to end it sooner.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grant: Option<Grant>,
     },
     /// Resident keys loaded. Final.
     Loaded {
@@ -301,6 +323,13 @@ pub enum State {
         /// a signature that failed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request: Option<Request>,
+        /// The security key the request was for, where another one was
+        /// touched or plugged in ([`Failure::OtherSecurityKey`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        named: Option<SecurityKey>,
+        /// The batch whose number was reached ([`Failure::BatchUsedUp`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        used_up: Option<UsedUp>,
     },
 }
 
@@ -362,6 +391,163 @@ pub struct Key {
     pub label: String,
     /// `SHA256:…`, as `ssh-add -l` shows it.
     pub fingerprint: String,
+    /// What kind of key it is, where the agent says: the popup marks a
+    /// post-quantum key and one bound to this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<KeyKind>,
+}
+
+impl Key {
+    /// A key of no kind the agent says, as an age identity is.
+    #[must_use]
+    pub fn new(
+        emoji: Option<String>,
+        label: impl Into<String>,
+        fingerprint: impl Into<String>,
+    ) -> Self {
+        Self {
+            emoji,
+            label: label.into(),
+            fingerprint: fingerprint.into(),
+            kind: None,
+        }
+    }
+}
+
+/// What kind of SSH key a key is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyKind {
+    /// OpenSSH's name of its algorithm: `sk-ssh-ed25519@openssh.com`,
+    /// `ssh-ed25519`, `ssh-mldsa44-ed25519`.
+    pub algorithm: String,
+    /// Post-quantum: a signature has to pass ML-DSA as well.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub post_quantum: bool,
+    /// Derived with this machine's TPM as well: no other machine has it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub this_machine: bool,
+    /// When a key derived from a security key takes a touch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub touch: Option<TouchPolicy>,
+}
+
+/// When a key derived from a security key takes a touch: its policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TouchPolicy {
+    /// For every signature.
+    EverySignature,
+    /// Once, then the key is unlocked until its PIN is forgotten.
+    Unlocked,
+    /// Once, then unlocked, also while the security key is unplugged.
+    UnlockedDetached,
+}
+
+/// What agreeing to a request also does, or did: the popup shows it on a
+/// card under the request, and the PIN or the touch that agrees to the
+/// request agrees to it. The agent sends it only where it keeps what the
+/// user agrees to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Grant {
+    /// What is granted.
+    pub what: Granted,
+    /// How long it lasts at most, in milliseconds from when the agent sent
+    /// the state: what is left of the PIN's lifetime, of the unlock's, of
+    /// the batch's. Locking the screen and unplugging the security key end
+    /// it sooner.
+    pub lasts_ms: u64,
+}
+
+/// What a request grants beyond itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum Granted {
+    /// The SSH key signs what `scope` names without a touch until its PIN
+    /// is forgotten: an sk key made with `no-touch-required`.
+    NoTouch {
+        /// What it signs without a touch.
+        scope: Scope,
+    },
+    /// The key derived from the security key stays unlocked in memory,
+    /// and signs what `scope` names without a touch until its PIN is
+    /// forgotten.
+    Unlock {
+        /// What it signs without a touch.
+        scope: Scope,
+        /// Also while the security key is unplugged.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        detached: bool,
+    },
+    /// A batch (`skagent batch`): what its command asks for goes without a
+    /// touch.
+    Batch {
+        /// Signatures, or decryptions.
+        of: Batched,
+        /// How many at most, the first included, if it was started with a
+        /// number.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_most: Option<u64>,
+        /// The command `skagent batch` runs.
+        command: CommandLine,
+    },
+}
+
+/// What a batch does without a touch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum Batched {
+    /// Signatures with the request's key.
+    Signatures {
+        /// Which.
+        scope: Scope,
+    },
+    /// Decryptions with the request's identity.
+    Files,
+}
+
+/// What a grant covers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Scope {
+    /// SSH logins.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub logins: bool,
+    /// Signed data: git commits and tags, `ssh-keygen -Y sign`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub signatures: bool,
+    /// Also when a remote host asks through a forwarded agent: the popup
+    /// says it in amber.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forwarded: bool,
+}
+
+/// What the user has to see before they agree to a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Warning {
+    /// A remote host, through a forwarded agent, uses a key held unlocked
+    /// in this machine's memory. The touch only confirms it.
+    RemoteUsesUnlocked,
+}
+
+/// A batch that made what it was started for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsedUp {
+    /// What it counted.
+    pub of: Counted,
+    /// How many it was started for.
+    pub count: u64,
+    /// The command `skagent batch` runs.
+    pub command: CommandLine,
+}
+
+/// What a batch counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Counted {
+    /// Signatures.
+    Signatures,
+    /// Decrypted files.
+    Files,
 }
 
 /// A YubiKey.
@@ -474,16 +660,41 @@ pub enum Request {
     /// Creating an age identity on a security key: the PIN, a touch for the
     /// credential and one more to read its recipient. The [`Key`] of the
     /// state stands for the identity to be.
-    Create,
+    Create {
+        /// The security key holds an identity this machine has no
+        /// recipient for (a touch was missed): one touch reads it, and
+        /// nothing is created.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        finish: bool,
+        /// The command the user ran, as the process list has it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<CommandLine>,
+    },
     /// Creating an SSH key derived from a security key: the PIN, a touch for
     /// the credential it is derived from if the security key holds none
     /// yet, and one more to derive the key. The [`Key`] of the state stands
     /// for the key to be.
-    CreateSshKey,
+    CreateSshKey {
+        /// The command the user ran, as the process list has it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<CommandLine>,
+    },
     /// Recovering an SSH key derived from a security key, by its
     /// descriptor (`skagent ssh recover`): the PIN and a touch, which derive
     /// it again. The [`Key`] of the state stands for the key to be.
-    RecoverSshKey,
+    RecoverSshKey {
+        /// The command the user ran, as the process list has it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<CommandLine>,
+    },
+    /// Unlocking a key derived from a security key without signing
+    /// anything (`skagent ssh unlock`): the PIN and a touch. What it
+    /// grants is the state's [`Grant`].
+    Unlock {
+        /// The command the user ran, as the process list has it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<CommandLine>,
+    },
     /// Data of no known kind.
     Unknown {
         /// Another machine, through a forwarded agent.
@@ -668,6 +879,26 @@ pub enum Failure {
     /// The security key's age identity is another one than the identity
     /// file names.
     AnotherIdentity,
+    /// A new SSH key needs the security key's credential for SSH keys,
+    /// which it doesn't hold, and creating it wasn't asked for. Nothing was
+    /// put on the key.
+    NoCredential,
+    /// Another security key than the one the user agreed to was touched
+    /// or plugged in ([`State::Failed`]'s `named`). Nothing was asked of
+    /// it.
+    OtherSecurityKey,
+    /// The security key's answer was changed on its way: the credential's
+    /// signature over it doesn't verify. Nothing of it was used.
+    AnswerChanged,
+    /// This machine's TPM gives another key than the one known: it was
+    /// cleared, or the key was made on another machine.
+    TpmOtherKey,
+    /// The batch made what it was started for ([`State::Failed`]'s
+    /// `used_up`).
+    BatchUsedUp,
+    /// The key is bound to this machine, and its TPM can't be opened.
+    /// Nothing was asked of the security key.
+    TpmUnavailable,
     /// Something else; the agent's log says what. Also any reason this
     /// popup doesn't know yet.
     #[serde(other)]

@@ -512,6 +512,8 @@ fn a_decryption_names_its_file_and_who_runs_it() -> Result<()> {
         request: agenix(),
         security_key: Some(desk()),
         mistake: None,
+        grant: None,
+        warning: None,
     };
     let screen = Screen::of(&state);
     ensure!(headline(&screen) == "Decrypt wifi.age");
@@ -538,6 +540,8 @@ fn a_decryption_names_its_file_and_who_runs_it() -> Result<()> {
         },
         security_key: Some(desk()),
         mistake: None,
+        grant: None,
+        warning: None,
     };
     let screen = Screen::of(&unknown);
     ensure!(headline(&screen) == "Decrypt a file");
@@ -555,6 +559,8 @@ fn a_decryption_names_its_file_and_who_runs_it() -> Result<()> {
         },
         security_key: Some(desk()),
         mistake: None,
+        grant: None,
+        warning: None,
     };
     let screen = Screen::of(&file_only);
     ensure!(headline(&screen) == "Decrypt db.age");
@@ -598,6 +604,8 @@ fn a_batch_says_how_many_files_for_how_long() -> Result<()> {
             security_key: Some(desk()),
             timeout_ms: 15_000,
             again: false,
+            grant: None,
+            warning: None,
         };
         Screen::of(&state)
     };
@@ -620,9 +628,14 @@ fn a_batch_says_how_many_files_for_how_long() -> Result<()> {
 fn creating_an_identity_and_loading_keys_say_so() -> Result<()> {
     let state = State::Pin {
         key: key(None, "New age identity"),
-        request: Request::Create,
+        request: Request::Create {
+            finish: false,
+            command: None,
+        },
         security_key: Some(desk()),
         mistake: None,
+        grant: None,
+        warning: None,
     };
     let screen = Screen::of(&state);
     ensure!(headline(&screen) == "Create a new age identity");
@@ -630,19 +643,23 @@ fn creating_an_identity_and_loading_keys_say_so() -> Result<()> {
     // A key that doesn't exist yet has no name in the footer either.
     let ssh = Screen::of(&State::Touch {
         key: key(None, "New SSH key"),
-        request: Request::CreateSshKey,
+        request: Request::CreateSshKey { command: None },
         security_key: Some(desk()),
         timeout_ms: 28_000,
         again: false,
+        grant: None,
+        warning: None,
     });
     ensure!(headline(&ssh) == "Create a new SSH key");
     ensure!(command(&ssh)?.text() == "skagent ssh new");
     ensure!(ssh.identity.is_none());
     let recover = Screen::of(&State::Pin {
         key: key(None, "SSH key"),
-        request: Request::RecoverSshKey,
+        request: Request::RecoverSshKey { command: None },
         security_key: Some(desk()),
         mistake: None,
+        grant: None,
+        warning: None,
     });
     ensure!(headline(&recover) == "Recover an SSH key");
     ensure!(command(&recover)?.text() == "skagent ssh recover");
@@ -680,6 +697,8 @@ fn the_slot_names_the_security_key() -> Result<()> {
         security_key: Some(desk()),
         timeout_ms: 15_000,
         again: true,
+        grant: None,
+        warning: None,
     };
     let screen = Screen::of(&again);
     ensure!(slot_text(&screen)? == "Touch Desk 5C NFC once more");
@@ -693,6 +712,8 @@ fn the_slot_names_the_security_key() -> Result<()> {
         request: github(),
         security_key: None,
         mistake: None,
+        grant: None,
+        warning: None,
     });
     ensure!(slot_text(&pin)? == "PIN");
     Ok(())
@@ -706,6 +727,8 @@ fn a_wrong_pin_is_red_above_the_field() -> Result<()> {
             request: github(),
             security_key: Some(desk()),
             mistake: Some(Mistake { tries_left }),
+            grant: None,
+            warning: None,
         })
     };
     let screen = wrong(6);
@@ -1075,6 +1098,7 @@ fn outcomes_keep_the_target_and_close_by_themselves() -> Result<()> {
         key: octopus(),
         request: github(),
         security_key: Some(desk()),
+        grant: None,
     });
     ensure!(headline(&signed) == "Logged in as git to github.com");
     ensure!(signed.slot == Slot::None && signed.close == Close::Close);
@@ -1091,14 +1115,27 @@ fn outcomes_keep_the_target_and_close_by_themselves() -> Result<()> {
     for (request, done) in [
         (git_commit(), "Signed the git commit"),
         (agenix(), "Decrypted wifi.age"),
-        (Request::Create, "Created a new age identity"),
-        (Request::CreateSshKey, "Created a new SSH key"),
-        (Request::RecoverSshKey, "Recovered an SSH key"),
+        (
+            Request::Create {
+                finish: false,
+                command: None,
+            },
+            "Created a new age identity",
+        ),
+        (
+            Request::CreateSshKey { command: None },
+            "Created a new SSH key",
+        ),
+        (
+            Request::RecoverSshKey { command: None },
+            "Recovered an SSH key",
+        ),
     ] {
         let screen = Screen::of(&State::Signed {
             key: octopus(),
             request,
             security_key: Some(desk()),
+            grant: None,
         });
         ensure!(headline(&screen) == done, "{}", headline(&screen));
     }
@@ -1111,6 +1148,7 @@ fn outcomes_keep_the_target_and_close_by_themselves() -> Result<()> {
             directory: None,
         },
         security_key: Some(desk()),
+        grant: None,
     });
     ensure!(read(&headline(&batch)) == "Unlocked up to 300 files for 10 min");
     let loaded = Screen::of(&State::Loaded {
@@ -1132,6 +1170,8 @@ fn failures_say_what_couldnt_be_done_and_why_in_red() -> Result<()> {
             security_key,
             reason,
             request,
+            named: None,
+            used_up: None,
         })
     };
     let screen = failed(Failure::Unplugged, Some(github()), Some(desk()));
@@ -1200,15 +1240,6 @@ fn failures_say_what_couldnt_be_done_and_why_in_red() -> Result<()> {
             plain(&screen)?.0
         );
     }
-    for (request, said) in [
-        (git_commit(), "Couldn’t sign the git commit"),
-        (agenix(), "Couldn’t decrypt wifi.age"),
-        (Request::Create, "Couldn’t create the identity"),
-        (Request::CreateSshKey, "Couldn’t create the key"),
-        (Request::RecoverSshKey, "Couldn’t recover the key"),
-    ] {
-        ensure!(headline(&failed(Failure::Other, Some(request), Some(desk()))) == said);
-    }
     ensure!(headline(&failed(Failure::Unplugged, None, Some(desk()))) == "Couldn’t load keys");
     // Any of several would have done.
     let any = Screen::of(&State::Failed {
@@ -1216,8 +1247,46 @@ fn failures_say_what_couldnt_be_done_and_why_in_red() -> Result<()> {
         security_key: None,
         reason: Failure::NotPluggedIn,
         request: Some(git_commit()),
+        named: None,
+        used_up: None,
     });
     ensure!(read(&plain(&any)?.0) == "No security key was plugged in in time");
+    Ok(())
+}
+
+#[test]
+fn failures_say_what_couldnt_be_done() -> Result<()> {
+    let failed = |request| {
+        Screen::of(&State::Failed {
+            key: Some(octopus()),
+            security_key: Some(desk()),
+            reason: Failure::Other,
+            request: Some(request),
+            named: None,
+            used_up: None,
+        })
+    };
+    for (request, said) in [
+        (git_commit(), "Couldn’t sign the git commit"),
+        (agenix(), "Couldn’t decrypt wifi.age"),
+        (
+            Request::Create {
+                finish: false,
+                command: None,
+            },
+            "Couldn’t create the identity",
+        ),
+        (
+            Request::CreateSshKey { command: None },
+            "Couldn’t create the key",
+        ),
+        (
+            Request::RecoverSshKey { command: None },
+            "Couldn’t recover the key",
+        ),
+    ] {
+        ensure!(headline(&failed(request)) == said);
+    }
     Ok(())
 }
 

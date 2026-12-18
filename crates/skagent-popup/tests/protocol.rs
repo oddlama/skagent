@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use anyhow::{Result, bail, ensure};
 use skagent_popup::{
-    Caller, Failure, Host, Intent, Key, Message, Mistake, Queued, Request, Requester, SecurityKey,
-    State, VERSION, Wait, cancel_line, decode_message, encode_message, parse_intent, pin_line,
+    Batched, Caller, CommandLine, Counted, Failure, Grant, Granted, Host, Intent, Key, KeyKind,
+    Message, Mistake, Queued, Request, Requester, Scope, SecurityKey, State, TouchPolicy, UsedUp,
+    VERSION, Wait, Warning, cancel_line, decode_message, encode_message, parse_intent, pin_line,
     ready_line, retry_line, shown_line,
 };
 
@@ -16,6 +17,7 @@ fn key() -> Key {
         emoji: Some("🦊".to_owned()),
         label: "github-work".to_owned(),
         fingerprint: "SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ".to_owned(),
+        kind: None,
     }
 }
 
@@ -56,6 +58,8 @@ fn messages_are_single_json_lines_and_round_trip() -> Result<()> {
                 emoji: None,
             }),
             mistake: Some(Mistake { tries_left: 6 }),
+            grant: None,
+            warning: None,
         }),
     };
     let line = encode_message(&message)?;
@@ -83,6 +87,7 @@ fn a_label_with_a_newline_stays_on_one_line() -> Result<()> {
             key,
             request: Request::Unknown { from: None },
             security_key: None,
+            grant: None,
         }),
     })?;
     ensure!(
@@ -180,6 +185,13 @@ fn request() -> Request {
 
 /// One state of every kind.
 fn every_state() -> Vec<State> {
+    let mut states = asking_states();
+    states.extend(other_states());
+    states
+}
+
+/// The states that ask the user for something.
+fn asking_states() -> Vec<State> {
     vec![
         State::Finding {
             key: key(),
@@ -208,6 +220,8 @@ fn every_state() -> Vec<State> {
             request: request(),
             security_key: Some(desk()),
             mistake: None,
+            grant: None,
+            warning: None,
         },
         State::LoadPin {
             security_key: Some(desk()),
@@ -219,15 +233,24 @@ fn every_state() -> Vec<State> {
             security_key: Some(desk()),
             timeout_ms: 15_000,
             again: false,
+            grant: None,
+            warning: None,
         },
         State::Pair {
             security_key: Some(desk()),
             timeout_ms: 15_000,
         },
+    ]
+}
+
+/// The states that only tell.
+fn other_states() -> Vec<State> {
+    vec![
         State::Signed {
             key: key(),
             request: request(),
             security_key: None,
+            grant: None,
         },
         State::Loaded {
             security_key: Some(desk()),
@@ -275,6 +298,8 @@ fn every_state() -> Vec<State> {
             security_key: Some(desk()),
             reason: Failure::Unplugged,
             request: None,
+            named: None,
+            used_up: None,
         },
     ]
 }
@@ -387,6 +412,7 @@ fn signed_names_the_security_key_unless_the_agent_doesnt() -> Result<()> {
                 from: None,
             },
             security_key,
+            grant: None,
         }),
     };
     let said = line(r#","security_key":{"name":"Desk 5C NFC"}"#);
@@ -415,6 +441,12 @@ fn failure_reasons_have_their_names_on_the_wire() -> Result<()> {
         (Failure::Unrecognized, "unrecognized"),
         (Failure::NotForIdentity, "not-for-identity"),
         (Failure::AnotherIdentity, "another-identity"),
+        (Failure::NoCredential, "no-credential"),
+        (Failure::OtherSecurityKey, "other-security-key"),
+        (Failure::AnswerChanged, "answer-changed"),
+        (Failure::TpmOtherKey, "tpm-other-key"),
+        (Failure::BatchUsedUp, "batch-used-up"),
+        (Failure::TpmUnavailable, "tpm-unavailable"),
         (Failure::Other, "other"),
     ] {
         let state = State::Failed {
@@ -422,6 +454,8 @@ fn failure_reasons_have_their_names_on_the_wire() -> Result<()> {
             security_key: None,
             reason,
             request: None,
+            named: None,
+            used_up: None,
         };
         let message = Message::Show {
             seq: 2,
@@ -461,6 +495,7 @@ fn a_decryption_says_who_asks() -> Result<()> {
         emoji: None,
         label: "age identity".to_owned(),
         fingerprint: "age1pq1x34nzs…fzv49zc0k".to_owned(),
+        kind: None,
     };
     let requesters = [
         (
@@ -512,6 +547,8 @@ fn a_decryption_says_who_asks() -> Result<()> {
                 security_key: None,
                 timeout_ms: 15_000,
                 again: false,
+                grant: None,
+                warning: None,
             }),
         };
         let text = String::from_utf8(encode_message(&message)?)?;
@@ -529,8 +566,12 @@ fn creating_an_identity_is_a_request_kind_of_its_own() -> Result<()> {
         waiting: Vec::new(),
         state: Box::new(State::Signed {
             key: key(),
-            request: Request::Create,
+            request: Request::Create {
+                finish: false,
+                command: None,
+            },
             security_key: None,
+            grant: None,
         }),
     };
     let text = String::from_utf8(encode_message(&message)?)?;
@@ -580,6 +621,8 @@ fn a_batch_is_a_request_kind_of_its_own() -> Result<()> {
             security_key: None,
             timeout_ms: 15_000,
             again: false,
+            grant: None,
+            warning: None,
         }),
     };
     let text = String::from_utf8(encode_message(&message)?)?;
@@ -620,6 +663,8 @@ fn a_failure_says_what_was_asked_unless_it_was_loading() -> Result<()> {
             security_key: None,
             reason: Failure::Refused,
             request,
+            named: None,
+            used_up: None,
         }),
     };
     // Nothing more on the wire without one: an older agent's failure reads
@@ -832,6 +877,337 @@ fn a_wait_says_how_long_it_lasts_and_what_is_left() -> Result<()> {
     ensure!(
         longest.total_ms == u64::MAX && longest.left_ms == 1,
         "{longest:?}"
+    );
+    Ok(())
+}
+
+/// The line of `message`, without its newline.
+fn line_of(message: &Message) -> Result<String> {
+    Ok(String::from_utf8(encode_message(message)?)?
+        .trim_end()
+        .to_owned())
+}
+
+fn show(state: State) -> Message {
+    Message::Show {
+        seq: 4,
+        waiting: Vec::new(),
+        state: Box::new(state),
+    }
+}
+
+fn login() -> Request {
+    Request::Login {
+        user: "git".to_owned(),
+        host: Host::Named {
+            name: "github.com".to_owned(),
+            others: 0,
+        },
+        via: None,
+        further: Vec::new(),
+        by: None,
+    }
+}
+
+fn words(words: &[&str]) -> CommandLine {
+    CommandLine {
+        wrappers: Vec::new(),
+        words: words.iter().map(|word| (*word).to_owned()).collect(),
+    }
+}
+
+/// Version 4 is what a popup has to speak to be shown grants.
+#[test]
+fn the_version_that_knows_grants_is_4() -> Result<()> {
+    ensure!(VERSION == 4, "{VERSION}");
+    ensure!(ready_line() == "READY 4\n", "{}", ready_line());
+    Ok(())
+}
+
+/// What agreeing also grants goes with the PIN, the touch and the result,
+/// with its scope and how long it lasts; nothing of it when there is none.
+#[test]
+fn a_grant_goes_with_the_pin_the_touch_and_the_result() -> Result<()> {
+    let grant = Grant {
+        what: Granted::NoTouch {
+            scope: Scope {
+                logins: true,
+                signatures: true,
+                forwarded: false,
+            },
+        },
+        lasts_ms: 3_600_000,
+    };
+    let wire = r#""grant":{"what":{"kind":"no-touch","scope":{"logins":true,"signatures":true}},"lasts_ms":3600000}"#;
+    for state in [
+        State::Pin {
+            key: key(),
+            request: login(),
+            security_key: None,
+            mistake: None,
+            grant: Some(grant.clone()),
+            warning: None,
+        },
+        State::Touch {
+            key: key(),
+            request: login(),
+            security_key: None,
+            timeout_ms: 28_000,
+            again: false,
+            grant: Some(grant.clone()),
+            warning: None,
+        },
+        State::Signed {
+            key: key(),
+            request: login(),
+            security_key: None,
+            grant: Some(grant.clone()),
+        },
+    ] {
+        let message = show(state);
+        let line = line_of(&message)?;
+        ensure!(line.contains(wire), "{line}");
+        ensure!(!line.contains("warning"), "{line}");
+        ensure!(decode_message(&line)? == message, "{line}");
+    }
+    let without = show(State::Signed {
+        key: key(),
+        request: login(),
+        security_key: None,
+        grant: None,
+    });
+    let line = line_of(&without)?;
+    ensure!(!line.contains("grant"), "{line}");
+    ensure!(decode_message(&line)? == without, "{line}");
+    Ok(())
+}
+
+/// An unlock says what it covers and whether it lasts unplugged; forwarded
+/// requests are named only where they are in it.
+#[test]
+fn an_unlock_says_whether_it_lasts_unplugged() -> Result<()> {
+    for (detached, forwarded, wire) in [
+        (
+            false,
+            false,
+            r#"{"what":{"kind":"unlock","scope":{"logins":true}},"lasts_ms":60000}"#,
+        ),
+        (
+            true,
+            true,
+            r#"{"what":{"kind":"unlock","scope":{"logins":true,"forwarded":true},"detached":true},"lasts_ms":60000}"#,
+        ),
+    ] {
+        let grant = Grant {
+            what: Granted::Unlock {
+                scope: Scope {
+                    logins: true,
+                    signatures: false,
+                    forwarded,
+                },
+                detached,
+            },
+            lasts_ms: 60_000,
+        };
+        let message = show(State::Touch {
+            key: key(),
+            request: Request::Unlock {
+                command: Some(words(&["skagent", "ssh", "unlock", "work laptop"])),
+            },
+            security_key: None,
+            timeout_ms: 28_000,
+            again: false,
+            grant: Some(grant),
+            warning: None,
+        });
+        let line = line_of(&message)?;
+        ensure!(line.contains(wire), "{line}");
+        ensure!(
+            line.contains(r#""request":{"kind":"unlock","command":{"words":["skagent","ssh","unlock","work laptop"]}}"#),
+            "{line}"
+        );
+        ensure!(decode_message(&line)? == message, "{line}");
+    }
+    Ok(())
+}
+
+/// A batch's grant names what it does without a touch, how many at most,
+/// and its command.
+#[test]
+fn a_batch_names_what_it_does_how_many_and_its_command() -> Result<()> {
+    for (of, at_most, wire) in [
+        (
+            Batched::Signatures {
+                scope: Scope {
+                    logins: true,
+                    ..Scope::default()
+                },
+            },
+            Some(50),
+            r#"{"what":{"kind":"batch","of":{"kind":"signatures","scope":{"logins":true}},"at_most":50,"command":{"words":["ansible-playbook","site.yml"]}},"lasts_ms":600000}"#,
+        ),
+        (
+            Batched::Files,
+            None,
+            r#"{"what":{"kind":"batch","of":{"kind":"files"},"command":{"words":["ansible-playbook","site.yml"]}},"lasts_ms":600000}"#,
+        ),
+    ] {
+        let message = show(State::Pin {
+            key: key(),
+            request: login(),
+            security_key: None,
+            mistake: None,
+            grant: Some(Grant {
+                what: Granted::Batch {
+                    of,
+                    at_most,
+                    command: words(&["ansible-playbook", "site.yml"]),
+                },
+                lasts_ms: 600_000,
+            }),
+            warning: None,
+        });
+        let line = line_of(&message)?;
+        ensure!(line.contains(wire), "{line}");
+        ensure!(decode_message(&line)? == message, "{line}");
+    }
+    Ok(())
+}
+
+/// A remote host using an unlocked key is a warning on the PIN and the
+/// touch, not a grant.
+#[test]
+fn a_warning_goes_with_the_pin_and_the_touch() -> Result<()> {
+    let message = show(State::Pin {
+        key: key(),
+        request: login(),
+        security_key: None,
+        mistake: None,
+        grant: None,
+        warning: Some(Warning::RemoteUsesUnlocked),
+    });
+    let line = line_of(&message)?;
+    ensure!(
+        line.contains(r#""warning":"remote-uses-unlocked""#),
+        "{line}"
+    );
+    ensure!(!line.contains("grant"), "{line}");
+    ensure!(decode_message(&line)? == message, "{line}");
+    Ok(())
+}
+
+/// A failure names the security key that was asked for where another one
+/// came, and the batch whose number was reached.
+#[test]
+fn a_failure_names_the_key_asked_for_and_the_batch_used_up() -> Result<()> {
+    let message = show(State::Failed {
+        key: Some(key()),
+        security_key: Some(desk()),
+        reason: Failure::BatchUsedUp,
+        request: Some(login()),
+        named: Some(SecurityKey::named("test key two")),
+        used_up: Some(UsedUp {
+            of: Counted::Signatures,
+            count: 3,
+            command: words(&["ansible-playbook", "site.yml"]),
+        }),
+    });
+    let line = line_of(&message)?;
+    ensure!(
+        line.contains(r#""named":{"name":"test key two"}"#),
+        "{line}"
+    );
+    ensure!(
+        line.contains(r#""used_up":{"of":"signatures","count":3,"command":{"words":["ansible-playbook","site.yml"]}}"#),
+        "{line}"
+    );
+    ensure!(decode_message(&line)? == message, "{line}");
+    Ok(())
+}
+
+/// A key's kind is optional; where it is sent, the marks are there only
+/// when set.
+#[test]
+fn a_key_says_its_kind_where_the_agent_knows_it() -> Result<()> {
+    let kind = KeyKind {
+        algorithm: "ssh-mldsa44-ed25519".to_owned(),
+        post_quantum: true,
+        this_machine: true,
+        touch: Some(TouchPolicy::UnlockedDetached),
+    };
+    let message = Message::Queue {
+        waiting: vec![Queued {
+            key: Some(Key {
+                kind: Some(kind),
+                ..key()
+            }),
+        }],
+    };
+    let line = line_of(&message)?;
+    ensure!(
+        line.contains(r#""kind":{"algorithm":"ssh-mldsa44-ed25519","post_quantum":true,"this_machine":true,"touch":"unlocked-detached"}"#),
+        "{line}"
+    );
+    ensure!(decode_message(&line)? == message, "{line}");
+    let plain = Message::Queue {
+        waiting: vec![Queued {
+            key: Some(Key {
+                kind: Some(KeyKind {
+                    algorithm: "sk-ssh-ed25519@openssh.com".to_owned(),
+                    post_quantum: false,
+                    this_machine: false,
+                    touch: None,
+                }),
+                ..key()
+            }),
+        }],
+    };
+    let line = line_of(&plain)?;
+    ensure!(
+        line.contains(r#""kind":{"algorithm":"sk-ssh-ed25519@openssh.com"}"#),
+        "{line}"
+    );
+    ensure!(decode_message(&line)? == plain, "{line}");
+    Ok(())
+}
+
+/// Finishing an identity a missed touch left is creating one that says so;
+/// the requests that make keys carry the command the user ran.
+#[test]
+fn finishing_an_identity_is_creating_one_that_says_so() -> Result<()> {
+    let message = show(State::Touch {
+        key: key(),
+        request: Request::Create {
+            finish: true,
+            command: Some(words(&["skagent", "age", "new"])),
+        },
+        security_key: Some(desk()),
+        timeout_ms: 28_000,
+        again: false,
+        grant: None,
+        warning: None,
+    });
+    let line = line_of(&message)?;
+    ensure!(
+        line.contains(r#""request":{"kind":"create","finish":true,"command":{"words":["skagent","age","new"]}}"#),
+        "{line}"
+    );
+    ensure!(decode_message(&line)? == message, "{line}");
+    let Message::Show { state, .. } = decode_message(
+        r#"{"type":"show","seq":1,"waiting":[],"state":{"name":"finding","key":{"emoji":null,"label":"x","fingerprint":""},"request":{"kind":"create-ssh-key"}}}"#,
+    )?
+    else {
+        bail!("not a show message");
+    };
+    ensure!(
+        matches!(
+            *state,
+            State::Finding {
+                request: Request::CreateSshKey { command: None },
+                ..
+            }
+        ),
+        "{state:?}"
     );
     Ok(())
 }

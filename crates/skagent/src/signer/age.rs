@@ -132,6 +132,14 @@ pub(crate) struct Derived {
 
 /// `identity` as the popup shows it: its recipient cut short where an SSH
 /// key has its fingerprint.
+/// Creating an age identity, as the popup shows it.
+fn creating_identity() -> Request {
+    Request::Create {
+        finish: false,
+        command: None,
+    }
+}
+
 fn popup_key(identity: &AgeIdentity) -> Key {
     Key {
         emoji: None,
@@ -140,6 +148,7 @@ fn popup_key(identity: &AgeIdentity) -> Key {
             .recipient()
             .map(skagent_age::Recipient::abbreviated)
             .unwrap_or_default(),
+        kind: None,
     }
 }
 
@@ -273,6 +282,7 @@ impl Job for DeriveJob {
             key: self.popup_key(),
             request: self.popup_request(),
             security_key,
+            grant: None,
         }
     }
 
@@ -366,8 +376,9 @@ impl CreatedIdentity {
                 session,
                 Shown::Signed {
                     key: self.popup_key.clone(),
-                    request: Request::Create,
+                    request: creating_identity(),
                     security_key: self.security_key.clone(),
+                    grant: None,
                 },
             );
         }
@@ -481,6 +492,7 @@ impl Signer {
             emoji: None,
             label: format!("New {IDENTITY_NAME}"),
             fingerprint: String::new(),
+            kind: None,
         };
         let queued = Queued {
             key: Some(key.clone()),
@@ -491,7 +503,7 @@ impl Signer {
                 session,
                 Shown::Finding {
                     key: key.clone(),
-                    request: Request::Create,
+                    request: creating_identity(),
                     // Whichever security key is plugged in.
                     security_key: None,
                 },
@@ -520,7 +532,7 @@ impl Signer {
                         &ticket,
                         Some(key),
                         security_key,
-                        Some(Request::Create),
+                        Some(creating_identity()),
                     )
                 {
                     show_best_effort(session, state);
@@ -539,7 +551,7 @@ impl Signer {
         security_key: &mut Option<skagent_popup::SecurityKey>,
     ) -> Result<CreatedIdentity> {
         let creating = Creating {
-            request: Request::Create,
+            request: creating_identity(),
             what: "a new age identity",
             doing: "creating",
             done: "created",

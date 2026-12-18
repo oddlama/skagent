@@ -296,6 +296,8 @@ fn the_command_gives_way_before_the_hop_that_was_verified() -> Result<()> {
         )),
         timeout_ms: 15_000,
         again: false,
+        grant: None,
+        warning: None,
     };
     let fitted = fitted(&state);
     ensure!(bottom(&fitted) <= room(&fitted));
@@ -401,8 +403,7 @@ fn plain_lines_keep_a_host_whole_when_it_fits() -> Result<()> {
         },
         security_key: Some(desk()),
         timeout_ms: 15_000,
-        again: false,
-    };
+        again: false, grant: None, warning: None, };
     let place = fitted(&file);
     ensure!(place.line == Some(Laid::Plain(2)), "{:?}", place.line);
     let Some(Line::Plain(plain)) = &place.screen.line else {
