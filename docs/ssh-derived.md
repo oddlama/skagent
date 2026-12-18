@@ -575,9 +575,10 @@ already trusts, not a way to notice relays in general.
 - **Removing a key** lets go of what batches keep for it, of its unlock and
   of its requests before the removal is written down; if writing fails,
   the key stays, holding nothing.
-- **Not with the popup** until it has screens for it
-  ([`briefs/popup.md`](briefs/popup.md)): no member is looked up, and
-  the jobs say the popup shows no grant.
+- **In the popup** since design v7.2 ([`pinentry.md`](pinentry.md)): the
+  first login is what is asked, the batch the card on its PIN and touch,
+  the last screen says the batch runs, and the further logins show
+  nothing. Who asked has `skagent batch --` in front of the command.
 - **The end of a batch** is as for age. Removing a key lets go of what every
   batch keeps for it; the batches go on.
 
@@ -869,7 +870,7 @@ watch the test fail, restore.
    (signatures counted apart from files, what is kept for a key, the wire's
    number of signatures, which an agent that knows only files refuses);
    sk keys with `touch = "batch"`; derived `touch` keys; `vm-ssh-batch`.
-   Open: the popup's screens for a batch of signatures.
+   The popup's screens for a batch of signatures came with design v7.2.
 7. ~~**Forwarded requests.**~~ Done: the confirming touch
    (`Device::confirm_ssh`, a plain assertion of `skagent:ssh` over a random
    challenge, checked with the credential's public key), which a held seed

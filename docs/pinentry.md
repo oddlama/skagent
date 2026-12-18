@@ -560,8 +560,10 @@ or has to compare.
    warning when a remote host uses an unlocked key.~~ Done:
    `Job::popup_grant` and `Job::popup_warning` on the PIN and the touch,
    the unlock's receipt; `vm-ssh-derived`.
-5. **Batches** of signatures through the popup, and decryption batches in
-   the new form.
+5. ~~**Batches** of signatures through the popup, and decryption batches in
+   the new form.~~ Done: `Request::Batch` is gone, a batch is its first
+   request with a card; `skagent batch` stands in front of its command
+   where who asked is shown (`peer::asked`); `vm-ssh-batch`, `vm-batch`.
 6. **Failures with words:** their reasons and values, the failure before
    any question, failures that stay.
 7. **Making keys and kinds of key:** create or finish, the command the

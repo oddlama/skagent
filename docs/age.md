@@ -924,6 +924,7 @@ Those of the plan were settled while building it:
 - **`libcrux-ml-kem`** generates keys from the 64-byte seed and builds with
   the workspace's MSRV; its key pair has no way to be wiped, so only the
   agent's own copies are (`xwing.rs`).
-- **The popup** has the decrypt and batch screens (design v7,
-  [`pinentry.md`](pinentry.md)); a running batch stays a notification
-  (prompts).
+- **The popup** has the decrypt screens (design v7,
+  [`pinentry.md`](pinentry.md)); a batch's first file is what it asks
+  for, the batch the card under it (design v7.2), and a running batch
+  stays a notification (prompts).
