@@ -778,6 +778,9 @@ $ skagent age new
 age1pq1…
 ```
 
+If the second touch doesn't come, the identity is half made: run the same
+command again, and one touch finishes it.
+
 What it prints is an ordinary post-quantum age recipient. Anyone can encrypt to
 it with age 1.3 or newer, or with rage and age's `age-plugin-pq`, without
 skagent and without your key:

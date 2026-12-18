@@ -353,7 +353,12 @@ one request still yield one key.
   device, PIN (asked for afresh, like a load's), a touch to create, a touch
   to derive. It prints the recipient. It refuses if the key holds an identity
   already (looking takes the PIN and no touch), unless `--another` asks for
-  one more.
+  one more. A second touch that never came leaves a credential this machine
+  has no recipient for: where the key holds exactly one such identity, the
+  next `skagent age new`, with `--another` or without, reads its recipient
+  with one touch and creates nothing (`signer::AgePlan`), and says so. One
+  made elsewhere is finished the same way. Several of them, without
+  `--another`, are refused: nothing says which.
 - **Identity strings:** `AGE-PLUGIN-SKAGENT-1…`. Without data it means "the
   identity on the security key at hand", which is what `age -d -j skagent`
   sends. With data (a version byte and the recipient's 1216 bytes) it names
