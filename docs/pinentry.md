@@ -533,8 +533,20 @@ or has to compare.
   its count and a Stop button, like an unlock (the design's answer to
   "seeing a grant later"): one thing means "something signs without asking
   right now". Stop ends the grant, not the PIN.
-- **The clock** is the local time of the popup's machine, in 24 hours
-  (`23:04`), counted from when the state arrived.
+- **The clock** is the local time of the popup's machine, counted from
+  when the state arrived, in 24 hours (`23:04`) or, where the locale's
+  territory writes them so (`en_US`, `en_CA`, `en_AU`, …), in 12
+  (`11:04 PM`); the weekday past 24 hours.
+- **A receipt's countdown stands still** while the pointer rests on its
+  card: some will want to read it to the end.
+- **An age identity is set up** until the PIN tells whether it is created
+  or finished: "Set up **an age identity**" on the screens before.
+- **A window that can't grow for its card** never says the screen is
+  shown; it answers `NOROOM <seq>`, and the request ends at once with the
+  failure `no-room` in the popup's own frame ("The screen had no room to
+  show what agreeing allows"), not as a refusal nobody explains.
+- **What a failure said is in the agent's log** too, also once another
+  request took the popup.
 - **A failure that stays** stays until it is closed or the next request
   takes the popup. The agent keeps such a popup running instead of closing
   it after a second, and ends it once the user closed it, or after 10
