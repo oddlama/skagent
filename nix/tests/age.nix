@@ -641,8 +641,43 @@ pkgs.testers.runNixOSTest {
         status, out, taken = touched_as_asked("age -d -i ~/id.txt ~/age.age")
         assert (status, out.strip().splitlines()[-1], taken) == (0, "from-age", 1), (out, taken)
 
+    with subtest("an identity whose second touch never came is finished by the next request: one touch, nothing created"):
+        stop_agent("skagent-popup")
+        start_agent("skagent-finish")
+        created = 'touch requested operation="makeCredential" rp_id="skagent:age"'
+        # The first touch creates the credential; the second never comes.
+        made = journal("testkey").count(created)
+        status, out = touching("skagent age new --another", 1)
+        assert status != 0, out
+        assert journal("testkey").count(created) == made + 1
+        assert "reads its recipient with a touch" in journal("skagent-finish")
+        assert sorted(alice_ok("skagent age list").split()) == sorted([recipient, second])
+        # The next request reads its recipient: one touch, no credential.
+        before = (prompts(), touches())
+        status, out = touching("skagent age new", 1)
+        assert status == 0, out
+        finished_recipient = out.splitlines()[0]
+        assert finished_recipient not in (recipient, second) and finished_recipient.startswith("age1pq1"), out
+        assert "held an age identity this machine had no recipient for" in out, out
+        expect(before, 1, 1, "finishing the identity")
+        assert journal("testkey").count(created) == made + 1, "a credential created"
+        assert "finished an age identity the security key held" in journal("skagent-finish")
+        assert sorted(alice_ok("skagent age list").split()) == sorted([recipient, second, finished_recipient])
+        # It is an identity like any other.
+        alice_ok(f"skagent age identity {finished_recipient} > ~/finished.txt")
+        alice_ok(f"echo for-the-finished | age -r {finished_recipient} -o ~/finished.age")
+        status, out = decrypt("age", "~/finished.age", "-i ~/finished.txt")
+        assert (status, out.strip()) == (0, "for-the-finished"), out
+        # Every identity on the key is finished now: another has to be
+        # asked for again, before any touch.
+        before = (prompts(), touches())
+        status, out = alice("skagent age new")
+        assert status != 0, out
+        expect(before, 1, 0, "refusing once every identity is finished")
+        stop_agent("skagent-finish")
+
     with subtest("PINs never reach the journal"):
-        for unit in ["skagent", "skagent-popup"]:
+        for unit in ["skagent", "skagent-popup", "skagent-finish"]:
             assert "${pin}" not in messages(unit), unit
         assert "lock-passphrase" not in messages("skagent")
         assert "${pin}" not in "\n".join(line for line in popup_log() if line.startswith("{")), "PIN in a message to the popup"

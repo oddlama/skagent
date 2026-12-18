@@ -252,6 +252,12 @@ pkgs.testers.runNixOSTest {
         status, out = wizard([(what, f"{down}\\r"), ("You have an age identity already.", "\\r")], 1)
         assert status != 0, out
         assert "Nothing was made" not in out and "Ended by the error below" in out, out
+        # Asked again, it finishes that identity with one touch: the one
+        # it was asked for, which this machine has no recipient for yet.
+        status, out = wizard([(what, f"{down}\\r"), ("You have an age identity already.", "\\r")], 1)
+        assert status == 0, out
+        assert "held an identity this machine had no recipient for" in out, out
+        assert re.search(r"age1pq1[0-9a-z]+", out), out
 
     with subtest("Ctrl-C stops at a question, and colors are the basic ANSI ones"):
         before = (prompts(), touches())
