@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, bail, ensure};
 use skagent_fido::PairingCredential;
 use skagent_popup::{Key, Mistake, Request, SecurityKey, State as Shown};
 use skagent_secret::SecretBuffer;
@@ -19,6 +19,7 @@ use super::{
     read_retries, select_in_popup, with_tries_left,
 };
 use crate::cancel::{DeviceInterrupt, Ended};
+use crate::device::DeviceIdentity;
 use crate::popup::{CancelledInPopup, PopupSession};
 use crate::prompt::PinRequest;
 use crate::routing::RoutedDevice;
@@ -32,6 +33,8 @@ pub(super) struct Creating<'a> {
     pub(super) what: &'a str,
     /// What is done with it, for errors: "creating".
     pub(super) doing: &'a str,
+    /// The same, done: "created".
+    pub(super) done: &'a str,
     /// Which security key is wanted, after "The one": "to create a new age
     /// identity on".
     pub(super) wanted: &'a str,
@@ -66,13 +69,15 @@ impl Signer {
     /// # Errors
     ///
     /// Returns an error if selection, the PIN prompt or `list` fails, the
-    /// key's PIN is blocked, or the request is revoked or cancelled.
+    /// key's PIN is blocked, another security key than `only` was chosen
+    /// (where it names one plug-in, before its PIN is asked), or the request
+    /// is revoked or cancelled.
     pub(super) async fn open_to_create<T: Send + 'static>(
         &self,
         ticket: &SigningTicket,
         mut session: Option<&mut PopupSession>,
         (key, creating): (&Key, &Creating<'_>),
-        security_key: &mut Option<SecurityKey>,
+        (security_key, only): (&mut Option<SecurityKey>, Option<&DeviceIdentity>),
         list: Arc<Operation<T>>,
     ) -> Result<Opened<T>> {
         let on_select = match session.as_deref() {
@@ -101,6 +106,7 @@ impl Signer {
             }
         };
         *security_key = self.security_key(&routed);
+        self.stays_on(&routed, only, creating)?;
         let mut wrong_pin = false;
         let (routed, pin, listed) = loop {
             let (back, retries) = read_retries(routed, true).await?;
@@ -171,6 +177,26 @@ impl Signer {
             listed,
             pairing,
         })
+    }
+
+    /// Fails if `routed` isn't the plug-in `only` names, where it names one:
+    /// before anything is asked of it.
+    fn stays_on(
+        &self,
+        routed: &RoutedDevice,
+        only: Option<&DeviceIdentity>,
+        creating: &Creating<'_>,
+    ) -> Result<()> {
+        if let Some(only) = only {
+            ensure!(
+                routed.identity == *only,
+                "{} isn't the security key that was named: that one was unplugged since, or \
+                 another one was chosen; nothing is {} on it",
+                self.device_name(routed),
+                creating.done
+            );
+        }
+        Ok(())
     }
 
     /// Asks for the PIN to create what `creating` says (`label`: it, on

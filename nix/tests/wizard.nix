@@ -75,13 +75,18 @@ pkgs.testers.runNixOSTest {
         machine.succeed("touch ${touchFile}")
         machine.wait_until_fails("test -e ${touchFile}", timeout=30)
 
-    def wizard(answers: list[tuple[str, str]], count: int, color: bool = False) -> tuple[int, str]:
-        """Runs skagent new on a terminal of its own, typing each answer once its text shows, and touches the key `count` times. Returns its status and what it showed."""
+    def start_wizard(answers: list[tuple[str, str]], color: bool = False, hold: str = "") -> None:
+        """Starts skagent new on a terminal of its own, typing each answer once its text shows; the answer to `hold` waits for ~/hold."""
         keys = " ".join(f"{shlex.quote(text)} {shlex.quote(typed)}" for text, typed in answers)
         no_color = "" if color else "NO_COLOR=1 "
-        script = f"export ${environment}; {no_color}pty-keys {keys} -- skagent new > ~/job.out 2>&1; echo $? > ~/job.status"
-        machine.succeed("rm -f /home/alice/job.out /home/alice/job.status")
+        held = f"PTY_KEYS_HOLD_TEXT={shlex.quote(hold)} PTY_KEYS_HOLD_FILE=/home/alice/hold " if hold else ""
+        script = f"export ${environment}; {no_color}{held}pty-keys {keys} -- skagent new > ~/job.out 2>&1; echo $? > ~/job.status"
+        machine.succeed("rm -f /home/alice/job.out /home/alice/job.status /home/alice/hold /home/alice/hold.waiting")
         machine.succeed(f"su - alice -c {shlex.quote(script)} >/dev/null 2>&1 &")
+
+    def wizard(answers: list[tuple[str, str]], count: int, color: bool = False) -> tuple[int, str]:
+        """Runs skagent new on a terminal of its own, typing each answer once its text shows, and touches the key `count` times. Returns its status and what it showed."""
+        start_wizard(answers, color)
         for _ in range(count):
             touched()
         machine.wait_for_file("/home/alice/job.status", timeout=120)
@@ -166,6 +171,33 @@ pkgs.testers.runNixOSTest {
         assert re.search(r"ssh-ed25519 AAAA\S+ skagent:v1:portable:touch:[0-9a-f]{32} second key", out), out
         # The PIN for the listing, and again for the request that creates.
         assert (prompts(), touches()) == (before[0] + 2, before[1] + 2), (before, prompts(), touches())
+
+    with subtest("the credential is created on the security key the question named, or nowhere"):
+        # A bare key is named; while the question stands, it goes and
+        # another bare key comes.
+        machine.succeed("systemctl stop testkey-two")
+        machine.wait_until_succeeds("! fido2-token -L | grep -F 'test key two'")
+        start_key("testkey-three", "test key three")
+        named = "test key three holds no credential for SSH keys"
+        start_wizard([(what, "\\r"), (kind, "\\r"), (when, "\\r"), (comment, "named\\r"), (named, "\\r")], hold=named)
+        machine.wait_for_file("/home/alice/hold.waiting", timeout=60)
+        machine.succeed("systemctl stop testkey-three")
+        machine.wait_until_succeeds("! fido2-token -L | grep -F 'test key three'")
+        start_key("testkey-four", "test key four")
+        prompted = prompts()
+        machine.succeed("touch /home/alice/hold")
+        machine.wait_for_file("/home/alice/job.status", timeout=60)
+        status = int(machine.succeed("cat /home/alice/job.status").strip())
+        out = machine.succeed("cat /home/alice/job.out")
+        assert status != 0, out
+        assert "test key four isn't the security key that was named" in journal("skagent"), journal("skagent")
+        # Nothing was asked of the other key: no PIN, no touch, no credential.
+        assert prompts() == prompted, (prompted, prompts())
+        four = journal("testkey-four")
+        assert "touch requested" not in four and 'operation="makeCredential"' not in four, four
+        machine.succeed("systemctl stop testkey-four")
+        machine.wait_until_succeeds("! fido2-token -L | grep -F 'test key four'")
+        start_key("testkey-two", "test key two")
 
     with subtest("an age identity, and another one only when chosen"):
         status, out = wizard([(what, f"{down}\\r")], 2)

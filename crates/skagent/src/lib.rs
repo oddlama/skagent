@@ -36,6 +36,7 @@ pub mod notify;
 pub mod output;
 pub mod pairing;
 pub mod peer;
+pub mod permits;
 pub mod pin_cache;
 pub mod pinentry;
 pub mod popup;

@@ -590,7 +590,10 @@ other data its touch.
   created the credential unasked, as they did. `skagent new` asks the same
   questions one at a time and creates the credential without asking only
   for the first SSH key this machine knows; elsewhere it names the
-  security key and asks. `skagent ssh recover` takes an id (or a public key
+  security key and asks. The answer holds for that security key alone: the
+  refusal hands out a permit for the plug-in it named (`permits.rs`, ten
+  minutes, used once), the wizard's request brings it back, and another
+  security key chosen meanwhile is refused before its PIN is asked. `skagent ssh recover` takes an id (or a public key
   line with one) and checks the key against the fingerprint where one is
   known; `skagent ssh list`; `skagent ssh unlock`. `skagent list` shows them
   under their security key.

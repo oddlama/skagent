@@ -5,11 +5,16 @@ runs to its end. KEYS are written as Python strings: "\\r" is Enter,
 
 usage: pty-keys [TEXT KEYS]... -- COMMAND...
 
+With PTY_KEYS_HOLD_TEXT and PTY_KEYS_HOLD_FILE set, the answer to that
+text waits: FILE.waiting is made once the text shows, and the keys are
+typed once FILE exists, so that a test changes the world meanwhile.
+
 What the command wrote to the terminal is printed as it wrote it; the exit
 status is the command's.
 """
 
 import codecs
+import os
 import sys
 import time
 
@@ -28,8 +33,16 @@ child = pexpect.spawn(
     dimensions=(50, 250),
 )
 child.logfile_read = sys.stdout
+hold_text = os.environ.get("PTY_KEYS_HOLD_TEXT")
+hold_file = os.environ.get("PTY_KEYS_HOLD_FILE")
 for text, keys in zip(pairs[0::2], pairs[1::2]):
     child.expect_exact(text)
+    if hold_file and text == hold_text:
+        open(hold_file + ".waiting", "w").close()
+        for _ in range(900):
+            if os.path.exists(hold_file):
+                break
+            time.sleep(0.1)
     # Until the command reads keys in raw mode.
     time.sleep(0.5)
     child.send(codecs.decode(keys, "unicode_escape"))

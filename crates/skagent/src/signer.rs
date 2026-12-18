@@ -20,7 +20,7 @@ pub use age::purpose as decryption_purpose;
 pub(crate) use age::{Derived, Offer};
 pub use batch::BatchOutcome;
 use batch::SshOffer;
-pub(crate) use ssh::Making;
+pub(crate) use ssh::{Create, Making, NoCredentialOn};
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;

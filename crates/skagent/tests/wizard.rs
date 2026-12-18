@@ -94,6 +94,7 @@ fn the_command_without_questions_makes_the_same_key() -> Result<()> {
                 policy,
                 comment,
                 create_credential,
+                permit: None,
             } == key,
             "{command}"
         );

@@ -66,13 +66,14 @@ use crate::known_hosts::{self, KnownHosts};
 use crate::listing::{self, Held, Holder};
 use crate::loading::PreparedLoad;
 use crate::peer::{self, Client, OwnPrograms, Peer, Program};
+use crate::permits::Permits;
 use crate::pin_cache::CachePolicy;
 use crate::pin_cache::CredentialKey;
 use crate::popup::cancelled_in_popup;
 use crate::prompt::declined;
 use crate::signer::{
-    self, BatchOutcome, Candidate, Derived, LastWord, Making, Offer, Signer, SigningTicket,
-    decryption_purpose,
+    self, BatchOutcome, Candidate, Create, Derived, LastWord, Making, NoCredentialOn, Offer,
+    Signer, SigningTicket, decryption_purpose,
 };
 use crate::socket::PeerCheckedListener;
 use crate::unlocked::Unlocked;
@@ -175,6 +176,7 @@ impl SkAgent {
         Self {
             shared: Arc::new(Shared {
                 derived_destinations: std::sync::Mutex::new(Arc::new(destinations)),
+                permits: std::sync::Mutex::default(),
                 signer,
                 own,
                 state: Mutex::new(State {
@@ -326,6 +328,9 @@ struct Shared {
     /// the configuration's destinations with the host keys of the
     /// `known_hosts` files ([`SkAgent::name_hosts_from`]).
     derived_destinations: std::sync::Mutex<Arc<DerivedDestinations>>,
+    /// What refusals for want of the credential SSH keys are derived from
+    /// handed out: to create it on the plug-in they named.
+    permits: std::sync::Mutex<Permits>,
 }
 
 impl Shared {
@@ -821,7 +826,23 @@ impl AgentSession {
             policy,
             comment,
             create_credential,
+            permit,
         } = derived::decode_new_request(details)?;
+        let create = match (create_credential, permit) {
+            (false, _) => Create::Not,
+            (true, None) => Create::Anywhere,
+            (true, Some(permit)) => Create::On(
+                self.shared
+                    .permits
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take(&permit, Instant::now())
+                    .context(
+                        "the question this answers is older than ten minutes, or was answered \
+                         already: nothing is made; ask again",
+                    )?,
+            ),
+        };
         let mut user_id = [0_u8; skagent_fido::AGE_USER_ID_BYTES];
         rustix::rand::getrandom(&mut user_id, rustix::rand::GetRandomFlags::empty())
             .ok()
@@ -833,14 +854,23 @@ impl AgentSession {
             policy,
             id: DerivationId::random()?,
         };
-        let making = Making::New {
-            user_id,
-            create: create_credential,
-        };
+        let making = Making::New { user_id, create };
         let reply = match Box::pin(self.derive_and_note(making, descriptor, comment)).await {
             Ok(line) => derived::new_reply(&line)?,
-            Err(error) => match error.downcast_ref::<derived::NoCredential>() {
-                Some(missing) => derived::no_credential_reply(missing)?,
+            Err(error) => match error.downcast_ref::<NoCredentialOn>() {
+                Some(missing) => {
+                    // Creating it later goes to this plug-in alone.
+                    let permit = derived::Permit::random()?;
+                    self.shared
+                        .permits
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .grant(permit.clone(), missing.device.clone(), Instant::now());
+                    derived::no_credential_reply(&derived::NoCredential {
+                        security_key: missing.security_key.clone(),
+                        permit,
+                    })?
+                }
                 None => return Err(error),
             },
         };

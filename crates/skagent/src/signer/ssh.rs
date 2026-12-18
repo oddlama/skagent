@@ -350,18 +350,74 @@ impl Job for ConfirmJob<'_> {
 #[derive(Debug, Clone)]
 pub(crate) enum Making {
     /// A new key. Where the security key holds no credential, one is
-    /// created with this random user id if `create`, and the request
-    /// refused if not ([`derived::NoCredential`]).
+    /// created with this random user id as `create` allows, and the request
+    /// refused if it doesn't ([`NoCredentialOn`]).
     New {
         user_id: [u8; AGE_USER_ID_BYTES],
-        create: bool,
+        create: Create,
     },
     /// A key made before, derived again: the credential has to be there.
     /// Its public key, if the user named it: the key has to be that one.
     Recover(Option<KeyData>),
 }
 
+/// Whether a new key may create the credential SSH keys are derived from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Create {
+    /// No: a security key without it makes nothing.
+    Not,
+    /// On whichever security key is chosen (`--create-credential`).
+    Anywhere,
+    /// Only on this plug-in, which a refusal named and the user confirmed
+    /// creating it on: no other security key is asked anything.
+    On(DeviceIdentity),
+}
+
+/// The refusal of a new key on the plug-in `device` of the security key
+/// `security_key`, which holds no credential SSH keys are derived from,
+/// where creating one wasn't asked for: before any touch.
+#[derive(Debug)]
+pub(crate) struct NoCredentialOn {
+    pub security_key: String,
+    pub device: DeviceIdentity,
+}
+
+impl std::fmt::Display for NoCredentialOn {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "{} holds no credential SSH keys are derived from, and creating one wasn't asked for",
+            display::shown(&self.security_key, MAX_COMMENT_CHARS)
+        )
+    }
+}
+
+impl std::error::Error for NoCredentialOn {}
+
 impl Making {
+    /// Whether it may not create the credential SSH keys are derived from:
+    /// a new key that didn't ask to.
+    fn creates_nothing(&self) -> bool {
+        matches!(
+            self,
+            Self::New {
+                create: Create::Not,
+                ..
+            }
+        )
+    }
+
+    /// The one plug-in it may happen on, where it names one.
+    fn only_on(&self) -> Option<&DeviceIdentity> {
+        match self {
+            Self::New {
+                create: Create::On(device),
+                ..
+            } => Some(device),
+            Self::New { .. } | Self::Recover(_) => None,
+        }
+    }
+
     fn request(&self) -> Request {
         match self {
             Self::New { .. } => Request::CreateSshKey,
@@ -377,6 +433,7 @@ impl Making {
                 request: self.request(),
                 what: "a new SSH key",
                 doing: "creating",
+                done: "created",
                 wanted: "to create a new SSH key on",
                 purpose: "create it (the key blinks once, or twice the first time)",
             },
@@ -384,6 +441,7 @@ impl Making {
                 request: self.request(),
                 what: recovered,
                 doing: "recovering",
+                done: "recovered",
                 wanted: "to recover an SSH key from",
                 purpose: "recover it (the key blinks once)",
             },
@@ -1119,6 +1177,7 @@ impl Signer {
         // Looking takes the PIN and no touch: a wrong PIN, or a credential
         // that isn't the one known, never asks for one.
         let known = known.to_vec();
+        let only = making.only_on();
         let Opened {
             routed,
             pin,
@@ -1129,7 +1188,7 @@ impl Signer {
                 ticket,
                 session.as_deref_mut(),
                 (key, &creating),
-                security_key,
+                (security_key, only),
                 Arc::new(move |device, pin| {
                     let listed = device.ssh_credentials(pin)?;
                     derived::listed_credential(listed, &known)
@@ -1142,15 +1201,15 @@ impl Signer {
             creating: &creating,
             security_key: security_key.clone(),
         };
+        if listed.is_none() && making.creates_nothing() {
+            return Err(no_credential(security_key.as_ref(), &routed.identity));
+        }
         let (routed, pin, (credential, credential_key), again) = match (listed, &making) {
             (Some(found), _) => (routed, pin, found, false),
             (None, Making::Recover(_)) => bail!(
                 "the security key holds no credential SSH keys are derived from, so no key of it \
                  is recovered from it"
             ),
-            (None, &Making::New { create: false, .. }) => {
-                return Err(no_credential(security_key.as_ref()));
-            }
             (None, &Making::New { user_id, .. }) => {
                 let (routed, pin, made) = shown
                     .run(
@@ -1294,8 +1353,12 @@ fn key_mismatch(descriptor: &Descriptor) -> anyhow::Error {
 
 /// The refusal of a new key on `security_key`, which holds no credential SSH
 /// keys are derived from, where creating one wasn't asked for: before any
-/// touch.
-fn no_credential(security_key: Option<&skagent_popup::SecurityKey>) -> anyhow::Error {
+/// touch. It names the plug-in, `device`, which a permit binds a request
+/// that creates it to.
+fn no_credential(
+    security_key: Option<&skagent_popup::SecurityKey>,
+    device: &DeviceIdentity,
+) -> anyhow::Error {
     let security_key =
         security_key.map_or_else(|| "the security key".to_owned(), |known| known.name.clone());
     tracing::info!(
@@ -1303,5 +1366,8 @@ fn no_credential(security_key: Option<&skagent_popup::SecurityKey>) -> anyhow::E
         "the security key holds no credential SSH keys are derived from, and creating one \
          wasn't asked for: nothing is made"
     );
-    anyhow::Error::new(derived::NoCredential { security_key })
+    anyhow::Error::new(NoCredentialOn {
+        security_key,
+        device: device.clone(),
+    })
 }

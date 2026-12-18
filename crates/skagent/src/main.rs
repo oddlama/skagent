@@ -196,6 +196,7 @@ fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
                 policy,
                 comment,
                 create_credential,
+                permit: None,
             };
             let line = match runtime.block_on(client::ssh_new(&age_socket(socket)?, &key))? {
                 Ok(line) => line,

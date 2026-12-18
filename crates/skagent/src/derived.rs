@@ -1583,6 +1583,10 @@ pub struct NewKey {
     /// a security key that holds none: never unless asked, since it changes
     /// the security key and decides where every later key comes from.
     pub create_credential: bool,
+    /// With `create_credential`: only on the plug-in a refusal named and
+    /// handed this out for ([`NoCredential::permit`]), which the user
+    /// confirmed creating it on.
+    pub permit: Option<Permit>,
 }
 
 impl NewKey {
@@ -1595,7 +1599,56 @@ impl NewKey {
             policy,
             comment: comment.map(str::to_owned),
             create_credential: false,
+            permit: None,
         }
+    }
+}
+
+/// What lets a request create the credential on the one plug-in a refusal
+/// named: 16 random bytes the agent hands out, as 32 hex digits on the
+/// wire. Compared in constant time.
+#[derive(Clone)]
+pub struct Permit([u8; DERIVATION_ID_BYTES]);
+
+impl Permit {
+    /// A fresh permit.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the system has no randomness to give.
+    pub fn random() -> Result<Self> {
+        DerivationId::random().map(|random| Self(*random.bytes()))
+    }
+}
+
+impl PartialEq for Permit {
+    fn eq(&self, other: &Self) -> bool {
+        bool::from(subtle::ConstantTimeEq::ct_eq(&self.0[..], &other.0[..]))
+    }
+}
+
+impl Eq for Permit {}
+
+impl fmt::Display for Permit {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&hex(&self.0))
+    }
+}
+
+impl fmt::Debug for Permit {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Permit(<redacted>)")
+    }
+}
+
+impl FromStr for Permit {
+    type Err = anyhow::Error;
+
+    fn from_str(text: &str) -> Result<Self> {
+        let id: DerivationId = text
+            .parse()
+            .context("a permit is 32 lowercase hex digits")?;
+        Ok(Self(*id.bytes()))
     }
 }
 
@@ -1613,6 +1666,9 @@ const NO_CREDENTIAL: &str = "no-credential";
 pub struct NoCredential {
     /// The security key, as the popup names it.
     pub security_key: String,
+    /// What lets a request create the credential on this plug-in of it,
+    /// and on no other ([`NewKey::permit`]).
+    pub permit: Permit,
 }
 
 impl fmt::Display for NoCredential {
@@ -1631,20 +1687,36 @@ impl std::error::Error for NoCredential {}
 /// A request for the new derived key `key`: its policy and comment; then
 /// its type for a portable key that isn't `ssh-ed25519`; then its type and
 /// `host` for a per-host key; and where creating the credential is allowed,
-/// its type, its mode and `create-credential`. A portable `ssh-ed25519`
+/// its type, its mode and `create-credential`, and the permit that binds it
+/// to one plug-in, if any. A portable `ssh-ed25519`
 /// key's request is the one agents knew before there were types and
 /// per-host keys; what comes after it makes those agents refuse the others.
 /// Agents from before the credential needed asking for create it anyway.
 ///
 /// # Errors
 ///
-/// Returns an error for a comment [`check_comment`] refuses.
+/// Returns an error for a comment [`check_comment`] refuses, or a permit
+/// without creating.
 pub fn new_request(key: &NewKey) -> Result<Vec<u8>> {
     let comment = key.comment.as_deref().unwrap_or_default();
     check_comment(comment)?;
     let (policy, key_type, mode) = (key.policy.label(), key.key_type.label(), key.mode.label());
-    if key.create_credential {
-        return encode_strings(&[policy, comment, key_type, mode, CREATE_CREDENTIAL]);
+    match (key.create_credential, &key.permit) {
+        (true, Some(permit)) => {
+            return encode_strings(&[
+                policy,
+                comment,
+                key_type,
+                mode,
+                CREATE_CREDENTIAL,
+                &permit.to_string(),
+            ]);
+        }
+        (true, None) => {
+            return encode_strings(&[policy, comment, key_type, mode, CREATE_CREDENTIAL]);
+        }
+        (false, Some(_)) => bail!("a permit goes with creating the credential"),
+        (false, None) => {}
     }
     match (key.mode, key.key_type) {
         (Mode::Portable, KeyType::Ed25519) => encode_strings(&[policy, comment]),
@@ -1659,8 +1731,9 @@ pub fn new_request(key: &NewKey) -> Result<Vec<u8>> {
 ///
 /// Returns an error for anything but a request [`new_request`] makes.
 pub fn decode_new_request(details: &[u8]) -> Result<NewKey> {
-    let texts = decode_string_list(details, 5)?;
+    let texts = decode_string_list(details, 6)?;
     let mut create_credential = false;
+    let mut permit = None;
     let (policy, comment, key_type, mode) = match texts.as_slice() {
         [policy, comment] => (policy, comment, KeyType::Ed25519, Mode::Portable),
         [policy, comment, key_type] => {
@@ -1678,12 +1751,17 @@ pub fn decode_new_request(details: &[u8]) -> Result<NewKey> {
             );
             (policy, comment, key_type.parse()?, Mode::Host)
         }
-        [policy, comment, key_type, mode, create] => {
+        [policy, comment, key_type, mode, create, rest @ ..] => {
             ensure!(
                 create == CREATE_CREDENTIAL,
                 "a request for a new key ends with {CREATE_CREDENTIAL}, if anything"
             );
             create_credential = true;
+            permit = match rest {
+                [] => None,
+                [bound] => Some(bound.parse()?),
+                _ => bail!("a request for a new key with more after its permit"),
+            };
             (policy, comment, key_type.parse()?, mode.parse()?)
         }
         _ => bail!(
@@ -1699,6 +1777,7 @@ pub fn decode_new_request(details: &[u8]) -> Result<NewKey> {
         policy: policy.parse()?,
         comment: Some(comment.clone()).filter(|comment| !comment.is_empty()),
         create_credential,
+        permit,
     })
 }
 
@@ -1719,7 +1798,11 @@ pub fn new_reply(line: &str) -> Result<Vec<u8>> {
 ///
 /// Returns an error if it is too long to send.
 pub fn no_credential_reply(missing: &NoCredential) -> Result<Vec<u8>> {
-    encode_strings(&[NO_CREDENTIAL, &missing.security_key])
+    encode_strings(&[
+        NO_CREDENTIAL,
+        &missing.security_key,
+        &missing.permit.to_string(),
+    ])
 }
 
 /// What a request for a new derived key came to: the new key's line, or a
@@ -1730,18 +1813,19 @@ pub fn no_credential_reply(missing: &NoCredential) -> Result<Vec<u8>> {
 /// Returns an error for anything but a reply [`new_reply`] or
 /// [`no_credential_reply`] makes.
 pub fn decode_new_key_reply(details: &[u8]) -> Result<std::result::Result<String, NoCredential>> {
-    match decode_string_list(details, 2)?.as_slice() {
+    match decode_string_list(details, 3)?.as_slice() {
         [line] => {
             check_line(line)?;
             Ok(Ok(line.clone()))
         }
-        [status, security_key] if status == NO_CREDENTIAL => {
+        [status, security_key, permit] if status == NO_CREDENTIAL => {
             ensure!(
                 security_key.len() <= MAX_COMMENT_BYTES,
                 "a security key's name of more than {MAX_COMMENT_BYTES} bytes"
             );
             Ok(Err(NoCredential {
                 security_key: security_key.clone(),
+                permit: permit.parse()?,
             }))
         }
         _ => bail!("not a reply to a request for a new key"),

@@ -494,6 +494,7 @@ impl Signer {
             request: Request::Create,
             what: "a new age identity",
             doing: "creating",
+            done: "created",
             wanted: "to create a new age identity on",
             purpose: "create it (the key blinks twice)",
         };
@@ -509,7 +510,7 @@ impl Signer {
                 ticket,
                 session.as_deref_mut(),
                 (key, &creating),
-                security_key,
+                (security_key, None),
                 Arc::new(move |device, pin| {
                     let existing = device.age_credentials(pin)?;
                     ensure!(

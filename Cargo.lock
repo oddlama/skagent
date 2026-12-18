@@ -2310,6 +2310,7 @@ dependencies = [
  "skagent-tpm",
  "ssh-agent-lib",
  "ssh-key",
+ "subtle",
  "tempfile",
  "tokio",
  "toml",

@@ -10,7 +10,7 @@ use anyhow::{Context as _, Result, ensure};
 use signature::Verifier as _;
 use skagent::derived::{
     DerivationId, DerivedKey, DerivedKeys, DerivedSeed, Descriptor, KeyType, MAX_COMMENT_BYTES,
-    MAX_KEYS, MAX_RECOVERY_BYTES, MachineKey, Mode, NewKey, NoCredential, Policy, Recovery,
+    MAX_KEYS, MAX_RECOVERY_BYTES, MachineKey, Mode, NewKey, NoCredential, Permit, Policy, Recovery,
     UnlockReply, decode_new_key_reply, decode_new_reply, decode_new_request,
     decode_recover_request, decode_unlock_reply, decode_unlock_request, listed_credential,
     new_reply, new_request, no_credential_reply, recover_request, unlock_reply, unlock_request,
@@ -725,11 +725,35 @@ fn creating_the_credential_is_asked_for_or_not_at_all() -> Result<()> {
         decode_new_request(&with(&["ed25519", "portable", "create-credential"])?)?
             .create_credential
     );
+    // Bound to one plug-in by a permit, which only goes with creating.
+    let permit = Permit::random()?;
+    let bound = NewKey {
+        create_credential: true,
+        permit: Some(permit.clone()),
+        ..NewKey::portable(KeyType::Ed25519, Policy::Touch, Some("bound"))
+    };
+    ensure!(decode_new_request(&new_request(&bound)?)? == bound);
+    ensure!(
+        new_request(&NewKey {
+            create_credential: false,
+            ..bound.clone()
+        })
+        .is_err(),
+        "a permit without creating"
+    );
+    ensure!(Permit::random()? != permit, "two permits alike");
     for wrong in [
         with(&["ed25519", "portable", "create"])?,
         with(&["ed25519", "portable", ""])?,
         with(&["ed25519", "machine", "create-credential"])?,
-        with(&["ed25519", "portable", "create-credential", "more"])?,
+        with(&["ed25519", "portable", "create-credential", "0123"])?,
+        with(&[
+            "ed25519",
+            "portable",
+            "create-credential",
+            &Permit::random()?.to_string(),
+            "more",
+        ])?,
     ] {
         ensure!(decode_new_request(&wrong).is_err(), "accepted {wrong:?}");
     }
@@ -744,12 +768,20 @@ fn a_reply_says_which_security_key_holds_no_credential() -> Result<()> {
     ensure!(decode_new_key_reply(&new_reply(&line)?)? == Ok(line));
     let missing = NoCredential {
         security_key: "work key".to_owned(),
+        permit: Permit::random()?,
     };
-    ensure!(decode_new_key_reply(&no_credential_reply(&missing)?)? == Err(missing));
+    ensure!(decode_new_key_reply(&no_credential_reply(&missing)?)? == Err(missing.clone()));
+    ensure!(
+        !format!("{missing:?}").contains(&missing.permit.to_string()),
+        "the permit in Debug"
+    );
     for wrong in [
         no_credential_reply(&NoCredential {
             security_key: "x".repeat(MAX_COMMENT_BYTES + 1),
+            permit: Permit::random()?,
         })?,
+        // A permit that isn't one.
+        encode(&["no-credential", "work key", "0123"])?,
         new_reply("not a key line")?,
         unlock_reply(UnlockReply {
             seconds: 1,
@@ -759,6 +791,17 @@ fn a_reply_says_which_security_key_holds_no_credential() -> Result<()> {
         ensure!(decode_new_key_reply(&wrong).is_err(), "accepted {wrong:?}");
     }
     Ok(())
+}
+
+/// `texts` as the messages of `skagent ssh` encode them: version 2, each
+/// with its length.
+fn encode(texts: &[&str]) -> Result<Vec<u8>> {
+    let mut bytes = vec![2_u8];
+    for text in texts {
+        bytes.extend(u32::try_from(text.len())?.to_be_bytes());
+        bytes.extend(text.as_bytes());
+    }
+    Ok(bytes)
 }
 
 /// A post-quantum key of seed `byte` and `policy`, its descriptor's id

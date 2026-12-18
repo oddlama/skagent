@@ -245,6 +245,7 @@ fn new_ssh_key(runtime: &tokio::runtime::Runtime, socket: &Path) -> Result<()> {
         policy,
         comment,
         create_credential: first,
+        permit: None,
     };
     let line = match make_ssh_key(runtime, socket, &key)? {
         Ok(line) => line,
@@ -267,7 +268,9 @@ fn new_ssh_key(runtime: &tokio::runtime::Runtime, socket: &Path) -> Result<()> {
             if go == Go::Stop {
                 bail!("stopped: nothing was made");
             }
+            // There and nowhere else: the agent refuses another plug-in.
             key.create_credential = true;
+            key.permit = Some(missing.permit);
             make_ssh_key(runtime, socket, &key)?
                 .map_err(|missing| anyhow::Error::new(missing).context("creating the credential"))?
         }
