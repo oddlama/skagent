@@ -138,7 +138,7 @@ pkgs.testers.runNixOSTest {
         assert "Your first SSH key here" in out, out
         # No TPM here: no question about one.
         assert "which you can't open" in out and "Which machines" not in out, out
-        assert "The same without questions: skagent ssh new --create-credential --comment first" in out, out
+        assert "The same without questions: skagent ssh new --create-credential --comment=first" in out, out
         line = re.search(r"ssh-ed25519 AAAA\S+ skagent:v1:portable:touch:[0-9a-f]{32} first", out)
         assert line, out
         assert (prompts(), touches()) == (before[0] + 1, before[1] + 2), (before, prompts(), touches())
@@ -153,6 +153,29 @@ pkgs.testers.runNixOSTest {
         assert "The same without questions: skagent ssh new --type mldsa44-ed25519 --policy unlocked\r\n" in out, out
         assert re.search(r"ssh-mldsa44-ed25519 AAAA\S+ skagent:v1:portable:unlocked:mldsa44-ed25519:[0-9a-f]{32}", out), out
         assert touches() == before_touches + 1
+
+    with subtest("the command it names makes the same: a socket given, a comment like an option"):
+        start_wizard(
+            [(what, "\\r"), (kind, "\\r"), (when, "\\r"), (comment, "-prod\\r")],
+            command="sh -c 'unset SKAGENT_AGE_SOCKET; skagent new --age-socket ${ageSocket}'",
+        )
+        touched()
+        machine.wait_for_file("/home/alice/job.status", timeout=60)
+        out = machine.succeed("cat /home/alice/job.out")
+        assert machine.succeed("cat /home/alice/job.status").strip() == "0", out
+        named = re.search(r"The same without questions: (.*?)\r?\n", out)
+        assert named, out
+        command = named.group(1)
+        assert command == "skagent ssh new --age-socket ${ageSocket} --comment=-prod", command
+        # It works where the wizard did, without the variable.
+        machine.succeed("rm -f /home/alice/job.status")
+        script = f"unset SKAGENT_AGE_SOCKET; {command} > ~/job.out 2>&1; echo $? > ~/job.status"
+        machine.succeed(f"su - alice -c {shlex.quote(script)} >/dev/null 2>&1 &")
+        touched()
+        machine.wait_for_file("/home/alice/job.status", timeout=60)
+        again = machine.succeed("cat /home/alice/job.out")
+        assert machine.succeed("cat /home/alice/job.status").strip() == "0", again
+        assert re.search(r"ssh-ed25519 AAAA\S+ skagent:v1:portable:touch:[0-9a-f]{32} -prod", again), again
 
     with subtest("a key whose line can't be written says that it was made"):
         start_wizard(
@@ -181,7 +204,7 @@ pkgs.testers.runNixOSTest {
         before = (prompts(), touches())
         status, out = wizard([(what, "\\r"), (kind, "\\r"), (when, "\\r"), (comment, "second key\\r"), (no_credential, "\\r")], 2)
         assert status == 0, out
-        assert "skagent ssh new --create-credential --comment 'second key'" in out, out
+        assert "skagent ssh new --create-credential --comment='second key'" in out, out
         assert re.search(r"ssh-ed25519 AAAA\S+ skagent:v1:portable:touch:[0-9a-f]{32} second key", out), out
         # The PIN for the listing, and again for the request that creates.
         assert (prompts(), touches()) == (before[0] + 2, before[1] + 2), (before, prompts(), touches())

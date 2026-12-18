@@ -3,12 +3,16 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![forbid(unsafe_code)]
 
+use std::path::Path;
+
 use anyhow::{Result, bail, ensure};
 use clap::Parser as _;
 use skagent::cli::{Cli, Command, SshCommand};
 use skagent::derived::{KeyType, Mode, NewKey, Policy};
 use skagent::listing::{AgeIdentity, DerivedKey, Keys, Listing, SecurityKey};
-use skagent::wizard::{age_command, first_ssh_key, knows_age_identity, shell_word, ssh_command};
+use skagent::wizard::{
+    age_command, first_ssh_key, knows_age_identity, named_socket, shell_word, ssh_command,
+};
 
 fn derived() -> DerivedKey {
     DerivedKey {
@@ -50,10 +54,12 @@ fn a_first_ssh_key_is_one_this_machine_knows_none_before() -> Result<()> {
     Ok(())
 }
 
-/// The command named at the end makes the same key: it is skagent's own
-/// command line, read back.
+/// The command named at the end makes the same key through the same
+/// socket: it is skagent's own command line, read back, also for a
+/// comment that starts like an option.
 #[test]
 fn the_command_without_questions_makes_the_same_key() -> Result<()> {
+    let socket = Path::new("/run/user/1000/elsewhere-age.sock");
     let keys = [
         NewKey::portable(KeyType::Ed25519, Policy::Touch, None),
         NewKey {
@@ -69,49 +75,78 @@ fn the_command_without_questions_makes_the_same_key() -> Result<()> {
             create_credential: true,
             ..NewKey::portable(KeyType::Ed25519, Policy::Unlocked, Some("work-laptop"))
         },
+        NewKey::portable(KeyType::Ed25519, Policy::Touch, Some("--help")),
+        NewKey::portable(KeyType::Ed25519, Policy::Touch, Some("-prod")),
     ];
     for key in keys {
-        let command = ssh_command(&key);
-        let cli = Cli::try_parse_from(command.split(' '))?;
-        let Command::Ssh(args) = cli.command else {
-            bail!("{command} isn't skagent ssh");
-        };
-        let SshCommand::New {
-            comment,
-            key_type,
-            policy,
-            host,
-            create_credential,
-            ..
-        } = args.command
-        else {
-            bail!("{command} isn't skagent ssh new");
-        };
-        ensure!(
-            NewKey {
-                mode: if host { Mode::Host } else { Mode::Portable },
+        for named in [None, Some(socket)] {
+            let command = ssh_command(&key, named);
+            let cli = Cli::try_parse_from(command.split(' '))
+                .map_err(|error| anyhow::anyhow!("{command}: {error}"))?;
+            let Command::Ssh(args) = cli.command else {
+                bail!("{command} isn't skagent ssh");
+            };
+            let SshCommand::New {
+                socket: given,
+                comment,
                 key_type,
                 policy,
-                comment,
+                host,
                 create_credential,
-                permit: None,
-            } == key,
-            "{command}"
-        );
+            } = args.command
+            else {
+                bail!("{command} isn't skagent ssh new");
+            };
+            ensure!(given.age_socket.as_deref() == named, "{command}");
+            ensure!(
+                NewKey {
+                    mode: if host { Mode::Host } else { Mode::Portable },
+                    key_type,
+                    policy,
+                    comment,
+                    create_credential,
+                    permit: None,
+                } == key,
+                "{command}"
+            );
+        }
     }
     ensure!(
-        ssh_command(&NewKey::portable(KeyType::Ed25519, Policy::Touch, None)) == "skagent ssh new"
+        ssh_command(
+            &NewKey::portable(KeyType::Ed25519, Policy::Touch, None),
+            None
+        ) == "skagent ssh new"
     );
     ensure!(
-        ssh_command(&NewKey::portable(
-            KeyType::Ed25519,
-            Policy::Touch,
-            Some("work laptop")
-        )) == "skagent ssh new --comment 'work laptop'"
+        ssh_command(
+            &NewKey::portable(KeyType::Ed25519, Policy::Touch, Some("work laptop")),
+            None
+        ) == "skagent ssh new --comment='work laptop'"
     );
+    ensure!(age_command(false, None) == "skagent age new");
     ensure!(
-        age_command(false) == "skagent age new" && age_command(true) == "skagent age new --another"
+        age_command(true, Some(socket))
+            == "skagent age new --age-socket /run/user/1000/elsewhere-age.sock --another"
     );
+    let Command::Age(age) =
+        Cli::try_parse_from(age_command(true, Some(socket)).split(' '))?.command
+    else {
+        bail!("not skagent age");
+    };
+    ensure!(matches!(
+        age.command,
+        skagent::cli::AgeCommand::New { another: true, .. }
+    ));
+    Ok(())
+}
+
+/// The socket is named where the environment doesn't name it already.
+#[test]
+fn a_socket_is_named_where_the_environment_doesnt() -> Result<()> {
+    let socket = Path::new("/run/user/1000/skagent-age.sock");
+    ensure!(named_socket(socket, None) == Some(socket));
+    ensure!(named_socket(socket, Some(socket.as_os_str())).is_none());
+    ensure!(named_socket(socket, Some(std::ffi::OsStr::new("/elsewhere.sock"))) == Some(socket));
     Ok(())
 }
 

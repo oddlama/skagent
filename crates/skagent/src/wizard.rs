@@ -44,10 +44,12 @@ pub fn knows_age_identity(listing: &Listing) -> bool {
             .any(|security_key| !security_key.keys.age_identities.is_empty())
 }
 
-/// The command that makes `key` without questions.
+/// The command that makes `key` without questions, through the socket
+/// `named` if the environment doesn't name it already.
 #[must_use]
-pub fn ssh_command(key: &NewKey) -> String {
+pub fn ssh_command(key: &NewKey, named: Option<&Path>) -> String {
     let mut command = "skagent ssh new".to_owned();
+    push_socket(&mut command, named);
     if key.key_type != KeyType::Ed25519 {
         command.push_str(" --type ");
         command.push_str(key.key_type.label());
@@ -63,19 +65,30 @@ pub fn ssh_command(key: &NewKey) -> String {
         command.push_str(" --create-credential");
     }
     if let Some(comment) = &key.comment {
-        command.push_str(" --comment ");
+        // Joined to its option: a comment like `--help` is a value then.
+        command.push_str(" --comment=");
         command.push_str(&shell_word(comment));
     }
     command
 }
 
-/// The command that makes an age identity without questions.
+/// The command that makes an age identity without questions, through the
+/// socket `named` if the environment doesn't name it already.
 #[must_use]
-pub fn age_command(another: bool) -> String {
+pub fn age_command(another: bool, named: Option<&Path>) -> String {
+    let mut command = "skagent age new".to_owned();
+    push_socket(&mut command, named);
     if another {
-        "skagent age new --another".to_owned()
-    } else {
-        "skagent age new".to_owned()
+        command.push_str(" --another");
+    }
+    command
+}
+
+/// Adds `--age-socket` with `named` to `command`, if it names one.
+fn push_socket(command: &mut String, named: Option<&Path>) {
+    if let Some(named) = named {
+        command.push_str(" --age-socket ");
+        command.push_str(&shell_word(&named.to_string_lossy()));
     }
 }
 
@@ -125,13 +138,16 @@ enum Go {
 }
 
 /// Asks what to make, makes it through the agent at `socket`, and prints
-/// what it is: an SSH key's line, an identity's recipient, on stdout.
+/// what it is: an SSH key's line, an identity's recipient, on stdout. The
+/// command it names to do the same names `socket` too, where the
+/// environment doesn't ([`named_socket`]).
 ///
 /// # Errors
 ///
 /// Returns an error without a terminal, if the user stops, or if the agent
 /// can't be reached or refuses.
 pub fn run(runtime: &tokio::runtime::Runtime, socket: &Path) -> Result<()> {
+    let named = named_socket(socket, std::env::var_os("SKAGENT_AGE_SOCKET").as_deref());
     ensure_terminal()?;
     let color = crate::output::color_enabled(
         io::stderr().is_terminal(),
@@ -146,8 +162,8 @@ pub fn run(runtime: &tokio::runtime::Runtime, socket: &Path) -> Result<()> {
         .item(What::Ssh, "An SSH key", "for logins and git signatures")
         .item(What::Age, "An age identity", "to decrypt files"))?
     {
-        What::Ssh => new_ssh_key(runtime, socket),
-        What::Age => new_age_identity(runtime, socket),
+        What::Ssh => new_ssh_key(runtime, (socket, named)),
+        What::Age => new_age_identity(runtime, (socket, named)),
     };
     if let Err(error) = &made {
         // Why follows, as for every command. That nothing was made is only
@@ -202,8 +218,78 @@ fn stopped(error: io::Error) -> anyhow::Error {
     }
 }
 
+/// The socket a command has to name to reach the agent at `socket`, in an
+/// environment whose `SKAGENT_AGE_SOCKET` is `variable`: none where that
+/// names it already. Where the socket is the default, naming it does no
+/// harm.
+#[must_use]
+pub fn named_socket<'a>(socket: &'a Path, variable: Option<&std::ffi::OsStr>) -> Option<&'a Path> {
+    (variable != Some(socket.as_os_str())).then_some(socket)
+}
+
 /// Asks for an SSH key, makes it, and prints its line.
-fn new_ssh_key(runtime: &tokio::runtime::Runtime, socket: &Path) -> Result<()> {
+fn new_ssh_key(
+    runtime: &tokio::runtime::Runtime,
+    (socket, named): (&Path, Option<&Path>),
+) -> Result<()> {
+    let mut key = ssh_key_questions()?;
+    let listing = runtime
+        .block_on(crate::client::list(socket))
+        .context("asking the agent which keys it knows")?;
+    let first = first_ssh_key(&listing);
+    if first {
+        cliclack::log::info(
+            "Your first SSH key here: if the security key holds no credential for SSH keys yet, \
+             skagent creates one on it, with one more touch.",
+        )?;
+    }
+    key.create_credential = first;
+    let line = match make_ssh_key(runtime, socket, &key)? {
+        Ok(line) => line,
+        Err(missing) => {
+            let named = plain(&missing.security_key, MAX_COMMENT_CHARS);
+            let go = ask(cliclack::select(format!(
+                "{named} holds no credential for SSH keys. The SSH keys skagent knows come \
+                     from another security key."
+            ))
+            .item(
+                Go::On,
+                format!("Create the credential on {named}"),
+                "the PIN again, then two touches",
+            )
+            .item(
+                Go::Stop,
+                "Stop",
+                "and plug in the security key your SSH keys come from",
+            ))?;
+            if go == Go::Stop {
+                return Err(anyhow::Error::new(Stopped));
+            }
+            // There and nowhere else: the agent refuses another plug-in.
+            key.create_credential = true;
+            key.permit = Some(missing.permit);
+            make_ssh_key(runtime, socket, &key)?
+                .map_err(|missing| anyhow::Error::new(missing).context("creating the credential"))?
+        }
+    };
+    cliclack::log::remark(format!(
+        "The same without questions: {}",
+        ssh_command(&key, named)
+    ))?;
+    cliclack::outro(
+        "Its public key line follows, for authorized_keys. Its comment starts with the key's \
+         recovery descriptor: keep it with the line.",
+    )?;
+    writeln!(io::stdout(), "{line}").context(
+        "the key was made, and skagent knows it, but its line couldn't be written: `skagent ssh \
+         list` prints it",
+    )
+}
+
+/// What the SSH key is to be, asked: its type, when it takes a touch, for
+/// which machines, its comment. Creating the credential is for the caller
+/// to decide.
+fn ssh_key_questions() -> Result<NewKey> {
     let key_type = ask(cliclack::select("Which kind of SSH key?")
         .item(KeyType::Ed25519, "ssh-ed25519", "every server takes it")
         .item(
@@ -249,61 +335,14 @@ fn new_ssh_key(runtime: &tokio::runtime::Runtime, socket: &Path) -> Result<()> {
         .interact()
         .map_err(stopped)?;
     let comment = Some(comment.trim().to_owned()).filter(|comment| !comment.is_empty());
-    let listing = runtime
-        .block_on(crate::client::list(socket))
-        .context("asking the agent which keys it knows")?;
-    let first = first_ssh_key(&listing);
-    if first {
-        cliclack::log::info(
-            "Your first SSH key here: if the security key holds no credential for SSH keys yet, \
-             skagent creates one on it, with one more touch.",
-        )?;
-    }
-    let mut key = NewKey {
+    Ok(NewKey {
         mode,
         key_type,
         policy,
         comment,
-        create_credential: first,
+        create_credential: false,
         permit: None,
-    };
-    let line = match make_ssh_key(runtime, socket, &key)? {
-        Ok(line) => line,
-        Err(missing) => {
-            let named = plain(&missing.security_key, MAX_COMMENT_CHARS);
-            let go = ask(cliclack::select(format!(
-                "{named} holds no credential for SSH keys. The SSH keys skagent knows come \
-                     from another security key."
-            ))
-            .item(
-                Go::On,
-                format!("Create the credential on {named}"),
-                "the PIN again, then two touches",
-            )
-            .item(
-                Go::Stop,
-                "Stop",
-                "and plug in the security key your SSH keys come from",
-            ))?;
-            if go == Go::Stop {
-                return Err(anyhow::Error::new(Stopped));
-            }
-            // There and nowhere else: the agent refuses another plug-in.
-            key.create_credential = true;
-            key.permit = Some(missing.permit);
-            make_ssh_key(runtime, socket, &key)?
-                .map_err(|missing| anyhow::Error::new(missing).context("creating the credential"))?
-        }
-    };
-    cliclack::log::remark(format!("The same without questions: {}", ssh_command(&key)))?;
-    cliclack::outro(
-        "Its public key line follows, for authorized_keys. Its comment starts with the key's \
-         recovery descriptor: keep it with the line.",
-    )?;
-    writeln!(io::stdout(), "{line}").context(
-        "the key was made, and skagent knows it, but its line couldn't be written: `skagent ssh \
-         list` prints it",
-    )
+    })
 }
 
 /// Asks the agent for `key`, showing that it waits for the PIN and a touch.
@@ -331,7 +370,10 @@ fn make_ssh_key(
 }
 
 /// Asks for an age identity, makes it, and prints its recipient.
-fn new_age_identity(runtime: &tokio::runtime::Runtime, socket: &Path) -> Result<()> {
+fn new_age_identity(
+    runtime: &tokio::runtime::Runtime,
+    (socket, named): (&Path, Option<&Path>),
+) -> Result<()> {
     let listing = runtime
         .block_on(crate::client::list(socket))
         .context("asking the agent which keys it knows")?;
@@ -358,7 +400,7 @@ fn new_age_identity(runtime: &tokio::runtime::Runtime, socket: &Path) -> Result<
     let recipient = made?;
     cliclack::log::remark(format!(
         "The same without questions: {}",
-        age_command(another)
+        age_command(another, named)
     ))?;
     cliclack::outro(
         "Its recipient follows: encrypt to it with `age -r`. It exists on this security key \
