@@ -94,8 +94,8 @@ activation: the ssh-agent socket, and for [age](#age) a second socket unit with
 ### Making a key, step by step
 
 `skagent new` asks what to make, one question at a time, each a list to
-pick from with the arrow keys: an SSH key (which kind, when it takes a
-touch, for which machines, a comment) or an
+pick from with the arrow keys: an SSH key (when it asks for a touch, for
+which machines, which kind, a name) or an
 [age identity](#age). Then the PIN and a touch, as for any key.
 
 ```console
@@ -105,15 +105,16 @@ $ skagent new
 ◇  What do you want to make?
 │  An SSH key
 │
-◆  Which kind of SSH key?
-│  ● ssh-ed25519 (every server takes it)
-│  ○ ssh-mldsa44-ed25519
+◆  When should it ask for a touch?
+│  ● Every time it signs
+│  ○ Once, then not until you lock the screen or unplug the key
+│  ○ Once, then not until you lock the screen, even unplugged
 └
 ```
 
 It ends with the key's line for `authorized_keys` (or the identity's
-recipient) and the command that makes the same without questions, for
-scripts and next time. Your first SSH key creates the credential such keys
+recipient), where it goes and how to try it, and the command that makes the
+same without questions, for scripts and next time. Your first SSH key creates the credential such keys
 come from on the security key; after that, a security key without it is
 named and you're asked before it gets one. Escape or Ctrl-C at a question
 makes nothing.

@@ -159,7 +159,11 @@ pub fn run(runtime: &tokio::runtime::Runtime, socket: &Path) -> Result<()> {
     cliclack::set_theme(Plain);
     cliclack::intro("skagent new")?;
     let made = match ask(cliclack::select("What do you want to make?")
-        .item(What::Ssh, "An SSH key", "for logins and git signatures")
+        .item(
+            What::Ssh,
+            "An SSH key",
+            "to log in to servers and sign git commits",
+        )
         .item(What::Age, "An age identity", "to decrypt files"))?
     {
         What::Ssh => new_ssh_key(runtime, (socket, named)),
@@ -170,9 +174,9 @@ pub fn run(runtime: &tokio::runtime::Runtime, socket: &Path) -> Result<()> {
         // said where it is known: once the agent asked a security key
         // anything, it may have created a credential before it failed.
         if error.downcast_ref::<Stopped>().is_some() {
-            cliclack::outro_cancel("Nothing was made")?;
+            cliclack::outro_cancel("Nothing was made.")?;
         } else {
-            cliclack::outro_cancel("Ended by the error below")?;
+            cliclack::outro_cancel("Stopped by the error below.")?;
         }
     }
     made
@@ -239,8 +243,8 @@ fn new_ssh_key(
     let first = first_ssh_key(&listing);
     if first {
         cliclack::log::info(
-            "Your first SSH key here: if the security key holds no credential for SSH keys yet, \
-             skagent creates one on it, with one more touch.",
+            "Your security key will blink: touch it each time. The first SSH key made on it \
+             takes one more touch, to create the credential.",
         )?;
     }
     key.create_credential = first;
@@ -249,19 +253,15 @@ fn new_ssh_key(
         Err(missing) => {
             let named = plain(&missing.security_key, MAX_COMMENT_CHARS);
             let go = ask(cliclack::select(format!(
-                "{named} holds no credential for SSH keys. The SSH keys skagent knows come \
-                     from another security key."
+                "{named} has no credential for SSH keys yet. The SSH keys skagent knows were \
+                 made with another security key."
             ))
             .item(
                 Go::On,
                 format!("Create the credential on {named}"),
-                "the PIN again, then two touches",
+                "your PIN again, then two touches",
             )
-            .item(
-                Go::Stop,
-                "Stop",
-                "and plug in the security key your SSH keys come from",
-            ))?;
+            .item(Go::Stop, "Stop", ""))?;
             if go == Go::Stop {
                 return Err(anyhow::Error::new(Stopped));
             }
@@ -276,38 +276,51 @@ fn new_ssh_key(
         "The same without questions: {}",
         ssh_command(&key, named)
     ))?;
-    cliclack::outro(
-        "Its public key line follows, for authorized_keys. Its comment starts with the key's \
-         recovery descriptor: keep it with the line.",
+    cliclack::log::remark(
+        "Add this line to ~/.ssh/authorized_keys on your servers, or paste it into GitHub's SSH \
+         keys. Keep it: its comment holds the key's recovery descriptor.",
     )?;
+    cliclack::log::remark(after_ssh_key(key.mode))?;
+    cliclack::outro("To try it with GitHub: ssh -T git@github.com")?;
     writeln!(io::stdout(), "{line}").context(
         "the key was made, and skagent knows it, but its line couldn't be written: `skagent ssh \
          list` prints it",
     )
 }
 
-/// What the SSH key is to be, asked: its type, when it takes a touch, for
-/// which machines, its comment. Creating the credential is for the caller
-/// to decide.
+/// What a new user needs to know after an SSH key of `mode` was made: what
+/// its recovery descriptor is for, and what losing the security key means.
+fn after_ssh_key(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Portable => {
+            "The descriptor isn't secret: with it, the security key makes the key again on any \
+             machine (skagent ssh recover). Without the security key nobody can: make a key on \
+             a second security key too, and add both lines."
+        }
+        Mode::Host => {
+            "The descriptor isn't secret: with it, the security key makes the key again on this \
+             machine (skagent ssh recover), as long as its TPM isn't cleared. Make a key on a \
+             second security key too, and add both lines."
+        }
+    }
+}
+
+/// What the SSH key is to be, asked: when it takes a touch, for which
+/// machines, its type, its name. What changes daily use most comes first;
+/// the most technical, with a safe default, last. Creating the credential
+/// is for the caller to decide.
 fn ssh_key_questions() -> Result<NewKey> {
-    let key_type = ask(cliclack::select("Which kind of SSH key?")
-        .item(KeyType::Ed25519, "ssh-ed25519", "every server takes it")
-        .item(
-            KeyType::MlDsa44Ed25519,
-            "ssh-mldsa44-ed25519",
-            "post-quantum, for servers with OpenSSH 10.6",
-        ))?;
-    let policy = ask(cliclack::select("When does it take a touch?")
-        .item(Policy::Touch, "For every signature", "")
+    let policy = ask(cliclack::select("When should it ask for a touch?")
+        .item(Policy::Touch, "Every time it signs", "")
         .item(
             Policy::Unlocked,
-            "Once, then unlocked",
-            "logins without a touch until skagent forgets the PIN or you unplug the key",
+            "Once, then not until you lock the screen or unplug the key",
+            "",
         )
         .item(
             Policy::UnlockedDetached,
-            "Once, then unlocked, also unplugged",
-            "logins without a touch until skagent forgets the PIN",
+            "Once, then not until you lock the screen, even unplugged",
+            "",
         ))?;
     let mode = if skagent_tpm::usable() {
         ask(cliclack::select("Which machines can use it?")
@@ -319,7 +332,7 @@ fn ssh_key_questions() -> Result<NewKey> {
             .item(
                 Mode::Host,
                 "Only this one",
-                "with this machine's TPM: another key on every machine",
+                "it uses this machine's TPM: each machine gets its own key",
             ))?
     } else {
         cliclack::log::remark(
@@ -328,7 +341,14 @@ fn ssh_key_questions() -> Result<NewKey> {
         )?;
         Mode::Portable
     };
-    let comment: String = cliclack::input("A comment, after the key's recovery descriptor")
+    let key_type = ask(cliclack::select("Which kind of SSH key?")
+        .item(KeyType::Ed25519, "ssh-ed25519", "every server accepts it")
+        .item(
+            KeyType::MlDsa44Ed25519,
+            "ssh-mldsa44-ed25519",
+            "post-quantum; servers need OpenSSH 10.6 or newer",
+        ))?;
+    let comment: String = cliclack::input("A name for it, to recognize it in lists")
         .placeholder("work laptop")
         .required(false)
         .validate(|text: &String| check_comment(text.trim()).map_err(|error| error.to_string()))
@@ -351,23 +371,21 @@ fn make_ssh_key(
     socket: &Path,
     key: &NewKey,
 ) -> Result<std::result::Result<String, NoCredential>> {
-    let touches = if key.create_credential {
-        "once, or twice if it creates the credential"
-    } else {
-        "once"
-    };
     let waiting = cliclack::spinner();
-    waiting.start(format!(
-        "Enter the PIN where skagent asks for it, then touch the security key {touches}"
-    ));
+    waiting.start(BLINKS);
     let made = runtime.block_on(crate::client::ssh_new(socket, key));
     match &made {
         Ok(Ok(_)) => waiting.stop("Made the key"),
-        Ok(Err(_)) => waiting.stop("The security key holds no credential for SSH keys"),
+        Ok(Err(_)) => waiting.stop("The security key has no credential for SSH keys yet"),
         Err(_) => waiting.error("Failed"),
     }
     made
 }
+
+/// What the wizard says while the agent asks: true however often the key
+/// blinks.
+const BLINKS: &str =
+    "Enter the PIN where skagent asks for it, then touch the security key each time it blinks";
 
 /// Asks for an age identity, makes it, and prints its recipient.
 fn new_age_identity(
@@ -379,19 +397,15 @@ fn new_age_identity(
         .context("asking the agent which keys it knows")?;
     let another = knows_age_identity(&listing);
     if another
-        && ask(cliclack::select("You have an age identity already.")
-            .item(
-                Go::On,
-                "Make another one",
-                "on the security key you plug in: a key of its own",
-            )
+        && ask(cliclack::select("You already have an age identity.")
+            .item(Go::On, "Make another one", "")
             .item(Go::Stop, "Stop", ""))?
             == Go::Stop
     {
         return Err(anyhow::Error::new(Stopped));
     }
     let waiting = cliclack::spinner();
-    waiting.start("Enter the PIN where skagent asks for it, then touch the security key twice");
+    waiting.start(BLINKS);
     let made = runtime.block_on(crate::client::age_new(socket, another));
     match &made {
         Ok(reply) if reply.finished => waiting.stop("Read the identity's recipient"),
@@ -401,9 +415,8 @@ fn new_age_identity(
     let made = made?;
     if made.finished {
         cliclack::log::info(
-            "The security key held an identity this machine had no recipient for (a missed \
-             touch leaves one, or it was made elsewhere): nothing was created, and its recipient \
-             follows.",
+            "Nothing was created: the security key already held an identity (an earlier run \
+             that missed a touch, or one made elsewhere). Its recipient follows.",
         )?;
     }
     let recipient = made.recipient;
@@ -411,9 +424,12 @@ fn new_age_identity(
         "The same without questions: {}",
         age_command(another, named)
     ))?;
+    cliclack::log::remark(
+        "Its recipient follows: encrypt to it with age -r, or put it in secrets.nix for agenix. \
+         It exists on this security key only: give every file a second recipient.",
+    )?;
     cliclack::outro(
-        "Its recipient follows: encrypt to it with `age -r`. It exists on this security key \
-         only: give every file a second recipient.",
+        "To check: echo hello | age -r RECIPIENT | age -d -j skagent, which takes one touch",
     )?;
     writeln!(io::stdout(), "{recipient}").context(
         "the identity was made, and skagent knows it, but its recipient couldn't be written: \

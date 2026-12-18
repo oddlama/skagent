@@ -106,8 +106,8 @@ pkgs.testers.runNixOSTest {
 
     what = "What do you want to make?"
     kind = "Which kind of SSH key?"
-    when = "When does it take a touch?"
-    comment = "A comment, after the key's recovery descriptor"
+    when = "When should it ask for a touch?"
+    comment = "A name for it, to recognize it in lists"
     down = "\\x1b[B"
 
     machine.wait_for_unit("multi-user.target")
@@ -133,9 +133,9 @@ pkgs.testers.runNixOSTest {
 
     with subtest("the first SSH key creates the credential without a question, with one more touch"):
         before = (prompts(), touches())
-        status, out = wizard([(what, "\\r"), (kind, "\\r"), (when, "\\r"), (comment, "first\\r")], 2)
+        status, out = wizard([(what, "\\r"), (when, "\\r"), (kind, "\\r"), (comment, "first\\r")], 2)
         assert status == 0, out
-        assert "Your first SSH key here" in out, out
+        assert "The first SSH key made on it takes one more touch" in out, out
         # No TPM here: no question about one.
         assert "which you can't open" in out and "Which machines" not in out, out
         assert "The same without questions: skagent ssh new --create-credential --comment=first" in out, out
@@ -147,16 +147,16 @@ pkgs.testers.runNixOSTest {
 
     with subtest("the next key comes from that credential: one touch, nothing asked about it"):
         before_touches = touches()
-        status, out = wizard([(what, "\\r"), (kind, f"{down}\\r"), (when, f"{down}\\r"), (comment, "\\r")], 1)
+        status, out = wizard([(what, "\\r"), (when, f"{down}\\r"), (kind, f"{down}\\r"), (comment, "\\r")], 1)
         assert status == 0, out
-        assert "Your first SSH key here" not in out and "holds no credential" not in out, out
+        assert "The first SSH key made on it" not in out and "has no credential" not in out, out
         assert "The same without questions: skagent ssh new --type mldsa44-ed25519 --policy unlocked\r\n" in out, out
         assert re.search(r"ssh-mldsa44-ed25519 AAAA\S+ skagent:v1:portable:unlocked:mldsa44-ed25519:[0-9a-f]{32}", out), out
         assert touches() == before_touches + 1
 
     with subtest("the command it names makes the same: a socket given, a comment like an option"):
         start_wizard(
-            [(what, "\\r"), (kind, "\\r"), (when, "\\r"), (comment, "-prod\\r")],
+            [(what, "\\r"), (when, "\\r"), (kind, "\\r"), (comment, "-prod\\r")],
             command="sh -c 'unset SKAGENT_AGE_SOCKET; skagent new --age-socket ${ageSocket}'",
         )
         touched()
@@ -179,7 +179,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a key whose line can't be written says that it was made"):
         start_wizard(
-            [(what, "\\r"), (kind, "\\r"), (when, "\\r"), (comment, "unwritten\\r")],
+            [(what, "\\r"), (when, "\\r"), (kind, "\\r"), (comment, "unwritten\\r")],
             command="sh -c 'skagent new > /dev/full'",
         )
         touched()
@@ -188,21 +188,21 @@ pkgs.testers.runNixOSTest {
         out = machine.succeed("cat /home/alice/job.out")
         assert status != 0, out
         assert "the key was made, and skagent knows it" in out and "skagent ssh list" in out, out
-        assert "Nothing was made" not in out and "Ended by the error below" in out, out
+        assert "Nothing was made" not in out and "Stopped by the error below." in out, out
         assert " unwritten" in alice("ssh-add -L")[1]
 
     with subtest("another security key without the credential is named; the credential is created there only when chosen"):
         machine.succeed("touch ${unpluggedFile}")
         machine.wait_until_succeeds("! fido2-token -L | grep -F 'test key one'")
         start_key("testkey-two", "test key two")
-        no_credential = "test key two holds no credential for SSH keys"
+        no_credential = "test key two has no credential for SSH keys yet"
         before = (prompts(), touches())
-        status, out = wizard([(what, "\\r"), (kind, "\\r"), (when, "\\r"), (comment, "\\r"), (no_credential, f"{down}\\r")], 0)
+        status, out = wizard([(what, "\\r"), (when, "\\r"), (kind, "\\r"), (comment, "\\r"), (no_credential, f"{down}\\r")], 0)
         assert status != 0 and "stopped: nothing was made" in out, out
         assert (prompts(), touches()) == (before[0] + 1, before[1]), (before, prompts(), touches())
         assert 'operation="makeCredential"' not in journal("testkey-two")
         before = (prompts(), touches())
-        status, out = wizard([(what, "\\r"), (kind, "\\r"), (when, "\\r"), (comment, "second key\\r"), (no_credential, "\\r")], 2)
+        status, out = wizard([(what, "\\r"), (when, "\\r"), (kind, "\\r"), (comment, "second key\\r"), (no_credential, "\\r")], 2)
         assert status == 0, out
         assert "skagent ssh new --create-credential --comment='second key'" in out, out
         assert re.search(r"ssh-ed25519 AAAA\S+ skagent:v1:portable:touch:[0-9a-f]{32} second key", out), out
@@ -215,8 +215,8 @@ pkgs.testers.runNixOSTest {
         machine.succeed("systemctl stop testkey-two")
         machine.wait_until_succeeds("! fido2-token -L | grep -F 'test key two'")
         start_key("testkey-three", "test key three")
-        named = "test key three holds no credential for SSH keys"
-        start_wizard([(what, "\\r"), (kind, "\\r"), (when, "\\r"), (comment, "named\\r"), (named, "\\r")], hold=named)
+        named = "test key three has no credential for SSH keys yet"
+        start_wizard([(what, "\\r"), (when, "\\r"), (kind, "\\r"), (comment, "named\\r"), (named, "\\r")], hold=named)
         machine.wait_for_file("/home/alice/hold.waiting", timeout=60)
         machine.succeed("systemctl stop testkey-three")
         machine.wait_until_succeeds("! fido2-token -L | grep -F 'test key three'")
@@ -242,26 +242,26 @@ pkgs.testers.runNixOSTest {
         assert "The same without questions: skagent age new\r\n" in out, out
         assert re.search(r"age1pq1[0-9a-z]+", out), out
         before_touches = touches()
-        status, out = wizard([(what, f"{down}\\r"), ("You have an age identity already.", f"{down}\\r")], 0)
+        status, out = wizard([(what, f"{down}\\r"), ("You already have an age identity.", f"{down}\\r")], 0)
         assert status != 0 and "stopped: nothing was made" in out, out
         assert touches() == before_touches
 
     with subtest("an identity whose second touch never comes doesn't say that nothing was made"):
         # The first touch creates the credential on the key; the second,
         # which reads the recipient, doesn't come.
-        status, out = wizard([(what, f"{down}\\r"), ("You have an age identity already.", "\\r")], 1)
+        status, out = wizard([(what, f"{down}\\r"), ("You already have an age identity.", "\\r")], 1)
         assert status != 0, out
-        assert "Nothing was made" not in out and "Ended by the error below" in out, out
+        assert "Nothing was made" not in out and "Stopped by the error below." in out, out
         # Asked again, it finishes that identity with one touch: the one
         # it was asked for, which this machine has no recipient for yet.
-        status, out = wizard([(what, f"{down}\\r"), ("You have an age identity already.", "\\r")], 1)
+        status, out = wizard([(what, f"{down}\\r"), ("You already have an age identity.", "\\r")], 1)
         assert status == 0, out
-        assert "held an identity this machine had no recipient for" in out, out
+        assert "the security key already held an identity" in out, out
         assert re.search(r"age1pq1[0-9a-z]+", out), out
 
     with subtest("Ctrl-C stops at a question, and colors are the basic ANSI ones"):
         before = (prompts(), touches())
-        status, out = wizard([(what, "\\r"), (kind, "\\x03")], 0, color=True)
+        status, out = wizard([(what, "\\r"), (when, "\\x03")], 0, color=True)
         assert status != 0 and "stopped: nothing was made" in out, out
         assert (prompts(), touches()) == before
         codes = sgr(out)
