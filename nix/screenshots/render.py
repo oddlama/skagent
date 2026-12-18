@@ -258,7 +258,11 @@ def in_batch(command: str, file: str = "~/nixos-config/secrets/wifi.age") -> dic
 
 GITHUB = login(named("github.com"))
 GIT = sign("git")
+# Before the PIN skagent doesn't know whether it creates or finishes an
+# identity: it sends no `finish`, and the popup says "Set up".
 CREATE = {"kind": "create"}
+# After it, it does.
+CREATED = {"kind": "create", "finish": False}
 CREATE_SSH_KEY = {"kind": "create-ssh-key"}
 RECOVER_SSH_KEY = {"kind": "recover-ssh-key"}
 AGENIX = decrypt("agenix", command=ran("agenix -e secrets/wifi.age"))
@@ -513,17 +517,16 @@ VARIANTS: list[tuple[str, dict, list[dict], str]] = [
     ("key-any-boot-details", pin(of_kind(key("💼", "work laptop"), this_machine=True, touch="every-signature", any_boot=True)), [], "-M alt -m alt"),
     # A new identity.
     ("create-pin", pin(NEW_IDENTITY, CREATE), [], ""),
-    ("create-touch", touch(NEW_IDENTITY, CREATE), [], ""),
-    ("create-touch-again", touch(NEW_IDENTITY, CREATE, again=True), [], ""),
-    ("created", signed(NEW_IDENTITY, CREATE), [], ""),
-    ("create-failed-unplugged", failed("unplugged", NEW_IDENTITY, request=CREATE), [], ""),
+    ("create-touch", touch(NEW_IDENTITY, CREATED), [], ""),
+    ("create-touch-again", touch(NEW_IDENTITY, CREATED, again=True), [], ""),
+    ("created", signed(NEW_IDENTITY, CREATED), [], ""),
+    ("create-failed-unplugged", failed("unplugged", NEW_IDENTITY, request=CREATED), [], ""),
     ("create-ssh-key-pin", pin(NEW_SSH_KEY, CREATE_SSH_KEY), [], ""),
     ("create-ssh-key-touch", touch(NEW_SSH_KEY, CREATE_SSH_KEY), [], ""),
     ("created-ssh-key", signed(NEW_SSH_KEY, CREATE_SSH_KEY), [], ""),
     ("create-ssh-pin", pin(LAPTOP, CREATING), [], ""),
     ("create-ssh-touch", touch(LAPTOP, CREATING), [], ""),
     ("created-ssh", signed(LAPTOP_BOTH, CREATING), [], ""),
-    ("finish-identity-pin", pin(NEW_IDENTITY, FINISHING), [], ""),
     ("finish-identity-touch", touch(NEW_IDENTITY, FINISHING), [], ""),
     ("finished-identity", signed(NEW_IDENTITY, FINISHING), [], ""),
     ("recover-ssh-key-pin", pin(RECOVERED_SSH_KEY, RECOVER_SSH_KEY), [], ""),
