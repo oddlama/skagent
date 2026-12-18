@@ -819,9 +819,9 @@ watch the test fail, restore.
        and kept to), confirmed with the PIN typed there or, with the PIN
        cached, a confirmation; `skagent ssh unlock` the same ahead of time.
        Decided with the review: only the agent that holds `ssh.toml.lock`
-       holds seeds (`DerivedKeys::owns_file`); the popup can't show an
-       unlock yet, so with it such keys take a touch every time, twice
-       over (no offer, and `Job::popup_shows_grant`); forwarded requests
+       holds seeds (`DerivedKeys::owns_file`); in the popup since design
+       v7.2, the PIN's and the touch's card say what they unlock
+       (`Job::popup_grant`), the last screen until when; forwarded requests
        never unlock and never sign with a held seed, `forwarded = "allow"`
        counting as `"touch"` until step 7. Signing with a held seed happens
        under the signer's state lock, so a signature and a revocation never
@@ -837,9 +837,9 @@ watch the test fail, restore.
        session's lock, suspend, forget, an unplug (not of a detached key,
        which signs on without its security key), removal, `-D`, forget
        during the unlock's touch, the lifetime and the idle time.
-     Open: the popup's screens for an unlock
-     ([`briefs/popup.md`](briefs/popup.md)), forwarded requests of
-     unlocked keys (step 7).
+     The popup's screens for an unlock came with design v7.2
+     ([`pinentry.md`](pinentry.md)); forwarded requests of unlocked keys
+     with step 7.
    - ~~**5c.**~~ Done, in four parts:
      - `skagent list` shows derived keys under their security key, with the
        descriptor, the cached PIN and the unlock, and removed keys apart;
@@ -877,9 +877,9 @@ watch the test fail, restore.
    confirmed with a cached PIN, a no ending the request; `forwarded =
    "allow"` for keys that unlock, offered and granted with the unlock. sk
    keys had the three settings since step 2; `vm-signing` covers
-   `"allow"` now. Open: the popup's words for the warning
-   ([`briefs/popup.md`](briefs/popup.md)); with the popup no key is
-   unlocked, so it never meets one.
+   `"allow"` now. In the popup since design v7.2: the warning on the
+   PIN and the touch (`Job::popup_warning`), the touch screen being the
+   confirmation, Esc ending the request.
 8. ~~**`ssh-mldsa44-ed25519`.**~~ Done, as reviewed
    ([`briefs/mldsa-derivation.md`](briefs/mldsa-derivation.md)): `skagent
    ssh new --type mldsa44-ed25519`, the type in the salt, HKDF's `info` and

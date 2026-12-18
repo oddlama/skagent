@@ -556,15 +556,17 @@ or has to compare.
    receipt, nothing on the screen for what a grant covers
    (`Signer::goes_quietly`), the notification with Stop
    (`signer/granted.rs`); `vm-signing`.
-4. **Unlocks through the popup** (`skagent ssh unlock` too), and the
-   warning when a remote host uses an unlocked key.
+4. ~~**Unlocks through the popup** (`skagent ssh unlock` too), and the
+   warning when a remote host uses an unlocked key.~~ Done:
+   `Job::popup_grant` and `Job::popup_warning` on the PIN and the touch,
+   the unlock's receipt; `vm-ssh-derived`.
 5. **Batches** of signatures through the popup, and decryption batches in
    the new form.
 6. **Failures with words:** their reasons and values, the failure before
    any question, failures that stay.
 7. **Making keys and kinds of key:** create or finish, the command the
    user ran, the pinentry and askpass words, the key's kind.
-8. **The wizard's words and order.**
+8. ~~**The wizard's words and order.**~~ Done; `vm-wizard`.
 9. **Docs and pictures:** this section folded into the ones above, the
    README's picture.
 
