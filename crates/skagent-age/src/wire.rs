@@ -503,12 +503,21 @@ impl UnwrapReply {
 }
 
 /// What the agent answers to [`NEW_EXTENSION`]: the new identity's
-/// recipient.
+/// recipient, and whether it was one the security key held already.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewReply {
     /// What files for the new identity are encrypted to.
     pub recipient: Recipient,
+    /// The security key held the identity already, and this machine had no
+    /// recipient for it: what a missed touch leaves, or one made elsewhere.
+    /// Its recipient was read; nothing was created. One byte after the
+    /// recipient, only then, so that an ordinary reply is what agents
+    /// before answered.
+    pub finished: bool,
 }
+
+/// What marks a reply for an identity the security key held already.
+const FINISHED: u8 = 1;
 
 impl NewReply {
     /// The reply's details.
@@ -516,6 +525,9 @@ impl NewReply {
     pub fn encode(&self) -> Vec<u8> {
         let mut out = vec![VERSION];
         out.extend_from_slice(self.recipient.as_bytes());
+        if self.finished {
+            out.push(FINISHED);
+        }
         out
     }
 
@@ -528,8 +540,19 @@ impl NewReply {
         let mut reader = Reader(details);
         reader.version()?;
         let recipient = Recipient::from_bytes(reader.take(RECIPIENT_BYTES)?)?;
+        let finished = match reader.0 {
+            [] => false,
+            [FINISHED] => {
+                reader.take(1)?;
+                true
+            }
+            _ => bail!("a reply for a new identity with more after its recipient"),
+        };
         reader.end()?;
-        Ok(Self { recipient })
+        Ok(Self {
+            recipient,
+            finished,
+        })
     }
 }
 

@@ -8,7 +8,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use skagent_age::{Recipient, Seed, batch_salt};
 use skagent_fido::{
     AGE_PUBLIC_KEY_BYTES, AGE_RP_ID, AGE_USER_ID_BYTES, AgeCredential, DERIVED_SECRET_BYTES,
@@ -286,6 +286,52 @@ impl Job for DeriveJob {
     }
 }
 
+/// What making an age identity does on the security key it opened, from
+/// the age credentials it lists and those this machine has a recipient for
+/// (`finished`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Plan {
+    /// Creates a credential and reads its recipient: two touches.
+    Create,
+    /// Reads the recipient of the one credential the key holds that this
+    /// machine has none for, and creates nothing: one touch. What a missed
+    /// second touch leaves, or one made elsewhere; also with `another`,
+    /// which gets an identity this machine had none of.
+    Finish(AgeCredential, [u8; AGE_PUBLIC_KEY_BYTES]),
+}
+
+impl Plan {
+    /// The plan for a key that lists `listed`, `another` asked for or not,
+    /// where this machine has recipients for `finished`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error where nothing is to be done: without `another`, a
+    /// key that holds only identities this machine has recipients for, or
+    /// several it has none for, of which nothing says which.
+    pub fn of(
+        listed: &[(AgeCredential, [u8; AGE_PUBLIC_KEY_BYTES])],
+        (another, finished): (bool, &[AgeCredential]),
+    ) -> Result<Self> {
+        let mut unfinished = listed
+            .iter()
+            .filter(|(credential, _)| !finished.contains(credential));
+        match (unfinished.next(), unfinished.next()) {
+            (Some((credential, key)), None) => Ok(Self::Finish(credential.clone(), *key)),
+            _ if another || listed.is_empty() => Ok(Self::Create),
+            (None, _) => bail!(
+                "this security key holds an age identity already, and `skagent age list` prints \
+                 its recipient; `skagent age new --another` adds one more"
+            ),
+            (Some(_), Some(_)) => bail!(
+                "this security key holds several age identities this machine has no recipient \
+                 for, and nothing says which to finish; `skagent load` finds them, and \
+                 `skagent age new --another` adds one more"
+            ),
+        }
+    }
+}
+
 /// A new age identity on a security key, not yet known to the agent: its
 /// credential, the security key's answer for it, and what the agent
 /// remembers about the security key once it commits.
@@ -294,8 +340,11 @@ pub(crate) struct CreatedIdentity {
     /// The public key the security key gave for it.
     pub credential_key: [u8; AGE_PUBLIC_KEY_BYTES],
     /// Its recipient, from the security key's answer for the batch salt,
-    /// signed by the credential just created.
+    /// signed by the credential.
     pub recipient: Recipient,
+    /// The security key held it already, without a recipient this machine
+    /// knew: its recipient was read, nothing created ([`Plan::Finish`]).
+    pub finished: bool,
     pin: SecretBuffer,
     routed: RoutedDevice,
     retries: u32,
@@ -425,8 +474,7 @@ impl Signer {
     /// fails, or the request is revoked or cancelled.
     pub(crate) async fn create_age_identity(
         &self,
-        user_id: [u8; AGE_USER_ID_BYTES],
-        another: bool,
+        (user_id, another, finished): ([u8; AGE_USER_ID_BYTES], bool, Vec<AgeCredential>),
         ticket: SigningTicket,
     ) -> Result<CreatedIdentity> {
         let key = Key {
@@ -452,7 +500,7 @@ impl Signer {
         let mut security_key = None;
         let created = self
             .create_on_device(
-                (user_id, another),
+                (user_id, another, finished),
                 &ticket,
                 &key,
                 session.as_mut(),
@@ -484,7 +532,7 @@ impl Signer {
 
     async fn create_on_device(
         &self,
-        (user_id, another): ([u8; AGE_USER_ID_BYTES], bool),
+        (user_id, another, finished): ([u8; AGE_USER_ID_BYTES], bool, Vec<AgeCredential>),
         ticket: &SigningTicket,
         key: &Key,
         mut session: Option<&mut PopupSession>,
@@ -503,7 +551,7 @@ impl Signer {
         let Opened {
             routed,
             pin,
-            listed: (),
+            listed: plan,
             pairing,
         } = self
             .open_to_create(
@@ -513,16 +561,10 @@ impl Signer {
                 (security_key, None),
                 (
                     Arc::new(move |device, pin| {
-                        let existing = device.age_credentials(pin)?;
-                        ensure!(
-                            another || existing.is_empty(),
-                            "this security key holds an age identity already; `skagent load` \
-                             finds it, and `skagent age new --another` adds one more"
-                        );
-                        Ok(())
+                        Plan::of(&device.age_credentials(pin)?, (another, &finished))
                     }),
                     // The listing refuses what isn't made.
-                    |(): &()| true,
+                    |_: &Plan| true,
                 ),
             )
             .await?;
@@ -533,42 +575,56 @@ impl Signer {
             creating: &creating,
             security_key: security_key.clone(),
         };
-        // The first touch creates the credential.
-        let (routed, pin, (credential, credential_key)) = shown
-            .run(
-                session.as_deref_mut(),
-                false,
-                routed,
-                pin,
-                move |device, pin| device.create_age_credential(&user_id, pin),
-            )
-            .await
-            .context("creating an age identity")?;
-        tracing::info!(
-            security_key = %device_name,
-            "created an age credential; touch the security key once more to read its recipient"
-        );
+        let (routed, pin, (credential, credential_key), again) = match plan {
+            Plan::Finish(credential, credential_key) => {
+                tracing::info!(
+                    security_key = %device_name,
+                    "the security key holds an age identity this machine has no recipient for: \
+                     reading its recipient, nothing is created"
+                );
+                (routed, pin, (credential, credential_key), false)
+            }
+            Plan::Create => {
+                // The first touch creates the credential.
+                let (routed, pin, made) = shown
+                    .run(
+                        session.as_deref_mut(),
+                        false,
+                        routed,
+                        pin,
+                        move |device, pin| device.create_age_credential(&user_id, pin),
+                    )
+                    .await
+                    .context("creating an age identity")?;
+                tracing::info!(
+                    security_key = %device_name,
+                    "created an age credential; touch the security key once more to read its \
+                     recipient"
+                );
+                (routed, pin, made, true)
+            }
+        };
 
         // The second touch derives its secret, from which the recipient
         // follows.
         let derived = credential.clone();
         let (routed, pin, (answer, retries)) = shown
-            .run(session, true, routed, pin, move |device, pin| {
+            .run(session, again, routed, pin, move |device, pin| {
                 let answer = device.derive(&derived, &batch_salt(), pin)?;
                 let retries = device.pin_retries()?;
                 Ok((answer, retries))
             })
             .await
             .context(
-                "deriving the new identity's secret; the credential exists and `skagent load` \
-                 finds it",
+                "deriving the new identity's secret; the credential exists, and `skagent age new` \
+                 reads its recipient with a touch",
             )?;
         routed
             .identity
             .ensure_present()
             .context("after creating an age identity")?;
-        // Signed by the credential that was just created: nothing else
-        // knows it yet.
+        // Signed by the credential that was just created or listed: nothing
+        // else knows its public key yet.
         let recipient = Seed::from_device_output(&answer.secret)?.recipient()?;
         check_answer(&answer, &recipient, (Some(&credential_key), None))
             .context("deriving the new identity's secret")?;
@@ -577,6 +633,7 @@ impl Signer {
             credential,
             credential_key,
             recipient,
+            finished: !again,
             pin,
             routed,
             retries,

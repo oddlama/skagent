@@ -16,6 +16,7 @@ mod indicator;
 mod ssh;
 mod unlocked;
 
+pub use age::Plan as AgePlan;
 pub use age::purpose as decryption_purpose;
 pub(crate) use age::{Derived, Offer};
 pub use batch::BatchOutcome;

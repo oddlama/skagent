@@ -288,11 +288,19 @@ fn age(runtime: &tokio::runtime::Runtime, command: AgeCommand) -> Result<()> {
     let mut stdout = io::stdout().lock();
     match command {
         AgeCommand::New { socket, another } => {
-            let recipient = runtime.block_on(client::age_new(&age_socket(socket)?, another))?;
-            writeln!(stdout, "{recipient}").context("writing the new identity's recipient")?;
+            let made = runtime.block_on(client::age_new(&age_socket(socket)?, another))?;
+            writeln!(stdout, "{}", made.recipient)
+                .context("writing the new identity's recipient")?;
+            let what = if made.finished {
+                "The security key held an age identity this machine had no recipient for (a \
+                 missed touch leaves one, or it was made elsewhere): its recipient is above, and \
+                 nothing was created."
+            } else {
+                "Created an age identity."
+            };
             writeln!(
                 io::stderr(),
-                "Created an age identity. Encrypt to the recipient above with `age -r`.\n\
+                "{what} Encrypt to the recipient above with `age -r`.\n\
                  `skagent age identity > FILE` writes the identity file for `age -d -i FILE`.\n\
                  The key exists on this security key only: give every file a second recipient."
             )

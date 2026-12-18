@@ -2048,12 +2048,21 @@ impl AgentSession {
     async fn age_new(&self, details: &[u8]) -> Result<Extension> {
         self.age_peer(Program::Agent)?;
         let another = wire::decode_new_request(details)?;
-        let ticket = {
+        let (ticket, finished) = {
             let (state, _now) = self.shared.state_now().await;
             ensure!(state.lock.is_none(), "the agent is locked");
             // Before the security key is asked anything.
             state.age.check_room()?;
-            self.shared.signer.ticket()
+            // What it has a recipient for: any other identity on the key is
+            // one a missed touch left, or one made elsewhere, to finish.
+            let finished = state
+                .age
+                .all()
+                .iter()
+                .filter(|identity| identity.recipient().is_some())
+                .map(|identity| identity.credential().clone())
+                .collect::<Vec<_>>();
+            (self.shared.signer.ticket(), finished)
         };
         let mut user_id = [0_u8; AGE_USER_ID_BYTES];
         rustix::rand::getrandom(&mut user_id, rustix::rand::GetRandomFlags::empty())
@@ -2066,7 +2075,7 @@ impl AgentSession {
             self.hangup.as_ref(),
             self.shared
                 .signer
-                .create_age_identity(user_id, another, ticket),
+                .create_age_identity((user_id, another, finished), ticket),
         )
         .await?;
         let recipient = created.recipient.clone();
@@ -2092,10 +2101,23 @@ impl AgentSession {
             .await?;
         drop(state);
         created.show_created();
-        tracing::info!(recipient = %recipient.abbreviated(), "created an age identity");
+        if created.finished {
+            tracing::info!(
+                recipient = %recipient.abbreviated(),
+                "finished an age identity the security key held: its recipient is known now"
+            );
+        } else {
+            tracing::info!(recipient = %recipient.abbreviated(), "created an age identity");
+        }
         Ok(Extension {
             name: NEW_EXTENSION.to_owned(),
-            details: Unparsed::from(NewReply { recipient }.encode()),
+            details: Unparsed::from(
+                NewReply {
+                    recipient,
+                    finished: created.finished,
+                }
+                .encode(),
+            ),
         })
     }
 

@@ -183,9 +183,9 @@ async fn age_request_on(
 ///
 /// Returns an error if the agent can't be reached, refuses, or answers
 /// something else than a recipient.
-pub async fn age_new(socket: &Path, another: bool) -> Result<Recipient> {
+pub async fn age_new(socket: &Path, another: bool) -> Result<NewReply> {
     let details = age_request(socket, NEW_EXTENSION, wire::new_request(another)).await?;
-    Ok(NewReply::decode(&details)?.recipient)
+    NewReply::decode(&details)
 }
 
 /// Asks the agent to derive the new SSH key `key` from a security key

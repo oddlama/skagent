@@ -394,10 +394,19 @@ fn new_age_identity(
     waiting.start("Enter the PIN where skagent asks for it, then touch the security key twice");
     let made = runtime.block_on(crate::client::age_new(socket, another));
     match &made {
+        Ok(reply) if reply.finished => waiting.stop("Read the identity's recipient"),
         Ok(_) => waiting.stop("Made the identity"),
         Err(_) => waiting.error("Failed"),
     }
-    let recipient = made?;
+    let made = made?;
+    if made.finished {
+        cliclack::log::info(
+            "The security key held an identity this machine had no recipient for (a missed \
+             touch leaves one, or it was made elsewhere): nothing was created, and its recipient \
+             follows.",
+        )?;
+    }
+    let recipient = made.recipient;
     cliclack::log::remark(format!(
         "The same without questions: {}",
         age_command(another, named)

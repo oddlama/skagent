@@ -231,7 +231,9 @@ fn a_request_for_a_new_identity_says_whether_another_is_meant() -> Result<()> {
 fn a_new_identity_is_answered_with_its_recipient() -> Result<()> {
     let reply = NewReply {
         recipient: support::spec_recipient()?,
+        finished: false,
     };
+    // What agents before answered, byte for byte.
     let details = reply.encode();
     ensure!(details.len() == 1 + 1216);
     ensure!(NewReply::decode(&details)? == reply);
@@ -239,6 +241,22 @@ fn a_new_identity_is_answered_with_its_recipient() -> Result<()> {
     let mut longer = details.clone();
     longer.push(0);
     ensure!(NewReply::decode(&longer).is_err());
+    // One the security key held: a byte after the recipient.
+    let finished = NewReply {
+        finished: true,
+        ..reply
+    };
+    let details = finished.encode();
+    ensure!(details.len() == 1 + 1216 + 1);
+    ensure!(NewReply::decode(&details)? == finished);
+    let mut longer = details.clone();
+    longer.push(1);
+    ensure!(NewReply::decode(&longer).is_err());
+    let mut other = details;
+    if let Some(last) = other.last_mut() {
+        *last = 2;
+    }
+    ensure!(NewReply::decode(&other).is_err());
     Ok(())
 }
 
