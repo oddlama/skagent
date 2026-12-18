@@ -14,7 +14,7 @@ use skagent_fido::{
     AGE_PUBLIC_KEY_BYTES, AGE_RP_ID, AGE_USER_ID_BYTES, AgeCredential, DERIVED_SECRET_BYTES,
     Derivation, PairingCredential,
 };
-use skagent_popup::{Host, Key, Queued, Request, Requester, State as Shown};
+use skagent_popup::{CommandLine, Host, Key, Queued, Request, Requester, State as Shown};
 use skagent_secret::SecretBuffer;
 
 use super::create::{Creating, Opened, Touches};
@@ -147,11 +147,25 @@ pub(crate) struct Derived {
 
 /// `identity` as the popup shows it: its recipient cut short where an SSH
 /// key has its fingerprint.
-/// Creating an age identity, as the popup shows it.
-fn creating_identity() -> Request {
+/// Creating an age identity for `command`, or finishing one the security
+/// key holds: what the prompt, the popup and errors say.
+fn identity_creating(command: Option<&CommandLine>, finish: bool) -> Creating<'static> {
+    Creating {
+        request: creating_identity(command, finish),
+        what: "a new age identity",
+        doing: "creating",
+        done: "created",
+        wanted: "to create a new age identity on",
+        purpose: "create it (touch the key each time it blinks)",
+    }
+}
+
+/// Creating an age identity, as the popup shows it, for `command`; or
+/// finishing one the security key holds.
+fn creating_identity(command: Option<&CommandLine>, finish: bool) -> Request {
     Request::Create {
-        finish: false,
-        command: None,
+        finish,
+        command: command.cloned(),
     }
 }
 
@@ -363,6 +377,8 @@ pub(crate) struct CreatedIdentity {
     /// Its recipient, from the security key's answer for the batch salt,
     /// signed by the credential.
     pub recipient: Recipient,
+    /// What the popup showed it as: made, or finished.
+    request: Request,
     /// The security key held it already, without a recipient this machine
     /// knew: its recipient was read, nothing created ([`Plan::Finish`]).
     pub finished: bool,
@@ -387,7 +403,7 @@ impl CreatedIdentity {
                 session,
                 Shown::Signed {
                     key: self.popup_key.clone(),
-                    request: creating_identity(),
+                    request: self.request.clone(),
                     security_key: self.security_key.clone(),
                     grant: None,
                 },
@@ -487,6 +503,7 @@ impl Signer {
         &self,
         (user_id, another, finished): ([u8; AGE_USER_ID_BYTES], bool, Vec<AgeCredential>),
         ticket: SigningTicket,
+        command: Option<CommandLine>,
     ) -> Result<CreatedIdentity> {
         let key = Key {
             emoji: None,
@@ -503,7 +520,7 @@ impl Signer {
                 session,
                 Shown::Finding {
                     key: key.clone(),
-                    request: creating_identity(),
+                    request: creating_identity(command.as_ref(), false),
                     // Whichever security key is plugged in.
                     security_key: None,
                 },
@@ -513,7 +530,7 @@ impl Signer {
         let created = self
             .create_on_device(
                 (user_id, another, finished),
-                &ticket,
+                (&ticket, command.as_ref()),
                 &key,
                 session.as_mut(),
                 &mut security_key,
@@ -532,7 +549,7 @@ impl Signer {
                         &ticket,
                         Some(key),
                         security_key,
-                        Some(creating_identity()),
+                        Some(creating_identity(command.as_ref(), false)),
                     )
                 {
                     show_best_effort(session, state);
@@ -545,19 +562,12 @@ impl Signer {
     async fn create_on_device(
         &self,
         (user_id, another, finished): ([u8; AGE_USER_ID_BYTES], bool, Vec<AgeCredential>),
-        ticket: &SigningTicket,
+        (ticket, command): (&SigningTicket, Option<&CommandLine>),
         key: &Key,
         mut session: Option<&mut PopupSession>,
         security_key: &mut Option<skagent_popup::SecurityKey>,
     ) -> Result<CreatedIdentity> {
-        let creating = Creating {
-            request: creating_identity(),
-            what: "a new age identity",
-            doing: "creating",
-            done: "created",
-            wanted: "to create a new age identity on",
-            purpose: "create it (the key blinks twice)",
-        };
+        let creating = identity_creating(command, false);
         // Listing takes the PIN and no touch, so a wrong PIN or an identity
         // that exists already never asks for one.
         let Opened {
@@ -581,10 +591,18 @@ impl Signer {
             )
             .await?;
         let device_name = self.device_name(&routed);
+        // Finishing an identity the security key holds says so: one touch,
+        // nothing created.
+        let finishing = identity_creating(command, true);
+        let creating = if matches!(plan, Plan::Finish(..)) {
+            &finishing
+        } else {
+            &creating
+        };
         let shown = Touches {
             ticket,
             key,
-            creating: &creating,
+            creating,
             security_key: security_key.clone(),
         };
         let (routed, pin, (credential, credential_key), again) = match plan {
@@ -646,6 +664,7 @@ impl Signer {
             credential_key,
             recipient,
             finished: !again,
+            request: creating.request.clone(),
             pin,
             routed,
             retries,

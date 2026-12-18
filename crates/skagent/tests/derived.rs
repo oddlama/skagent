@@ -1689,3 +1689,62 @@ fn a_configured_key_is_checked_by_its_first_derivation() -> Result<()> {
     ensure!(!std::fs::read_to_string(&file)?.contains("unverified"));
     Ok(())
 }
+
+/// What kind of key a descriptor describes, as the popup marks it: its
+/// type, post-quantum, bound to this machine, and its policy.
+#[test]
+fn a_descriptor_says_what_kind_of_key_it_is() -> Result<()> {
+    for (key_type, mode, policy, (algorithm, post_quantum, this_machine, touch)) in [
+        (
+            KeyType::Ed25519,
+            Mode::Portable,
+            Policy::Touch,
+            (
+                "ssh-ed25519",
+                false,
+                false,
+                skagent_popup::TouchPolicy::EverySignature,
+            ),
+        ),
+        (
+            KeyType::MlDsa44Ed25519,
+            Mode::Host,
+            Policy::Unlocked,
+            (
+                "ssh-mldsa44-ed25519",
+                true,
+                true,
+                skagent_popup::TouchPolicy::Unlocked,
+            ),
+        ),
+        (
+            KeyType::Ed25519,
+            Mode::Host,
+            Policy::UnlockedDetached,
+            (
+                "ssh-ed25519",
+                false,
+                true,
+                skagent_popup::TouchPolicy::UnlockedDetached,
+            ),
+        ),
+    ] {
+        let kind = Descriptor {
+            key_type,
+            mode,
+            policy,
+            ..descriptor(1)
+        }
+        .shown_kind();
+        ensure!(
+            kind == skagent_popup::KeyKind {
+                algorithm: algorithm.to_owned(),
+                post_quantum,
+                this_machine,
+                touch: Some(touch),
+            },
+            "{kind:?}"
+        );
+    }
+    Ok(())
+}

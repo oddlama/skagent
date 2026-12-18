@@ -23,7 +23,7 @@ pub(crate) use age::{Derived, Offer};
 pub use batch::BatchOutcome;
 use batch::SshOffer;
 pub use granted::NewGrant;
-pub(crate) use ssh::{Create, Making, NoCredentialOn};
+pub(crate) use ssh::{Create, MadeAs, Making, NoCredentialOn};
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -755,7 +755,13 @@ impl Signer {
                 MAX_COMMENT_CHARS,
             ),
             fingerprint,
-            kind: None,
+            kind: Some(skagent_popup::KeyKind {
+                // The only kind of key on a security key skagent holds.
+                algorithm: "sk-ssh-ed25519@openssh.com".to_owned(),
+                post_quantum: false,
+                this_machine: false,
+                touch: None,
+            }),
         }
     }
 

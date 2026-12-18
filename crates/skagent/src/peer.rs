@@ -277,6 +277,21 @@ impl Peer {
 }
 
 impl Peer {
+    /// The command line the peer itself was run with, as the user typed it
+    /// (`skagent ssh new --comment=work`), sanitized: a hint from the
+    /// process list, for the popup.
+    #[must_use]
+    pub fn own_command(&self) -> Option<CommandLine> {
+        let chain = chain_from(self.pid);
+        let links: Vec<Link<'_>> = chain.iter().map(Listed::link).collect();
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        asked(&links)
+            .command
+            .map(|command| sanitized(&command, home.as_deref()))
+    }
+}
+
+impl Peer {
     /// What the age client this peer (the plugin) works for decrypts, and
     /// where it runs: the file its command line names (see [`age_input`]),
     /// else the file its standard input is (`age -d < db.age`), and its

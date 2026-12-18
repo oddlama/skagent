@@ -16,7 +16,7 @@ use skagent_fido::{
     AGE_PUBLIC_KEY_BYTES, AGE_USER_ID_BYTES, Confirmation, Derivation, PairingCredential,
     SSH_DERIVED_RP_ID, SshCredential,
 };
-use skagent_popup::{Caller, Key, Queued, Request, State as Shown};
+use skagent_popup::{Caller, CommandLine, Key, Queued, Request, State as Shown};
 use skagent_secret::SecretBuffer;
 use ssh_agent_lib::ssh_key::Signature;
 use ssh_agent_lib::ssh_key::public::KeyData;
@@ -101,8 +101,9 @@ enum Task<'a> {
         purpose: &'a Purpose,
         caller: Option<&'a Caller>,
     },
-    /// Unlocks the key and signs nothing (`skagent ssh unlock`).
-    Unlock,
+    /// Unlocks the key and signs nothing (`skagent ssh unlock`), for the
+    /// command the user ran, if known.
+    Unlock { command: Option<&'a CommandLine> },
 }
 
 impl Task<'_> {
@@ -112,7 +113,9 @@ impl Task<'_> {
             Self::Sign {
                 purpose, caller, ..
             } => popup_request(purpose, caller),
-            Self::Unlock => Request::Unlock { command: None },
+            Self::Unlock { command } => Request::Unlock {
+                command: command.cloned(),
+            },
         }
     }
 }
@@ -175,7 +178,7 @@ impl Job for DerivedJob<'_> {
                 ..
             } => format!("{purpose} (asked by {})", peer::described(caller)),
             Task::Sign { purpose, .. } => purpose.to_string(),
-            Task::Unlock => "unlock it".to_owned(),
+            Task::Unlock { .. } => "unlock it".to_owned(),
         };
         match (self.unlock, &self.task, &self.batch) {
             (Some(offer), Task::Sign { .. }, _) => {
@@ -184,7 +187,7 @@ impl Job for DerivedJob<'_> {
                     offer.grants()
                 )
             }
-            (Some(offer), Task::Unlock, _) => format!("{purpose}: {}", offer.grants()),
+            (Some(offer), Task::Unlock { .. }, _) => format!("{purpose}: {}", offer.grants()),
             (None, Task::Sign { .. }, Some(batch)) => format!("{purpose}{}", batch.grants()),
             (None, _, _) => purpose,
         }
@@ -202,7 +205,7 @@ impl Job for DerivedJob<'_> {
     fn doing(&self) -> &'static str {
         match self.task {
             Task::Sign { .. } => "signing",
-            Task::Unlock => "unlocking",
+            Task::Unlock { .. } => "unlocking",
         }
     }
 
@@ -235,7 +238,7 @@ impl Job for DerivedJob<'_> {
         }
         let signature = match self.task {
             Task::Sign { data, .. } => Some(seed.sign(data)?),
-            Task::Unlock => None,
+            Task::Unlock { .. } => None,
         };
         Ok(Derived {
             signature,
@@ -403,6 +406,16 @@ pub(crate) enum Making {
     Recover(Option<KeyData>),
 }
 
+/// How the popup shows a key being made: its comment, which names it, and
+/// the command it was asked for with.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct MadeAs {
+    /// Its comment, if it has one.
+    pub comment: Option<String>,
+    /// The command the user ran, as the process list has it.
+    pub command: Option<CommandLine>,
+}
+
 /// Whether a new key may create the credential SSH keys are derived from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Create {
@@ -495,27 +508,27 @@ impl Making {
         }
     }
 
-    fn request(&self) -> Request {
+    fn request(&self, command: Option<CommandLine>) -> Request {
         match self {
-            Self::New { .. } => Request::CreateSshKey { command: None },
-            Self::Recover(_) => Request::RecoverSshKey { command: None },
+            Self::New { .. } => Request::CreateSshKey { command },
+            Self::Recover(_) => Request::RecoverSshKey { command },
         }
     }
 
-    /// What is made, as its prompt and errors say it; `recovered`: the key
-    /// a recovery is of, in words.
-    fn creating<'a>(&self, recovered: &'a str) -> Creating<'a> {
+    /// What is made, as its prompt and errors say it, and the popup as
+    /// `request`; `recovered`: the key a recovery is of, in words.
+    fn creating<'a>(&self, recovered: &'a str, request: Request) -> Creating<'a> {
         match self {
             Self::New { .. } => Creating {
-                request: self.request(),
+                request,
                 what: "a new SSH key",
                 doing: "creating",
                 done: "created",
                 wanted: "to create a new SSH key on",
-                purpose: "create it (the key blinks once, or twice the first time)",
+                purpose: "create it (touch the key each time it blinks)",
             },
             Self::Recover(_) => Creating {
-                request: self.request(),
+                request,
                 what: recovered,
                 doing: "recovering",
                 done: "recovered",
@@ -577,7 +590,7 @@ impl Signer {
             emoji: configured.and_then(|configured| configured.emoji.clone()),
             label: display::plain(&self.derived_name(key), MAX_COMMENT_CHARS),
             fingerprint,
-            kind: None,
+            kind: Some(key.descriptor().shown_kind()),
         }
     }
 
@@ -1142,7 +1155,7 @@ impl Signer {
         &self,
         key: &DerivedKey,
         ticket: SigningTicket,
-        may_hold: bool,
+        (may_hold, command): (bool, Option<CommandLine>),
     ) -> Result<(Instant, Option<Unlocked>)> {
         let policy = key.descriptor().policy;
         ensure!(
@@ -1171,7 +1184,16 @@ impl Signer {
                  of a key on its credential keeps none: nothing can be unlocked",
             )?;
         let job = self
-            .derived_job((key, Task::Unlock), (Some(offer), None), &ticket)
+            .derived_job(
+                (
+                    key,
+                    Task::Unlock {
+                        command: command.as_ref(),
+                    },
+                ),
+                (Some(offer), None),
+                &ticket,
+            )
             .await?;
         let (Derived { kept, .. }, mut last_word) =
             self.run_open(&job, ticket.clone(), None).await?;
@@ -1213,19 +1235,26 @@ impl Signer {
         (making, descriptor): (Making, Descriptor),
         known: &[(SshCredential, [u8; AGE_PUBLIC_KEY_BYTES])],
         ticket: SigningTicket,
+        made_as: MadeAs,
     ) -> Result<CreatedSshKey> {
-        let request = making.request();
+        let request = making.request(made_as.command);
         // A per-host key's TPM, before anything is asked or shown.
         let inputs = self.derivation_inputs(descriptor).await?;
+        // Named by its comment, where it has one, and its kind.
         let key = Key {
             emoji: None,
-            label: match making {
-                Making::New { .. } => "New SSH key",
-                Making::Recover(_) => "SSH key",
-            }
-            .to_owned(),
+            label: made_as.comment.map_or_else(
+                || {
+                    match making {
+                        Making::New { .. } => "New SSH key",
+                        Making::Recover(_) => "SSH key",
+                    }
+                    .to_owned()
+                },
+                |comment| display::plain(&comment, MAX_COMMENT_CHARS),
+            ),
             fingerprint: String::new(),
-            kind: None,
+            kind: Some(descriptor.shown_kind()),
         };
         let queued = Queued {
             key: Some(key.clone()),
@@ -1246,7 +1275,7 @@ impl Signer {
         let created = self
             .create_ssh_on_device(
                 (making, descriptor, inputs),
-                known,
+                (known, &request),
                 &ticket,
                 &key,
                 session.as_mut(),
@@ -1274,14 +1303,14 @@ impl Signer {
     async fn create_ssh_on_device(
         &self,
         (making, descriptor, inputs): (Making, Descriptor, Inputs),
-        known: &[(SshCredential, [u8; AGE_PUBLIC_KEY_BYTES])],
+        (known, request): (&[(SshCredential, [u8; AGE_PUBLIC_KEY_BYTES])], &Request),
         ticket: &SigningTicket,
         key: &Key,
         mut session: Option<&mut PopupSession>,
         security_key: &mut Option<skagent_popup::SecurityKey>,
     ) -> Result<CreatedSshKey> {
         let recovered = format!("the SSH key {descriptor}");
-        let creating = making.creating(&recovered);
+        let creating = making.creating(&recovered, request.clone());
         // Looking takes the PIN and no touch: a wrong PIN, or a credential
         // that isn't the one known, never asks for one.
         let known = known.to_vec();

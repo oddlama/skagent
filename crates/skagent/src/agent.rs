@@ -72,8 +72,8 @@ use crate::pin_cache::CredentialKey;
 use crate::popup::cancelled_in_popup;
 use crate::prompt::declined;
 use crate::signer::{
-    self, BatchOutcome, Candidate, Create, Derived, LastWord, Making, NewGrant, NoCredentialOn,
-    Offer, Signer, SigningTicket, decryption_purpose,
+    self, BatchOutcome, Candidate, Create, Derived, LastWord, MadeAs, Making, NewGrant,
+    NoCredentialOn, Offer, Signer, SigningTicket, decryption_purpose,
 };
 use crate::socket::PeerCheckedListener;
 use crate::unlocked::Unlocked;
@@ -919,9 +919,15 @@ impl AgentSession {
         // The commit below always runs to the end once it started.
         let mut created = Hangup::unless_closed(
             self.hangup.as_ref(),
-            self.shared
-                .signer
-                .create_ssh_key((making.clone(), descriptor), &known, ticket),
+            self.shared.signer.create_ssh_key(
+                (making.clone(), descriptor),
+                &known,
+                ticket,
+                MadeAs {
+                    comment: comment.clone(),
+                    command: self.cli_command(),
+                },
+            ),
         )
         .await?;
         let key = DerivedKey::new(
@@ -1109,7 +1115,9 @@ impl AgentSession {
         // The prompt and the touch end when the client leaves.
         let unlocking = Hangup::unless_closed(
             self.hangup.as_ref(),
-            self.shared.signer.unlock_derived(&key, ticket, may_hold),
+            self.shared
+                .signer
+                .unlock_derived(&key, ticket, (may_hold, self.cli_command())),
         )
         .await;
         // An unlock that began is watched before anything else is awaited.
@@ -1403,6 +1411,15 @@ impl AgentSession {
                 request,
                 &anyhow!("the socket for age requests answers nothing else"),
             )),
+        }
+    }
+
+    /// The command line skagent's own program on the socket for age
+    /// requests was run with, for the popup: what the user typed.
+    fn cli_command(&self) -> Option<skagent_popup::CommandLine> {
+        match &self.channel {
+            Channel::Age(peer) => peer.own_command(),
+            Channel::Ssh | Channel::AgeRefused => None,
         }
     }
 
@@ -2095,9 +2112,11 @@ impl AgentSession {
         // The commit below always runs to the end once it started.
         let mut created = Hangup::unless_closed(
             self.hangup.as_ref(),
-            self.shared
-                .signer
-                .create_age_identity((user_id, another, finished), ticket),
+            self.shared.signer.create_age_identity(
+                (user_id, another, finished),
+                ticket,
+                self.cli_command(),
+            ),
         )
         .await?;
         let recipient = created.recipient.clone();

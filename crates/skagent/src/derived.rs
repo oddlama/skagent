@@ -182,6 +182,24 @@ pub enum KeyType {
     MlDsa44Ed25519,
 }
 
+impl Descriptor {
+    /// What kind of key it describes, as the popup shows it: its type,
+    /// whether it is post-quantum, bound to this machine, and its policy.
+    #[must_use]
+    pub fn shown_kind(&self) -> skagent_popup::KeyKind {
+        skagent_popup::KeyKind {
+            algorithm: self.key_type.ssh_name().to_owned(),
+            post_quantum: self.key_type == KeyType::MlDsa44Ed25519,
+            this_machine: self.mode == Mode::Host,
+            touch: Some(match self.policy {
+                Policy::Touch => skagent_popup::TouchPolicy::EverySignature,
+                Policy::Unlocked => skagent_popup::TouchPolicy::Unlocked,
+                Policy::UnlockedDetached => skagent_popup::TouchPolicy::UnlockedDetached,
+            }),
+        }
+    }
+}
+
 impl KeyType {
     /// Every type, in the order they are offered.
     pub const ALL: [Self; 2] = [Self::Ed25519, Self::MlDsa44Ed25519];
