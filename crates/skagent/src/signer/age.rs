@@ -511,15 +511,19 @@ impl Signer {
                 session.as_deref_mut(),
                 (key, &creating),
                 (security_key, None),
-                Arc::new(move |device, pin| {
-                    let existing = device.age_credentials(pin)?;
-                    ensure!(
-                        another || existing.is_empty(),
-                        "this security key holds an age identity already; `skagent load` finds \
-                         it, and `skagent age new --another` adds one more"
-                    );
-                    Ok(())
-                }),
+                (
+                    Arc::new(move |device, pin| {
+                        let existing = device.age_credentials(pin)?;
+                        ensure!(
+                            another || existing.is_empty(),
+                            "this security key holds an age identity already; `skagent load` \
+                             finds it, and `skagent age new --another` adds one more"
+                        );
+                        Ok(())
+                    }),
+                    // The listing refuses what isn't made.
+                    |(): &()| true,
+                ),
             )
             .await?;
         let device_name = self.device_name(&routed);

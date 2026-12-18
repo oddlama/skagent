@@ -251,6 +251,17 @@ pkgs.testers.runNixOSTest {
         assert journal("testkey").count(created) == made
         assert "creating one wasn't asked for: nothing is made" in journal("skagent")
         machine.fail(f"test -e {state}")
+        # With pairing on, too: refused before skagent's pairing would go
+        # on the key, with no touch for it.
+        stop_agent("skagent")
+        start_agent("skagent-refusing", pairing=True)
+        before = counts()
+        status, out = alice("skagent ssh new")
+        assert status != 0 and "holds no credential SSH keys are derived from" in out, out
+        assert counts() == (before[0] + 1, before[1]), (before, counts())
+        assert 'rp_id="skagent:pairing"' not in journal("testkey")
+        stop_agent("skagent-refusing")
+        start_agent("skagent")
 
     with subtest("a new key takes the PIN and two touches, and comes with its recovery descriptor"):
         before = counts()
@@ -1124,6 +1135,7 @@ pkgs.testers.runNixOSTest {
             "skagent-short",
             "skagent-popup-unlock",
             "skagent-joined",
+            "skagent-refusing",
         ]:
             assert "${pin}" not in messages(unit), unit
   '';

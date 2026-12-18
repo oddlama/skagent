@@ -395,13 +395,13 @@ impl std::fmt::Display for NoCredentialOn {
 impl std::error::Error for NoCredentialOn {}
 
 impl Making {
-    /// Whether it may not create the credential SSH keys are derived from:
-    /// a new key that didn't ask to.
-    fn creates_nothing(&self) -> bool {
+    /// Whether it may create the credential SSH keys are derived from: a
+    /// new key that asked to.
+    fn may_create(&self) -> bool {
         matches!(
             self,
             Self::New {
-                create: Create::Not,
+                create: Create::Anywhere | Create::On(_),
                 ..
             }
         )
@@ -1178,6 +1178,7 @@ impl Signer {
         // that isn't the one known, never asks for one.
         let known = known.to_vec();
         let only = making.only_on();
+        let may_create = making.may_create();
         let Opened {
             routed,
             pin,
@@ -1189,10 +1190,15 @@ impl Signer {
                 session.as_deref_mut(),
                 (key, &creating),
                 (security_key, only),
-                Arc::new(move |device, pin| {
-                    let listed = device.ssh_credentials(pin)?;
-                    derived::listed_credential(listed, &known)
-                }),
+                (
+                    Arc::new(move |device, pin| {
+                        let listed = device.ssh_credentials(pin)?;
+                        derived::listed_credential(listed, &known)
+                    }),
+                    // Without the credential, and without creating it, the
+                    // request is refused next.
+                    move |listed: &Option<_>| listed.is_some() || may_create,
+                ),
             )
             .await?;
         let shown = Touches {
@@ -1201,7 +1207,7 @@ impl Signer {
             creating: &creating,
             security_key: security_key.clone(),
         };
-        if listed.is_none() && making.creates_nothing() {
+        if listed.is_none() && !may_create {
             return Err(no_credential(security_key.as_ref(), &routed.identity));
         }
         let (routed, pin, (credential, credential_key), again) = match (listed, &making) {
@@ -1243,22 +1249,7 @@ impl Signer {
             .identity
             .ensure_present()
             .context("after deriving an SSH key")?;
-        if !signed_by(&answer, &credential_key) {
-            return Err(anyhow::Error::new(AnswerMismatch::Signature))
-                .context("deriving the SSH key");
-        }
-        let public = DerivedSeed::derive(descriptor.key_type, &answer.secret, inputs.mix.as_ref())?
-            .public_key()?;
-        drop(answer);
-        // A recovery mismatch recovers nothing: another security key, or
-        // another descriptor than the line's.
-        if let Making::Recover(Some(expected)) = &making {
-            ensure!(
-                public == *expected,
-                "this security key derives another key than the line's for {descriptor}: \
-                 nothing is recovered"
-            );
-        }
+        let public = made_key(answer, credential_key, (&making, &descriptor, &inputs))?;
         Ok(CreatedSshKey {
             credential,
             credential_key,
@@ -1370,4 +1361,36 @@ fn no_credential(
         security_key,
         device: device.clone(),
     })
+}
+
+/// The public key of what `answer` derives for `descriptor` with `inputs`,
+/// once the credential whose public key is `credential_key` signed it, and
+/// for a recovery of a named key, that key: nothing is made or recovered
+/// of anything else.
+///
+/// # Errors
+///
+/// Returns an error if the credential didn't sign the answer
+/// ([`AnswerMismatch`]), the key can't be derived, or a recovery derives
+/// another key than the one named (another security key, or another
+/// descriptor than the line's).
+fn made_key(
+    answer: Derivation,
+    credential_key: [u8; AGE_PUBLIC_KEY_BYTES],
+    (making, descriptor, inputs): (&Making, &Descriptor, &Inputs),
+) -> Result<KeyData> {
+    if !signed_by(&answer, &credential_key) {
+        return Err(anyhow::Error::new(AnswerMismatch::Signature)).context("deriving the SSH key");
+    }
+    let public = DerivedSeed::derive(descriptor.key_type, &answer.secret, inputs.mix.as_ref())?
+        .public_key()?;
+    drop(answer);
+    if let Making::Recover(Some(expected)) = making {
+        ensure!(
+            public == *expected,
+            "this security key derives another key than the line's for {descriptor}: nothing is \
+             recovered"
+        );
+    }
+    Ok(public)
 }

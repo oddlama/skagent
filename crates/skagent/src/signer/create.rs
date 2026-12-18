@@ -64,7 +64,9 @@ impl Signer {
     /// worker that a revocation, a cancel in the popup or a dropped request
     /// cancels. A PIN the key rejects drops every PIN cached for it; in the
     /// popup the user types it again, else the request fails, as a load
-    /// does. Then pairs with the key, which may take a touch of its own.
+    /// does. Then, if `goes_on` says that the listing lets something of
+    /// ours go on the key, pairs with it, which may take a touch of its
+    /// own: a request that is refused next changes nothing on the key.
     ///
     /// # Errors
     ///
@@ -78,33 +80,16 @@ impl Signer {
         mut session: Option<&mut PopupSession>,
         (key, creating): (&Key, &Creating<'_>),
         (security_key, only): (&mut Option<SecurityKey>, Option<&DeviceIdentity>),
-        list: Arc<Operation<T>>,
+        (list, goes_on): (Arc<Operation<T>>, impl FnOnce(&T) -> bool + Send),
     ) -> Result<Opened<T>> {
-        let on_select = match session.as_deref() {
-            Some(session) => Some(select_in_popup(
-                session,
-                Some((key.clone(), creating.request.clone())),
-                Arc::clone(&self.config),
-            )?),
-            None => None,
-        };
-        let on_wait = self.on_wait(
-            session.as_deref(),
-            WaitingFor::Create {
-                key: key.clone(),
-                what: creating.wanted.to_owned(),
-                request: creating.request.clone(),
-            },
-            None,
-        )?;
-        let mut routed = tokio::select! {
-            biased;
-            () = ticket.revoked() => bail!("{} {} cancelled by PIN eviction", creating.doing, creating.what),
-            () = popup_cancelled(session.as_deref_mut()) => return Err(anyhow::Error::new(CancelledInPopup)),
-            routed = self.router.for_creating(creating.wanted, ticket.clone(), on_select, on_wait) => {
-                self.waited_for(routed, None, security_key)?
-            }
-        };
+        let mut routed = self
+            .choose_to_create(
+                ticket,
+                session.as_deref_mut(),
+                (key, creating),
+                security_key,
+            )
+            .await?;
         *security_key = self.security_key(&routed);
         self.stays_on(&routed, only, creating)?;
         let mut wrong_pin = false;
@@ -167,6 +152,16 @@ impl Signer {
             .identity
             .ensure_present()
             .with_context(|| format!("{} {}", creating.doing, creating.what))?;
+        if !goes_on(&listed) {
+            // Refused next: nothing of ours goes on the key, not even a
+            // pairing.
+            return Ok(Opened {
+                routed,
+                pin,
+                listed,
+                pairing: None,
+            });
+        }
         // The PIN worked on the key, and something of ours goes on it: pair
         // with it, once.
         let (routed, pairing) = self.pair(None, ticket, session, routed, &pin).await?;
@@ -177,6 +172,47 @@ impl Signer {
             listed,
             pairing,
         })
+    }
+
+    /// The security key to create `creating` on: the one plugged in, or the
+    /// one touched of several, or one plugged in while it waits.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if selection fails, or the request is revoked or
+    /// cancelled.
+    async fn choose_to_create(
+        &self,
+        ticket: &SigningTicket,
+        session: Option<&mut PopupSession>,
+        (key, creating): (&Key, &Creating<'_>),
+        security_key: &mut Option<SecurityKey>,
+    ) -> Result<RoutedDevice> {
+        let on_select = match session.as_deref() {
+            Some(session) => Some(select_in_popup(
+                session,
+                Some((key.clone(), creating.request.clone())),
+                Arc::clone(&self.config),
+            )?),
+            None => None,
+        };
+        let on_wait = self.on_wait(
+            session.as_deref(),
+            WaitingFor::Create {
+                key: key.clone(),
+                what: creating.wanted.to_owned(),
+                request: creating.request.clone(),
+            },
+            None,
+        )?;
+        tokio::select! {
+            biased;
+            () = ticket.revoked() => bail!("{} {} cancelled by PIN eviction", creating.doing, creating.what),
+            () = popup_cancelled(session) => Err(anyhow::Error::new(CancelledInPopup)),
+            routed = self.router.for_creating(creating.wanted, ticket.clone(), on_select, on_wait) => {
+                self.waited_for(routed, None, security_key)
+            }
+        }
     }
 
     /// Fails if `routed` isn't the plug-in `only` names, where it names one:

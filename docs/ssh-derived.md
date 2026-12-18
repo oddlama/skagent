@@ -584,8 +584,9 @@ other data its touch.
   on a security key that holds none, which changes the security key, takes
   one of its few slots for discoverable credentials and decides where every
   later key comes from. Without it, such a security key makes nothing, after
-  the PIN and before a touch, and the command line says which security key
-  it was (a reply of its own, `NoCredential`). The request that allows
+  the PIN and before a touch, skagent's pairing included (it goes on a key
+  only where something of ours will), and the command line says which
+  security key it was (a reply of its own, `NoCredential`). The request that allows
   creating has a form of its own, which agents from before refuse; they
   created the credential unasked, as they did. `skagent new` asks the same
   questions one at a time and creates the credential without asking only
