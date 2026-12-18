@@ -6,6 +6,12 @@
 # machine the same security key derives the same portable key and another
 # per-host one. Nothing is asked of the security key with TSS2_LOG set or
 # without access to the TPM, and a cleared TPM gives other keys.
+#
+# The VMs have no Secure Boot: the agents bind `--host` keys to the
+# resettable PCR 16 instead of PCR 7 (`--tpm-boot-pcr-for-tests`), which the
+# test extends to stand for another boot. Then such a key is refused before
+# anything is asked, and a key of `--host-in-any-boot-state` goes on. An
+# agent without the override makes no `--host` key without Secure Boot.
 {
   pkgs,
   package,
@@ -127,15 +133,17 @@ pkgs.testers.runNixOSTest {
         )
         m.wait_until_succeeds("fido2-token -L | grep -F 'test key one' >/dev/null")
 
-    def start_agent(m: BaseMachine, unit: str, *setenv: str, popup: bool = False) -> None:
+    def start_agent(m: BaseMachine, unit: str, *setenv: str, popup: bool = False, test_pcr: bool = True) -> None:
         extra = "".join(f" --setenv {variable}" for variable in setenv)
         prompt = "--popup /run/current-system/sw/bin/fake-popup" if popup else "--askpass /run/current-system/sw/bin/test-askpass"
+        # No Secure Boot in the VMs: PCR 16 stands for PCR 7.
+        bound = " --tpm-boot-pcr-for-tests 16" if test_pcr else ""
         m.succeed(
             f"systemd-run --unit {unit} --uid alice{extra}"
             " --setenv SKAGENT_TEST_ANSWER_FILE=${answerFile}"
             " --setenv SKAGENT_TEST_ASKPASS_LOG=${promptLog}"
             " --setenv SKAGENT_TEST_POPUP_DIR=${socketDir}"
-            f" ${package}/bin/skagent serve --no-pairing --no-touch-notification {prompt} --socket ${socket}"
+            f" ${package}/bin/skagent serve --no-pairing --no-touch-notification {prompt} --socket ${socket}{bound}"
         )
         m.wait_for_file("${socket}")
         m.wait_for_file("${ageSocket}")
@@ -148,14 +156,26 @@ pkgs.testers.runNixOSTest {
     def made(m: BaseMachine, command: str, touches: int, pattern: str) -> str:
         status, out = touching(m, command, touches)
         assert status == 0, out
-        line = out.splitlines()[0]
-        assert re.fullmatch(pattern, line), line
-        return line
+        # The line, among what the command said on stderr.
+        lines = [printed for printed in out.splitlines() if re.fullmatch(pattern, printed)]
+        assert len(lines) == 1, out
+        return lines[0]
+
+    def tpm(m: BaseMachine, command: str) -> str:
+        return m.succeed(f"TPM2TOOLS_TCTI=device:/dev/tpmrm0 {command}")
+
+    def another_boot(m: BaseMachine) -> None:
+        """PCR 16 holds another value: what another Secure Boot state is to PCR 7."""
+        tpm(m, "tpm2_pcrextend 16:sha256=" + "42" * 32)
+
+    def boot_as_before(m: BaseMachine) -> None:
+        tpm(m, "tpm2_pcrreset 16")
 
     def key_bytes(line: str) -> bytes:
         return base64.b64decode(line.split()[1])
 
     host_touch = r"ssh-ed25519 AAAA\S+ skagent:v1:host:touch:[0-9a-f]{32}"
+    any_boot_touch = r"ssh-ed25519 AAAA\S+ skagent:v1:host-any-boot:touch:[0-9a-f]{32}"
     units: dict[str, list[str]] = {"here": ["skagent"], "there": ["skagent"]}
 
     for m in [here, there]:
@@ -212,7 +232,52 @@ pkgs.testers.runNixOSTest {
         logged_in(here, "host.pub")
         assert counts(here) == (before[0] + 1, before[1] + 1), (before, counts(here))
         logged_in(here, "held.pub")
+
+    with subtest("a key of any boot is asked for by name, and warned about every time"):
+        before = counts(here)
+        status, out = touching(here, "skagent ssh new --host-in-any-boot-state --comment anyboot", 1)
+        assert status == 0, out
+        assert "warning: This key isn't bound to this machine's Secure Boot state" in out, out
+        any_boot = [printed for printed in out.splitlines() if re.fullmatch(rf"{any_boot_touch} anyboot", printed)]
+        assert len(any_boot) == 1, out
+        # Making a key asks for the PIN, cached or not.
+        assert counts(here) == (before[0] + 1, before[1] + 1), (before, counts(here))
+        alice_ok(here, f"echo {shlex.quote(any_boot[0])} > ~/anyboot.pub && cat ~/anyboot.pub >> ~/.ssh/authorized_keys")
+        # Both --host keys are remembered with the boot state they were
+        # made in, the one of any boot without.
+        remembered = alice_ok(here, "cat ~/.local/state/skagent/ssh.toml")
+        assert remembered.count("boot-state = ") == 2, remembered
+
+    with subtest("in another boot state a key bound to it is refused before anything is asked"):
+        alice_ok(here, "skagent forget --socket ${socket}")
+        another_boot(here)
+        before = counts(here)
+        status, out = alice(here, login_command("host.pub"))
+        assert status != 0 and "logged-in" not in out, out
+        assert counts(here) == before, (before, counts(here))
+        said = [line for line in journal(here, "skagent-again").splitlines() if "boot state changed since the key was made (PCR 16 holds another value)" in line]
+        # The TPM answered: it isn't said to be one that couldn't be asked.
+        assert said and not [line for line in said if "couldn't be asked" in line], said
+        # The key of any boot, and a portable one, go on.
+        logged_in(here, "anyboot.pub")
+        logged_in(here, "portable.pub")
+        # Booted as before: the same key again.
+        boot_as_before(here)
+        before = counts(here)
+        logged_in(here, "host.pub")
+        assert counts(here) == (before[0], before[1] + 1), (before, counts(here))
         stop_agent(here, "skagent-again")
+
+    with subtest("without Secure Boot no --host key is made, before anything is asked"):
+        start_agent(here, "skagent-no-override", test_pcr=False)
+        units["here"].append("skagent-no-override")
+        before = counts(here)
+        status, out = alice(here, "skagent ssh new --host --comment nothing")
+        assert status != 0, out
+        assert "doesn't boot with Secure Boot, so nothing was made" in out and "--host-in-any-boot-state" in out, out
+        assert counts(here) == before, (before, counts(here))
+        assert not [listed for listed in alice_ok(here, "skagent ssh list").splitlines() if listed.endswith(" nothing")]
+        stop_agent(here, "skagent-no-override")
 
     with subtest("with TSS2_LOG set no per-host key is used, and the security key isn't asked"):
         start_agent(here, "skagent-logging", "TSS2_LOG=all+trace")
@@ -280,7 +345,7 @@ pkgs.testers.runNixOSTest {
         sent = [json.loads(line) for line in popup_lines(m)[since:] if line.startswith("{")]
         return [message["state"] for message in sent if message["type"] == "show"]
 
-    with subtest("in the popup, a TPM that gives another key, or that can't be opened, is said, and the failure stays"):
+    with subtest("in the popup, a TPM that gives another key, that can't be opened, or another boot state, is said, and the failure stays"):
         stop_agent(here, "skagent-third")
         start_agent(here, "skagent-popup", popup=True)
         units["here"].append("skagent-popup")
@@ -305,6 +370,16 @@ pkgs.testers.runNixOSTest {
         assert "renewed" not in json.dumps(shown), shown
         here.sleep(3)
         here.succeed("pgrep -u alice -f fake-popup >/dev/null")
+        # Another boot state: the popup says so, before anything is asked.
+        another_boot(here)
+        mark = len(popup_lines(here))
+        before = counts(here)
+        status, out = alice(here, login_command("renewed.pub"))
+        boot_as_before(here)
+        assert status != 0 and "logged-in" not in out, out
+        assert counts(here) == before, (before, counts(here))
+        shown = popup_states(here, mark)
+        assert [(popup_state["name"], popup_state.get("reason")) for popup_state in shown] == [("failed", "boot-state-changed")], shown
         stop_agent(here, "skagent-popup")
 
     with subtest("PINs never reach the journal"):
