@@ -579,7 +579,8 @@ pkgs.testers.runNixOSTest {
         shown = [json.loads(entry) for entry in machine.succeed("cat ${popupLog}").splitlines()[mark:] if entry.startswith("{")]
         states = [message["state"] for message in shown if message["type"] == "show"]
         assert [state["name"] for state in states] == ["finding", "pin", "touch", "signed"], states
-        assert all(state["request"] == {"kind": "recover-ssh-key"} for state in states), states
+        assert all(state["request"]["kind"] == "recover-ssh-key" for state in states), states
+        assert all(state["request"]["command"]["words"][:3] == ["skagent", "ssh", "recover"] for state in states), states
         stop_agent("skagent-fresh-popup")
         alice_ok(f"mv ~/ssh.toml.known {state}")
 
@@ -1126,17 +1127,23 @@ pkgs.testers.runNixOSTest {
         assert "asked for skagent's pairing" in agent_log and "proof=Proven" in agent_log, agent_log
         stop_agent("skagent-paired-again")
 
-    with subtest("the popup says that it creates an SSH key"):
+    with subtest("the popup says that it creates an SSH key, named by its comment, its kind and the command the user ran"):
         mark = len(machine.succeed("cat ${popupLog}").splitlines())
         start_agent("skagent-popup", popup=True)
-        status, out = touching("skagent ssh new", 1)
+        status, out = touching("skagent ssh new --type mldsa44-ed25519 --comment 'popup key'", 1)
         assert status == 0, out
         lines = machine.succeed("cat ${popupLog}").splitlines()[mark:]
         shown = [json.loads(entry) for entry in lines if entry.startswith("{")]
         states = [message["state"] for message in shown if message["type"] == "show"]
         names = [state["name"] for state in states]
         assert names == ["finding", "pin", "touch", "signed"], names
-        assert all(state["request"] == {"kind": "create-ssh-key"} for state in states), states
+        for popup_state in states:
+            request = popup_state["request"]
+            assert request["kind"] == "create-ssh-key", popup_state
+            assert request["command"]["words"] == ["skagent", "ssh", "new", "--type", "mldsa44-ed25519", "--comment", "popup key"], popup_state
+            assert popup_state["key"]["label"] == "popup key", popup_state
+            kind = popup_state["key"]["kind"]
+            assert kind == {"algorithm": "ssh-mldsa44-ed25519", "post_quantum": True, "touch": "every-signature"}, kind
         stop_agent("skagent-popup")
 
     with subtest("a key that keeps no PIN joining the credential of an unlocked key ends the unlock at once"):

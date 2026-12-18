@@ -676,8 +676,26 @@ pkgs.testers.runNixOSTest {
         expect(before, 1, 0, "refusing once every identity is finished")
         stop_agent("skagent-finish")
 
+    with subtest("in the popup, finishing an identity says so, and making one says the command and how often to touch"):
+        start_agent("skagent-finish-popup", popup=True)
+        # Half made again: its second touch never comes.
+        status, out = touching("skagent age new --another", 1)
+        assert status != 0, out
+        mark = len(popup_log())
+        status, out = touching("skagent age new", 1)
+        assert status == 0, out
+        states = shown(mark)
+        names = [popup_state["name"] for popup_state in states]
+        assert names[-2:] == ["touch", "signed"], states
+        # The PIN comes before what the security key holds is known; the
+        # touch and the result say it is finished.
+        for popup_state in states[-2:]:
+            assert popup_state["request"]["kind"] == "create" and popup_state["request"].get("finish"), popup_state
+            assert popup_state["request"]["command"]["words"] == ["skagent", "age", "new"], popup_state
+        stop_agent("skagent-finish-popup")
+
     with subtest("PINs never reach the journal"):
-        for unit in ["skagent", "skagent-popup", "skagent-finish"]:
+        for unit in ["skagent", "skagent-popup", "skagent-finish", "skagent-finish-popup"]:
             assert "${pin}" not in messages(unit), unit
         assert "lock-passphrase" not in messages("skagent")
         assert "${pin}" not in "\n".join(line for line in popup_log() if line.startswith("{")), "PIN in a message to the popup"
