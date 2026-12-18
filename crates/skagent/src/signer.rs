@@ -616,7 +616,7 @@ impl Job for SignJob<'_> {
 
     fn popup_shows_grant(&self) -> bool {
         // The popup has no words for a batch of signatures yet
-        // (`docs/briefs/touchless.md`): never started through it.
+        // (`docs/briefs/popup.md`): never started through it.
         self.batch.is_none()
     }
 
@@ -2083,7 +2083,7 @@ impl Signer {
     /// Else a touch, which grants what the key offers if the user saw that:
     /// a PIN they typed was asked for with it, and with a cached PIN the
     /// configured prompt asks them to confirm it. The popup doesn't say it
-    /// yet (`docs/briefs/touchless.md`): with it, every signature takes a
+    /// yet (`docs/briefs/popup.md`): with it, every signature takes a
     /// touch.
     ///
     /// # Errors

@@ -236,7 +236,7 @@ impl Job for DerivedJob<'_> {
 
     fn popup_shows_grant(&self) -> bool {
         // The popup has no words for an unlock or a batch of signatures yet
-        // (`docs/briefs/touchless.md`): never unlocked or kept through it.
+        // (`docs/briefs/popup.md`): never unlocked or kept through it.
         false
     }
 }

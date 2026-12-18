@@ -531,7 +531,7 @@ already trusts, not a way to notice relays in general.
   of its requests before the removal is written down; if writing fails,
   the key stays, holding nothing.
 - **Not with the popup** until it has screens for it
-  ([`briefs/touchless.md`](briefs/touchless.md)): no member is looked up, and
+  ([`briefs/popup.md`](briefs/popup.md)): no member is looked up, and
   the jobs say the popup shows no grant.
 - **The end of a batch** is as for age. Removing a key lets go of what every
   batch keeps for it; the batches go on.
@@ -688,7 +688,7 @@ watch the test fail, restore.
    (`touchless.rs`, the grant on the cached PIN, `touch`, `touch-data` and
    `forwarded` in the configuration and the home-manager module). With the
    popup every signature still takes a touch, until it has screens for it
-   ([`briefs/touchless.md`](briefs/touchless.md)); `touch = "batch"` comes
+   ([`briefs/popup.md`](briefs/popup.md)); `touch = "batch"` comes
    with step 6. The Rust tests cover the rules (`decide` for every kind and
    connection, `"allow"` never loosening `touch-data`, unverified
    connections) and grants on the PIN cache. `vm-signing`: a login without a
@@ -793,7 +793,7 @@ watch the test fail, restore.
        which signs on without its security key), removal, `-D`, forget
        during the unlock's touch, the lifetime and the idle time.
      Open: the popup's screens for an unlock
-     ([`briefs/touchless.md`](briefs/touchless.md)), forwarded requests of
+     ([`briefs/popup.md`](briefs/popup.md)), forwarded requests of
      unlocked keys (step 7).
    - ~~**5c.**~~ Done, in four parts:
      - `skagent list` shows derived keys under their security key, with the
@@ -833,7 +833,7 @@ watch the test fail, restore.
    "allow"` for keys that unlock, offered and granted with the unlock. sk
    keys had the three settings since step 2; `vm-signing` covers
    `"allow"` now. Open: the popup's words for the warning
-   ([`briefs/touchless.md`](briefs/touchless.md)); with the popup no key is
+   ([`briefs/popup.md`](briefs/popup.md)); with the popup no key is
    unlocked, so it never meets one.
 8. ~~**`ssh-mldsa44-ed25519`.**~~ Done, as reviewed
    ([`briefs/mldsa-derivation.md`](briefs/mldsa-derivation.md)): `skagent
@@ -878,5 +878,14 @@ watch the test fail, restore.
 - Telling a cleared TPM before the touch: a value of the TPM's kept with
   each per-host key would say it, and would tie the keys of one machine
   together in `ssh.toml`.
-- The grant's screens and words, for [`pinentry.md`](pinentry.md): the
-  designer's brief is [`briefs/touchless.md`](briefs/touchless.md).
+- The popup's screens and words for grants, unlocks, batches of
+  signatures, the warning, the new failures and the kinds of key, for
+  [`pinentry.md`](pinentry.md): the designer's brief is
+  [`briefs/popup.md`](briefs/popup.md).
+- Checked on a real security key, which the VM tests can't do: that sshd
+  refuses a login signature without the touch flag unless
+  `authorized_keys` says `no-touch-required` (read in its source so far),
+  and everything else of steps 1 to 9 once.
+- A review of the per-host labels and the TPM key's template
+  (`skagent_tpm::hmac_template`) before the first per-host key exists on
+  real hardware, like the one `ssh-mldsa44-ed25519`'s derivation had.
