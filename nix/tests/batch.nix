@@ -534,7 +534,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed("systemctl unmask --runtime systemd-logind.service && systemctl start systemd-logind.service")
         retry(lambda _last_try: journal("skagent").count("machine sleeps (logind)") == 2, timeout_seconds=40)
 
-    with subtest("the popup names the batch with the PIN and with the touch"):
+    with subtest("the popup's card names the batch with the PIN and the touch, and its last screen says it runs"):
         stop_agent("skagent")
         # The fake popup answers with the PIN in the same file as askpass.
         start_agent("skagent-popup", "--popup /run/current-system/sw/bin/fake-popup")
@@ -546,12 +546,15 @@ pkgs.testers.runNixOSTest {
         states = [message["state"] for message in shown if message["type"] == "show"]
         assert [state["name"] for state in states] == ["finding", "pin", "touch", "signed"], states
         for state in states:
-            request = state["request"]
-            assert (request["kind"], request["command"]) == ("batch", "./decrypt-all f1.age f2.age"), state
-            # What is left of the two minutes when the request asks.
-            assert 100 <= request["seconds"] <= 120, state
-            # Where the command runs: where `skagent batch` was started.
-            assert request["directory"] == "~", state
+            # The first file is what is asked; the batch is on the card.
+            assert state["request"]["kind"] == "decrypt", state
+            assert state["request"]["by"]["kind"] == "program", state
+            if state["name"] in ["pin", "touch", "signed"]:
+                grant = state["grant"]
+                assert grant["what"]["kind"] == "batch" and grant["what"]["of"] == {"kind": "files"}, state
+                assert grant["what"]["command"]["words"] == ["./decrypt-all", "f1.age", "f2.age"], state
+                # What is left of the two minutes when the request asks.
+                assert 100_000 <= grant["lasts_ms"] <= 120_000, state
             # A YubiKey nobody named, by its serial.
             if state["name"] in ["pin", "touch"]:
                 assert state["security_key"] == {"name": "YubiKey 12 345 678", "serial": 12345678}, state

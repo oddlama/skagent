@@ -471,17 +471,27 @@ pkgs.testers.runNixOSTest {
         assert "the batch started for the key" not in agent_log, agent_log
         stop_agent("skagent-uncached")
 
-    with subtest("with the popup, which can't show a batch yet, every login takes a touch"):
+    with subtest("in the popup, the first login's card names the batch, its touch starts it, and the further logins show nothing"):
         start_agent("skagent-popup", popup=True)
         mark = len(machine.succeed("cat ${popupLog} 2>/dev/null || true").splitlines())
         before = counts()
-        status, out = touching("skagent batch -- ./logins derived.pub 2", 2)
-        assert status == 0 and out.count("logged-in") == 2, out
-        assert counts()[1] == before[1] + 2, (before, counts())
+        status, out = touching("skagent batch -- ./logins derived.pub 3", 1)
+        assert status == 0 and out.count("logged-in") == 3, out
+        assert counts()[1] == before[1] + 1, (before, counts())
         shown = [json.loads(entry) for entry in machine.succeed("cat ${popupLog}").splitlines()[mark:] if entry.startswith("{")]
-        requests = [message["state"]["request"]["kind"] for message in shown if message["type"] == "show" and "request" in message["state"]]
-        assert "batch" not in requests and "login" in requests, requests
-        assert "the batch started for the key" not in journal("skagent-popup")
+        states = [message["state"] for message in shown if message["type"] == "show"]
+        assert [popup_state["name"] for popup_state in states] == ["finding", "pin", "touch", "signed"], states
+        for popup_state in states[1:]:
+            # The login is what is asked; the batch is on the card.
+            assert popup_state["request"]["kind"] == "login", popup_state
+            granted = popup_state["grant"]["what"]
+            assert granted["kind"] == "batch", popup_state
+            assert granted["of"] == {"kind": "signatures", "scope": {"logins": True}}, popup_state
+            assert granted["command"]["words"] == ["./logins", "derived.pub", "3"], popup_state
+        # Who asked: the batch's command, with the batch in front of it.
+        command = states[1]["request"]["by"]["command"]
+        assert command["wrappers"][:2] == ["skagent", "batch"], command
+        assert "the batch started for the key" in journal("skagent-popup")
         stop_agent("skagent-popup")
 
     with subtest("PINs never reach the journal"):
