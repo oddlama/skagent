@@ -256,14 +256,15 @@ async fn an_unlock_is_refused_where_it_cant_be_shown_or_kept() -> Result<()> {
     )?;
     ensure!(why.contains("takes a prompt"), "{why}");
 
-    // The popup can't show an unlock yet.
+    // The popup says what an unlock grants (design v7.2): it isn't refused,
+    // it gets as far as starting the popup.
     let popup = with_prompt().with_popup(std::sync::Arc::new(skagent::popup::Popup::new(
         "/nonexistent/popup".into(),
         skagent_popup::style::Style::default(),
     )));
     popup.set_caching_available(true).await;
     let why = refused(popup.unlock_derived(&unlocking, popup.ticket(), true).await)?;
-    ensure!(why.contains("popup can't show"), "{why}");
+    ensure!(why.contains("starting the popup"), "{why}");
 
     // PINs can't be cached: nothing can be kept.
     let pending = with_prompt();

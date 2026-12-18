@@ -54,6 +54,21 @@ pub(crate) struct UnlockOffer {
 }
 
 impl UnlockOffer {
+    /// What an unlock grants, as the popup's card says it.
+    fn shown(self) -> skagent_popup::Grant {
+        skagent_popup::Grant {
+            what: skagent_popup::Granted::Unlock {
+                scope: skagent_popup::Scope {
+                    logins: self.covers.logins,
+                    signatures: self.covers.data,
+                    forwarded: self.covers.forwarded,
+                },
+                detached: self.detached,
+            },
+            lasts_ms: u64::try_from(self.lifetime.as_millis()).unwrap_or(u64::MAX),
+        }
+    }
+
     /// What an unlock grants, as the prompt that offers it says.
     fn grants(self) -> String {
         let unplugged = if self.detached {
@@ -133,8 +148,7 @@ impl Job for DerivedJob<'_> {
             Task::Sign {
                 purpose, caller, ..
             } => popup_request(purpose, caller),
-            // An unlock never goes to the popup: it can't say what one is.
-            Task::Unlock => Request::Unknown { from: None },
+            Task::Unlock => Request::Unlock { command: None },
         }
     }
 
@@ -235,10 +249,24 @@ impl Job for DerivedJob<'_> {
         self.unlock.is_some() || self.batch.is_some()
     }
 
-    fn popup_shows_grant(&self) -> bool {
-        // The popup has no words for an unlock or a batch of signatures yet
-        // (`docs/briefs/popup.md`): never unlocked or kept through it.
-        false
+    fn popup_grant(&self) -> Option<skagent_popup::Grant> {
+        match (self.unlock, &self.batch) {
+            (Some(offer), _) => Some(offer.shown()),
+            (None, Some(batch)) => Some(batch.shown()),
+            (None, None) => None,
+        }
+    }
+}
+
+impl DerivedJob<'_> {
+    /// What `unlocked`, which this job began, grants now, as the popup's
+    /// last screen says it: until when it lasts at most from now.
+    fn unlocked_receipt(&self, unlocked: &Unlocked) -> Option<skagent_popup::Grant> {
+        let ends_at = unlocked.progress.borrow().ends_at?;
+        let mut receipt = self.unlock?.shown();
+        let left = ends_at.saturating_duration_since(Instant::now());
+        receipt.lasts_ms = u64::try_from(left.as_millis()).unwrap_or(u64::MAX);
+        Some(receipt)
     }
 }
 
@@ -345,6 +373,11 @@ impl Job for ConfirmJob<'_> {
 
     fn warns(&self) -> bool {
         self.remote
+    }
+
+    fn popup_warning(&self) -> Option<skagent_popup::Warning> {
+        self.remote
+            .then_some(skagent_popup::Warning::RemoteUsesUnlocked)
     }
 }
 
@@ -699,9 +732,8 @@ impl Signer {
     /// unlock, if anything: decided before its prompt, which says it, and
     /// kept to when the security key is asked. Only for a key whose policy
     /// unlocks and that isn't unlocked already, from this machine, by an agent that
-    /// changes `ssh.toml` (`may_hold`), with a prompt that can say it and
-    /// not the popup (which can't yet), while PINs can be cached and the
-    /// key's own policy keeps one.
+    /// changes `ssh.toml` (`may_hold`), with a prompt or the popup that says
+    /// it, while PINs can be cached and the key's own policy keeps one.
     async fn unlock_offer(
         &self,
         key: &DerivedKey,
@@ -712,8 +744,7 @@ impl Signer {
         if !policy.unlocks()
             || reach != Reach::Local
             || !may_hold
-            || self.popup.is_some()
-            || self.prompt.is_none()
+            || (self.popup.is_none() && self.prompt.is_none())
         {
             return None;
         }
@@ -816,9 +847,15 @@ impl Signer {
         let (Derived { signature, kept }, last_word) =
             self.run_open(&job, ticket.clone(), None).await?;
         let signature = signature.context("a signature's derivation signed nothing")?;
+        let mut last_word = last_word;
         let unlocked = self
             .unlocked(&job, kept, last_word.granted(), &ticket)
             .await?;
+        last_word.granting(
+            unlocked
+                .as_ref()
+                .and_then(|unlocked| job.unlocked_receipt(unlocked)),
+        );
         last_word.done();
         Ok((signature, unlocked))
     }
@@ -1051,13 +1088,8 @@ impl Signer {
              place for it), so it unlocks none"
         );
         ensure!(
-            self.popup.is_none(),
-            "the popup can't show what an unlock grants yet; with --pinentry or --askpass a key \
-             can be unlocked"
-        );
-        ensure!(
-            self.prompt.is_some(),
-            "unlocking a key takes a prompt that says so (--pinentry or --askpass)"
+            self.popup.is_some() || self.prompt.is_some(),
+            "unlocking a key takes a prompt that says so (--popup, --pinentry or --askpass)"
         );
         if let Some(ends) = self.unlock_ends(&key.key_id()).await {
             return Ok((ends, None));
@@ -1072,11 +1104,13 @@ impl Signer {
         let job = self
             .derived_job(key, Task::Unlock, (Some(offer), None))
             .await?;
-        let (Derived { kept, .. }, last_word) = self.run_open(&job, ticket.clone(), None).await?;
+        let (Derived { kept, .. }, mut last_word) =
+            self.run_open(&job, ticket.clone(), None).await?;
         let unlocked = self
             .unlocked(&job, kept, last_word.granted(), &ticket)
             .await?
             .context("nothing showed that the touch unlocks the key, so nothing is kept")?;
+        last_word.granting(job.unlocked_receipt(&unlocked));
         last_word.done();
         // From the unlock itself, without another await: nothing may come
         // between holding the seed and handing the unlock to its watcher.

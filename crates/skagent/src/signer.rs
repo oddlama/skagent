@@ -412,6 +412,16 @@ pub(crate) trait Job: Sync {
     fn warns(&self) -> bool {
         false
     }
+    /// What the popup's PIN and touch screens say the job's touch grants
+    /// beyond the request ([`Job::grants`]), for as long as it lasts from
+    /// now: an unlock, a batch.
+    fn popup_grant(&self) -> Option<PopupGrant> {
+        None
+    }
+    /// What the popup's PIN and touch screens warn of ([`Job::warns`]).
+    fn popup_warning(&self) -> Option<skagent_popup::Warning> {
+        None
+    }
 }
 
 /// A request's popup once the security key did its part, for a caller that
@@ -435,6 +445,14 @@ pub(crate) struct LastWord {
 }
 
 impl LastWord {
+    /// What the request granted, in place now: the last screen says until
+    /// when.
+    pub fn granting(&mut self, receipt: Option<PopupGrant>) {
+        if receipt.is_some() {
+            self.receipt = receipt;
+        }
+    }
+
     /// The request did what was asked.
     pub fn done(mut self) {
         if let Some(session) = self.session.as_mut() {
@@ -2015,8 +2033,10 @@ impl Signer {
         source: &PinSource,
     ) -> Result<bool> {
         let job = running.job;
+        // In the popup, only what its screens say: a grant without a card
+        // is no grant.
         if in_popup {
-            return Ok(job.popup_shows_grant());
+            return Ok(job.popup_shows_grant() && job.popup_grant().is_some());
         }
         // The prompt it was typed into said what the touch grants.
         if matches!(source, PinSource::User(..)) {
@@ -2034,14 +2054,16 @@ impl Signer {
     }
 
     /// Makes sure the user saw what `running` warns of before they touch
-    /// ([`Job::warns`]): a PIN they typed was asked for with it; with a
-    /// cached PIN, the configured prompt asks them to confirm it. Without
-    /// a prompt the touch notification says it, the only place left.
+    /// ([`Job::warns`]): a PIN they typed was asked for with it, and the
+    /// popup's touch screen says it (the key isn't asked before it is on
+    /// the screen, and Esc ends the request); with a cached PIN, the
+    /// configured prompt asks them to confirm it. Without a prompt the
+    /// touch notification says it, the only place left.
     ///
     /// # Errors
     ///
-    /// Returns an error in the popup, which can't say it yet, and where
-    /// [`Signer::confirm_grant`] does: a no ends the request.
+    /// Returns an error where [`Signer::confirm_grant`] does: a no ends the
+    /// request.
     async fn confirm_warning<J: Job>(
         &self,
         running: &Running<'_, J>,
@@ -2049,12 +2071,7 @@ impl Signer {
         source: &PinSource,
     ) -> Result<()> {
         let job = running.job;
-        ensure!(
-            !in_popup,
-            "the popup can't say yet that a remote host uses a key held in memory: nothing is \
-             asked of the security key"
-        );
-        if matches!(source, PinSource::User(..)) {
+        if in_popup || matches!(source, PinSource::User(..)) {
             return Ok(());
         }
         let Some(prompt) = &self.prompt else {
@@ -2133,6 +2150,11 @@ impl Signer {
                 lasts_ms: millis(lasts),
             });
             touchless = touchless.filter(|_| shown.is_some());
+        }
+        // What the job's touch grants: the touch screen says it, the touch
+        // agrees ([`Signer::confirm_grant`]).
+        if in_popup && batch && shown.is_none() {
+            shown = job.popup_grant();
         }
         let notification = if touch {
             tokio::select! {
@@ -2229,7 +2251,7 @@ impl Signer {
                     timeout_ms: millis(TOUCH_TIMEOUT_HINT),
                     again,
                     grant,
-                    warning: None,
+                    warning: job.popup_warning(),
                 })
                 .await?;
             return Ok(None);
@@ -2662,13 +2684,17 @@ impl Signer {
         }) = popup
         {
             // The PIN field says what typing it grants, and the popup takes
-            // no PIN before that is on the screen.
-            let grant = offers.zip(lasts).map(|(offers, lasts)| PopupGrant {
-                what: Granted::NoTouch {
-                    scope: shown_scope(offers),
-                },
-                lasts_ms: millis(lasts),
-            });
+            // no PIN before that is on the screen: a grant to sign without
+            // a touch, or what the job's touch grants (an unlock, a batch).
+            let grant = offers
+                .zip(lasts)
+                .map(|(offers, lasts)| PopupGrant {
+                    what: Granted::NoTouch {
+                        scope: shown_scope(offers),
+                    },
+                    lasts_ms: millis(lasts),
+                })
+                .or_else(|| job.popup_grant().filter(|_| job.grants()));
             let pin = session
                 .ask_pin(Shown::Pin {
                     key: job.popup_key(),
@@ -2676,7 +2702,7 @@ impl Signer {
                     security_key,
                     mistake,
                     grant,
-                    warning: None,
+                    warning: job.popup_warning(),
                 })
                 .await?;
             return Ok(PinSource::User(pin, offers));

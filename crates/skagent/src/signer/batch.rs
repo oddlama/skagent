@@ -80,6 +80,27 @@ impl SshOffer {
         }
     }
 
+    /// What the batch grants, as the popup's card says it.
+    pub fn shown(&self) -> skagent_popup::Grant {
+        skagent_popup::Grant {
+            what: skagent_popup::Granted::Batch {
+                of: skagent_popup::Batched::Signatures {
+                    scope: skagent_popup::Scope {
+                        logins: self.covers.logins,
+                        signatures: self.covers.data,
+                        forwarded: self.covers.forwarded,
+                    },
+                },
+                at_most: self.signatures,
+                command: skagent_popup::CommandLine {
+                    wrappers: Vec::new(),
+                    words: self.command.split_whitespace().map(str::to_owned).collect(),
+                },
+            },
+            lasts_ms: self.seconds.saturating_mul(1000),
+        }
+    }
+
     /// What a prompt says after the request's own purpose: ", and then sign
     /// the logins \"make deploy\" asks for without a touch, for up to 10
     /// minutes (a batch)".
