@@ -11,12 +11,12 @@ import tarfile
 
 RUNTIME = "/run/alice-wayland"
 SHOTS = "/tmp/shots"
-# The popup is 360 × 400 logical pixels, centred on the 500 × 700 output.
-REGION = "70,150 360x400"
+# The popup is 360 × 400 logical pixels, centred on the 500 × 1000 output.
+REGION = "70,300 360x400"
 # With the card under it: the window grows as much above as below, so the
 # popup stays, and the card takes at most this much under it: the popup,
-# the gap and two fingerprints, down to the output's bottom edge.
-CARD_REGION = "70,150 360x550"
+# the gap and the card, down to the output's bottom edge.
+CARD_REGION = "70,300 360x700"
 # What the sheets are laid on, and their labels.
 PAGE = {"light": "#f4f4f6", "dark": "#303036"}
 INK = {"light": "#3a3a40", "dark": "#c8c8d0"}
@@ -59,6 +59,25 @@ SATELLITE = key("🛰️", "deploy-prod")
 NO_EMOJI = key(None, "deploy-staging")
 LONG_LABEL = key("🐙", "infrastructure-deploy-production-eu-west-1-bastion-access-key-01")
 IDENTITY = {"emoji": None, "label": "age identity", "fingerprint": "age1pq1x34nzs…fzv49zc0k"}
+
+
+def of_kind(base: dict, algorithm: str = "ssh-ed25519", post_quantum: bool = False, this_machine: bool = False, touch: str | None = "unlocked") -> dict:
+    """A key with what kind of key it is."""
+    kind: dict = {"algorithm": algorithm}
+    if post_quantum:
+        kind["post_quantum"] = True
+    if this_machine:
+        kind["this_machine"] = True
+    if touch:
+        kind["touch"] = touch
+    return {**base, "kind": kind}
+
+
+LAPTOP = of_kind(key("💼", "work laptop"))
+LAPTOP_HERE = of_kind(key("💼", "work laptop"), this_machine=True)
+LAPTOP_PQ = of_kind(key("💼", "work laptop"), "ssh-mldsa44-ed25519", post_quantum=True)
+LAPTOP_BOTH = of_kind(key("💼", "work laptop"), "ssh-mldsa44-ed25519", post_quantum=True, this_machine=True)
+LONG_LAPTOP = of_kind(key("💼", "infrastructure-deploy-production-eu-west-1"), "ssh-mldsa44-ed25519", post_quantum=True, this_machine=True)
 OTHER_IDENTITY = {"emoji": None, "label": "age identity", "fingerprint": "age1pq1m3qr47…pgcsy20p3"}
 NEW_IDENTITY = {"emoji": None, "label": "New age identity", "fingerprint": ""}
 NEW_SSH_KEY = {"emoji": None, "label": "New SSH key", "fingerprint": ""}
@@ -198,11 +217,39 @@ def forwarded(host: dict, via: dict | None = None) -> dict:
     return {"kind": "decrypt", "by": {"kind": "forwarded", "host": host, "via": via}}
 
 
-def batch(command: str, seconds: int = 600, files: int | None = None) -> dict:
-    request = {"kind": "batch", "command": command, "seconds": seconds, "directory": "~/nixos-config"}
-    if files is not None:
-        request["files"] = files
-    return request
+def scope(signatures: bool = False, forwarded: bool = False) -> dict:
+    """What a grant covers: logins, and signatures, and forwarded requests."""
+    covered = {"logins": True}
+    if signatures:
+        covered["signatures"] = True
+    if forwarded:
+        covered["forwarded"] = True
+    return covered
+
+
+def no_touch(signatures: bool = False, forwarded: bool = False, lasts_ms: int = 3600000) -> dict:
+    return {"what": {"kind": "no-touch", "scope": scope(signatures, forwarded)}, "lasts_ms": lasts_ms}
+
+
+def unlock(detached: bool = False, forwarded: bool = False) -> dict:
+    what: dict = {"kind": "unlock", "scope": scope(forwarded=forwarded)}
+    if detached:
+        what["detached"] = True
+    return {"what": what, "lasts_ms": 3600000}
+
+
+def batched(command: str, files: bool, at_most: int | None = None, seconds: int = 600) -> dict:
+    """A batch's grant: of signatures (logins) or of files."""
+    of = {"kind": "files"} if files else {"kind": "signatures", "scope": scope()}
+    what: dict = {"kind": "batch", "of": of, "command": ran(command)}
+    if at_most is not None:
+        what["at_most"] = at_most
+    return {"what": what, "lasts_ms": seconds * 1000}
+
+
+def in_batch(command: str, file: str = "~/nixos-config/secrets/wifi.age") -> dict:
+    """The first file of a batch of decryptions, with `skagent batch --` in front."""
+    return decrypt("agenix", file=file, directory=None, command=ran(command, "skagent batch --"))
 
 
 GITHUB = login(named("github.com"))
@@ -211,17 +258,36 @@ CREATE = {"kind": "create"}
 CREATE_SSH_KEY = {"kind": "create-ssh-key"}
 RECOVER_SSH_KEY = {"kind": "recover-ssh-key"}
 AGENIX = decrypt("agenix", command=ran("agenix -e secrets/wifi.age"))
-REKEY = batch("agenix rekey")
+REKEY = in_batch("agenix rekey")
 LONG_COMMAND = "nix run .#agenix-rekey.x86_64-linux.rekey"
+REKEY_FILES = batched("agenix rekey", True)
+DEPLOY = login(named("web1.example.com"), by=caller("ansible-playbook", command=ran("ansible-playbook site.yml", "skagent batch --")), user="deploy")
+REMOTE = login(named("github.com"), named(BUILD), by=None)
+UNLOCKING = {"kind": "unlock", "command": {"words": ["skagent", "ssh", "unlock", "work laptop"]}}
+CREATING = {"kind": "create-ssh-key", "command": {"words": ["skagent", "ssh", "new", "--comment=work laptop"]}}
+FINISHING = {"kind": "create", "finish": True, "command": ran("skagent age new")}
+REMOTE_WARNING = "remote-uses-unlocked"
 
 
 def finding(a_key: dict = OCTOPUS, request: dict = GITHUB, security_key: dict | None = DESK) -> dict:
     return {"name": "finding", "key": a_key, "request": request, "security_key": security_key}
 
 
-def pin(a_key: dict = OCTOPUS, request: dict = GITHUB, security_key: dict | None = DESK, tries: int | None = None) -> dict:
+def pin(
+    a_key: dict = OCTOPUS,
+    request: dict = GITHUB,
+    security_key: dict | None = DESK,
+    tries: int | None = None,
+    grant: dict | None = None,
+    warning: str | None = None,
+) -> dict:
     mistake = None if tries is None else {"tries_left": tries}
-    return {"name": "pin", "key": a_key, "request": request, "security_key": security_key, "mistake": mistake}
+    state = {"name": "pin", "key": a_key, "request": request, "security_key": security_key, "mistake": mistake}
+    if grant is not None:
+        state["grant"] = grant
+    if warning is not None:
+        state["warning"] = warning
+    return state
 
 
 def load_pin(security_key: dict | None = DESK, tries: int | None = None) -> dict:
@@ -229,8 +295,15 @@ def load_pin(security_key: dict | None = DESK, tries: int | None = None) -> dict
     return {"name": "load-pin", "security_key": security_key, "mistake": mistake}
 
 
-def touch(a_key: dict = OCTOPUS, request: dict = GITHUB, security_key: dict | None = DESK, again: bool = False) -> dict:
-    return {
+def touch(
+    a_key: dict = OCTOPUS,
+    request: dict = GITHUB,
+    security_key: dict | None = DESK,
+    again: bool = False,
+    grant: dict | None = None,
+    warning: str | None = None,
+) -> dict:
+    state = {
         "name": "touch",
         "key": a_key,
         "request": request,
@@ -238,18 +311,27 @@ def touch(a_key: dict = OCTOPUS, request: dict = GITHUB, security_key: dict | No
         "timeout_ms": 15000,
         "again": again,
     }
+    if grant is not None:
+        state["grant"] = grant
+    if warning is not None:
+        state["warning"] = warning
+    return state
 
 
-def signed(a_key: dict = OCTOPUS, request: dict = GITHUB, security_key: dict | None = DESK) -> dict:
-    return {"name": "signed", "key": a_key, "request": request, "security_key": security_key}
+def signed(a_key: dict = OCTOPUS, request: dict = GITHUB, security_key: dict | None = DESK, grant: dict | None = None) -> dict:
+    state = {"name": "signed", "key": a_key, "request": request, "security_key": security_key}
+    if grant is not None:
+        state["grant"] = grant
+    return state
 
 
 def loaded(keys: list[dict], security_key: dict | None = DESK) -> dict:
     return {"name": "loaded", "security_key": security_key, "keys": keys}
 
 
-def failed(reason: str, a_key: dict | None = OCTOPUS, security_key: dict | None = DESK, request: dict | None = GITHUB) -> dict:
-    state = {"name": "failed", "key": a_key, "security_key": security_key, "reason": reason}
+def failed(reason: str, a_key: dict | None = OCTOPUS, security_key: dict | None = DESK, request: dict | None = GITHUB, **more) -> dict:
+    """A failure, with `named` or `used_up` where its reason has them."""
+    state = {"name": "failed", "key": a_key, "security_key": security_key, "reason": reason, **more}
     if request is not None:
         state["request"] = request
     return state
@@ -364,14 +446,65 @@ VARIANTS: list[tuple[str, dict, list[dict], str]] = [
     ("decrypt-failed-not-on-key", failed("not-on-key", IDENTITY, request=AGENIX), [], ""),
     ("decrypt-failed-not-for-identity", failed("not-for-identity", IDENTITY, request=AGENIX), [], ""),
     ("decrypt-failed-another-identity", failed("another-identity", IDENTITY, request=AGENIX), [], ""),
-    # A batch.
-    ("batch-pin", pin(IDENTITY, REKEY), [], ""),
-    ("batch-touch", touch(IDENTITY, REKEY), [], ""),
-    ("batch-touch-files", touch(IDENTITY, batch("agenix rekey", files=30)), [], ""),
-    ("batch-touch-again", touch(IDENTITY, REKEY, again=True), [], ""),
-    ("batch-long-command", touch(IDENTITY, batch(LONG_COMMAND, 90)), [], ""),
-    ("batch-started", signed(IDENTITY, batch("agenix rekey", files=300)), [], ""),
+    # A batch of decryptions: the first file, the batch on the card.
+    ("batch-pin", pin(IDENTITY, REKEY, grant=REKEY_FILES), [], ""),
+    ("batch-touch", touch(IDENTITY, REKEY, grant=REKEY_FILES), [], ""),
+    ("batch-touch-files", touch(IDENTITY, REKEY, grant=batched("agenix rekey", True, 30)), [], ""),
+    ("batch-touch-again", touch(IDENTITY, REKEY, again=True, grant=REKEY_FILES), [], ""),
+    (
+        "batch-long-command",
+        touch(IDENTITY, in_batch(LONG_COMMAND, "~/nixos-config/secrets/db-password.age"), grant=batched(LONG_COMMAND, True, 300, 7200)),
+        [],
+        "",
+    ),
+    ("batch-started", signed(IDENTITY, REKEY, grant=batched("agenix rekey", True, 30)), [], ""),
     ("batch-failed-refused", failed("refused", IDENTITY, request=REKEY), [], ""),
+    ("batch-failed-used-up", failed("batch-used-up", IDENTITY, request=REKEY, used_up={"of": "files", "count": 30, "command": ran("agenix rekey")}), [], ""),
+    # Design v7.2: what agreeing also grants, on the card under the popup.
+    ("pin-grant-logins", pin(grant=no_touch()), [], ""),
+    ("pin-grant-signatures", pin(grant=no_touch(signatures=True)), [], ""),
+    ("pin-grant-forwarded", pin(grant=no_touch(signatures=True, forwarded=True)), [], ""),
+    ("touch-grant-logins", touch(grant=no_touch()), [], ""),
+    ("touch-grant-signatures", touch(grant=no_touch(signatures=True)), [], ""),
+    ("touch-grant-forwarded", touch(grant=no_touch(signatures=True, forwarded=True)), [], ""),
+    ("signed-grant-logins", signed(grant=no_touch()), [], ""),
+    ("signed-grant-signatures", signed(grant=no_touch(signatures=True)), [], ""),
+    ("signed-grant-forwarded", signed(grant=no_touch(signatures=True, forwarded=True)), [], ""),
+    ("pin-grant-soon", pin(grant=no_touch(lasts_ms=40 * 60000)), [], ""),
+    ("pin-unlock", pin(LAPTOP, grant=unlock()), [], ""),
+    ("touch-unlock", touch(LAPTOP, grant=unlock()), [], ""),
+    ("ssh-unlock", touch(LAPTOP, UNLOCKING, grant=unlock()), [], ""),
+    ("ssh-unlock-detached", touch(LAPTOP, UNLOCKING, grant=unlock(detached=True)), [], ""),
+    ("ssh-unlock-forwarded", touch(LAPTOP, UNLOCKING, grant=unlock(forwarded=True)), [], ""),
+    ("signed-unlock", signed(LAPTOP, UNLOCKING, grant=unlock()), [], ""),
+    ("pin-batch-sign", pin(SATELLITE, DEPLOY, grant=batched("ansible-playbook site.yml", False, 50)), [], ""),
+    ("touch-batch-sign", touch(SATELLITE, DEPLOY, grant=batched("ansible-playbook site.yml", False)), [], ""),
+    ("signed-batch-sign", signed(SATELLITE, DEPLOY, grant=batched("ansible-playbook site.yml", False, 50)), [], ""),
+    ("pin-remote-unlocked", pin(LAPTOP, REMOTE, warning=REMOTE_WARNING), [], ""),
+    ("touch-remote-unlocked", touch(LAPTOP, REMOTE, warning=REMOTE_WARNING), [], ""),
+    ("pin-grant-details", pin(grant=no_touch(signatures=True)), [], "-M alt -m alt"),
+    # Failures to act on: they stay, with a card that says what to do.
+    ("failed-no-credential", failed("no-credential", LAPTOP, request=CREATING), [], ""),
+    ("failed-other-key", failed("other-security-key", None, NITROKEY, request=CREATING, named={"name": "test key two", "own_name": True}), [], ""),
+    ("failed-answer-changed", failed("answer-changed"), [], ""),
+    ("failed-tpm-other-key", failed("tpm-other-key", LAPTOP_HERE), [], ""),
+    (
+        "failed-batch-used-up",
+        failed(
+            "batch-used-up",
+            SATELLITE,
+            request=login(named("web4.example.com"), by=None, user="deploy"),
+            used_up={"of": "signatures", "count": 3, "command": ran("ansible-playbook site.yml")},
+        ),
+        [],
+        "",
+    ),
+    ("failed-tpm-unavailable", failed("tpm-unavailable", LAPTOP_HERE), [], ""),
+    # Kinds of key: marks after the label.
+    ("key-post-quantum", pin(LAPTOP_PQ), [], ""),
+    ("key-this-machine", touch(LAPTOP_HERE), [], ""),
+    ("key-both-long-label", pin(LONG_LAPTOP), [], ""),
+    ("key-details", pin(LAPTOP_BOTH), [], "-M alt -m alt"),
     # A new identity.
     ("create-pin", pin(NEW_IDENTITY, CREATE), [], ""),
     ("create-touch", touch(NEW_IDENTITY, CREATE), [], ""),
@@ -381,6 +514,12 @@ VARIANTS: list[tuple[str, dict, list[dict], str]] = [
     ("create-ssh-key-pin", pin(NEW_SSH_KEY, CREATE_SSH_KEY), [], ""),
     ("create-ssh-key-touch", touch(NEW_SSH_KEY, CREATE_SSH_KEY), [], ""),
     ("created-ssh-key", signed(NEW_SSH_KEY, CREATE_SSH_KEY), [], ""),
+    ("create-ssh-pin", pin(LAPTOP, CREATING), [], ""),
+    ("create-ssh-touch", touch(LAPTOP, CREATING), [], ""),
+    ("created-ssh", signed(LAPTOP_BOTH, CREATING), [], ""),
+    ("finish-identity-pin", pin(NEW_IDENTITY, FINISHING), [], ""),
+    ("finish-identity-touch", touch(NEW_IDENTITY, FINISHING), [], ""),
+    ("finished-identity", signed(NEW_IDENTITY, FINISHING), [], ""),
     ("recover-ssh-key-pin", pin(RECOVERED_SSH_KEY, RECOVER_SSH_KEY), [], ""),
     ("recover-ssh-key-touch", touch(RECOVERED_SSH_KEY, RECOVER_SSH_KEY), [], ""),
     ("recovered-ssh-key", signed(RECOVERED_SSH_KEY, RECOVER_SSH_KEY), [], ""),
@@ -436,6 +575,7 @@ VARIANTS: list[tuple[str, dict, list[dict], str]] = [
     ("locked", stuck("locked"), [], ""),
     ("new-pin", stuck("new-pin"), [], ""),
     ("new-pin-other-make", stuck("new-pin", security_key=NITROKEY), [], ""),
+    ("locked-other-make", stuck("locked", security_key=NITROKEY), [], ""),
     ("timeout", stuck("timeout"), [], ""),
     # Failures.
     ("failed-unplugged", failed("unplugged"), [], ""),
@@ -485,7 +625,20 @@ VARIANTS: list[tuple[str, dict, list[dict], str]] = [
         [],
         "",
     ),
-    ("batch-touch-files-long-command", touch(IDENTITY, batch(LONG_COMMAND, 7200, files=300), security_key=U1), [], ""),
+    (
+        "batch-touch-files-long-command",
+        touch(IDENTITY, in_batch(LONG_COMMAND), security_key=U1, grant=batched(LONG_COMMAND, True, 300, 7200)),
+        [],
+        "",
+    ),
+    (
+        "pin-grant-forwarded-long",
+        pin(LONG_LAPTOP, login(named(CLOUD), by=UPTIME, user="ec2-user"), grant=no_touch(signatures=True, forwarded=True)),
+        [],
+        "",
+    ),
+    ("touch-remote-unlocked-long", touch(LONG_LAPTOP, login(named(CLOUD), named(BUILD), by=None, user="ec2-user"), warning=REMOTE_WARNING), [], ""),
+    ("ssh-unlock-detached-long", touch(LONG_LAPTOP, {"kind": "unlock", "command": {"words": ["skagent", "ssh", "unlock", LONG_LAPTOP["label"]]}}, LONG_NAME, grant=unlock(detached=True)), [], ""),
     ("timeout-unnamed-yubikey", stuck("timeout", security_key=U2), [], ""),
     ("failed-unplugged-unnamed-yubikey", failed("unplugged", security_key=U2), [], ""),
     ("failed-duplicate-unnamed-yubikey", failed("duplicate", security_key=U2), [], ""),
@@ -564,9 +717,17 @@ def in_protocol(theme: str, state: dict, waiting: list[dict]) -> str:
 ASKING = {"finding", "pin", "touch", "select", "wrong-key", "any-key", "no-key", "replug", "timeout"}
 
 
+# The failures that stay with a card that says what to do.
+TO_ACT_ON = {"no-credential", "other-security-key", "answer-changed", "tpm-other-key", "batch-used-up", "tpm-unavailable"}
+
+
 def has_card(state: dict) -> bool:
-    """Whether the popup shows a host key's fingerprint under it for `state`."""
+    """Whether the popup shows a card under it for `state`: a host key's fingerprint, what agreeing also grants, what to do."""
     request = state.get("request") or {}
+    if state.get("grant") or state["name"] in ("locked", "new-pin", "pair"):
+        return True
+    if state["name"] == "failed":
+        return state["reason"] in TO_ACT_ON
     if state["name"] not in ASKING:
         return False
     if request.get("kind") == "login":
@@ -591,6 +752,8 @@ def shoot_with_card(raw: str, final: str, command: str, typed: str) -> None:
     shoot(raw, command, typed, CARD_REGION)
     machine.succeed(f"magick {white} {raw} -compose difference -composite -colorspace Gray -negate {mask}")
     cut_out(raw, final, mask)
+    # Nothing under a short card.
+    machine.succeed(f"magick {final} -trim +repage {final}")
 
 
 def cut_out(raw: str, final: str, mask: str = f"{SHOTS}/alpha.png") -> None:
@@ -655,7 +818,7 @@ with subtest("the sheets and the README's picture"):
         files = " ".join(f"{SHOTS}/matrix/{theme}/{name}.png" for name, _, _, _ in VARIANTS)
         machine.succeed(
             f"magick montage -background '{PAGE[theme]}' -fill '{INK[theme]}' -font {LABEL_FONT} -pointsize 20"
-            f" -label '%t' {files} -tile 8x -gravity north -geometry 360x560+20+14 -strip {SHOTS}/matrix/sheet-{theme}.png"
+            f" -label '%t' {files} -tile 8x -gravity north -geometry 360x720+20+14 -strip {SHOTS}/matrix/sheet-{theme}.png"
         )
     rows = " ".join(
         "'(' "

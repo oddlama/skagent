@@ -12,11 +12,12 @@
   pinentry,
 }:
 let
-  # 500 × 700 logical pixels at twice the size: the 360 × 400 px popup
-  # sits centred at 70,150 and comes out 720 px wide, with room under it
-  # for the card a host key's fingerprint goes on.
+  # 500 × 1000 logical pixels at twice the size: the 360 × 400 px popup
+  # sits centred at 70,300 and comes out 720 px wide, with room under it
+  # for a card: a host key's fingerprint, what agreeing also grants, what
+  # to do after a failure. The window grows by its card above and below.
   swayConfig = pkgs.writeText "sway.conf" ''
-    output HEADLESS-1 resolution 1000x1400 scale 2
+    output HEADLESS-1 resolution 1000x2000 scale 2
     output HEADLESS-1 bg #000000 solid_color
     default_border none
     xwayland disable
@@ -47,7 +48,7 @@ pkgs.testers.runNixOSTest {
     users.users.alice.isNormalUser = true;
     virtualisation = {
       cores = 4;
-      memorySize = 4096;
+      memorySize = 8192;
     };
   };
 

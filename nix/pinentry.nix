@@ -65,7 +65,7 @@ rustPlatform.buildRustPackage (
     buildAndTestSubdir = "pinentry";
     # Every dependency of pinentry/Cargo.lock, the patches from git included.
     # Update it whenever the lockfile changes.
-    cargoHash = "sha256-VAlBEX5+mVsjoNAJbyCs261VS3A70pBwvSy9bvOlhns=";
+    cargoHash = "sha256-8Wk34kFcYA7wTPIt8kGv0nCSN3ea7L2SLpdLFyBAOeY=";
 
     nativeBuildInputs = [ pkg-config ];
     buildInputs = [

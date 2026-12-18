@@ -38,7 +38,8 @@ use crate::motion::{CROSSFADE, Pose, Tween, ease_out, fraction, phase};
 use crate::pin::PinInput;
 use crate::screen::{
     Badge, Breaks, Close, Detail, Face, Field, Fingerprint, Frame, Fuse, Glyph, Identity, Line,
-    Look, Picture, Plain, Ring, Screen, Slot, Tone, Value, Words, card_hint, glyph,
+    Look, Mark, Note, NoteIcon, NoteRow, Picture, Plain, Ring, RowIcon, Screen, Slot, Span, Tone,
+    Value, Words, card_hint, glyph, text_of,
 };
 use crate::theme::{Fonts, Mode, Theme};
 
@@ -135,6 +136,8 @@ pub struct Popup {
     copied: Option<Instant>,
     /// A wait's fuse is to be drawn anew soon.
     ticking: bool,
+    /// When states arrive, for a preview; else the time they do.
+    clock: Option<jiff::Zoned>,
 }
 
 impl Popup {
@@ -173,6 +176,7 @@ impl Popup {
             height: (HEIGHT, Instant::now()),
             copied: None,
             ticking: false,
+            clock: None,
         }
     }
 
@@ -244,7 +248,14 @@ impl Popup {
     }
 
     fn apply(&mut self, seq: u64, state: &State, received: Instant) {
-        let screen = Screen::of(state);
+        // When it came, for when a grant ends: the agent counts from when
+        // it sent the state.
+        let now = self.clock.clone().unwrap_or_else(jiff::Zoned::now);
+        let arrived = jiff::SignedDuration::try_from(received.elapsed())
+            .ok()
+            .and_then(|ago| now.checked_sub(ago).ok())
+            .unwrap_or(now);
+        let screen = Screen::at(state, &arrived);
         self.field_error = matches!(
             screen.slot,
             Slot::Pin {
@@ -325,7 +336,6 @@ impl Popup {
                 tracing::debug!(seq = shown.seq, "asked to try again");
             }
             Slot::Close => return self.close(cx),
-            Slot::Copy(command) => return self.copy(command, cx),
             Slot::None | Slot::Touch { .. } | Slot::Plug { .. } | Slot::Looking { .. } => {
                 return;
             }
@@ -357,6 +367,12 @@ impl Popup {
             }
         }
         cx.notify();
+    }
+
+    /// Takes every state as arriving at `now`: for previews, whose grants
+    /// end at the design's times.
+    pub fn stop_clock(&mut self, now: jiff::Zoned) {
+        self.clock = Some(now);
     }
 
     /// Opens Details, if the screen has them: for previews.
@@ -391,7 +407,7 @@ impl Popup {
         let mut order = Vec::new();
         match shown.screen.slot {
             Slot::Pin { .. } => order.extend([Focus::Slot, Focus::Submit]),
-            Slot::TryAgain | Slot::Close | Slot::Copy(_) => order.push(Focus::Slot),
+            Slot::TryAgain | Slot::Close => order.push(Focus::Slot),
             Slot::None | Slot::Touch { .. } | Slot::Plug { .. } | Slot::Looking { .. } => {}
         }
         if shown.screen.has_details() {
@@ -525,15 +541,8 @@ impl Render for Popup {
         let Some(fitted) = shown.fitted.as_ref() else {
             return root;
         };
-        // The window grows by the card below and as much above, or back.
         let wanted = fitted.window_height();
-        if (wanted - self.height.0).abs() > 0.5 {
-            self.height = (wanted, Instant::now());
-            let scale = theme.scale;
-            cx.defer_in(window, move |_, window, _| {
-                window.resize(size(px(WIDTH * scale), px(wanted * scale)));
-            });
-        }
+        grow(&mut self.height, (wanted, theme.scale), window, cx);
         let grown = viewport + 0.5 >= wanted;
         let gave_up = self.height.1.elapsed() >= GROWING;
         let elapsed = shown.since.elapsed();
@@ -573,6 +582,9 @@ impl Render for Popup {
             None
         };
         let card_shown = fitted.card > 0. && grown;
+        // What the user agrees to on this screen has to be on it: a window
+        // that couldn't grow for its card never says it is shown.
+        let sized = grown || (gave_up && !agreed_below(fitted));
         let above = if grown {
             ((viewport - HEIGHT) / 2.).max(0.)
         } else {
@@ -587,7 +599,7 @@ impl Render for Popup {
             .child(div().flex_none().h(theme.px(above)))
             .child(popup)
             .children(card);
-        self.tell_shown(window, grown || gave_up, cx);
+        self.tell_shown(window, sized, cx);
         self.keep_burning(burns, cx);
         root
     }
@@ -1084,31 +1096,6 @@ impl Drawn<'_> {
                 focused,
                 theme,
             ),
-            Slot::Copy(command) => {
-                let command = *command;
-                let icon = if self.copied {
-                    "icons/done.svg"
-                } else {
-                    "icons/copy.svg"
-                };
-                focus_ring(
-                    button("copy-command", theme.field, theme.text, theme)
-                        .font_family(theme.mono.clone())
-                        .font_features(theme.mono_features.clone())
-                        .text_size(theme.px(13.))
-                        .font_weight(FontWeight::NORMAL)
-                        .on_click(cx.listener(move |this, _, _, cx| this.copy(command, cx)))
-                        .child(command)
-                        .child(
-                            svg()
-                                .path(icon)
-                                .size(theme.px(15.))
-                                .text_color(theme.text_muted),
-                        ),
-                    focused,
-                    theme,
-                )
-            }
         };
         place.child(element)
     }
@@ -1366,10 +1353,13 @@ impl Drawn<'_> {
         )
     }
 
-    /// The card under the popup: the fingerprints, whole.
+    /// The card under the popup: the note, or the fingerprints, whole.
     fn card(&self, cx: &mut Context<Popup>) -> AnyElement {
         let theme = self.theme;
         let screen = self.screen();
+        if let Some(note) = &screen.note {
+            return self.note_card(note, cx);
+        }
         let (top, side, bottom) = CARD_PAD;
         let blocks = screen.card.iter().enumerate().map(|(index, fingerprint)| {
             fingerprint_block(fingerprint, index, self.copied, theme, cx)
@@ -1398,6 +1388,287 @@ impl Drawn<'_> {
                     .child(card_hint(screen.card.len(), screen.card_more)),
             )
             .into_any_element()
+    }
+}
+
+impl Drawn<'_> {
+    /// Design v7.2's card: an icon and a title, lines, the command to
+    /// copy, rows of their own, a divider and the foot.
+    fn note_card(&self, note: &Note, cx: &mut Context<Popup>) -> AnyElement {
+        let theme = self.theme;
+        let screen = self.screen();
+        let (top, right, bottom, left) = fit::NOTE_PAD;
+        let (fill, edge) = if note.warning {
+            (theme.card, theme.card_border)
+        } else {
+            (theme.surface, theme.card_line)
+        };
+        let indent = fit::NOTE_ICON + fit::NOTE_COLUMN_GAP;
+        let lines = note.lines.iter().map(|line| {
+            div()
+                .ml(theme.px(indent))
+                .w(theme.px(fit::NOTE_TEXT))
+                .text_size(theme.px(13.))
+                .line_height(theme.px(fit::NOTE_LINE))
+                .child(note_line(line, theme))
+        });
+        let copy = note.copy.clone().map(|command| self.note_copy(command, cx));
+        let rows = note.rows.iter().map(|row| note_row(row, theme));
+        let foot = (!note.foot.is_empty()).then(|| note_foot(&note.foot, theme));
+        div()
+            .flex_none()
+            .mt(theme.px(fit::CARD_GAP))
+            .w(theme.px(WIDTH))
+            .rounded(theme.px(18.))
+            .bg(fill)
+            .border_1()
+            .border_color(edge)
+            .pt(theme.px(top - 1.))
+            .pr(theme.px(right - 1.))
+            .pb(theme.px(bottom - 1.))
+            .pl(theme.px(left - 1.))
+            .flex()
+            .flex_col()
+            .gap(theme.px(fit::NOTE_ROW_GAP))
+            .opacity(self.fade.of(|before| before.note == screen.note))
+            .child(note_title(note, theme))
+            .children(lines)
+            .children(copy)
+            .children(rows)
+            .children(foot)
+            .into_any_element()
+    }
+
+    /// A note's command, on a chip, and the button that copies it.
+    fn note_copy(&self, command: String, cx: &mut Context<Popup>) -> gpui::Div {
+        let theme = self.theme;
+        div()
+            .ml(theme.px(fit::NOTE_ICON + fit::NOTE_COLUMN_GAP))
+            .mt(theme.px(fit::NOTE_COPY_TOP))
+            .h(theme.px(fit::NOTE_COPY))
+            .flex()
+            .items_center()
+            .gap(theme.px(6.))
+            .child(
+                div()
+                    .px(theme.px(4.))
+                    .rounded(theme.px(4.))
+                    .bg(theme.mark)
+                    .font_family(theme.mono.clone())
+                    .font_features(theme.mono_features.clone())
+                    .text_size(theme.px(11.5))
+                    .line_height(theme.px(17.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.text)
+                    .child(command.clone()),
+            )
+            .child(
+                div()
+                    .id("copy-command")
+                    .size(theme.px(fit::NOTE_COPY))
+                    .rounded(theme.px(8.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_click(cx.listener(move |this, _, _, cx| this.copy(&command, cx)))
+                    .child(
+                        svg()
+                            .path(if self.copied {
+                                "icons/done.svg"
+                            } else {
+                                "icons/copy.svg"
+                            })
+                            .size(theme.px(15.))
+                            .text_color(theme.text_muted),
+                    ),
+            )
+    }
+}
+
+/// A note's icon and title: the scope or what to do in bold.
+fn note_title(note: &Note, theme: &Theme) -> gpui::Div {
+    let ink = if note.warning {
+        theme.warning_text
+    } else {
+        theme.message_text
+    };
+    let runs: Vec<TextRun> = note
+        .title
+        .iter()
+        .map(|words| {
+            let (weight, color) = match words.look {
+                Look::Plain => (FontWeight::NORMAL, theme.text_secondary),
+                Look::Target => (FontWeight::SEMIBOLD, theme.text),
+                Look::Warning => (FontWeight::SEMIBOLD, theme.warning_text),
+            };
+            run(words.text.len(), font(theme, false, weight), color)
+        })
+        .collect();
+    div()
+        .flex()
+        .gap(theme.px(fit::NOTE_COLUMN_GAP))
+        .child(
+            div()
+                .flex_none()
+                .w(theme.px(fit::NOTE_ICON))
+                .h(theme.px(fit::NOTE_TITLE))
+                .flex()
+                .items_center()
+                .child(
+                    svg()
+                        .path(note_icon(note.icon))
+                        .size(theme.px(18.))
+                        .text_color(ink),
+                ),
+        )
+        .child(
+            div()
+                .w(theme.px(fit::NOTE_TEXT))
+                .text_size(theme.px(15.))
+                .line_height(theme.px(fit::NOTE_TITLE))
+                .child(StyledText::new(SharedString::from(text_of(&note.title))).with_runs(runs)),
+        )
+}
+
+/// A row across a note: its icon, and what it says in semibold.
+fn note_row(row: &NoteRow, theme: &Theme) -> gpui::Div {
+    let color = if row.warning {
+        theme.warning_text
+    } else {
+        theme.text
+    };
+    let path = match row.icon {
+        RowIcon::Warning => "icons/warning.svg",
+        RowIcon::Unplugged => "icons/unplugged.svg",
+    };
+    div()
+        .mt(theme.px(fit::NOTE_ROW_TOP))
+        .flex()
+        .gap(theme.px(fit::NOTE_COLUMN_GAP))
+        .text_size(theme.px(13.))
+        .line_height(theme.px(fit::NOTE_LINE))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(color)
+        .child(
+            div()
+                .flex_none()
+                .w(theme.px(fit::NOTE_ICON))
+                .h(theme.px(fit::NOTE_LINE))
+                .flex()
+                .items_center()
+                .child(svg().path(path).size(theme.px(18.)).text_color(color)),
+        )
+        .child(div().w(theme.px(fit::NOTE_TEXT)).child(row.text.clone()))
+}
+
+/// A note's divider and the lines under it.
+fn note_foot(foot: &[String], theme: &Theme) -> gpui::Div {
+    let indent = fit::NOTE_ICON + fit::NOTE_COLUMN_GAP;
+    let (above, divider, under) = fit::NOTE_DIVIDER;
+    div()
+        .flex()
+        .flex_col()
+        .gap(theme.px(fit::NOTE_ROW_GAP))
+        .child(
+            div()
+                .ml(theme.px(indent))
+                .mt(theme.px(above))
+                .mb(theme.px(under))
+                .h(theme.px(divider))
+                .bg(theme.card_line_soft),
+        )
+        .children(foot.iter().map(|line| {
+            div()
+                .ml(theme.px(indent))
+                .w(theme.px(fit::NOTE_TEXT))
+                .text_size(theme.px(12.5))
+                .line_height(theme.px(fit::NOTE_FOOT))
+                .text_color(theme.text_muted)
+                .child(line.clone())
+        }))
+}
+
+/// Grows the window by the card below and as much above, or back, to
+/// `wanted` at `scale`, unless it has that height already. `height`: the
+/// one asked for last, and since when.
+fn grow(
+    height: &mut (f32, Instant),
+    (wanted, scale): (f32, f32),
+    window: &mut Window,
+    cx: &mut Context<Popup>,
+) {
+    if (wanted - height.0).abs() > 0.5 {
+        *height = (wanted, Instant::now());
+        cx.defer_in(window, move |_, window, _| {
+            window.resize(size(px(WIDTH * scale), px(wanted * scale)));
+        });
+    }
+}
+
+/// Whether the card under the popup says what the PIN or the touch on it
+/// agrees to.
+fn agreed_below(fitted: &fit::Fitted) -> bool {
+    fitted.screen.note.as_ref().is_some_and(|note| note.agreed)
+}
+
+/// The icon of a note.
+const fn note_icon(icon: NoteIcon) -> &'static str {
+    match icon {
+        NoteIcon::Unlocked => "icons/unlocked.svg",
+        NoteIcon::Info => "icons/info.svg",
+        NoteIcon::Shield => "icons/shield.svg",
+        NoteIcon::Link => "icons/link.svg",
+    }
+}
+
+/// A note's line: muted words, and commands monospaced on a chip.
+fn note_line(spans: &[Span], theme: &Theme) -> StyledText {
+    let text: String = spans.iter().map(|span| span.text.as_str()).collect();
+    let runs = spans
+        .iter()
+        .map(|span| {
+            if span.code {
+                TextRun {
+                    background_color: Some(theme.mark),
+                    ..run(
+                        span.text.len(),
+                        font(theme, true, FontWeight::MEDIUM),
+                        theme.text,
+                    )
+                }
+            } else {
+                run(
+                    span.text.len(),
+                    font(theme, false, FontWeight::NORMAL),
+                    theme.text_muted,
+                )
+            }
+        })
+        .collect();
+    StyledText::new(SharedString::from(text)).with_runs(runs)
+}
+
+/// A key's mark after its label: PQ, or a computer.
+fn mark_element(mark: Mark, theme: &Theme) -> gpui::Div {
+    let mark_div = div()
+        .flex_none()
+        .h(theme.px(18.))
+        .px(theme.px(5.))
+        .rounded(theme.px(5.))
+        .bg(theme.mark)
+        .flex()
+        .items_center()
+        .text_size(theme.px(10.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.mark_text);
+    match mark {
+        Mark::PostQuantum => mark_div.child("PQ"),
+        Mark::ThisMachine => mark_div.child(
+            svg()
+                .path("icons/computer.svg")
+                .size(theme.px(12.))
+                .text_color(theme.mark_text),
+        ),
     }
 }
 
@@ -1606,6 +1877,17 @@ fn identity_element(identity: &Identity, theme: &Theme) -> gpui::Div {
                 .truncate()
                 .child(identity.label.clone()),
         )
+        // The marks never shorten: the label does.
+        .when(!identity.marks.is_empty(), |element| {
+            element.child(
+                div()
+                    .flex_none()
+                    .ml(theme.px(7.))
+                    .flex()
+                    .gap(theme.px(4.))
+                    .children(identity.marks.iter().map(|mark| mark_element(*mark, theme))),
+            )
+        })
 }
 
 /// The ring's track and arc for what it counts down.
@@ -2111,6 +2393,15 @@ fn detail_value(value: &Value, theme: &Theme) -> AnyElement {
             .into_any_element(),
         // Laid out apart.
         Value::Command(command) => div().child(command.text()).into_any_element(),
+        Value::Marked(text, mark) => div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(theme.px(4.))
+            .text_color(theme.text)
+            .child(text.clone())
+            .child(mark_element(*mark, theme))
+            .into_any_element(),
     }
 }
 
@@ -2275,6 +2566,22 @@ fn text_style(style: fit::Style, theme: &Theme) -> (f32, Font) {
         fit::Style::Plain => (14., font(theme, false, FontWeight::NORMAL)),
         fit::Style::Fingerprint => (12.5, font(theme, true, FontWeight::MEDIUM)),
         fit::Style::Hint => (12., font(theme, false, FontWeight::NORMAL)),
+        fit::Style::NoteTitle { strong } => (
+            15.,
+            font(
+                theme,
+                false,
+                if strong {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                },
+            ),
+        ),
+        fit::Style::NoteLine => (13., font(theme, false, FontWeight::NORMAL)),
+        fit::Style::NoteCode => (11.5, font(theme, true, FontWeight::MEDIUM)),
+        fit::Style::NoteRow => (13., font(theme, false, FontWeight::SEMIBOLD)),
+        fit::Style::NoteFoot => (12.5, font(theme, false, FontWeight::NORMAL)),
         fit::Style::Slot { small } => (
             if small { 13. } else { 15. },
             font(theme, false, FontWeight::SEMIBOLD),

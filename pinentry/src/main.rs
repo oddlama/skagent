@@ -149,6 +149,7 @@ fn run(cli: Cli) -> Result<()> {
             cx.spawn(async move |cx| {
                 match open(cx, Answers::Preview, mode, style, fonts, renderer).await {
                     Ok(popup) => popup.update(cx, |popup, cx| {
+                        popup.stop_clock(fixtures::preview_time());
                         popup.show(1, fixture.state, fixture.waiting, cx);
                         if fixture.details {
                             popup.open_details(cx);

@@ -1,13 +1,25 @@
 //! The design's screens with example data, for `--preview`: one of each
-//! kind, with the values of design v7.1's reference screens.
+//! kind, with the values of design v7.2's reference screens.
 
+use jiff::Zoned;
+use jiff::civil::date;
+use jiff::tz::TimeZone;
 use skagent_popup::{
-    Caller, CommandLine, Failure, Host, Key, Mistake, Queued, Request, Requester, SecurityKey,
-    State, Wait,
+    Batched, Caller, CommandLine, Counted, Failure, Grant, Granted, Host, Key, KeyKind, Mistake,
+    Queued, Request, Requester, Scope, SecurityKey, State, TouchPolicy, UsedUp, Wait, Warning,
 };
 
+/// When a preview's state arrives: grants end at the design's 23:04.
+#[must_use]
+pub fn preview_time() -> Zoned {
+    date(2026, 12, 18)
+        .at(22, 4, 0, 0)
+        .to_zoned(TimeZone::UTC)
+        .unwrap_or_else(|_| Zoned::now())
+}
+
 /// The screens, by name.
-pub const NAMES: [&str; 31] = [
+pub const NAMES: [&str; 70] = [
     "finding",
     "finding-unknown",
     "pin",
@@ -21,8 +33,6 @@ pub const NAMES: [&str; 31] = [
     "touch-unnamed-yubikey",
     "signed",
     "decrypt-touch",
-    "batch-touch",
-    "batch-started",
     "select",
     "select-load",
     "load-pin",
@@ -38,6 +48,47 @@ pub const NAMES: [&str; 31] = [
     "new-pin",
     "timeout",
     "failed",
+    "pin-grant-logins",
+    "pin-grant-signatures",
+    "pin-grant-forwarded",
+    "touch-grant-logins",
+    "touch-grant-signatures",
+    "touch-grant-forwarded",
+    "signed-grant-logins",
+    "signed-grant-signatures",
+    "signed-grant-forwarded",
+    "pin-unlock",
+    "touch-unlock",
+    "ssh-unlock",
+    "ssh-unlock-detached",
+    "signed-unlock",
+    "pin-batch-sign",
+    "touch-batch-sign",
+    "signed-batch-sign",
+    "pin-remote-unlocked",
+    "touch-remote-unlocked",
+    "batch-pin",
+    "batch-touch",
+    "batch-long-command",
+    "batch-started",
+    "failed-no-credential",
+    "failed-other-key",
+    "failed-answer-changed",
+    "failed-tpm-other-key",
+    "failed-batch-used-up",
+    "failed-tpm-unavailable",
+    "new-pin-other-make",
+    "locked-other-make",
+    "pair-unnamed",
+    "create-ssh-pin",
+    "create-ssh-touch",
+    "created-ssh",
+    "finish-identity-touch",
+    "finished-identity",
+    "key-post-quantum",
+    "key-this-machine",
+    "key-both-long",
+    "key-details",
     "queue",
 ];
 
@@ -88,15 +139,6 @@ fn identity() -> Key {
         label: "age identity".to_owned(),
         fingerprint: "age1pq1x34nzs…fzv49zc0k".to_owned(),
         kind: None,
-    }
-}
-
-fn rekey() -> Request {
-    Request::Batch {
-        command: "agenix rekey".to_owned(),
-        seconds: 600,
-        files: None,
-        directory: Some("~/nixos-config".to_owned()),
     }
 }
 
@@ -209,6 +251,8 @@ pub fn fixture(name: &str) -> Option<Fixture> {
     signing(name)
         .or_else(|| others(name))
         .or_else(|| waiting(name))
+        .or_else(|| granting(name))
+        .or_else(|| making(name))
         .map(|state| Fixture {
             state,
             waiting: Vec::new(),
@@ -285,13 +329,6 @@ fn signing(name: &str) -> Option<State> {
 fn others(name: &str) -> Option<State> {
     Some(match name {
         "decrypt-touch" => touch(identity(), agenix(), desk(), false),
-        "batch-touch" => touch(identity(), rekey(), desk(), false),
-        "batch-started" => State::Signed {
-            key: identity(),
-            request: rekey(),
-            security_key: Some(desk()),
-            grant: None,
-        },
         "select-load" => State::Select {
             key: None,
             devices: 2,
@@ -407,4 +444,354 @@ fn queue() -> (State, Vec<Queued>) {
         warning: None,
     };
     (state, waiting)
+}
+
+/// A command line of these words, one of which may hold a space.
+fn words(words: &[&str]) -> CommandLine {
+    CommandLine {
+        wrappers: Vec::new(),
+        words: words.iter().map(|word| (*word).to_owned()).collect(),
+    }
+}
+
+/// The work laptop's key: derived from the security key.
+fn laptop() -> Key {
+    Key {
+        kind: Some(KeyKind {
+            algorithm: "ssh-ed25519".to_owned(),
+            post_quantum: false,
+            this_machine: false,
+            touch: Some(TouchPolicy::Unlocked),
+        }),
+        ..key("💼", "work laptop")
+    }
+}
+
+/// A key of `kind`, with a label that long when `long`.
+fn of_kind(post_quantum: bool, this_machine: bool, long: bool) -> Key {
+    Key {
+        kind: Some(KeyKind {
+            algorithm: if post_quantum {
+                "ssh-mldsa44-ed25519"
+            } else {
+                "ssh-ed25519"
+            }
+            .to_owned(),
+            post_quantum,
+            this_machine,
+            touch: Some(TouchPolicy::Unlocked),
+        }),
+        ..key(
+            "💼",
+            if long {
+                "infrastructure-deploy-production-eu-west-1"
+            } else {
+                "work laptop"
+            },
+        )
+    }
+}
+
+/// An hour, as a grant's PIN has left.
+const HOUR_MS: u64 = 3_600_000;
+
+fn grant(what: Granted, lasts_ms: u64) -> Grant {
+    Grant { what, lasts_ms }
+}
+
+fn scope(signatures: bool, forwarded: bool) -> Scope {
+    Scope {
+        logins: true,
+        signatures,
+        forwarded,
+    }
+}
+
+/// No touch for logins (`logins`), and signatures, and forwarded requests.
+fn no_touch(name: &str) -> Grant {
+    let scope = match name.rsplit('-').next() {
+        Some("logins") => scope(false, false),
+        Some("signatures") => scope(true, false),
+        _ => scope(true, true),
+    };
+    grant(Granted::NoTouch { scope }, HOUR_MS)
+}
+
+fn unlock(detached: bool) -> Grant {
+    grant(
+        Granted::Unlock {
+            scope: scope(false, false),
+            detached,
+        },
+        HOUR_MS,
+    )
+}
+
+fn sign_batch(at_most: Option<u64>) -> Grant {
+    grant(
+        Granted::Batch {
+            of: Batched::Signatures {
+                scope: scope(false, false),
+            },
+            at_most,
+            command: ran("ansible-playbook site.yml"),
+        },
+        600_000,
+    )
+}
+
+fn file_batch(at_most: Option<u64>, minutes: u64, command: &str) -> Grant {
+    grant(
+        Granted::Batch {
+            of: Batched::Files,
+            at_most,
+            command: ran(command),
+        },
+        minutes.saturating_mul(60_000),
+    )
+}
+
+/// A command `skagent batch` runs.
+fn batched(words: &str) -> CommandLine {
+    CommandLine {
+        wrappers: vec!["skagent".to_owned(), "batch".to_owned(), "--".to_owned()],
+        ..ran(words)
+    }
+}
+
+/// A login the batch's command asks for.
+fn deploy() -> Request {
+    Request::Login {
+        user: "deploy".to_owned(),
+        host: Host::Named {
+            name: "web1.example.com".to_owned(),
+            others: 0,
+        },
+        via: None,
+        further: Vec::new(),
+        by: Some(Caller {
+            program: "ansible-playbook".to_owned(),
+            command: Some(batched("ansible-playbook site.yml")),
+            ..Caller::default()
+        }),
+    }
+}
+
+/// The first file a batch decrypts.
+fn decrypting(file: &str, words: &str) -> Request {
+    Request::Decrypt {
+        by: Requester::Program {
+            name: Some("agenix".to_owned()),
+            file: Some(format!("~/nixos-config/secrets/{file}")),
+            directory: None,
+            command: Some(batched(words)),
+        },
+    }
+}
+
+/// A login through a forwarded agent, from a remote host.
+fn remote() -> Request {
+    Request::Login {
+        user: "git".to_owned(),
+        host: Host::Named {
+            name: "github.com".to_owned(),
+            others: 0,
+        },
+        via: Some(Host::Named {
+            name: "build01.prod.example.com".to_owned(),
+            others: 0,
+        }),
+        further: Vec::new(),
+        by: None,
+    }
+}
+
+fn pin_with(
+    key: Key,
+    request: Request,
+    (grant, warning): (Option<Grant>, Option<Warning>),
+) -> State {
+    State::Pin {
+        key,
+        request,
+        security_key: Some(desk()),
+        mistake: None,
+        grant,
+        warning,
+    }
+}
+
+fn touch_with(
+    key: Key,
+    request: Request,
+    (grant, warning): (Option<Grant>, Option<Warning>),
+) -> State {
+    State::Touch {
+        key,
+        request,
+        security_key: Some(desk()),
+        timeout_ms: 15_000,
+        again: false,
+        grant,
+        warning,
+    }
+}
+
+fn signed_with(key: Key, request: Request, grant: Option<Grant>) -> State {
+    State::Signed {
+        key,
+        request,
+        security_key: Some(desk()),
+        grant,
+    }
+}
+
+fn unlocking() -> Request {
+    Request::Unlock {
+        command: Some(words(&["skagent", "ssh", "unlock", "work laptop"])),
+    }
+}
+
+/// What agreeing also grants: design v7.2's cards.
+fn granting(name: &str) -> Option<State> {
+    let remote_warning = (None, Some(Warning::RemoteUsesUnlocked));
+    Some(match name {
+        "pin-grant-logins" | "pin-grant-signatures" | "pin-grant-forwarded" => {
+            pin_with(octopus(), github(), (Some(no_touch(name)), None))
+        }
+        "touch-grant-logins" | "touch-grant-signatures" | "touch-grant-forwarded" => {
+            touch_with(octopus(), github(), (Some(no_touch(name)), None))
+        }
+        "signed-grant-logins" | "signed-grant-signatures" | "signed-grant-forwarded" => {
+            signed_with(octopus(), github(), Some(no_touch(name)))
+        }
+        "pin-unlock" => pin_with(laptop(), github(), (Some(unlock(false)), None)),
+        "touch-unlock" => touch_with(laptop(), github(), (Some(unlock(false)), None)),
+        "ssh-unlock" => touch_with(laptop(), unlocking(), (Some(unlock(false)), None)),
+        "ssh-unlock-detached" => touch_with(laptop(), unlocking(), (Some(unlock(true)), None)),
+        "signed-unlock" => signed_with(laptop(), unlocking(), Some(unlock(false))),
+        "pin-batch-sign" => pin_with(
+            key("🛰️", "deploy-prod"),
+            deploy(),
+            (Some(sign_batch(Some(50))), None),
+        ),
+        "touch-batch-sign" => touch_with(
+            key("🛰️", "deploy-prod"),
+            deploy(),
+            (Some(sign_batch(None)), None),
+        ),
+        "signed-batch-sign" => signed_with(
+            key("🛰️", "deploy-prod"),
+            deploy(),
+            Some(sign_batch(Some(50))),
+        ),
+        "pin-remote-unlocked" => pin_with(laptop(), remote(), remote_warning),
+        "touch-remote-unlocked" => touch_with(laptop(), remote(), remote_warning),
+        "batch-pin" => pin_with(
+            identity(),
+            decrypting("wifi.age", "agenix rekey"),
+            (Some(file_batch(None, 10, "agenix rekey")), None),
+        ),
+        "batch-touch" => touch_with(
+            identity(),
+            decrypting("wifi.age", "agenix rekey"),
+            (Some(file_batch(Some(30), 10, "agenix rekey")), None),
+        ),
+        "batch-long-command" => touch_with(
+            identity(),
+            decrypting(
+                "db-password.age",
+                "nix run .#agenix-rekey.x86_64-linux.rekey",
+            ),
+            (
+                Some(file_batch(
+                    Some(300),
+                    120,
+                    "nix run .#agenix-rekey.x86_64-linux.rekey",
+                )),
+                None,
+            ),
+        ),
+        "batch-started" => signed_with(
+            identity(),
+            decrypting("wifi.age", "agenix rekey"),
+            Some(file_batch(Some(30), 10, "agenix rekey")),
+        ),
+        _ => return None,
+    })
+}
+
+fn failing(key: Option<Key>, request: Request, reason: Failure) -> State {
+    State::Failed {
+        key,
+        security_key: Some(desk()),
+        reason,
+        request: Some(request),
+        named: (reason == Failure::OtherSecurityKey).then(|| SecurityKey::named("test key two")),
+        used_up: (reason == Failure::BatchUsedUp).then(|| UsedUp {
+            of: Counted::Signatures,
+            count: 3,
+            command: ran("ansible-playbook site.yml"),
+        }),
+    }
+}
+
+/// Making keys, the failures to act on, the kinds of key.
+fn making(name: &str) -> Option<State> {
+    let creating = || Request::CreateSshKey {
+        command: Some(words(&["skagent", "ssh", "new", "--comment=work laptop"])),
+    };
+    let finishing = Request::Create {
+        finish: true,
+        command: Some(ran("skagent age new")),
+    };
+    let this_machine = of_kind(false, true, false);
+    Some(match name {
+        "create-ssh-pin" => pin_with(laptop(), creating(), (None, None)),
+        "create-ssh-touch" => touch_with(laptop(), creating(), (None, None)),
+        "created-ssh" => signed_with(of_kind(true, true, false), creating(), None),
+        "finish-identity-touch" => touch_with(identity(), finishing, (None, None)),
+        "finished-identity" => signed_with(identity(), finishing, None),
+        "failed-no-credential" => failing(Some(laptop()), creating(), Failure::NoCredential),
+        "failed-other-key" => failing(None, creating(), Failure::OtherSecurityKey),
+        "failed-answer-changed" => failing(Some(octopus()), github(), Failure::AnswerChanged),
+        "failed-tpm-other-key" => failing(Some(this_machine), github(), Failure::TpmOtherKey),
+        "failed-batch-used-up" => failing(
+            Some(key("🛰️", "deploy-prod")),
+            Request::Login {
+                user: "deploy".to_owned(),
+                host: Host::Named {
+                    name: "web4.example.com".to_owned(),
+                    others: 0,
+                },
+                via: None,
+                further: Vec::new(),
+                by: None,
+            },
+            Failure::BatchUsedUp,
+        ),
+        "failed-tpm-unavailable" => failing(Some(this_machine), github(), Failure::TpmUnavailable),
+        "new-pin-other-make" => State::NewPin {
+            key: Some(octopus()),
+            security_key: Some(SecurityKey::named("Nitrokey 3")),
+            request: Some(github()),
+        },
+        "locked-other-make" => State::Locked {
+            key: Some(octopus()),
+            security_key: Some(SecurityKey::named("Nitrokey 3")),
+            request: Some(github()),
+        },
+        "pair-unnamed" => State::Pair {
+            security_key: Some(unnamed()),
+            timeout_ms: 15_000,
+        },
+        "key-post-quantum" => pin_with(of_kind(true, false, false), github(), (None, None)),
+        "key-this-machine" => touch_with(of_kind(false, true, false), github(), (None, None)),
+        "key-both-long" | "key-details" => pin_with(
+            of_kind(true, true, name == "key-both-long"),
+            github(),
+            (None, None),
+        ),
+        _ => return None,
+    })
 }

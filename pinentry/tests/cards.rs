@@ -1,0 +1,834 @@
+//! Design v7.2's card under the popup: what agreeing also grants, said
+//! with the PIN or the touch that agrees to it; what to do after a failure
+//! that stays; the marks of a key's kind; making keys.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![forbid(unsafe_code)]
+
+mod support;
+
+use std::time::Duration;
+
+use anyhow::{Context as _, Result, bail, ensure};
+use jiff::Zoned;
+use jiff::civil::date;
+use jiff::tz::TimeZone;
+use skagent_pinentry::fit::{HEIGHT, fit, note_height, window_height};
+use skagent_pinentry::screen::{
+    Badge, Close, Field, Frame, Line, Mark, Note, NoteIcon, Picture, Ring, RowIcon, Screen, Slot,
+    Tone, Value, clock, line_text, scope_words, text_of, until,
+};
+use skagent_popup::{
+    Batched, CommandLine, Counted, Failure, Grant, Granted, Key, KeyKind, Request, Scope,
+    SecurityKey, State, TouchPolicy, UsedUp, Warning,
+};
+use support::{Fixed, agenix, desk, github, identity, key, named, nitrokey, octopus};
+
+/// 22:04 on a December evening, in UTC: what the agent's lifetimes count
+/// from in these tests.
+fn evening() -> Result<Zoned> {
+    Ok(date(2026, 12, 18).at(22, 4, 0, 0).to_zoned(TimeZone::UTC)?)
+}
+
+const HOUR_MS: u64 = 3_600_000;
+
+fn scope(signatures: bool, forwarded: bool) -> Scope {
+    Scope {
+        logins: true,
+        signatures,
+        forwarded,
+    }
+}
+
+fn no_touch(signatures: bool, forwarded: bool) -> Grant {
+    Grant {
+        what: Granted::NoTouch {
+            scope: scope(signatures, forwarded),
+        },
+        lasts_ms: HOUR_MS,
+    }
+}
+
+fn pin_granting(request: Request, grant: Grant) -> State {
+    State::Pin {
+        key: octopus(),
+        request,
+        security_key: Some(desk()),
+        mistake: None,
+        grant: Some(grant),
+        warning: None,
+    }
+}
+
+fn touch_granting(key: Key, request: Request, grant: Option<Grant>) -> State {
+    State::Touch {
+        key,
+        request,
+        security_key: Some(desk()),
+        timeout_ms: 15_000,
+        again: false,
+        grant,
+        warning: None,
+    }
+}
+
+fn note(screen: &Screen) -> Result<&Note> {
+    screen.note.as_ref().context("no card")
+}
+
+/// The lines of `note`, as text.
+fn lines(note: &Note) -> Vec<String> {
+    note.lines.iter().map(|line| line_text(line)).collect()
+}
+
+fn words(words: &[&str]) -> CommandLine {
+    CommandLine {
+        wrappers: Vec::new(),
+        words: words.iter().map(|word| (*word).to_owned()).collect(),
+    }
+}
+
+/// Without nbsp and the like: as a screen reader reads it.
+fn read(text: &str) -> String {
+    text.replace(['\u{a0}', '\u{200b}', '\u{2060}'], " ")
+}
+
+#[test]
+fn a_grant_says_its_scope_until_when_and_that_the_pin_agrees() -> Result<()> {
+    let now = evening()?;
+    for (signatures, said) in [(false, "logins"), (true, "logins and signatures")] {
+        let screen = Screen::at(&pin_granting(github(), no_touch(signatures, false)), &now);
+        let card = note(&screen)?;
+        ensure!(text_of(&card.title) == format!("Then no touch for {said}"));
+        // The scope is the one bold part.
+        ensure!(
+            card.title
+                .iter()
+                .filter(|words| words.look != skagent_pinentry::screen::Look::Plain)
+                .map(|words| words.text.as_str())
+                .eq([said])
+        );
+        ensure!(
+            lines(card) == ["Until you lock the screen or unplug the key, 23:04 at the latest."],
+            "{:?}",
+            lines(card)
+        );
+        ensure!(card.foot == ["Typing your PIN agrees to this."]);
+        ensure!(card.agreed && !card.warning && card.rows.is_empty());
+        ensure!(card.icon == NoteIcon::Unlocked);
+        // The request stays the request: a plain PIN field.
+        ensure!(matches!(
+            screen.slot,
+            Slot::Pin {
+                tone: Field::Normal,
+                ..
+            }
+        ));
+        ensure!(text_of(&screen.headline) == "Log in as git to github.com");
+    }
+    let touch = Screen::at(
+        &touch_granting(octopus(), github(), Some(no_touch(false, false))),
+        &now,
+    );
+    ensure!(note(&touch)?.foot == ["Your touch agrees to this."] && note(&touch)?.agreed);
+    Ok(())
+}
+
+#[test]
+fn forwarded_requests_in_a_grant_are_amber_on_the_card_the_slot_and_the_ring() -> Result<()> {
+    let now = evening()?;
+    let pin = Screen::at(&pin_granting(github(), no_touch(true, true)), &now);
+    let card = note(&pin)?;
+    ensure!(card.warning);
+    let [row] = card.rows.as_slice() else {
+        bail!("{:?}", card.rows);
+    };
+    ensure!(row.warning && row.icon == RowIcon::Warning);
+    ensure!(row.text == "Also when a remote host asks through a forwarded agent");
+    ensure!(matches!(
+        pin.slot,
+        Slot::Pin {
+            tone: Field::Warning,
+            ..
+        }
+    ));
+    let touch = Screen::at(
+        &touch_granting(octopus(), github(), Some(no_touch(true, true))),
+        &now,
+    );
+    ensure!(matches!(touch.slot, Slot::Touch { warning: true, .. }));
+    let Picture::One(tile) = &touch.picture else {
+        bail!("not one picture");
+    };
+    ensure!(matches!(
+        tile.frame,
+        Frame::Ring {
+            ring: Ring::Warning,
+            ..
+        }
+    ));
+    Ok(())
+}
+
+#[test]
+fn the_receipt_says_the_grant_is_in_place_and_how_to_end_it() -> Result<()> {
+    let now = evening()?;
+    let screen = Screen::at(
+        &State::Signed {
+            key: octopus(),
+            request: github(),
+            security_key: Some(desk()),
+            grant: Some(no_touch(false, false)),
+        },
+        &now,
+    );
+    let card = note(&screen)?;
+    ensure!(text_of(&card.title) == "Now no touch for logins" && !card.agreed);
+    ensure!(card.foot == ["To end it sooner, unplug Desk 5C NFC or lock the screen."]);
+    // There is a card to read: longer than a plain result.
+    ensure!(
+        screen
+            .lingers
+            .is_some_and(|lingers| lingers >= Duration::from_secs(4))
+    );
+    ensure!(screen.slot == Slot::None && screen.close == Close::Close);
+    let plain = Screen::at(
+        &State::Signed {
+            key: octopus(),
+            request: github(),
+            security_key: Some(desk()),
+            grant: None,
+        },
+        &now,
+    );
+    ensure!(plain.note.is_none() && plain.lingers < screen.lingers);
+    Ok(())
+}
+
+#[test]
+fn when_it_ends_is_a_clock_time_and_under_an_hour_also_how_soon() -> Result<()> {
+    let now = evening()?;
+    ensure!(clock(Duration::from_hours(1), &now) == "23:04");
+    ensure!(clock(Duration::from_mins(40), &now) == "22:44");
+    // Past midnight, still within a day: the time alone.
+    ensure!(clock(Duration::from_hours(8), &now) == "06:04");
+    // More than a day away: the day too.
+    ensure!(clock(Duration::from_hours(30), &now) == "Sun 04:04");
+    ensure!(until(Duration::from_hours(1), "23:04") == "23:04 at the latest");
+    ensure!(until(Duration::from_mins(40), "22:44") == "in 40 min, at 22:44 at the latest");
+    // The popup's own time zone.
+    let berlin = date(2026, 12, 18)
+        .at(22, 4, 0, 0)
+        .to_zoned(TimeZone::get("Europe/Berlin").unwrap_or(TimeZone::fixed(jiff::tz::offset(1))))?;
+    ensure!(clock(Duration::from_hours(1), &berlin) == "23:04");
+    let soon = Screen::at(
+        &pin_granting(
+            github(),
+            Grant {
+                lasts_ms: 40 * 60_000,
+                ..no_touch(false, false)
+            },
+        ),
+        &now,
+    );
+    ensure!(
+        lines(note(&soon)?)
+            == ["Until you lock the screen or unplug the key, in 40 min, at 22:44 at the latest."]
+    );
+    Ok(())
+}
+
+#[test]
+fn details_say_everything_that_ends_a_grant() -> Result<()> {
+    let screen = Screen::at(&pin_granting(github(), no_touch(true, false)), &evening()?);
+    let ends = screen
+        .details
+        .iter()
+        .find(|detail| detail.label == "Ends")
+        .context("no Ends")?;
+    ensure!(
+        ends.value
+            == Value::Text(
+                "Locking the screen, unplugging the key, sleep or skagent forget; 23:04 at the \
+                 latest"
+                    .to_owned()
+            )
+    );
+    Ok(())
+}
+
+/// One card per screen: a grant takes the place of a host key's
+/// fingerprint, which Details then has whole.
+#[test]
+fn a_grant_takes_the_fingerprints_place_and_details_have_it_whole() -> Result<()> {
+    let unknown = support::login_to(support::host_key());
+    let screen = Screen::at(&pin_granting(unknown, no_touch(false, false)), &evening()?);
+    ensure!(screen.card.is_empty() && screen.note.is_some());
+    let host = screen
+        .details
+        .iter()
+        .find(|detail| detail.label == "Host")
+        .context("no Host")?;
+    let Value::Noted { text, .. } = &host.value else {
+        bail!("{:?}", host.value);
+    };
+    ensure!(
+        !text.ends_with('…') && text.starts_with("SHA256:"),
+        "{text}"
+    );
+    Ok(())
+}
+
+fn laptop(detached: bool) -> Key {
+    Key {
+        kind: Some(KeyKind {
+            algorithm: "ssh-ed25519".to_owned(),
+            post_quantum: false,
+            this_machine: false,
+            touch: Some(if detached {
+                TouchPolicy::UnlockedDetached
+            } else {
+                TouchPolicy::Unlocked
+            }),
+        }),
+        ..key(Some("💼"), "work laptop")
+    }
+}
+
+fn unlock(detached: bool, forwarded: bool) -> Grant {
+    Grant {
+        what: Granted::Unlock {
+            scope: scope(false, forwarded),
+            detached,
+        },
+        lasts_ms: HOUR_MS,
+    }
+}
+
+#[test]
+fn an_unlock_says_it_stays_in_memory_and_whether_unplugging_ends_it() -> Result<()> {
+    let now = evening()?;
+    let unlocking = Request::Unlock {
+        command: Some(words(&["skagent", "ssh", "unlock", "work laptop"])),
+    };
+    let screen = Screen::at(
+        &touch_granting(laptop(false), unlocking.clone(), Some(unlock(false, false))),
+        &now,
+    );
+    ensure!(text_of(&screen.headline) == "Unlock work laptop");
+    let Some(Line::Command(command)) = &screen.line else {
+        bail!("{:?}", screen.line);
+    };
+    ensure!(command.program == "skagent ssh unlock" && command.arguments == ["'work laptop'"]);
+    let card = note(&screen)?;
+    ensure!(text_of(&card.title) == "Then no touch for logins from this machine");
+    ensure!(
+        lines(card)
+            == [
+                "The key stays unlocked in memory until you lock the screen or unplug the key, \
+                 23:04 at the latest."
+            ]
+    );
+    ensure!(
+        card.foot
+            == [
+                "skagent’s notification counts what it signs and has a Stop button.",
+                "Your touch agrees to this."
+            ]
+    );
+    ensure!(card.rows.is_empty() && !card.warning);
+    // Detached: unplugging doesn't end it, and a row says so.
+    let detached = Screen::at(
+        &touch_granting(laptop(true), unlocking.clone(), Some(unlock(true, false))),
+        &now,
+    );
+    let card = note(&detached)?;
+    ensure!(
+        lines(card)
+            == ["The key stays unlocked in memory until you lock the screen, 23:04 at the latest."]
+    );
+    let [row] = card.rows.as_slice() else {
+        bail!("{:?}", card.rows);
+    };
+    ensure!(row.icon == RowIcon::Unplugged && !row.warning);
+    ensure!(row.text == "Also while Desk 5C NFC is unplugged");
+    // Forwarded requests too: amber.
+    let forwarded = Screen::at(
+        &touch_granting(laptop(false), unlocking, Some(unlock(false, true))),
+        &now,
+    );
+    ensure!(note(&forwarded)?.warning && note(&forwarded)?.rows.len() == 1);
+    Ok(())
+}
+
+#[test]
+fn a_batch_is_the_card_and_the_first_request_the_headline() -> Result<()> {
+    let now = evening()?;
+    let batch = |of, at_most| Grant {
+        what: Granted::Batch {
+            of,
+            at_most,
+            command: words(&["ansible-playbook", "site.yml"]),
+        },
+        lasts_ms: 600_000,
+    };
+    let signatures = Screen::at(
+        &pin_granting(
+            github(),
+            batch(
+                Batched::Signatures {
+                    scope: Scope {
+                        logins: true,
+                        ..Scope::default()
+                    },
+                },
+                Some(50),
+            ),
+        ),
+        &now,
+    );
+    ensure!(text_of(&signatures.headline) == "Log in as git to github.com");
+    let card = note(&signatures)?;
+    ensure!(text_of(&card.title) == "Then no touch for the logins this command asks for");
+    ensure!(lines(card) == ["For 10 min, up to 50 of them."]);
+    ensure!(
+        card.foot
+            .first()
+            .is_some_and(|line| line.contains("counts what it signs"))
+    );
+    let files = Screen::at(
+        &touch_granting(identity(), agenix(), Some(batch(Batched::Files, None))),
+        &now,
+    );
+    ensure!(text_of(&files.headline) == "Decrypt wifi.age");
+    let card = note(&files)?;
+    ensure!(text_of(&card.title) == "Then no touch for the files this command decrypts");
+    ensure!(lines(card) == ["For 10 min."]);
+    ensure!(
+        card.foot
+            .first()
+            .is_some_and(|line| line.contains("counts what it decrypts"))
+    );
+    let started = Screen::at(
+        &State::Signed {
+            key: identity(),
+            request: agenix(),
+            security_key: Some(desk()),
+            grant: Some(batch(Batched::Files, Some(30))),
+        },
+        &now,
+    );
+    let card = note(&started)?;
+    ensure!(text_of(&card.title) == "Now no touch for the files this command decrypts");
+    ensure!(lines(card) == ["For 10 min, 22:14 at the latest, up to 30 of them."]);
+    ensure!(card.foot == ["To end it sooner, press Stop in skagent’s notification."]);
+    Ok(())
+}
+
+fn remote() -> Request {
+    Request::Login {
+        user: "git".to_owned(),
+        host: named("github.com"),
+        via: Some(named("build01.prod.example.com")),
+        further: Vec::new(),
+        by: None,
+    }
+}
+
+#[test]
+fn a_remote_host_using_an_unlocked_key_is_a_warning_not_a_card() -> Result<()> {
+    let now = evening()?;
+    for state in [
+        State::Pin {
+            key: laptop(false),
+            request: remote(),
+            security_key: Some(desk()),
+            mistake: None,
+            grant: None,
+            warning: Some(Warning::RemoteUsesUnlocked),
+        },
+        State::Touch {
+            key: laptop(false),
+            request: remote(),
+            security_key: Some(desk()),
+            timeout_ms: 15_000,
+            again: false,
+            grant: None,
+            warning: Some(Warning::RemoteUsesUnlocked),
+        },
+    ] {
+        let screen = Screen::at(&state, &now);
+        ensure!(screen.note.is_none() && screen.card.is_empty());
+        let Some(Line::Plain(line)) = &screen.line else {
+            bail!("{:?}", screen.line);
+        };
+        ensure!(
+            read(&text_of(&line.words))
+                == "from build01.prod.example.com, through a forwarded agent"
+        );
+        // The hop is on the line already.
+        ensure!(screen.via.is_none());
+        let message = screen.message.as_ref().context("no message")?;
+        ensure!(message.text == "A remote host is using your unlocked key");
+        ensure!(message.tone == Tone::Warning);
+        ensure!(match &screen.slot {
+            Slot::Pin { tone, .. } => *tone == Field::Warning,
+            Slot::Touch { warning, .. } => *warning,
+            _ => false,
+        });
+    }
+    Ok(())
+}
+
+/// The line's tail gives way to a headline of three lines.
+#[test]
+fn how_a_remote_host_asks_gives_way_to_a_long_headline() -> Result<()> {
+    let long = Request::Login {
+        user: "ec2-user".to_owned(),
+        host: named("ec2-203-0-113-25.eu-central-1.compute.amazonaws.com"),
+        via: Some(named("build01.prod.example.com")),
+        further: Vec::new(),
+        by: None,
+    };
+    let state = State::Touch {
+        key: laptop(false),
+        request: long,
+        security_key: Some(desk()),
+        timeout_ms: 15_000,
+        again: false,
+        grant: None,
+        warning: Some(Warning::RemoteUsesUnlocked),
+    };
+    let fitted = fit(&Screen::at(&state, &evening()?), &Fixed);
+    ensure!(fitted.headline_lines == 3, "{}", fitted.headline_lines);
+    let Some(Line::Plain(line)) = &fitted.screen.line else {
+        bail!("{:?}", fitted.screen.line);
+    };
+    let said = read(&text_of(&line.words));
+    ensure!(!said.contains("forwarded agent"), "{said}");
+    ensure!(said.contains("build01"), "{said}");
+    Ok(())
+}
+
+fn failed(key: Option<Key>, request: Request, reason: Failure) -> State {
+    State::Failed {
+        key,
+        security_key: Some(desk()),
+        reason,
+        request: Some(request),
+        named: Some(SecurityKey::named("test key two")),
+        used_up: Some(UsedUp {
+            of: Counted::Signatures,
+            count: 3,
+            command: words(&["ansible-playbook", "site.yml"]),
+        }),
+    }
+}
+
+/// A failure the user has to act on stays, with a card that says what to
+/// do; one a retry fixes closes by itself, as before.
+#[test]
+fn failures_to_act_on_stay_with_what_to_do() -> Result<()> {
+    let creating = Request::CreateSshKey {
+        command: Some(words(&["skagent", "ssh", "new"])),
+    };
+    let here = Key {
+        kind: Some(KeyKind {
+            algorithm: "ssh-ed25519".to_owned(),
+            post_quantum: false,
+            this_machine: true,
+            touch: Some(TouchPolicy::EverySignature),
+        }),
+        ..key(Some("💼"), "work laptop")
+    };
+    for (state, headline, reason, title) in [
+        (
+            failed(Some(laptop(false)), creating.clone(), Failure::NoCredential),
+            "Couldn’t make a new SSH key",
+            "Desk 5C NFC holds no credential for SSH keys",
+            "Nothing was put on the key.",
+        ),
+        (
+            failed(None, creating, Failure::OtherSecurityKey),
+            "Couldn’t create the credential",
+            "Another security key than test key two was touched",
+            "Nothing was asked of it.",
+        ),
+        (
+            failed(Some(octopus()), github(), Failure::AnswerChanged),
+            "Couldn’t log in to github.com",
+            "Desk 5C NFC’s answer was changed on its way",
+            "Look at what sits between the key and this machine",
+        ),
+        (
+            failed(Some(here.clone()), github(), Failure::TpmOtherKey),
+            "Couldn’t log in to github.com",
+            "This machine’s TPM gives another key than work laptop",
+            "The TPM was cleared, or the key was made on another machine.",
+        ),
+        (
+            failed(Some(octopus()), github(), Failure::BatchUsedUp),
+            "Couldn’t log in to github.com",
+            "The batch made the 3 signatures it was started for",
+            "Start another batch to go on.",
+        ),
+        (
+            failed(Some(here), github(), Failure::TpmUnavailable),
+            "Couldn’t log in to github.com",
+            "This machine’s TPM can’t be opened",
+            "work laptop works on this machine only, with its TPM.",
+        ),
+    ] {
+        let screen = Screen::of(&state);
+        ensure!(read(&text_of(&screen.headline)) == headline, "{headline}");
+        let Some(Line::Plain(line)) = &screen.line else {
+            bail!("{:?}", screen.line);
+        };
+        ensure!(read(&text_of(&line.words)) == reason && line.tone == Tone::Error);
+        let card = note(&screen)?;
+        ensure!(
+            read(&text_of(&card.title)) == title,
+            "{}",
+            text_of(&card.title)
+        );
+        ensure!(!card.agreed);
+        // It stays until closed: Close in the slot, no closing ring.
+        ensure!(screen.lingers.is_none() && screen.slot == Slot::Close);
+        ensure!(screen.close == Close::Close && screen.details.is_empty());
+        let Picture::One(tile) = &screen.picture else {
+            bail!("not one picture");
+        };
+        ensure!(tile.frame == Frame::Tile && tile.badge == Some(Badge::Failed));
+    }
+    // A changed answer is amber: look twice.
+    let changed = Screen::of(&failed(Some(octopus()), github(), Failure::AnswerChanged));
+    ensure!(note(&changed)?.warning && note(&changed)?.icon == NoteIcon::Shield);
+    // The batch's command, to start another.
+    let used_up = Screen::of(&failed(Some(octopus()), github(), Failure::BatchUsedUp));
+    ensure!(
+        note(&used_up)?
+            .lines
+            .iter()
+            .flatten()
+            .any(|span| span.code && span.text == "skagent batch -- ansible-playbook site.yml")
+    );
+    // One a retry fixes closes by itself.
+    let unplugged = Screen::of(&failed(Some(octopus()), github(), Failure::Unplugged));
+    ensure!(unplugged.note.is_none() && unplugged.lingers.is_some());
+    Ok(())
+}
+
+#[test]
+fn a_batch_of_one_says_so() -> Result<()> {
+    let state = State::Failed {
+        key: Some(identity()),
+        security_key: Some(desk()),
+        reason: Failure::BatchUsedUp,
+        request: Some(agenix()),
+        named: None,
+        used_up: Some(UsedUp {
+            of: Counted::Files,
+            count: 1,
+            command: words(&["agenix", "rekey"]),
+        }),
+    };
+    let Some(Line::Plain(line)) = Screen::of(&state).line else {
+        bail!("no line");
+    };
+    ensure!(read(&text_of(&line.words)) == "The batch decrypted the file it was started for");
+    Ok(())
+}
+
+#[test]
+fn making_keys_say_touch_each_time_it_blinks_and_finishing_says_nothing_new() -> Result<()> {
+    let now = evening()?;
+    let creating = Screen::at(
+        &State::Pin {
+            key: laptop(false),
+            request: Request::CreateSshKey {
+                command: Some(words(&["skagent", "ssh", "new", "--comment=work laptop"])),
+            },
+            security_key: Some(desk()),
+            mistake: None,
+            grant: None,
+            warning: None,
+        },
+        &now,
+    );
+    let Some(Line::Command(command)) = &creating.line else {
+        bail!("{:?}", creating.line);
+    };
+    ensure!(command.program == "skagent ssh new");
+    ensure!(command.arguments == ["'--comment=work laptop'"]);
+    ensure!(creating.message.as_ref().is_some_and(|message| message.text
+        == "Touch the key each time it blinks"
+        && message.tone == Tone::Neutral));
+    ensure!(
+        creating
+            .identity
+            .as_ref()
+            .is_some_and(|identity| identity.label == "work laptop")
+    );
+    let finishing = Request::Create {
+        finish: true,
+        command: None,
+    };
+    let touch = Screen::at(&touch_granting(identity(), finishing.clone(), None), &now);
+    ensure!(read(&text_of(&touch.headline)) == "Finish the age identity Desk 5C NFC holds");
+    let Some(Line::Plain(line)) = &touch.line else {
+        bail!("{:?}", touch.line);
+    };
+    ensure!(read(&text_of(&line.words)) == "It was made before. This touch reads its recipient.");
+    // One touch: nothing to say about how many.
+    ensure!(touch.message.is_none());
+    let done = Screen::at(
+        &State::Signed {
+            key: identity(),
+            request: finishing,
+            security_key: Some(desk()),
+            grant: None,
+        },
+        &now,
+    );
+    ensure!(text_of(&done.headline) == "Finished the age identity");
+    let Some(Line::Plain(line)) = &done.line else {
+        bail!("{:?}", done.line);
+    };
+    ensure!(read(&text_of(&line.words)) == "Desk 5C NFC already held it. Nothing new was created.");
+    Ok(())
+}
+
+#[test]
+fn a_keys_kind_is_marked_after_its_label_and_spelled_out_in_details() -> Result<()> {
+    let both = Key {
+        kind: Some(KeyKind {
+            algorithm: "ssh-mldsa44-ed25519".to_owned(),
+            post_quantum: true,
+            this_machine: true,
+            touch: Some(TouchPolicy::Unlocked),
+        }),
+        ..key(Some("💼"), "work laptop")
+    };
+    let screen = Screen::of(&State::Pin {
+        key: both,
+        request: github(),
+        security_key: Some(desk()),
+        mistake: None,
+        grant: None,
+        warning: None,
+    });
+    let identity = screen.identity.as_ref().context("no identity")?;
+    ensure!(identity.marks == [Mark::PostQuantum, Mark::ThisMachine]);
+    ensure!(
+        screen
+            .announcement
+            .ends_with("work laptop, post-quantum, this machine only"),
+        "{}",
+        screen.announcement
+    );
+    let rows: Vec<(&str, &Value)> = screen
+        .details
+        .iter()
+        .map(|detail| (detail.label, &detail.value))
+        .filter(|(label, _)| matches!(*label, "Kind" | "Machines" | "Touch"))
+        .collect();
+    ensure!(
+        rows == [
+            (
+                "Kind",
+                &Value::Marked(
+                    "ssh-mldsa44-ed25519, post-quantum".to_owned(),
+                    Mark::PostQuantum
+                )
+            ),
+            (
+                "Machines",
+                &Value::Marked("This one only, with its TPM".to_owned(), Mark::ThisMachine)
+            ),
+            ("Touch", &Value::Text("Once, then unlocked".to_owned())),
+        ],
+        "{rows:?}"
+    );
+    // An sk key: its algorithm, no marks, no policy.
+    let sk = Screen::of(&State::Pin {
+        key: Key {
+            kind: Some(KeyKind {
+                algorithm: "sk-ssh-ed25519@openssh.com".to_owned(),
+                post_quantum: false,
+                this_machine: false,
+                touch: None,
+            }),
+            ..octopus()
+        },
+        request: github(),
+        security_key: Some(desk()),
+        mistake: None,
+        grant: None,
+        warning: None,
+    });
+    ensure!(
+        sk.identity
+            .as_ref()
+            .is_some_and(|identity| identity.marks.is_empty())
+    );
+    ensure!(!sk.details.iter().any(|detail| detail.label == "Touch"));
+    Ok(())
+}
+
+/// `touch-data` covers every SSHSIG signature, not only git's.
+#[test]
+fn scopes_are_said_as_they_are() -> Result<()> {
+    for (logins, signatures, said) in [
+        (true, false, "logins"),
+        (true, true, "logins and signatures"),
+        (false, true, "signatures"),
+    ] {
+        let scope = Scope {
+            logins,
+            signatures,
+            forwarded: false,
+        };
+        ensure!(scope_words(&scope) == said, "{}", scope_words(&scope));
+    }
+    Ok(())
+}
+
+/// A card's height covers its title, lines, rows and foot, and the window
+/// grows by it above and below.
+#[test]
+fn the_card_grows_the_window_by_its_height() -> Result<()> {
+    let screen = Screen::at(
+        &touch_granting(
+            laptop(true),
+            Request::Unlock { command: None },
+            Some(unlock(true, true)),
+        ),
+        &evening()?,
+    );
+    let card = note(&screen)?;
+    let height = note_height(card, &Fixed);
+    // Title, a line, two rows, a divider and two foot lines.
+    ensure!(height > 150. && height < 300., "{height}");
+    let fitted = fit(&screen, &Fixed);
+    ensure!((fitted.card - height).abs() < f32::EPSILON);
+    ensure!((window_height(fitted.card) - (HEIGHT + 2. * (8. + height))).abs() < 0.01);
+    Ok(())
+}
+
+#[test]
+fn locked_says_the_way_out_and_its_price_amber() -> Result<()> {
+    let screen = Screen::of(&State::Locked {
+        key: Some(octopus()),
+        security_key: Some(nitrokey()),
+        request: Some(github()),
+    });
+    let card = note(&screen)?;
+    ensure!(card.warning && card.copy.is_none());
+    ensure!(
+        lines(card)
+            == [
+                "Every SSH key and age identity that comes from Nitrokey 3 stops working with it.",
+                "Reset it with the tool for Nitrokey 3."
+            ]
+    );
+    Ok(())
+}

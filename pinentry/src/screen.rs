@@ -8,13 +8,16 @@
 //! command the user ran, or a plain sentence) and what the user does about
 //! it (the slot at the bottom). The identity sits in the footer, everything
 //! else is in Details. A value too long for the popup, a host key's
-//! fingerprint, goes on a card under it.
+//! fingerprint, goes on a card under it; so does what agreeing also does,
+//! or what to do after a failure (design v7.2's attached card, a
+//! [`Note`]): one card at most.
 
 use std::time::Duration;
 
+use jiff::Zoned;
 use skagent_popup::{
-    Caller, CommandLine, Failure, Forwarded, Host, Key, Mistake, Request, Requester, SecurityKey,
-    State, Wait,
+    Batched, Caller, CommandLine, Counted, Failure, Forwarded, Grant, Granted, Host, Key, Mistake,
+    Request, Requester, Scope, SecurityKey, State, TouchPolicy, UsedUp, Wait, Warning,
 };
 
 /// Final screens stay this long before the next request or the end.
@@ -56,6 +59,12 @@ const SUBCOMMANDS: [&str; 18] = [
 
 /// The command for a YubiKey that wants its PIN changed.
 const YKMAN_CHANGE_PIN: &str = "ykman fido access change-pin";
+/// The command that resets a YubiKey's FIDO application.
+const YKMAN_RESET: &str = "ykman fido reset";
+
+/// A receipt for what a request granted stays this long: there is a card
+/// to read.
+const GRANTED_FOR: Duration = Duration::from_secs(4);
 
 /// One screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +92,9 @@ pub struct Screen {
     pub card: Vec<Fingerprint>,
     /// Fingerprints that didn't go on the card: Details has them.
     pub card_more: usize,
+    /// The card under the popup when it says what agreeing also does, or
+    /// what to do: then there are no fingerprints on it.
+    pub note: Option<Note>,
     /// What Esc does: cancel the request (`[Esc] Cancel` in the footer), or
     /// close a final screen.
     pub close: Close,
@@ -191,13 +203,19 @@ impl Command {
         let (program, rest) = words.split_first()?;
         let mut pill = vec![program.clone()];
         let mut arguments = rest.to_vec();
-        if SUBCOMMANDS.contains(&program.as_str())
-            && let Some(first) = rest.first()
-            && !first.starts_with('-')
-            && !first.is_empty()
-        {
-            pill.push(first.clone());
-            arguments.remove(0);
+        // skagent's commands have two words: `skagent ssh new`.
+        let taken = match program.as_str() {
+            "skagent" => 2,
+            program if SUBCOMMANDS.contains(&program) => 1,
+            _ => 0,
+        };
+        for _ in 0..taken {
+            match arguments.first() {
+                Some(first) if !first.starts_with('-') && !first.is_empty() => {
+                    pill.push(arguments.remove(0));
+                }
+                _ => break,
+            }
         }
         Some(Self {
             directory: directory.map(str::to_owned),
@@ -247,6 +265,9 @@ pub struct Plain {
     pub words: Vec<Words>,
     /// Its colour.
     pub tone: Tone,
+    /// Where the words that give way first start, if any: when the
+    /// headline takes three lines, the line keeps those before.
+    pub short: Option<usize>,
 }
 
 impl Plain {
@@ -254,6 +275,7 @@ impl Plain {
         Self {
             words,
             tone: Tone::Muted,
+            short: None,
         }
     }
 
@@ -265,6 +287,7 @@ impl Plain {
         Self {
             words: vec![Words::plain(no_widow(&text.into()))],
             tone: Tone::Error,
+            short: None,
         }
     }
 }
@@ -363,8 +386,6 @@ pub enum Slot {
     TryAgain,
     /// Close, quietly: a dead end.
     Close,
-    /// A command to copy.
-    Copy(&'static str),
 }
 
 /// A wait for a security key, burning down on the Plug slot's outline.
@@ -424,6 +445,119 @@ pub struct Identity {
     pub glyphs: Vec<Glyph>,
     /// Its label, the keys' joined by commas, cut at the end if long.
     pub label: String,
+    /// Its marks after the label, never cut: post-quantum, this machine
+    /// only.
+    pub marks: Vec<Mark>,
+}
+
+/// A mark after a key's label: what kind of key it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    /// PQ: post-quantum.
+    PostQuantum,
+    /// A computer: derived with this machine's TPM, so this machine only.
+    ThisMachine,
+}
+
+impl Mark {
+    /// What a screen reader says for it.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::PostQuantum => "post-quantum",
+            Self::ThisMachine => "this machine only",
+        }
+    }
+}
+
+/// The card under the popup when it isn't about fingerprints (design
+/// v7.2): what agreeing also grants, what to do after a failure, what
+/// pairing means. An icon, a title, lines, rows of their own, and a foot
+/// under a divider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    /// Its icon, in the title's row.
+    pub icon: NoteIcon,
+    /// Amber: forwarded requests in what is granted, a changed answer, a
+    /// locked PIN.
+    pub warning: bool,
+    /// One sentence: what is granted, its scope bold; or what to do.
+    pub title: Vec<Words>,
+    /// Lines under it, muted: when it ends, in numbers; commands set apart.
+    pub lines: Vec<Vec<Span>>,
+    /// A command with a button that copies it.
+    pub copy: Option<String>,
+    /// Rows of their own across the card, each with an icon.
+    pub rows: Vec<NoteRow>,
+    /// Under a divider: the notification, what agrees.
+    pub foot: Vec<String>,
+    /// Whether the PIN or the touch on this screen agrees to what it says:
+    /// then it has to be on the screen before the popup says `SHOWN`.
+    pub agreed: bool,
+}
+
+/// A note's icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoteIcon {
+    /// An open lock: what goes without a touch.
+    Unlocked,
+    /// `i`: what to do.
+    Info,
+    /// A shield: look twice.
+    Shield,
+    /// A link: pairing.
+    Link,
+}
+
+/// Text on a note's line: words, or a command set apart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Span {
+    /// The text.
+    pub text: String,
+    /// A command, monospaced on a chip.
+    pub code: bool,
+}
+
+impl Span {
+    fn text(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            code: false,
+        }
+    }
+
+    fn code(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            code: true,
+        }
+    }
+}
+
+/// The text of a note's line.
+#[must_use]
+pub fn line_text(spans: &[Span]) -> String {
+    spans.iter().map(|span| span.text.as_str()).collect()
+}
+
+/// A row across a note.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoteRow {
+    /// Its icon.
+    pub icon: RowIcon,
+    /// What it says.
+    pub text: String,
+    /// Amber: forwarded requests.
+    pub warning: bool,
+}
+
+/// A note row's icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowIcon {
+    /// A warning sign.
+    Warning,
+    /// An unplugged plug.
+    Unplugged,
 }
 
 /// A row of Details.
@@ -453,6 +587,8 @@ pub enum Value {
     Command(Command),
     /// A key's emoji or initial and its name.
     Glyphed(Glyph, String),
+    /// Text with a key's mark after it.
+    Marked(String, Mark),
 }
 
 /// A host key's fingerprint, on the card under the popup.
@@ -610,14 +746,18 @@ enum Doing<'state> {
         files: Option<u64>,
     },
     Create,
+    /// Reading the recipient of an age identity the security key holds.
+    Finish,
     CreateSshKey,
     RecoverSshKey,
-    Unlock,
+    Unlock {
+        label: &'state str,
+    },
     Load,
 }
 
 impl<'state> Doing<'state> {
-    fn of(request: Option<&'state Request>) -> Self {
+    fn of(request: Option<&'state Request>, key: Option<&'state Key>) -> Self {
         match request {
             Some(Request::Login { user, host, .. }) => Self::LogIn { user, host },
             Some(Request::Sign { namespace, by, .. }) => Self::Sign {
@@ -636,10 +776,13 @@ impl<'state> Doing<'state> {
                 seconds: *seconds,
                 files: *files,
             },
+            Some(Request::Create { finish: true, .. }) => Self::Finish,
             Some(Request::Create { .. }) => Self::Create,
             Some(Request::CreateSshKey { .. }) => Self::CreateSshKey,
             Some(Request::RecoverSshKey { .. }) => Self::RecoverSshKey,
-            Some(Request::Unlock { .. }) => Self::Unlock,
+            Some(Request::Unlock { .. }) => Self::Unlock {
+                label: key.map_or("the SSH key", |key| key.label.as_str()),
+            },
             None => Self::Load,
         }
     }
@@ -676,9 +819,19 @@ impl<'state> Doing<'state> {
                 Words::plain("Recover "),
                 Words::target("an SSH key", Breaks::Spaces),
             ],
-            Self::Unlock => vec![
+            Self::Finish => {
+                let mut words = vec![
+                    Words::plain("Finish "),
+                    Words::target("the age identity", Breaks::Spaces),
+                ];
+                if let Some(security_key) = security_key {
+                    words.push(Words::plain(format!(" {} holds", in_text(security_key))));
+                }
+                words
+            }
+            Self::Unlock { label } => vec![
                 Words::plain("Unlock "),
-                Words::target("an SSH key", Breaks::Spaces),
+                Words::target(*label, Breaks::Spaces),
             ],
             Self::Load => match security_key {
                 Some(security_key) => vec![
@@ -727,9 +880,13 @@ impl<'state> Doing<'state> {
                 Words::plain("Recovered "),
                 Words::target("an SSH key", Breaks::Spaces),
             ],
-            Self::Unlock => vec![
+            Self::Finish => vec![
+                Words::plain("Finished "),
+                Words::target("the age identity", Breaks::Spaces),
+            ],
+            Self::Unlock { label } => vec![
                 Words::plain("Unlocked "),
-                Words::target("an SSH key", Breaks::Spaces),
+                Words::target(*label, Breaks::Spaces),
             ],
             Self::Load => vec![
                 Words::plain("Loaded "),
@@ -765,9 +922,16 @@ impl<'state> Doing<'state> {
             }
             Self::Batch { .. } => vec![Words::plain("Couldn’t start decrypting")],
             Self::Create => vec![Words::plain("Couldn’t create the identity")],
-            Self::CreateSshKey => vec![Words::plain("Couldn’t create the key")],
+            Self::Finish => vec![Words::plain("Couldn’t finish the identity")],
+            Self::CreateSshKey => vec![
+                Words::plain("Couldn’t make "),
+                Words::target("a new SSH key", Breaks::Spaces),
+            ],
             Self::RecoverSshKey => vec![Words::plain("Couldn’t recover the key")],
-            Self::Unlock => vec![Words::plain("Couldn’t unlock the key")],
+            Self::Unlock { label } => vec![
+                Words::plain("Couldn’t unlock "),
+                Words::target(*label, Breaks::Spaces),
+            ],
             Self::Load => vec![Words::plain("Couldn’t load keys")],
         }
     }
@@ -777,7 +941,11 @@ impl<'state> Doing<'state> {
     const fn age(&self) -> bool {
         matches!(
             self,
-            Self::Decrypt { .. } | Self::DecryptFor { .. } | Self::Batch { .. } | Self::Create
+            Self::Decrypt { .. }
+                | Self::DecryptFor { .. }
+                | Self::Batch { .. }
+                | Self::Create
+                | Self::Finish
         )
     }
 }
@@ -1047,6 +1215,185 @@ fn identity(key: &Key) -> Identity {
     Identity {
         glyphs: vec![glyph(key)],
         label: key.label.clone(),
+        marks: marks(key),
+    }
+}
+
+/// The marks of `key`: post-quantum, this machine only.
+#[must_use]
+pub fn marks(key: &Key) -> Vec<Mark> {
+    let Some(kind) = &key.kind else {
+        return Vec::new();
+    };
+    let mut marks = Vec::new();
+    if kind.post_quantum {
+        marks.push(Mark::PostQuantum);
+    }
+    if kind.this_machine {
+        marks.push(Mark::ThisMachine);
+    }
+    marks
+}
+
+/// The foot of a card for what an unlock or a batch of signatures does.
+const SIGNS_NOTIFICATION: &str =
+    "skagent’s notification counts what it signs and has a Stop button.";
+/// The foot of a card for a batch of decryptions.
+const DECRYPTS_NOTIFICATION: &str =
+    "skagent’s notification counts what it decrypts and has a Stop button.";
+/// The foot of a receipt for what the notification ends.
+const STOP_IN_NOTIFICATION: &str = "To end it sooner, press Stop in skagent’s notification.";
+
+impl Note {
+    /// A card for a grant: `lead` and the bold `scope` as its title.
+    fn granting(lead: String, scope: String, lines: Vec<String>, foot: Vec<String>) -> Self {
+        Self {
+            icon: NoteIcon::Unlocked,
+            warning: false,
+            title: vec![Words::plain(lead), Words::target(scope, Breaks::Spaces)],
+            lines: lines
+                .into_iter()
+                .map(|line| vec![Span::text(line)])
+                .collect(),
+            copy: None,
+            rows: Vec::new(),
+            foot,
+            agreed: false,
+        }
+    }
+
+    /// A card that says what to do: `title`, and `lines` under it.
+    fn info(title: impl Into<String>, lines: Vec<Vec<Span>>) -> Self {
+        Self {
+            icon: NoteIcon::Info,
+            warning: false,
+            title: vec![Words::plain(title)],
+            lines,
+            copy: None,
+            rows: Vec::new(),
+            foot: Vec::new(),
+            agreed: false,
+        }
+    }
+
+    /// Amber, with a row of its own, where forwarded requests are in what
+    /// it grants.
+    fn forwarded(&mut self, forwarded: bool) {
+        if forwarded {
+            self.warning = true;
+            self.rows.push(NoteRow {
+                icon: RowIcon::Warning,
+                text: "Also when a remote host asks through a forwarded agent".to_owned(),
+                warning: true,
+            });
+        }
+    }
+}
+
+/// What `grant` covers.
+fn scope_of(grant: &Grant) -> Scope {
+    match &grant.what {
+        Granted::NoTouch { scope }
+        | Granted::Unlock { scope, .. }
+        | Granted::Batch {
+            of: Batched::Signatures { scope },
+            ..
+        } => *scope,
+        Granted::Batch {
+            of: Batched::Files, ..
+        } => Scope::default(),
+    }
+}
+
+/// What a grant's scope covers, in words: "logins and signatures".
+#[must_use]
+pub fn scope_words(scope: &Scope) -> &'static str {
+    match (scope.logins, scope.signatures) {
+        (true, true) => "logins and signatures",
+        (true, false) => "logins",
+        (false, true) => "signatures",
+        (false, false) => "nothing",
+    }
+}
+
+/// What a batch does without a touch, and the line about its notification.
+fn batched(of: &Batched) -> (String, &'static str) {
+    match of {
+        Batched::Signatures { scope } => (
+            format!("the {} this command asks for", scope_words(scope)),
+            SIGNS_NOTIFICATION,
+        ),
+        Batched::Files => (
+            "the files this command decrypts".to_owned(),
+            DECRYPTS_NOTIFICATION,
+        ),
+    }
+}
+
+/// How long a batch lasts: "For 10 min, up to 50 of them.", with the clock
+/// time once it runs.
+fn batch_lasts(lasts: Duration, at: Option<&String>, at_most: Option<u64>) -> String {
+    let mut parts = vec![format!("For {}", about(lasts.as_secs()))];
+    parts.extend(at.map(|at| format!("{at} at the latest")));
+    parts.extend(at_most.map(|number| match number {
+        1 => "only 1".to_owned(),
+        number => format!("up to {number} of them"),
+    }));
+    format!("{}.", parts.join(", "))
+}
+
+/// Until when an unlock lasts at most.
+fn unlocked_until(detached: bool, lasts: Duration, at: &str) -> String {
+    let what = if detached {
+        "you lock the screen"
+    } else {
+        "you lock the screen or unplug the key"
+    };
+    format!(
+        "The key stays unlocked in memory until {what}, {}.",
+        until(lasts, at)
+    )
+}
+
+/// When something lasting `lasts` ends at the latest, said with the clock
+/// time `at`: "23:04 at the latest", under an hour "in 40 min, at 15:44 at
+/// the latest".
+#[must_use]
+pub fn until(lasts: Duration, at: &str) -> String {
+    if lasts < Duration::from_hours(1) {
+        format!("in {}, at {at} at the latest", about(lasts.as_secs()))
+    } else {
+        format!("{at} at the latest")
+    }
+}
+
+/// The clock time `lasts` after `now`, in hours and minutes (`23:04`),
+/// with the day where it is more than a day away (`Sat 09:12`). A time
+/// beyond what the calendar holds is said as how long it is.
+#[must_use]
+pub fn clock(lasts: Duration, now: &Zoned) -> String {
+    let Some(at) = jiff::SignedDuration::try_from(lasts)
+        .ok()
+        .and_then(|lasts| now.checked_add(lasts).ok())
+    else {
+        return format!("in {}", about(lasts.as_secs()));
+    };
+    if lasts < Duration::from_hours(24) {
+        at.strftime("%H:%M").to_string()
+    } else {
+        at.strftime("%a %H:%M").to_string()
+    }
+}
+
+/// `words` as a plain line has them: no bold, amber stays.
+fn plain_look(words: Words) -> Words {
+    Words {
+        look: if words.look == Look::Warning {
+            Look::Warning
+        } else {
+            Look::Plain
+        },
+        ..words
     }
 }
 
@@ -1082,6 +1429,12 @@ struct Context<'state> {
     request: Option<&'state Request>,
     key: Option<&'state Key>,
     security_key: Option<&'state SecurityKey>,
+    /// What agreeing also grants, or granted: it goes on the card.
+    grant: Option<&'state Grant>,
+    /// What the user has to see before they agree.
+    warned: Option<Warning>,
+    /// When the state came, for when a grant ends.
+    now: Option<&'state Zoned>,
 }
 
 impl<'state> Context<'state> {
@@ -1091,15 +1444,164 @@ impl<'state> Context<'state> {
         security_key: Option<&'state SecurityKey>,
     ) -> Self {
         Self {
-            doing: Doing::of(request),
+            doing: Doing::of(request, key),
             request,
             key,
             security_key,
+            grant: None,
+            warned: None,
+            now: None,
         }
     }
 
+    /// The same, with what agreeing grants and what to see first, as of
+    /// `now`.
+    fn granting(
+        self,
+        (grant, warned): (Option<&'state Grant>, Option<Warning>),
+        now: &'state Zoned,
+    ) -> Self {
+        Self {
+            grant,
+            warned,
+            now: Some(now),
+            ..self
+        }
+    }
+
+    /// Whether the request deserves a second look: amber.
     fn warning(&self) -> bool {
         deserves_second_look(self.request)
+            || self.warned.is_some()
+            || self.grant.is_some_and(|grant| scope_of(grant).forwarded)
+    }
+
+    /// When the grant ends at the latest, as a clock time: `23:04`.
+    fn ends(&self) -> Option<(Duration, String)> {
+        let grant = self.grant?;
+        let lasts = Duration::from_millis(grant.lasts_ms);
+        let at = self
+            .now
+            .map_or_else(|| about(lasts.as_secs()), |now| clock(lasts, now));
+        Some((lasts, at))
+    }
+
+    /// The security key in a sentence, or "the key".
+    fn the_key(&self) -> String {
+        self.security_key
+            .map_or_else(|| "the security key".to_owned(), in_text)
+    }
+
+    /// The card that says what agreeing also grants, on the screen whose
+    /// PIN (`by_pin`) or touch agrees to it.
+    fn grant_note(&self, by_pin: bool) -> Option<Note> {
+        let grant = self.grant?;
+        let (lasts, at) = self.ends()?;
+        let agree = if by_pin {
+            "Typing your PIN agrees to this."
+        } else {
+            "Your touch agrees to this."
+        };
+        let mut note = match &grant.what {
+            Granted::NoTouch { scope } => Note::granting(
+                "Then no touch for ".to_owned(),
+                scope_words(scope).to_owned(),
+                vec![format!(
+                    "Until you lock the screen or unplug the key, {}.",
+                    until(lasts, &at)
+                )],
+                vec![agree.to_owned()],
+            ),
+            Granted::Unlock { scope, detached } => {
+                let mut note = Note::granting(
+                    "Then no touch for ".to_owned(),
+                    format!("{} from this machine", scope_words(scope)),
+                    vec![unlocked_until(*detached, lasts, &at)],
+                    vec![SIGNS_NOTIFICATION.to_owned(), agree.to_owned()],
+                );
+                if *detached {
+                    note.rows.push(NoteRow {
+                        icon: RowIcon::Unplugged,
+                        text: format!("Also while {} is unplugged", self.the_key()),
+                        warning: false,
+                    });
+                }
+                note
+            }
+            Granted::Batch { of, at_most, .. } => {
+                let (what, notification) = batched(of);
+                Note::granting(
+                    "Then no touch for ".to_owned(),
+                    what,
+                    vec![batch_lasts(lasts, None, *at_most)],
+                    vec![notification.to_owned(), agree.to_owned()],
+                )
+            }
+        };
+        note.forwarded(scope_of(grant).forwarded);
+        note.agreed = true;
+        Some(note)
+    }
+
+    /// The card that says what the request granted, now in place.
+    fn receipt(&self) -> Option<Note> {
+        let grant = self.grant?;
+        let (lasts, at) = self.ends()?;
+        let mut note = match &grant.what {
+            Granted::NoTouch { scope } => Note::granting(
+                "Now no touch for ".to_owned(),
+                scope_words(scope).to_owned(),
+                vec![format!(
+                    "Until you lock the screen or unplug the key, {}.",
+                    until(lasts, &at)
+                )],
+                vec![format!(
+                    "To end it sooner, unplug {} or lock the screen.",
+                    self.the_key()
+                )],
+            ),
+            Granted::Unlock { scope, detached } => {
+                let mut note = Note::granting(
+                    "Now no touch for ".to_owned(),
+                    format!("{} from this machine", scope_words(scope)),
+                    vec![unlocked_until(*detached, lasts, &at)],
+                    vec![STOP_IN_NOTIFICATION.to_owned()],
+                );
+                if *detached {
+                    note.rows.push(NoteRow {
+                        icon: RowIcon::Unplugged,
+                        text: format!("Also while {} is unplugged", self.the_key()),
+                        warning: false,
+                    });
+                }
+                note
+            }
+            Granted::Batch { of, at_most, .. } => Note::granting(
+                "Now no touch for ".to_owned(),
+                batched(of).0,
+                vec![batch_lasts(lasts, Some(&at), *at_most)],
+                vec![STOP_IN_NOTIFICATION.to_owned()],
+            ),
+        };
+        note.forwarded(scope_of(grant).forwarded);
+        Some(note)
+    }
+
+    /// Who asks when a remote host uses an unlocked key: the host it comes
+    /// from, and how (which gives way to a long headline).
+    fn remote_line(&self) -> Option<Line> {
+        let Some(Request::Login { via, further, .. }) = self.request else {
+            return None;
+        };
+        let from = further.last().or(via.as_ref())?;
+        let mut words = vec![Words::plain("from ")];
+        words.extend(host_words(from, false).into_iter().map(plain_look));
+        let short = words.len();
+        words.push(Words::plain(", through a forwarded agent"));
+        Some(Line::Plain(Plain {
+            short: Some(short),
+            ..Plain::muted(words)
+        }))
     }
 
     /// Who asked: the command, or a sentence.
@@ -1156,30 +1658,15 @@ impl<'state> Context<'state> {
                 let words: Vec<String> = command.split_whitespace().map(str::to_owned).collect();
                 Command::of(directory.as_deref(), &[], &words).map(Line::Command)
             }
-            Request::Create { .. } => Command::of(
-                None,
-                &[],
-                &["skagent".to_owned(), "age".to_owned(), "new".to_owned()],
-            )
-            .map(Line::Command),
-            Request::CreateSshKey { .. } => Command::of(
-                None,
-                &[],
-                &["skagent".to_owned(), "ssh".to_owned(), "new".to_owned()],
-            )
-            .map(Line::Command),
-            Request::RecoverSshKey { .. } => Command::of(
-                None,
-                &[],
-                &["skagent".to_owned(), "ssh".to_owned(), "recover".to_owned()],
-            )
-            .map(Line::Command),
-            Request::Unlock { .. } => Command::of(
-                None,
-                &[],
-                &["skagent".to_owned(), "ssh".to_owned(), "unlock".to_owned()],
-            )
-            .map(Line::Command),
+            Request::Create { finish: true, .. } => Some(Line::Plain(Plain::said(
+                "It was made before. One touch reads its recipient.",
+            ))),
+            Request::Create { command, .. } => skagent_line(command.as_ref(), ["age", "new"]),
+            Request::CreateSshKey { command } => skagent_line(command.as_ref(), ["ssh", "new"]),
+            Request::RecoverSshKey { command } => {
+                skagent_line(command.as_ref(), ["ssh", "recover"])
+            }
+            Request::Unlock { command } => skagent_line(command.as_ref(), ["ssh", "unlock"]),
         }
     }
 
@@ -1221,19 +1708,19 @@ impl<'state> Context<'state> {
         Some(Plain::muted(words))
     }
 
-    /// The SSH key, for the footer: an age identity has no name of its own,
-    /// and a key being created none yet.
+    /// The SSH key, for the footer: an age identity has no name of its own.
     fn identity(&self) -> Option<Identity> {
-        if self.doing.age() || matches!(self.doing, Doing::CreateSshKey | Doing::RecoverSshKey) {
+        if self.doing.age() {
             return None;
         }
         self.key.map(identity)
     }
 
     /// The host key fingerprints of hosts nobody named: the host's, then
-    /// the jump hosts' in the order the agent was forwarded.
+    /// the jump hosts' in the order the agent was forwarded. None where the
+    /// card says what agreeing grants: Details has them whole then.
     fn fingerprints(&self) -> Vec<Fingerprint> {
-        let Some((host, through)) = hops(self.request) else {
+        let Some((host, through)) = hops(self.request).filter(|_| self.grant.is_none()) else {
             return Vec::new();
         };
         let jumps = through.len();
@@ -1274,7 +1761,7 @@ impl<'state> Context<'state> {
         let mut rows = Vec::new();
         let mut row = |label: &'static str, value: Value| rows.push(Detail { label, value });
         if let Some(request) = self.request {
-            request_details(request, &mut row);
+            request_details(request, self.grant.is_none(), &mut row);
         }
         if let Some(key) = self.key {
             if self.doing.age() {
@@ -1282,13 +1769,62 @@ impl<'state> Context<'state> {
                     row("Identity", Value::Text(key.fingerprint.clone()));
                 }
             } else {
-                row("Identity", Value::Glyphed(glyph(key), key.label.clone()));
+                row("SSH key", Value::Glyphed(glyph(key), key.label.clone()));
+                if let Some(kind) = &key.kind {
+                    kind_rows(kind, &mut row);
+                }
             }
+        }
+        if let Some(ends) = self.ends_row() {
+            row("Ends", Value::Text(ends));
         }
         if let Some(security_key) = self.security_key {
             row("Security key", security_key_value(security_key));
         }
         rows
+    }
+
+    /// What ends a grant, all of it, and when at the latest.
+    fn ends_row(&self) -> Option<String> {
+        let grant = self.grant?;
+        let (_, at) = self.ends()?;
+        let how = match &grant.what {
+            Granted::NoTouch { .. } => {
+                "Locking the screen, unplugging the key, sleep or skagent forget"
+            }
+            Granted::Unlock {
+                detached: false, ..
+            } => "Stop, locking the screen, unplugging the key, sleep or skagent forget",
+            Granted::Unlock { detached: true, .. } => {
+                "Stop, locking the screen, sleep or skagent forget"
+            }
+            Granted::Batch { .. } => {
+                "The command’s end, Stop, locking the screen, sleep or skagent forget"
+            }
+        };
+        Some(format!("{how}; {at} at the latest"))
+    }
+
+    /// Dresses `screen`, which asks for the PIN (`by_pin`) or the touch:
+    /// the card with what agreeing grants, the warning, the words for
+    /// making keys.
+    fn dress(&self, screen: &mut Screen, by_pin: bool) {
+        screen.note = self.grant_note(by_pin);
+        if self.warned == Some(Warning::RemoteUsesUnlocked) {
+            screen.line = self.remote_line().or(screen.line.take());
+            screen.via = None;
+            if screen.message.is_none() {
+                screen.message = Some(Message::warning("A remote host is using your unlocked key"));
+            }
+        }
+        if matches!(self.doing, Doing::Create | Doing::CreateSshKey) && screen.message.is_none() {
+            screen.message = Some(Message::neutral("Touch the key each time it blinks"));
+        }
+        if self.doing == Doing::Finish && !by_pin {
+            screen.line = Some(Line::Plain(Plain::said(
+                "It was made before. This touch reads its recipient.",
+            )));
+        }
     }
 
     /// The touch, the plug-in or the search, naming the security key.
@@ -1321,6 +1857,7 @@ impl<'state> Context<'state> {
                 .take(MAX_FINGERPRINTS)
                 .collect(),
             card_more: self.fingerprints().len().saturating_sub(MAX_FINGERPRINTS),
+            note: None,
             close: Close::Cancel,
             announcement: String::new(),
             lingers: None,
@@ -1355,10 +1892,82 @@ impl<'state> Context<'state> {
             details: Vec::new(),
             card: Vec::new(),
             card_more: 0,
+            note: None,
             close: Close::Close,
             announcement: String::new(),
             lingers: Some(lasts),
         }
+    }
+
+    /// A failure the user has to act on: it stays until closed, with a
+    /// card that says what to do.
+    fn stays(&self, headline: Vec<Words>, line: Plain, note: Note) -> Screen {
+        Screen {
+            picture: one(self.security_key, Frame::Tile, Some(Badge::Failed)),
+            headline,
+            line: Some(Line::Plain(line)),
+            via: None,
+            loaded: None,
+            message: None,
+            slot: Slot::Close,
+            identity: self.identity(),
+            details: Vec::new(),
+            card: Vec::new(),
+            card_more: 0,
+            note: Some(note),
+            close: Close::Close,
+            announcement: String::new(),
+            lingers: None,
+        }
+    }
+}
+
+/// A command of skagent's on the line: as the user ran it, else
+/// `skagent` and `words`.
+fn skagent_line(command: Option<&CommandLine>, words: [&str; 2]) -> Option<Line> {
+    command
+        .and_then(|command| Command::of(None, &command.wrappers, &command.words))
+        .or_else(|| {
+            let words: Vec<String> = std::iter::once("skagent")
+                .chain(words)
+                .map(str::to_owned)
+                .collect();
+            Command::of(None, &[], &words)
+        })
+        .map(Line::Command)
+}
+
+/// The rows of Details about what kind of key `kind` is.
+fn kind_rows(kind: &skagent_popup::KeyKind, row: &mut impl FnMut(&'static str, Value)) {
+    if kind.post_quantum {
+        row(
+            "Kind",
+            Value::Marked(
+                format!("{}, post-quantum", kind.algorithm),
+                Mark::PostQuantum,
+            ),
+        );
+    } else {
+        row("Kind", Value::Text(kind.algorithm.clone()));
+    }
+    if kind.this_machine {
+        row(
+            "Machines",
+            Value::Marked("This one only, with its TPM".to_owned(), Mark::ThisMachine),
+        );
+    } else if kind.touch.is_some() {
+        row(
+            "Machines",
+            Value::Text("Any you plug the security key into".to_owned()),
+        );
+    }
+    if let Some(touch) = kind.touch {
+        let said = match touch {
+            TouchPolicy::EverySignature => "For every signature",
+            TouchPolicy::Unlocked => "Once, then unlocked",
+            TouchPolicy::UnlockedDetached => "Once, then unlocked, also unplugged",
+        };
+        row("Touch", Value::Text(said.to_owned()));
     }
 }
 
@@ -1427,13 +2036,14 @@ pub fn short_fingerprint(fingerprint: &str) -> String {
 /// the hosts it came through, one row each under Via in the order the agent
 /// was forwarded.
 fn host_details(
-    host: &Host,
-    user: Option<&str>,
+    (host, user): (&Host, Option<&str>),
     via: Option<&Host>,
     further: &[Host],
+    card: bool,
     row: &mut impl FnMut(&'static str, Value),
 ) {
-    let mut on_card = 0;
+    // Without the card, every key is whole here.
+    let mut on_card = if card { 0 } else { MAX_FINGERPRINTS };
     row("Host", host_value(host, &mut on_card));
     if let Some(user) = user {
         row("User", Value::Text(user.to_owned()));
@@ -1446,8 +2056,9 @@ fn host_details(
     }
 }
 
-/// The rows of Details about `request`.
-fn request_details(request: &Request, row: &mut impl FnMut(&'static str, Value)) {
+/// The rows of Details about `request`; `card`: the card under the popup
+/// has the keys of hosts nobody named.
+fn request_details(request: &Request, card: bool, row: &mut impl FnMut(&'static str, Value)) {
     match request {
         Request::Login {
             user,
@@ -1456,7 +2067,7 @@ fn request_details(request: &Request, row: &mut impl FnMut(&'static str, Value))
             further,
             by,
         } => {
-            host_details(host, Some(user), via.as_ref(), further, row);
+            host_details((host, Some(user)), via.as_ref(), further, card, row);
             if let Some(caller) = by {
                 caller_details(caller, row);
             }
@@ -1468,7 +2079,7 @@ fn request_details(request: &Request, row: &mut impl FnMut(&'static str, Value))
         } => {
             row("Signs", Value::Text(signed_thing(namespace, by.as_ref())));
             if let Some(Forwarded { host, via, further }) = from {
-                host_details(host, None, via.as_ref(), further, row);
+                host_details((host, None), via.as_ref(), further, card, row);
             }
             if let Some(caller) = by {
                 caller_details(caller, row);
@@ -1480,7 +2091,7 @@ fn request_details(request: &Request, row: &mut impl FnMut(&'static str, Value))
                 Value::Text("data of no kind skagent knows".to_owned()),
             );
             if let Some(Forwarded { host, via, further }) = from {
-                host_details(host, None, via.as_ref(), further, row);
+                host_details((host, None), via.as_ref(), further, card, row);
             }
         }
         Request::Decrypt {
@@ -1510,7 +2121,7 @@ fn request_details(request: &Request, row: &mut impl FnMut(&'static str, Value))
         Request::Decrypt {
             by: Requester::Forwarded { host, via, further },
         } => {
-            host_details(host, None, via.as_ref(), further, row);
+            host_details((host, None), via.as_ref(), further, card, row);
         }
         Request::Batch {
             command,
@@ -1619,10 +2230,17 @@ fn grouped(serial: u32) -> String {
 }
 
 impl Screen {
-    /// The screen for `state`.
+    /// The screen for `state`, arrived just now.
     #[must_use]
     pub fn of(state: &State) -> Self {
-        let mut screen = compose(state);
+        Self::at(state, &Zoned::now())
+    }
+
+    /// The screen for `state`, arrived at `now`: when a grant ends is said
+    /// as a clock time from there.
+    #[must_use]
+    pub fn at(state: &State, now: &Zoned) -> Self {
+        let mut screen = compose(state, now);
         screen.announcement = screen.announce();
         screen
     }
@@ -1654,8 +2272,22 @@ impl Screen {
                 said.push(text.clone());
             }
             Slot::TryAgain => said.push("Try again with Enter".to_owned()),
-            Slot::Copy(command) => said.push((*command).to_owned()),
             Slot::None | Slot::Close => {}
+        }
+        if let Some(identity) = &self.identity {
+            let mut key = identity.label.clone();
+            for mark in &identity.marks {
+                key.push_str(", ");
+                key.push_str(mark.label());
+            }
+            said.push(key);
+        }
+        if let Some(note) = &self.note {
+            said.push(text_of(&note.title));
+            said.extend(note.lines.iter().map(|line| line_text(line)));
+            said.extend(note.copy.clone());
+            said.extend(note.rows.iter().map(|row| row.text.clone()));
+            said.extend(note.foot.iter().cloned());
         }
         said.into_iter()
             .map(|text| text.replace(['\u{a0}', '\u{200b}', '\u{2060}'], " "))
@@ -1668,7 +2300,7 @@ impl Screen {
     clippy::too_many_lines,
     reason = "one arm per state, each a few lines: apart they say less"
 )]
-fn compose(state: &State) -> Screen {
+fn compose(state: &State, now: &Zoned) -> Screen {
     match state {
         State::Finding {
             key,
@@ -1696,10 +2328,14 @@ fn compose(state: &State) -> Screen {
             request,
             security_key,
             mistake,
-            ..
+            grant,
+            warning,
         } => {
-            let context = Context::new(Some(request), Some(key), security_key.as_ref());
-            pin(&context, *mistake)
+            let context = Context::new(Some(request), Some(key), security_key.as_ref())
+                .granting((grant.as_ref(), *warning), now);
+            let mut screen = pin(&context, *mistake);
+            context.dress(&mut screen, true);
+            screen
         }
         State::LoadPin {
             security_key,
@@ -1717,16 +2353,18 @@ fn compose(state: &State) -> Screen {
             security_key,
             timeout_ms,
             again,
-            ..
+            grant,
+            warning,
         } => {
-            let context = Context::new(Some(request), Some(key), security_key.as_ref());
+            let context = Context::new(Some(request), Some(key), security_key.as_ref())
+                .granting((grant.as_ref(), *warning), now);
             let warning = context.warning();
             let text = if *again {
                 format!("Touch {} once more", context.named())
             } else {
                 format!("Touch {}", context.named())
             };
-            context.asking(
+            let mut screen = context.asking(
                 one(
                     security_key.as_ref(),
                     Frame::Ring {
@@ -1736,7 +2374,9 @@ fn compose(state: &State) -> Screen {
                     again.then_some(Badge::Again),
                 ),
                 Slot::Touch { warning, text },
-            )
+            );
+            context.dress(&mut screen, false);
+            screen
         }
         State::Pair {
             security_key,
@@ -1756,11 +2396,27 @@ fn compose(state: &State) -> Screen {
                 ],
                 None => vec![Words::plain("Pair your security key")],
             };
+            let trusted = security_key
+                .as_ref()
+                .map_or_else(|| "this security key".to_owned(), in_text);
             Screen {
                 headline,
                 line: Some(Line::Plain(Plain::said(
-                    "skagent will recognize it from now on",
+                    "A security key skagent hasn’t paired yet",
                 ))),
+                note: Some(Note {
+                    icon: NoteIcon::Link,
+                    title: vec![
+                        Words::plain("From now on, skagent trusts "),
+                        Words::target(trusted, Breaks::Never),
+                    ],
+                    foot: vec!["Your touch agrees to this.".to_owned()],
+                    agreed: true,
+                    ..Note::info(
+                        "",
+                        vec![vec![Span::text("It uses it without asking to pair again.")]],
+                    )
+                }),
                 ..context.asking(
                     one(
                         security_key.as_ref(),
@@ -1781,15 +2437,29 @@ fn compose(state: &State) -> Screen {
             key,
             request,
             security_key,
-            ..
+            grant,
         } => {
-            let context = Context::new(Some(request), Some(key), security_key.as_ref());
-            context.ending(
-                context.doing.done(0),
-                context.line(),
-                Badge::Done,
-                SIGNED_FOR,
-            )
+            let context = Context::new(Some(request), Some(key), security_key.as_ref())
+                .granting((grant.as_ref(), None), now);
+            let note = context.receipt();
+            // A receipt has a card to read.
+            let lasts = if note.is_some() {
+                GRANTED_FOR
+            } else {
+                SIGNED_FOR
+            };
+            let line = if context.doing == Doing::Finish {
+                Some(Line::Plain(Plain::said(format!(
+                    "{} already held it. Nothing new was created.",
+                    context.the_key()
+                ))))
+            } else {
+                context.line()
+            };
+            Screen {
+                note,
+                ..context.ending(context.doing.done(0), line, Badge::Done, lasts)
+            }
         }
         State::Select {
             key,
@@ -1960,17 +2630,45 @@ fn compose(state: &State) -> Screen {
             request,
         } => {
             let context = Context::new(request.as_ref(), key.as_ref(), security_key.as_ref());
-            dead_end(
-                &context,
-                vec![
-                    Words::plain("The PIN of "),
-                    Words::target(context.named(), Breaks::Never),
-                    Words::plain(" is locked"),
-                ],
-                "Only a reset helps, and it erases every key on it",
-                Badge::Lock,
-                Slot::Close,
-            )
+            let named = context.named();
+            let mut note = Note {
+                icon: NoteIcon::Shield,
+                warning: true,
+                title: vec![Words::target(
+                    "A reset is the only way out, and it erases every key on it.",
+                    Breaks::Spaces,
+                )],
+                ..Note::info(
+                    "",
+                    vec![vec![Span::text(format!(
+                        "Every SSH key and age identity that comes from {named} stops working \
+                         with it."
+                    ))]],
+                )
+            };
+            // Other makes have tools of their own.
+            if security_key.as_ref().is_some_and(is_yubikey) {
+                note.copy = Some(YKMAN_RESET.to_owned());
+                note.foot = vec!["Only for a YubiKey; other makes have their own tool.".to_owned()];
+            } else {
+                note.lines.push(vec![Span::text(format!(
+                    "Reset it with the tool for {named}."
+                ))]);
+            }
+            Screen {
+                line: Some(Line::Plain(Plain::error("Too many wrong PINs in a row"))),
+                note: Some(note),
+                ..dead_end(
+                    &context,
+                    vec![
+                        Words::plain("The PIN of "),
+                        Words::target(named.clone(), Breaks::Never),
+                        Words::plain(" is locked"),
+                    ],
+                    "",
+                    Badge::Lock,
+                )
+            }
         }
         State::NewPin {
             key,
@@ -1978,23 +2676,32 @@ fn compose(state: &State) -> Screen {
             request,
         } => {
             let context = Context::new(request.as_ref(), key.as_ref(), security_key.as_ref());
+            let named = context.named();
             // Other makes have tools of their own.
-            let slot = if security_key.as_ref().is_some_and(is_yubikey) {
-                Slot::Copy(YKMAN_CHANGE_PIN)
+            let note = if security_key.as_ref().is_some_and(is_yubikey) {
+                Note {
+                    copy: Some(YKMAN_CHANGE_PIN.to_owned()),
+                    ..Note::info("Set it in a terminal, then try again.", Vec::new())
+                }
             } else {
-                Slot::Close
+                Note::info(
+                    format!("Set it with the tool for {named}, then try again."),
+                    vec![vec![Span::text("skagent can’t set a PIN for you.")]],
+                )
             };
-            dead_end(
-                &context,
-                vec![
-                    Words::plain("Set a new PIN on "),
-                    Words::target(context.named(), Breaks::Never),
-                    Words::plain(" first"),
-                ],
-                "It still has the temporary PIN",
-                Badge::Pencil,
-                slot,
-            )
+            Screen {
+                note: Some(note),
+                ..dead_end(
+                    &context,
+                    vec![
+                        Words::plain("Set a new PIN on "),
+                        Words::target(named.clone(), Breaks::Never),
+                        Words::plain(" first"),
+                    ],
+                    "It still has the temporary PIN",
+                    Badge::Pencil,
+                )
+            }
         }
         State::Timeout {
             key,
@@ -2015,11 +2722,12 @@ fn compose(state: &State) -> Screen {
             security_key,
             reason,
             request,
-            ..
+            named,
+            used_up,
         } => failed(
             key.as_ref(),
             security_key.as_ref(),
-            *reason,
+            (*reason, named.as_ref(), used_up.as_ref()),
             request.as_ref(),
         ),
     }
@@ -2048,13 +2756,8 @@ fn pin(context: &Context<'_>, mistake: Option<Mistake>) -> Screen {
 }
 
 /// A screen where only a step the user takes elsewhere helps: no Details.
-fn dead_end(
-    context: &Context<'_>,
-    headline: Vec<Words>,
-    line: &str,
-    badge: Badge,
-    slot: Slot,
-) -> Screen {
+/// It stays until it is closed.
+fn dead_end(context: &Context<'_>, headline: Vec<Words>, line: &str, badge: Badge) -> Screen {
     Screen {
         headline,
         line: Some(Line::Plain(Plain::said(line))),
@@ -2064,7 +2767,10 @@ fn dead_end(
         card_more: 0,
         identity: None,
         close: Close::Close,
-        ..context.asking(one(context.security_key, Frame::Tile, Some(badge)), slot)
+        ..context.asking(
+            one(context.security_key, Frame::Tile, Some(badge)),
+            Slot::Close,
+        )
     }
 }
 
@@ -2186,6 +2892,7 @@ fn any_key(
                 .map(|key| key.label.as_str())
                 .collect::<Vec<_>>()
                 .join(", "),
+            marks: Vec::new(),
         });
     }
     // Which key holds which identity.
@@ -2206,10 +2913,13 @@ fn any_key(
 fn failed(
     key: Option<&Key>,
     security_key: Option<&SecurityKey>,
-    reason: Failure,
+    (reason, asked_for, used_up): (Failure, Option<&SecurityKey>, Option<&UsedUp>),
     request: Option<&Request>,
 ) -> Screen {
     let context = Context::new(request, key, security_key);
+    if let Some((headline, line, note)) = to_act_on(&context, reason, (asked_for, used_up)) {
+        return context.stays(headline, Plain::error(line), note);
+    }
     let named = security_key.map_or_else(|| "The security key".to_owned(), in_text);
     let label = key.map_or("the key", |key| key.label.as_str());
     let text = match reason {
@@ -2233,6 +2943,8 @@ fn failed(
             }
             (None, _) => "No security key was plugged in".to_owned(),
         },
+        // These stay with a card that says what to do (`to_act_on`); the
+        // words are for an agent that sends them without what they need.
         Failure::NoCredential => format!("{named} holds no credential for SSH keys"),
         Failure::OtherSecurityKey => "Another security key was touched".to_owned(),
         Failure::AnswerChanged => format!("{named}’s answer was changed on its way"),
@@ -2247,4 +2959,149 @@ fn failed(
         Badge::Failed,
         FAILED_FOR,
     )
+}
+
+/// A failure the user has to act on: its headline, the reason in red, and
+/// the card that says what to do. `None` for one a retry fixes, which
+/// closes by itself.
+fn to_act_on(
+    context: &Context<'_>,
+    reason: Failure,
+    (asked_for, used_up): (Option<&SecurityKey>, Option<&UsedUp>),
+) -> Option<(Vec<Words>, String, Note)> {
+    let the_key = context.the_key();
+    let label = context.key.map_or("the key", |key| key.label.as_str());
+    let acted_on = match reason {
+        Failure::NoCredential => (
+            context.doing.failed(),
+            format!("{} holds no credential for SSH keys", capital(&the_key)),
+            Note::info(
+                "Nothing was put on the key.",
+                vec![vec![
+                    Span::text("Run "),
+                    Span::code("skagent ssh new --create-credential"),
+                    Span::text(", or "),
+                    Span::code("skagent new"),
+                    Span::text(
+                        ", which asks first. Or plug in the security key your other SSH keys come \
+                         from.",
+                    ),
+                ]],
+            ),
+        ),
+        Failure::OtherSecurityKey => {
+            let named = asked_for.map_or_else(|| "the one named".to_owned(), in_text);
+            (
+                vec![
+                    Words::plain("Couldn’t create "),
+                    Words::target("the credential", Breaks::Spaces),
+                ],
+                format!("Another security key than {named} was touched"),
+                Note::info(
+                    "Nothing was asked of it.",
+                    vec![vec![
+                        Span::text(format!("Plug in {named} and run ")),
+                        Span::code("skagent new"),
+                        Span::text(" again."),
+                    ]],
+                ),
+            )
+        }
+        Failure::AnswerChanged => (
+            context.doing.failed(),
+            format!("{}’s answer was changed on its way", capital(&the_key)),
+            answer_changed(&the_key),
+        ),
+        Failure::TpmOtherKey => (
+            context.doing.failed(),
+            format!("This machine’s TPM gives another key than {label}"),
+            Note::info(
+                "The TPM was cleared, or the key was made on another machine.",
+                vec![vec![
+                    Span::text("Make a new one with "),
+                    Span::code("skagent ssh new --host"),
+                    Span::text(format!(" and replace {label} on your servers.")),
+                ]],
+            ),
+        ),
+        Failure::BatchUsedUp => {
+            let (line, note) = batch_used_up(used_up?);
+            (context.doing.failed(), line, note)
+        }
+        Failure::TpmUnavailable => (
+            context.doing.failed(),
+            "This machine’s TPM can’t be opened".to_owned(),
+            Note::info(
+                format!("{label} works on this machine only, with its TPM."),
+                vec![vec![Span::text(format!(
+                    "Nothing was asked of {the_key}. The agent’s log says why the TPM couldn’t be \
+                     opened."
+                ))]],
+            ),
+        ),
+        Failure::Unplugged
+        | Failure::Refused
+        | Failure::NotOnKey
+        | Failure::NoPin
+        | Failure::NotPluggedIn
+        | Failure::Duplicate
+        | Failure::Unrecognized
+        | Failure::NotForIdentity
+        | Failure::AnotherIdentity
+        | Failure::Other => return None,
+    };
+    Some(acted_on)
+}
+
+/// The card for an answer changed on its way from `the_key`: look twice.
+fn answer_changed(the_key: &str) -> Note {
+    Note {
+        icon: NoteIcon::Shield,
+        warning: true,
+        title: vec![Words::target(
+            "Look at what sits between the key and this machine",
+            Breaks::Spaces,
+        )],
+        foot: vec![format!(
+            "Unplug {the_key} and check the hub, adapter or cable in between."
+        )],
+        ..Note::info(
+            "",
+            vec![vec![Span::text(
+                "The signature over the key’s answer doesn’t verify: a relay, or a fault. \
+                 Nothing of it was used or kept.",
+            )]],
+        )
+    }
+}
+
+/// The reason a batch's number was reached, and the card with the command
+/// that starts another.
+fn batch_used_up(used_up: &UsedUp) -> (String, Note) {
+    let made = match (used_up.of, used_up.count) {
+        (Counted::Signatures, 1) => "made the signature".to_owned(),
+        (Counted::Signatures, count) => format!("made the {count} signatures"),
+        (Counted::Files, 1) => "decrypted the file".to_owned(),
+        (Counted::Files, count) => format!("decrypted the {count} files"),
+    };
+    let words: Vec<String> = ["skagent", "batch", "--"]
+        .into_iter()
+        .map(str::to_owned)
+        .chain(used_up.command.words.iter().map(|word| shell_word(word)))
+        .collect();
+    (
+        format!("The batch {made} it was started for"),
+        Note::info(
+            "Start another batch to go on.",
+            vec![vec![Span::code(words.join(" "))]],
+        ),
+    )
+}
+
+/// `text` with its first letter in upper case, to start a sentence.
+fn capital(text: &str) -> String {
+    let mut characters = text.chars();
+    characters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(characters).collect()
+    })
 }

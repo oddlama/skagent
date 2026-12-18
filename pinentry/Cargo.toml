@@ -25,6 +25,8 @@ gpui_platform = { version = "0.3.0", default-features = false, features = [
   "wayland",
   "x11",
 ] }
+# When a grant ends, as a local clock time. GPUI depends on it already.
+jiff = "0.2.46"
 skagent-popup = { path = "../crates/skagent-popup" }
 skagent-secret = { path = "../crates/skagent-secret" }
 toml = { version = "1.2", default-features = false, features = [

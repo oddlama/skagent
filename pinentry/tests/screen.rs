@@ -10,9 +10,9 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail, ensure};
 use skagent_pinentry::fixtures::{NAMES, fixture};
 use skagent_pinentry::screen::{
-    Badge, Close, Command, Field, Frame, Fuse, Glyph, Line, Look, Picture, Ring, Screen, Slot,
-    Tone, Value, about, article, card_hint, grouped_digits, no_widow, shell_word, text_of,
-    wrong_pin,
+    Badge, Close, Command, Field, Frame, Fuse, Glyph, Line, Look, NoteIcon, Picture, Ring, Screen,
+    Slot, Tone, Value, about, article, card_hint, grouped_digits, line_text, no_widow, shell_word,
+    text_of, wrong_pin,
 };
 use skagent_popup::{Caller, Failure, Forwarded, Host, Mistake, Request, Requester, State, Wait};
 use support::{
@@ -125,7 +125,7 @@ fn details_have_everything_whole_in_the_designs_order() -> Result<()> {
                 "Directory",
                 "Repository",
                 "Started by",
-                "Identity",
+                "SSH key",
                 "Security key"
             ],
         "{:?}",
@@ -640,7 +640,7 @@ fn creating_an_identity_and_loading_keys_say_so() -> Result<()> {
     let screen = Screen::of(&state);
     ensure!(headline(&screen) == "Create a new age identity");
     ensure!(command(&screen)?.text() == "skagent age new");
-    // A key that doesn't exist yet has no name in the footer either.
+    // A key being made has its name in the footer, as the agent sends it.
     let ssh = Screen::of(&State::Touch {
         key: key(None, "New SSH key"),
         request: Request::CreateSshKey { command: None },
@@ -652,7 +652,19 @@ fn creating_an_identity_and_loading_keys_say_so() -> Result<()> {
     });
     ensure!(headline(&ssh) == "Create a new SSH key");
     ensure!(command(&ssh)?.text() == "skagent ssh new");
-    ensure!(ssh.identity.is_none());
+    ensure!(
+        ssh.identity
+            .as_ref()
+            .map(|identity| identity.label.as_str())
+            == Some("New SSH key")
+    );
+    // However often the key blinks, the same words hold.
+    ensure!(
+        ssh.message
+            .as_ref()
+            .map(|message| (message.text.as_str(), message.tone))
+            == Some(("Touch the key each time it blinks", Tone::Neutral))
+    );
     let recover = Screen::of(&State::Pin {
         key: key(None, "SSH key"),
         request: Request::RecoverSshKey { command: None },
@@ -663,7 +675,7 @@ fn creating_an_identity_and_loading_keys_say_so() -> Result<()> {
     });
     ensure!(headline(&recover) == "Recover an SSH key");
     ensure!(command(&recover)?.text() == "skagent ssh recover");
-    ensure!(recover.identity.is_none());
+    ensure!(recover.identity.is_some() && recover.message.is_none());
     let load = Screen::of(&State::LoadPin {
         security_key: Some(desk()),
         mistake: None,
@@ -1278,7 +1290,7 @@ fn failures_say_what_couldnt_be_done() -> Result<()> {
         ),
         (
             Request::CreateSshKey { command: None },
-            "Couldn’t create the key",
+            "Couldn’t make a new SSH key",
         ),
         (
             Request::RecoverSshKey { command: None },
@@ -1301,20 +1313,48 @@ fn dead_ends_say_what_helps_and_offer_only_closing() -> Result<()> {
     ensure!(bold(&locked) == [(Look::Target, "Desk 5C NFC".to_owned())]);
     ensure!(locked.slot == Slot::Close && locked.close == Close::Close);
     ensure!(!locked.has_details() && locked.lingers.is_none());
+    let (reason, tone) = plain(&locked)?;
+    ensure!(read(&reason) == "Too many wrong PINs in a row" && tone == Tone::Error);
+    // The way out, which erases the key: amber, the command for a YubiKey.
+    let note = locked.note.as_ref().context("no card")?;
+    ensure!(note.warning && note.icon == NoteIcon::Shield && !note.agreed);
+    ensure!(text_of(&note.title) == "A reset is the only way out, and it erases every key on it.");
+    ensure!(note.copy.as_deref() == Some("ykman fido reset"));
+    ensure!(note.foot == ["Only for a YubiKey; other makes have their own tool."]);
     let new_pin = Screen::of(&State::NewPin {
         key: Some(octopus()),
         security_key: Some(desk()),
         request: Some(github()),
     });
     ensure!(headline(&new_pin) == "Set a new PIN on Desk 5C NFC first");
-    ensure!(new_pin.slot == Slot::Copy("ykman fido access change-pin"));
-    // Another make has a tool of its own.
-    let other = Screen::of(&State::NewPin {
-        key: Some(octopus()),
-        security_key: Some(nitrokey()),
-        request: Some(github()),
-    });
-    ensure!(other.slot == Slot::Close);
+    ensure!(new_pin.slot == Slot::Close && new_pin.lingers.is_none());
+    let note = new_pin.note.as_ref().context("no card")?;
+    ensure!(text_of(&note.title) == "Set it in a terminal, then try again.");
+    ensure!(note.copy.as_deref() == Some("ykman fido access change-pin"));
+    // Another make has a tool of its own: no command.
+    for state in [
+        State::NewPin {
+            key: Some(octopus()),
+            security_key: Some(nitrokey()),
+            request: Some(github()),
+        },
+        State::Locked {
+            key: Some(octopus()),
+            security_key: Some(nitrokey()),
+            request: Some(github()),
+        },
+    ] {
+        let other = Screen::of(&state);
+        let note = other.note.as_ref().context("no card")?;
+        ensure!(other.slot == Slot::Close && note.copy.is_none() && note.foot.is_empty());
+        ensure!(
+            note.lines
+                .iter()
+                .any(|line| line_text(line).contains("the tool for Nitrokey 3")
+                    || line_text(line).contains("can’t set a PIN")),
+            "{note:?}"
+        );
+    }
     Ok(())
 }
 
@@ -1325,8 +1365,13 @@ fn pairing_touches_once_more() -> Result<()> {
         timeout_ms: 15_000,
     });
     ensure!(headline(&screen) == "Pair Desk 5C NFC");
-    ensure!(read(&plain(&screen)?.0) == "skagent will recognize it from now on");
+    ensure!(read(&plain(&screen)?.0) == "A security key skagent hasn’t paired yet");
     ensure!(slot_text(&screen)? == "Touch Desk 5C NFC once more");
+    // Trusting it is a decision that lasts: the touch agrees to it.
+    let note = screen.note.as_ref().context("no card")?;
+    ensure!(note.icon == NoteIcon::Link && note.agreed);
+    ensure!(text_of(&note.title) == "From now on, skagent trusts Desk 5C NFC");
+    ensure!(note.foot == ["Your touch agrees to this."]);
     let nameless = Screen::of(&State::Pair {
         security_key: Some(unnamed("YubiKey 5C NFC", 41_183_222)),
         timeout_ms: 15_000,
@@ -1355,7 +1400,7 @@ fn the_announcement_says_the_request_who_asked_and_what_to_do() {
     let screen = Screen::of(&pin(github()));
     assert_eq!(
         screen.announcement,
-        "Log in as git to github.com. git push origin main. Enter the Desk 5C NFC PIN"
+        "Log in as git to github.com. git push origin main. Enter the Desk 5C NFC PIN. github-work"
     );
 }
 

@@ -8,7 +8,7 @@ use gpui::{AssetSource, SharedString};
 
 /// The icons of design v7.1, by asset path: the buttons' and slots' first,
 /// then the badges' (drawn at 12 px), then the security key's drawing.
-const ICONS: [(&str, &str); 13] = [
+const ICONS: [(&str, &str); 20] = [
     (
         "icons/submit.svg",
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 9h11M10 4.5L14.5 9 10 13.5"/></svg>"##,
@@ -60,6 +60,34 @@ const ICONS: [(&str, &str); 13] = [
     (
         "icons/spinner.svg",
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round"><path d="M9 2.5a6.5 6.5 0 1 1-6.5 6.5"/></svg>"##,
+    ),
+    (
+        "icons/unlocked.svg",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18"><rect x="3.5" y="8" width="11" height="8" rx="2" fill="none" stroke="#000" stroke-width="1.6"/><path d="M6 8V5.6a3 3 0 0 1 5.8-1.1" fill="none" stroke="#000" stroke-width="1.6" stroke-linecap="round"/></svg>"##,
+    ),
+    (
+        "icons/info.svg",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18"><circle cx="9" cy="9" r="6.8" fill="none" stroke="#000" stroke-width="1.5"/><path d="M9 8.2v4.2" stroke="#000" stroke-width="1.6" stroke-linecap="round"/><circle cx="9" cy="5.6" r=".95" fill="#000"/></svg>"##,
+    ),
+    (
+        "icons/shield.svg",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18"><path d="M9 1.8l5.8 2.2v4.4c0 3.8-2.5 6.6-5.8 7.8C5.7 15 3.2 12.2 3.2 8.4V4z" fill="none" stroke="#000" stroke-width="1.5" stroke-linejoin="round"/><path d="M9 5.6v3.8" stroke="#000" stroke-width="1.6" stroke-linecap="round"/><circle cx="9" cy="11.8" r=".9" fill="#000"/></svg>"##,
+    ),
+    (
+        "icons/link.svg",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18"><path d="M7.6 10.4a3 3 0 0 0 4.2 0l2.3-2.3a3 3 0 0 0-4.2-4.2l-1 1M10.4 7.6a3 3 0 0 0-4.2 0L3.9 9.9a3 3 0 0 0 4.2 4.2l1-1" fill="none" stroke="#000" stroke-width="1.6" stroke-linecap="round"/></svg>"##,
+    ),
+    (
+        "icons/computer.svg",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><rect x="1.6" y="2" width="8.8" height="6" rx="1" fill="none" stroke="#000" stroke-width="1.3"/><path d="M.6 10.2h10.8" stroke="#000" stroke-width="1.3" stroke-linecap="round"/></svg>"##,
+    ),
+    (
+        "icons/warning.svg",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18"><path d="M9 2.6L16 15H2z" fill="none" stroke="#000" stroke-width="1.5" stroke-linejoin="round"/><path d="M9 7.2v3.6" stroke="#000" stroke-width="1.6" stroke-linecap="round"/><circle cx="9" cy="12.9" r=".9" fill="#000"/></svg>"##,
+    ),
+    (
+        "icons/unplugged.svg",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18"><path d="M6.5 2v3.5M11.5 2v3.5M4.5 5.5h9V8a4.5 4.5 0 0 1-9 0zM9 12.5V16M2.5 15.5l13-13" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"##,
     ),
 ];
 

@@ -175,6 +175,10 @@ impl Fixed {
             Style::Plain => 7.,
             Style::Fingerprint => 7.5,
             Style::Hint => 6.,
+            Style::NoteTitle { .. } => 7.6,
+            Style::NoteLine | Style::NoteRow => 6.6,
+            Style::NoteCode => 6.9,
+            Style::NoteFoot => 6.3,
             Style::Slot { small: false } => 8.5,
             Style::Slot { small: true } => 7.4,
         }

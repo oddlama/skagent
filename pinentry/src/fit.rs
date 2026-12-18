@@ -14,7 +14,7 @@
 //! it draws with, tests with a fixed width per character. Sizes are design
 //! pixels; the popup scales them all.
 
-use crate::screen::{Breaks, Command, Line, Screen, Slot, Words};
+use crate::screen::{Breaks, Command, Line, Note, Screen, Slot, Span, Words};
 
 /// The window's size, without the card.
 pub const WIDTH: f32 = 360.;
@@ -108,6 +108,31 @@ pub const CARD_HINT: f32 = 17.;
 /// The width of the card's text.
 pub const CARD_TEXT: f32 = WIDTH - 2. * CARD_PAD.1;
 
+/// The padding of a note, design v7.2's card: above, right, below, left.
+pub const NOTE_PAD: (f32, f32, f32, f32) = (14., 18., 15., 14.);
+/// Its icons' column.
+pub const NOTE_ICON: f32 = 22.;
+/// Between the icons and the text.
+pub const NOTE_COLUMN_GAP: f32 = 10.;
+/// Between its rows.
+pub const NOTE_ROW_GAP: f32 = 3.;
+/// Its title's line height; 15 px.
+pub const NOTE_TITLE: f32 = 21.;
+/// A line's height; 13 px.
+pub const NOTE_LINE: f32 = 18.;
+/// Above a row of its own.
+pub const NOTE_ROW_TOP: f32 = 7.;
+/// The divider: above it, itself, under it.
+pub const NOTE_DIVIDER: (f32, f32, f32) = (9., 1., 5.);
+/// A foot line's height; 12.5 px.
+pub const NOTE_FOOT: f32 = 17.;
+/// Above the command to copy.
+pub const NOTE_COPY_TOP: f32 = 4.;
+/// The command to copy: its copy button's height.
+pub const NOTE_COPY: f32 = 28.;
+/// The width of a note's text.
+pub const NOTE_TEXT: f32 = WIDTH - NOTE_PAD.1 - NOTE_PAD.3 - NOTE_ICON - NOTE_COLUMN_GAP;
+
 /// A word joiner: no line breaks before or after it. Drawn as nothing.
 pub const WORD_JOINER: char = '\u{2060}';
 /// A line may break after it. Drawn as nothing.
@@ -136,6 +161,19 @@ pub enum Style {
     Fingerprint,
     /// The card's hint, 12 px.
     Hint,
+    /// A note's title, 15 px; the scope semibold.
+    NoteTitle {
+        /// Semibold.
+        strong: bool,
+    },
+    /// A note's line, 13 px.
+    NoteLine,
+    /// A command on a note, 11.5 px monospaced.
+    NoteCode,
+    /// A note's row of its own, 13 px semibold.
+    NoteRow,
+    /// A note's foot, 12.5 px.
+    NoteFoot,
     /// The slot's words, semibold: 15 px, or 13 when they don't fit.
     Slot {
         /// At 13 px.
@@ -275,6 +313,25 @@ const STEPS: [Step; 4] = [
 #[must_use]
 pub fn fit(screen: &Screen, measure: &impl Measure) -> Fitted {
     let (headline, small, headline_lines) = fit_headline(&screen.headline, measure);
+    // A line's tail gives way to a headline of three lines.
+    let screen = &Screen {
+        line: screen.line.clone().map(|line| match line {
+            Line::Plain(plain) if headline_lines >= HEADLINE_LINES => {
+                Line::Plain(crate::screen::Plain {
+                    words: plain
+                        .words
+                        .iter()
+                        .take(plain.short.unwrap_or(usize::MAX))
+                        .cloned()
+                        .collect(),
+                    short: None,
+                    ..plain
+                })
+            }
+            line => line,
+        }),
+        ..screen.clone()
+    };
     let mut taken: Vec<Step> = Vec::new();
     loop {
         let rows = if taken.contains(&Step::LineOneRow) {
@@ -812,7 +869,7 @@ pub const SLOT_TEXT: f32 = CONTENT - 2. * 12. - 2. * 2. - 18. - 10.;
 fn slot_small(slot: &Slot, measure: &impl Measure) -> bool {
     let text = match slot {
         Slot::Touch { text, .. } | Slot::Plug { text, .. } | Slot::Looking { text } => text,
-        Slot::None | Slot::Pin { .. } | Slot::TryAgain | Slot::Close | Slot::Copy(_) => {
+        Slot::None | Slot::Pin { .. } | Slot::TryAgain | Slot::Close => {
             return false;
         }
     };
@@ -822,9 +879,13 @@ fn slot_small(slot: &Slot, measure: &impl Measure) -> bool {
     }) > SLOT_TEXT
 }
 
-/// How tall the card under the popup is: 0 without fingerprints.
+/// How tall the card under the popup is: 0 without fingerprints or a
+/// note.
 #[must_use]
 pub fn card_height(screen: &Screen, measure: &impl Measure) -> f32 {
+    if let Some(note) = &screen.note {
+        return note_height(note, measure);
+    }
     if screen.card.is_empty() {
         return 0.;
     }
@@ -853,4 +914,68 @@ pub fn card_height(screen: &Screen, measure: &impl Measure) -> f32 {
         height += CARD_LABEL + CARD_ROW_GAP + CARD_VALUE * count(lines) + CARD_ROW_GAP;
     }
     height
+}
+
+/// The runs of a note's line: words, and commands set apart.
+#[must_use]
+pub fn note_runs(spans: &[Span]) -> Vec<Run<'_>> {
+    spans
+        .iter()
+        .map(|span| Run {
+            text: &span.text,
+            style: if span.code {
+                Style::NoteCode
+            } else {
+                Style::NoteLine
+            },
+        })
+        .collect()
+}
+
+/// How many lines `runs` take on a note, one at least.
+fn note_lines(runs: &[Run<'_>], measure: &impl Measure) -> f32 {
+    count(measure.lines(runs, NOTE_TEXT).max(1))
+}
+
+/// How tall `note` is: its title, lines, the command to copy, its rows,
+/// the divider and its foot, a row's gap between each, and its padding.
+#[must_use]
+pub fn note_height(note: &Note, measure: &impl Measure) -> f32 {
+    let (top, _, below, _) = NOTE_PAD;
+    let title: Vec<Run<'_>> = note
+        .title
+        .iter()
+        .map(|words| Run {
+            text: &words.text,
+            style: Style::NoteTitle {
+                strong: words.look != crate::screen::Look::Plain,
+            },
+        })
+        .collect();
+    let mut height = top + NOTE_TITLE * note_lines(&title, measure);
+    for line in &note.lines {
+        height += NOTE_ROW_GAP + NOTE_LINE * note_lines(&note_runs(line), measure);
+    }
+    if note.copy.is_some() {
+        height += NOTE_ROW_GAP + NOTE_COPY_TOP + NOTE_COPY;
+    }
+    for row in &note.rows {
+        let runs = [Run {
+            text: &row.text,
+            style: Style::NoteRow,
+        }];
+        height += NOTE_ROW_GAP + NOTE_ROW_TOP + NOTE_LINE * note_lines(&runs, measure);
+    }
+    if !note.foot.is_empty() {
+        let (above, divider, under) = NOTE_DIVIDER;
+        height += NOTE_ROW_GAP + above + divider + under;
+        for foot in &note.foot {
+            let runs = [Run {
+                text: foot,
+                style: Style::NoteFoot,
+            }];
+            height += NOTE_ROW_GAP + NOTE_FOOT * note_lines(&runs, measure);
+        }
+    }
+    height + below
 }
