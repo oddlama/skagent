@@ -75,12 +75,12 @@ pkgs.testers.runNixOSTest {
         machine.succeed("touch ${touchFile}")
         machine.wait_until_fails("test -e ${touchFile}", timeout=30)
 
-    def start_wizard(answers: list[tuple[str, str]], color: bool = False, hold: str = "") -> None:
-        """Starts skagent new on a terminal of its own, typing each answer once its text shows; the answer to `hold` waits for ~/hold."""
+    def start_wizard(answers: list[tuple[str, str]], color: bool = False, hold: str = "", command: str = "skagent new") -> None:
+        """Starts `command`, skagent new, on a terminal of its own, typing each answer once its text shows; the answer to `hold` waits for ~/hold."""
         keys = " ".join(f"{shlex.quote(text)} {shlex.quote(typed)}" for text, typed in answers)
         no_color = "" if color else "NO_COLOR=1 "
         held = f"PTY_KEYS_HOLD_TEXT={shlex.quote(hold)} PTY_KEYS_HOLD_FILE=/home/alice/hold " if hold else ""
-        script = f"export ${environment}; {no_color}{held}pty-keys {keys} -- skagent new > ~/job.out 2>&1; echo $? > ~/job.status"
+        script = f"export ${environment}; {no_color}{held}pty-keys {keys} -- {command} > ~/job.out 2>&1; echo $? > ~/job.status"
         machine.succeed("rm -f /home/alice/job.out /home/alice/job.status /home/alice/hold /home/alice/hold.waiting")
         machine.succeed(f"su - alice -c {shlex.quote(script)} >/dev/null 2>&1 &")
 
@@ -154,6 +154,20 @@ pkgs.testers.runNixOSTest {
         assert re.search(r"ssh-mldsa44-ed25519 AAAA\S+ skagent:v1:portable:unlocked:mldsa44-ed25519:[0-9a-f]{32}", out), out
         assert touches() == before_touches + 1
 
+    with subtest("a key whose line can't be written says that it was made"):
+        start_wizard(
+            [(what, "\\r"), (kind, "\\r"), (when, "\\r"), (comment, "unwritten\\r")],
+            command="sh -c 'skagent new > /dev/full'",
+        )
+        touched()
+        machine.wait_for_file("/home/alice/job.status", timeout=60)
+        status = int(machine.succeed("cat /home/alice/job.status").strip())
+        out = machine.succeed("cat /home/alice/job.out")
+        assert status != 0, out
+        assert "the key was made, and skagent knows it" in out and "skagent ssh list" in out, out
+        assert "Nothing was made" not in out and "Ended by the error below" in out, out
+        assert " unwritten" in alice("ssh-add -L")[1]
+
     with subtest("another security key without the credential is named; the credential is created there only when chosen"):
         machine.succeed("touch ${unpluggedFile}")
         machine.wait_until_succeeds("! fido2-token -L | grep -F 'test key one'")
@@ -208,6 +222,13 @@ pkgs.testers.runNixOSTest {
         status, out = wizard([(what, f"{down}\\r"), ("You have an age identity already.", f"{down}\\r")], 0)
         assert status != 0 and "stopped: nothing was made" in out, out
         assert touches() == before_touches
+
+    with subtest("an identity whose second touch never comes doesn't say that nothing was made"):
+        # The first touch creates the credential on the key; the second,
+        # which reads the recipient, doesn't come.
+        status, out = wizard([(what, f"{down}\\r"), ("You have an age identity already.", "\\r")], 1)
+        assert status != 0, out
+        assert "Nothing was made" not in out and "Ended by the error below" in out, out
 
     with subtest("Ctrl-C stops at a question, and colors are the basic ANSI ones"):
         before = (prompts(), touches())

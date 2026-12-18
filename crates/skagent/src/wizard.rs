@@ -149,12 +149,31 @@ pub fn run(runtime: &tokio::runtime::Runtime, socket: &Path) -> Result<()> {
         What::Ssh => new_ssh_key(runtime, socket),
         What::Age => new_age_identity(runtime, socket),
     };
-    if made.is_err() {
-        // Why follows, as for every command.
-        cliclack::outro_cancel("Nothing was made")?;
+    if let Err(error) = &made {
+        // Why follows, as for every command. That nothing was made is only
+        // said where it is known: once the agent asked a security key
+        // anything, it may have created a credential before it failed.
+        if error.downcast_ref::<Stopped>().is_some() {
+            cliclack::outro_cancel("Nothing was made")?;
+        } else {
+            cliclack::outro_cancel("Ended by the error below")?;
+        }
     }
     made
 }
+
+/// The user stopped where nothing was made: at a question before any
+/// request, or after the agent made nothing for want of the credential.
+#[derive(Debug)]
+struct Stopped;
+
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("stopped: nothing was made")
+    }
+}
+
+impl std::error::Error for Stopped {}
 
 /// Fails unless questions can be asked and answered on a terminal.
 fn ensure_terminal() -> Result<()> {
@@ -173,10 +192,11 @@ fn ask<T: Clone + Eq>(mut select: cliclack::Select<T>) -> Result<T> {
     select.interact().map_err(stopped)
 }
 
-/// An error of a question: the user stopping it says so.
+/// An error of a question: the user stopping it says so. Questions come
+/// before a request, or after one that made nothing.
 fn stopped(error: io::Error) -> anyhow::Error {
     if error.kind() == io::ErrorKind::Interrupted {
-        anyhow::anyhow!("stopped: nothing was made")
+        anyhow::Error::new(Stopped)
     } else {
         anyhow::Error::new(error).context("asking on the terminal")
     }
@@ -266,7 +286,7 @@ fn new_ssh_key(runtime: &tokio::runtime::Runtime, socket: &Path) -> Result<()> {
                 "and plug in the security key your SSH keys come from",
             ))?;
             if go == Go::Stop {
-                bail!("stopped: nothing was made");
+                return Err(anyhow::Error::new(Stopped));
             }
             // There and nowhere else: the agent refuses another plug-in.
             key.create_credential = true;
@@ -280,7 +300,10 @@ fn new_ssh_key(runtime: &tokio::runtime::Runtime, socket: &Path) -> Result<()> {
         "Its public key line follows, for authorized_keys. Its comment starts with the key's \
          recovery descriptor: keep it with the line.",
     )?;
-    writeln!(io::stdout(), "{line}").context("writing the new key's public key line")
+    writeln!(io::stdout(), "{line}").context(
+        "the key was made, and skagent knows it, but its line couldn't be written: `skagent ssh \
+         list` prints it",
+    )
 }
 
 /// Asks the agent for `key`, showing that it waits for the PIN and a touch.
@@ -302,7 +325,7 @@ fn make_ssh_key(
     match &made {
         Ok(Ok(_)) => waiting.stop("Made the key"),
         Ok(Err(_)) => waiting.stop("The security key holds no credential for SSH keys"),
-        Err(_) => waiting.error("Nothing was made"),
+        Err(_) => waiting.error("Failed"),
     }
     made
 }
@@ -323,14 +346,14 @@ fn new_age_identity(runtime: &tokio::runtime::Runtime, socket: &Path) -> Result<
             .item(Go::Stop, "Stop", ""))?
             == Go::Stop
     {
-        bail!("stopped: nothing was made");
+        return Err(anyhow::Error::new(Stopped));
     }
     let waiting = cliclack::spinner();
     waiting.start("Enter the PIN where skagent asks for it, then touch the security key twice");
     let made = runtime.block_on(crate::client::age_new(socket, another));
     match &made {
         Ok(_) => waiting.stop("Made the identity"),
-        Err(_) => waiting.error("Nothing was made"),
+        Err(_) => waiting.error("Failed"),
     }
     let recipient = made?;
     cliclack::log::remark(format!(
@@ -341,5 +364,8 @@ fn new_age_identity(runtime: &tokio::runtime::Runtime, socket: &Path) -> Result<
         "Its recipient follows: encrypt to it with `age -r`. It exists on this security key \
          only: give every file a second recipient.",
     )?;
-    writeln!(io::stdout(), "{recipient}").context("writing the new identity's recipient")
+    writeln!(io::stdout(), "{recipient}").context(
+        "the identity was made, and skagent knows it, but its recipient couldn't be written: \
+         `skagent age list` prints it",
+    )
 }
