@@ -3,7 +3,7 @@
 Milestone 11. A popup of skagent's own that takes the user through one
 signature: PIN, then touch, then done. It also handles the errors around it:
 a wrong PIN, the wrong YubiKey plugged in, a key that wants to be re-plugged.
-Its visual design (v7.1) is maintained outside this repository; this document
+Its visual design (v7.2) is maintained outside this repository; this document
 covers behaviour and what skagent has to provide. Nothing here is implemented
 yet unless a section says so.
 
@@ -53,7 +53,7 @@ protocol is the `skagent-popup` crate, shared with the popup.
 - **Agent = controller, popup = view.** The agent owns the flow, because it
   sees the devices, the PIN retries and the requests. It sends the complete
   state to show; the popup only reports what the user did.
-- **Handshake.** The popup's first line is `READY 2` (protocol version), within
+- **Handshake.** The popup's first line is `READY 4` (protocol version), within
   10 s of starting. The agent answers with `{"type":"style","style":…}`: the
   colours of both themes (presets with the `[popup]` overrides of the
   configuration, mixed as `skagent_popup::style` says), fonts, OpenType
@@ -66,7 +66,12 @@ protocol is the `skagent-popup` crate, shared with the popup.
   hosts the agent was forwarded to after it, `further`; SSHSIG
   namespace, unknown; for a signature through a forwarded agent, `from`:
   the host it comes from, `via`, `further`), the YubiKey's name and, after a
-  wrong PIN, the tries left. Text is sanitized by the agent. Never a secret.
+  wrong PIN, the tries left. Since version 4 (design v7.2): what agreeing
+  also grants (`grant`, on `pin`, `touch` and `signed`), the warning that a
+  remote host uses an unlocked key (`warning`), a key's kind, the command
+  that asked to make, recover or unlock a key, finishing an age identity,
+  and for a failure the security key that was named and the batch used up.
+  Text is sanitized by the agent. Never a secret.
 - **Popup → agent:** `SHOWN <seq>`, `PIN <seq> <data>` (percent-escaped like
   Assuan data), `CANCEL <seq>`, `RETRY <seq>`. `seq` names the state acted
   on; answers to replaced states are ignored. Lines are read one byte at a
@@ -242,9 +247,10 @@ changes.
 
 ## the screen
 
-Design v7, with v7.1's wait for a security key and `[Esc] Cancel`: every
-screen answers three questions in the same places. All positions are fixed,
-in design pixels of the 360 × 400 window.
+Design v7, with v7.1's wait for a security key and `[Esc] Cancel` and
+v7.2's card for what agreeing also does: every screen answers three
+questions in the same places. All positions are fixed, in design pixels of
+the 360 × 400 window.
 
 - **The picture** (96 × 96, top at 42): the security key's emoji on a
   tinted tile, or the drawing of a security key (gold-contacted for a
@@ -305,6 +311,17 @@ popup says `SHOWN` only once the window has that size, or after 600 ms
 without it. With several hosts nobody named, each key is labelled by its
 place ("Jump host 2"); three fit on the card, Details has the rest.
 
+What agreeing to a request also does goes on such a card too (design v7.2,
+`Note` in `pinentry/src/screen.rs`), one card per screen: what is granted
+and until when, as a clock time ("Then no touch for **logins**, … 23:04 at
+the latest"), amber where forwarded requests are in it, the notification
+and what agrees in its foot. The popup says `SHOWN` for such a screen only
+with the card on it: a window manager that doesn't let the window grow
+gets no `SHOWN`, and the request fails. A failure the user has to act on
+has a card that says what to do, and stays until closed. A key's kind is
+marked after its label in the footer: PQ, a computer for this machine
+only.
+
 ### what fits
 
 `pinentry/src/fit.rs`, measured with the fonts the popup draws with.
@@ -338,11 +355,11 @@ copy from the data.
 | Screen | Protocol state | Data | Notes |
 | --- | --- | --- | --- |
 | `finding`, `finding-unknown` | `finding` | key, request, the security key if known | the first state, at once |
-| `pin`, `wrong-pin` | `pin` | key, request, security key, `mistake.tries_left` | wrong-pin when `mistake` is set |
-| `touch`, `touch-again` | `touch` | key, request, security key, `timeout_ms`, `again` | touch-again right after `select`: "Touch Desk 5C NFC once more" |
+| `pin`, `wrong-pin` | `pin` | key, request, security key, `mistake.tries_left`, `grant`, `warning` | wrong-pin when `mistake` is set; `grant`: the card says what typing the PIN also grants; `warning`: the look-twice form |
+| `touch`, `touch-again` | `touch` | key, request, security key, `timeout_ms`, `again`, `grant`, `warning` | touch-again right after `select`: "Touch Desk 5C NFC once more"; the touch agrees to a `grant`'s card |
 | `pair` | `pair` | security key, `timeout_ms` | right after the first signature or load on a key: one more touch to pair skagent with it; `CANCEL` declines |
-| `signed`, `decrypted`, `batch-started`, `created` | `signed` | key, request, security key | final |
-| `batch-touch` | `touch` with the request kind `batch` | age identity, command, `seconds`, `files` | the touch that starts a batch of decryptions (`docs/age.md`): "Decrypt **up to 30 files** for 10 min" |
+| `signed`, `decrypted`, `batch-started`, `created`, `finished-identity` | `signed` | key, request, security key, `grant` | final; with a `grant` its card says it is in place, and it stays 4 s |
+| `batch-pin`, `batch-touch` | `pin`, `touch` with a `batch` grant | the first file or login, the batch's command, number and time | a batch is its first request with the batch on the card (`docs/age.md`, `docs/ssh-derived.md`) |
 | `select` | `select` | key, the security keys, request | every plugged-in key blinks |
 | `select-load` | `select` without key | the security keys | |
 | `load-pin` | `load-pin` | security key, `mistake` | "Load keys from **Desk 5C NFC**" |
@@ -381,6 +398,12 @@ be done ("Couldn't log in to **github.com**").
 | `not-plugged-in` | the wait for the security key (`no-key`, `wrong-key`) ran out | `Desk 5C NFC wasn't plugged in`, without a known security key `No security key was plugged in (in time)` |
 | `not-for-identity` | a decryption: the key answered, and its identity opens none of the file's stanzas | `The file isn't encrypted to this identity` |
 | `another-identity` | a decryption: the key's identities were tried, and none is the one the request names | `Desk 5C NFC holds a different identity` |
+| `no-credential` | `skagent ssh new` on a security key without the credential for SSH keys, without `--create-credential` | `Desk 5C NFC holds no credential for SSH keys`; stays, the card says how to create it |
+| `other-security-key` | another security key than the one `skagent new` named; `named` | `Another security key than test key two was touched`; stays |
+| `answer-changed` | the credential's signature over the answer doesn't verify | `Desk 5C NFC's answer was changed on its way`; stays, the card amber |
+| `tpm-other-key` | a per-host key derives another key: the TPM was cleared, or another machine | `This machine's TPM gives another key than work laptop`; stays |
+| `batch-used-up` | a batch's number reached; `used_up` | `The batch made the 3 signatures it was started for`; stays, the card has its command |
+| `tpm-unavailable` | a per-host key's TPM can't be asked; shown before any question | `This machine's TPM can't be opened`; stays |
 | `other` | anything else, and reasons the popup doesn't know yet | `Something went wrong. See skagent's log.` |
 
 ### headline and line per request kind
@@ -395,9 +418,10 @@ be done ("Couldn't log in to **github.com**").
 | SSHSIG or unknown data through a forwarded agent | as above | the command; "via build01" under it, the host it comes from last ("via jump and 2 more" forwarded on), amber for a host nobody named or verified. A stopgap that reuses the login's line until the design says more |
 | decryption here | Decrypt **wifi.age** (**a file**) | the command, its directory in front; without one, the file's directory |
 | decryption through a forwarded agent | Decrypt a file for **build01.prod.example.com** | "via bastion" if there's a hop, "via bastion and 2 more" with more |
-| batch | Decrypt **up to 30 files** for 10 min, Decrypt files for **10 min** | the command `skagent batch` runs |
-| new identity | Create **a new age identity** | `[skagent] age new` |
-| new derived SSH key (`create-ssh-key`) | Create **a new SSH key** | `[skagent] ssh new` |
+| new identity | Create **a new age identity** | `[skagent age new]` as run |
+| finishing an identity (`create` with `finish`) | Finish **the age identity** Desk 5C NFC holds | "It was made before. This touch reads its recipient." |
+| new derived SSH key (`create-ssh-key`) | Create **a new SSH key** | `[skagent ssh new] --comment='work laptop'`, as run |
+| unlocking (`unlock`) | Unlock **work laptop** | `[skagent ssh unlock] 'work laptop'`, as run |
 | loading keys | Load keys from **Desk 5C NFC** | "into skagent" |
 | anything else | Sign *an unknown request* | "skagent can't tell what this signature is for" |
 
@@ -572,11 +596,16 @@ or has to compare.
    `PopupSession::hold` keep a failure until it is closed, a request takes
    the popup, or 10 minutes passed; `vm-ssh-per-host`, `vm-ssh-batch`,
    `vm-ssh-derived`.
-7. **Making keys and kinds of key:** create or finish, the command the
-   user ran, the pinentry and askpass words, the key's kind.
+7. ~~**Making keys and kinds of key:** create or finish, the command the
+   user ran, the pinentry and askpass words, the key's kind.~~ Done: the
+   CLI's own command line (`Peer::own_command`), a key being made named by
+   its comment, `Descriptor::shown_kind`; the PIN of a finish comes before
+   what the security key holds is known, so only its touch and result say
+   "Finish". `vm-ssh-derived`, `vm-age`.
 8. ~~**The wizard's words and order.**~~ Done; `vm-wizard`.
-9. **Docs and pictures:** this section folded into the ones above, the
-   README's picture.
+9. ~~**Docs and pictures:** this section folded into the ones above, the
+   README's picture.~~ Done; the README's picture shows the same screens as
+   before, and stays until it is uploaded again.
 
 Each step comes with its Rust and VM tests and ends with `nix flake check`
 green.

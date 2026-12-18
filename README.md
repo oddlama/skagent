@@ -258,12 +258,17 @@ A key made with `ssh-keygen -O verify-required -O no-touch-required` logs in
 without a touch once you agreed to it:
 
 - the PIN prompt says "…, and then sign logins without a touch until the PIN
-  is forgotten", and typing the PIN agrees;
+  is forgotten", and typing the PIN agrees; in [the popup](#the-popup) a
+  card under it says "Then no touch for logins", until when;
 - with the PIN already cached, skagent asks first (pinentry's or askpass's
-  confirmation), and that login takes a touch.
+  confirmation), and that login takes a touch; in the popup the touch's
+  card says it, and the touch agrees.
 
 From then on its logins from this machine go through without a touch or a
-prompt, until skagent [forgets the PIN](#when-skagent-forgets-your-pin). The
+prompt (the popup doesn't open), until skagent
+[forgets the PIN](#when-skagent-forgets-your-pin). A standing notification
+counts what it signed and has a Stop button, which ends it and keeps the
+PIN. The
 private key stays on the security key, and sshd only accepts such a signature
 with `no-touch-required` in `authorized_keys`. Meanwhile, anything running as
 you can log in with that key without you doing anything: agree to it only
@@ -280,8 +285,7 @@ flag: a loaded key wants a touch unless its configuration says
 
 Still touched for: signed data (git commits, `ssh-keygen -Y sign`, whose
 verification doesn't check for a touch), requests through a forwarded agent,
-anything skagent can't tell, keys without `verify-required`, and every key
-while you use [the popup](#the-popup), which can't show this yet. Saying no
+anything skagent can't tell, and keys without `verify-required`. Saying no
 ends the request.
 
 Per key, by fingerprint:
@@ -372,6 +376,13 @@ own takes it with `--popup PATH`.
 - **A host your `known_hosts` doesn't name** is "an unknown host" in amber,
   and its host key's whole fingerprint is on a card under the popup, to
   compare and to copy.
+- **What agreeing also does is on a card under it:** that the next logins
+  go without a touch and until when, that a key stays unlocked, that a
+  batch signs or decrypts what its command asks for. The PIN or the touch
+  on that screen agrees to it, Esc refuses both. Failures that need you to
+  do something stay until you close them, with a card that says what.
+- **A key's kind is marked after its name:** PQ for a post-quantum key, a
+  computer for a key bound to this machine; Details spell them out.
 - **On Wayland** compositors with layer shell (sway, Hyprland, niri, KDE) it
   appears on top of everything and takes the keyboard. Elsewhere it's an
   ordinary window.
@@ -689,7 +700,8 @@ $ skagent ssh unlock          # or just use it: the first login offers it
 The prompt says what you agree to ("and then keep the key unlocked: for up
 to 8 hours it signs logins from this machine without a touch, until skagent
 forgets the PIN"); typing the PIN agrees, and with the PIN cached skagent
-asks you to confirm first. A standing notification shows the key while it is
+asks you to confirm first. In the popup a card under the PIN and the touch
+says it, and the touch agrees. A standing notification shows the key while it is
 unlocked, counts what it signed, and has a Stop button. The unlock ends with
 whatever makes skagent [forget your PIN](#when-skagent-forgets-your-pin), the
 key's `--pin-policy` lifetime and idle time, removing the key, Stop, and
@@ -700,12 +712,11 @@ another public key, so nothing can turn a key that takes a touch into one
 that doesn't.
 
 Still touched for: signed data (unless `touch-data = "local"` for the key),
-requests through a forwarded agent, and everything while you use
-[the popup](#the-popup), which can't show an unlock yet. For an unlocked key
+and requests through a forwarded agent. For an unlocked key
 that touch only confirms: the key isn't derived again. Before it, for a
 request through a forwarded agent, skagent asks you to confirm that a remote
-host is using a key held in memory (or the PIN prompt says so); saying no
-ends the request. With `forwarded = "allow"` for the key, the unlock's
+host is using a key held in memory (or the PIN prompt says so; the popup
+says it in amber on the touch); saying no ends the request. With `forwarded = "allow"` for the key, the unlock's
 prompt offers the hosts you forward your agent to as well, and their logins
 then go without a touch, also while an `unlocked-detached` key's security
 key is unplugged. Only the agent that keeps `ssh.toml` unlocks keys. While a key
@@ -761,8 +772,8 @@ does: Stop, the screen lock, sleep, an unplug, `skagent forget`, its time.
 - **Logins only,** unless `touch-data = "batch"`: git commits and
   `ssh-keygen -Y sign` take a touch each, since nothing that verifies them
   looks for one.
-- **Never through a forwarded agent,** and not with the popup yet: there,
-  every login takes a touch.
+- **Never through a forwarded agent:** there, every login takes a touch.
+  In the popup, the first login's card says what the batch does.
 - **A number:** `skagent batch --signatures 50 -- …` signs 50 at most, the
   first ones included, and refuses the command's further ones. With
   `--files` alone a batch serves no signatures, and with `--signatures`
