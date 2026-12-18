@@ -222,7 +222,11 @@ plain assertions and refuses it only with hmac-secret.
   without a touch verifies like one made with it. Hence `touch-data`'s
   default.
 - **What shows:** with a grant and a cached PIN, nothing; every signature is
-  logged as now. The popup's words are for [`pinentry.md`](pinentry.md).
+  logged as now. The popup doesn't open for it. A grant has a standing
+  notification, like an unlock's: what it signed, and a Stop button that
+  ends the grant and keeps the PIN. The popup's screens are design v7.2's
+  ([`pinentry.md`](pinentry.md)): the PIN or the touch with a card that
+  says what it grants, and the result with a card that says until when.
 
 ## the credential
 
@@ -728,8 +732,8 @@ watch the test fail, restore.
 2. ~~**sk keys without a touch.**~~ Done for pinentry and askpass
    (`touchless.rs`, the grant on the cached PIN, `touch`, `touch-data` and
    `forwarded` in the configuration and the home-manager module). With the
-   popup every signature still takes a touch, until it has screens for it
-   ([`briefs/popup.md`](briefs/popup.md)); `touch = "batch"` comes
+   popup since design v7.2 (`pinentry.md`, step 3 there): the grant on
+   the PIN's or the touch's card, its notification; `touch = "batch"` comes
    with step 6. The Rust tests cover the rules (`decide` for every kind and
    connection, `"allow"` never loosening `touch-data`, unverified
    connections) and grants on the PIN cache. `vm-signing`: a login without a

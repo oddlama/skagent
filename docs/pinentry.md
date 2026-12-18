@@ -545,14 +545,17 @@ or has to compare.
 
 ### steps
 
-1. **Protocol version 4** and the new colours: the types, their tests, the
-   style's presets, home-manager's options. The agent sends nothing new
-   yet.
-2. **The popup:** the card, its fit and drawing; the footer's marks and
+1. ~~**Protocol version 4** and the new colours: the types, their tests, the
+   style's presets, home-manager's options.~~ Done.
+2. ~~**The popup:** the card, its fit and drawing; the footer's marks and
    Details' rows; every screen above, its fixtures and previews, failures
-   that stay; the screenshots' states. Checked against the boards.
-3. **Grants of keys without a touch through the popup,** and their
-   standing notification.
+   that stay; the screenshots' states. Checked against the boards.~~ Done
+   (`tests/cards.rs`); the screenshot VM has every v7.2 state.
+3. ~~**Grants of keys without a touch through the popup,** and their
+   standing notification.~~ Done: the PIN's and the touch's card, the
+   receipt, nothing on the screen for what a grant covers
+   (`Signer::goes_quietly`), the notification with Stop
+   (`signer/granted.rs`); `vm-signing`.
 4. **Unlocks through the popup** (`skagent ssh unlock` too), and the
    warning when a remote host uses an unlocked key.
 5. **Batches** of signatures through the popup, and decryption batches in
