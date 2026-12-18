@@ -12,7 +12,9 @@
 //! - Dropped entries are zeroized right away (`SecretBuffer`).
 //! - What the user granted to sign without a touch (`crate::touchless`)
 //!   lives on the entry: whatever ends the PIN ends it, and a new PIN starts
-//!   without it.
+//!   without it. What a grant signs is counted for its standing
+//!   notification ([`GrantProgress`]), which hears of its end however the
+//!   PIN goes.
 //! - A credential several keys share (keys derived from one) keeps its PIN
 //!   under the strictest of their policies: [`PinCache::limit`], applied to
 //!   the PIN cached when it is set and to every PIN stored after, whatever
@@ -25,9 +27,65 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result};
 use sha2::{Digest as _, Sha256};
 use skagent_secret::SecretBuffer;
+use tokio::sync::watch;
 
 use crate::device::DeviceIdentity;
-use crate::touchless::Scope;
+use crate::touchless::{Kind, Scope};
+
+/// What a grant to sign without a touch did, for its standing
+/// notification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GrantProgress {
+    /// What it covers.
+    pub covers: Scope,
+    /// Logins signed without a touch.
+    pub logins: u64,
+    /// Data signed without a touch.
+    pub data: u64,
+    /// When it ends at the latest: its PIN's lifetime.
+    pub ends_at: Instant,
+    /// Why it ended, once it did.
+    pub ended: Option<GrantEnded>,
+}
+
+/// Why a grant ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrantEnded {
+    /// The user stopped it in its notification. The PIN stays.
+    Stopped,
+    /// Its PIN was forgotten: a lock, sleep, unplugging the security key,
+    /// `skagent forget`, its lifetime, its idle time.
+    Forgotten,
+}
+
+impl fmt::Display for GrantEnded {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Stopped => "stopped in its notification",
+            Self::Forgotten => "skagent forgot the PIN",
+        })
+    }
+}
+
+/// What [`PinCache::grant`] did.
+#[derive(Debug)]
+pub enum Granting {
+    /// Nothing: no usable PIN on that device.
+    Refused,
+    /// Added to a grant that runs already.
+    Widened,
+    /// Started a grant: what it does comes through here, closed when it
+    /// ends.
+    Started(watch::Receiver<GrantProgress>),
+}
+
+impl Granting {
+    /// Whether anything is granted.
+    #[must_use]
+    pub fn granted(&self) -> bool {
+        !matches!(self, Self::Refused)
+    }
+}
 
 /// Which credential a PIN belongs to.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -291,9 +349,37 @@ struct Entry {
     policy: CachePolicy,
     /// What the user granted to sign without a touch while the PIN lasts.
     granted: Scope,
+    /// What the grant did, for whoever shows it; none without a grant.
+    grant: Option<watch::Sender<GrantProgress>>,
+}
+
+impl Drop for Entry {
+    /// Whatever drops the PIN ends its grant: its notification hears why.
+    fn drop(&mut self) {
+        if let Some(progress) = self.grant.take() {
+            end_grant(&progress, GrantEnded::Forgotten);
+        }
+    }
+}
+
+/// Tells whoever follows `progress` that the grant ended for `reason`,
+/// unless it did already.
+fn end_grant(progress: &watch::Sender<GrantProgress>, reason: GrantEnded) {
+    progress.send_if_modified(|now| {
+        let ends = now.ended.is_none();
+        if ends {
+            now.ended = Some(reason);
+        }
+        ends
+    });
 }
 
 impl Entry {
+    /// When its lifetime ends.
+    fn lifetime_ends(&self) -> Option<Instant> {
+        self.created_at.checked_add(self.policy.lifetime)
+    }
+
     fn ended(&self, now: Instant) -> Option<Miss> {
         let policy = self.policy;
         let expired = self
@@ -461,8 +547,30 @@ impl PinCache {
                 last_used: now,
                 policy,
                 granted: Scope::default(),
+                grant: None,
             },
         );
+    }
+
+    /// The security key the PIN cached for `key` was verified on, if one is
+    /// cached and usable at `now`.
+    #[must_use]
+    pub fn device_for(&self, key: &CredentialKey, now: Instant) -> Option<&DeviceIdentity> {
+        self.entries
+            .get(key)
+            .filter(|entry| entry.ended(now).is_none())
+            .map(|entry| &entry.device)
+    }
+
+    /// How long the PIN cached for `key` lasts at most from `now`: its
+    /// lifetime, whether or not it is used. `None` without a usable one.
+    #[must_use]
+    pub fn lasts(&self, key: &CredentialKey, now: Instant) -> Option<Duration> {
+        let entry = self.entries.get(key)?;
+        if entry.ended(now).is_some() {
+            return None;
+        }
+        Some(entry.lifetime_ends()?.saturating_duration_since(now))
     }
 
     /// What the user granted to sign without a touch for `key`: nothing
@@ -478,22 +586,62 @@ impl PinCache {
 
     /// Adds `scope` to what is granted for `key`, on the PIN cached for it
     /// on `device` if that is still usable at `now`. A grant lives and ends
-    /// with its PIN, so without one nothing is granted. Returns whether it
-    /// was.
+    /// with its PIN, so without one nothing is granted.
     pub fn grant(
         &mut self,
         key: &CredentialKey,
         device: &DeviceIdentity,
         scope: Scope,
         now: Instant,
-    ) -> bool {
-        match self.entries.get_mut(key) {
-            Some(entry) if entry.device == *device && entry.ended(now).is_none() => {
-                entry.granted = entry.granted.and(scope);
-                true
-            }
-            _ => false,
+    ) -> Granting {
+        let Some(entry) = self
+            .entries
+            .get_mut(key)
+            .filter(|entry| entry.device == *device && entry.ended(now).is_none())
+        else {
+            return Granting::Refused;
+        };
+        entry.granted = entry.granted.and(scope);
+        let covers = entry.granted;
+        if let Some(progress) = &entry.grant {
+            progress.send_modify(|now| now.covers = covers);
+            return Granting::Widened;
         }
+        let (progress, watching) = watch::channel(GrantProgress {
+            covers,
+            logins: 0,
+            data: 0,
+            ends_at: entry.lifetime_ends().unwrap_or(now),
+            ended: None,
+        });
+        entry.grant = Some(progress);
+        Granting::Started(watching)
+    }
+
+    /// Counts a signature of `kind` that `key`'s grant let go without a
+    /// touch.
+    pub fn signed_touchless(&mut self, key: &CredentialKey, kind: Kind) {
+        if let Some(progress) = self.entries.get(key).and_then(|entry| entry.grant.as_ref()) {
+            progress.send_modify(|now| match kind {
+                Kind::Login => now.logins = now.logins.saturating_add(1),
+                Kind::Data | Kind::Other => now.data = now.data.saturating_add(1),
+            });
+        }
+    }
+
+    /// Ends what is granted for `key`: the user stopped it. The PIN stays,
+    /// and the next signature takes a touch. Returns whether anything was
+    /// granted.
+    pub fn stop_grant(&mut self, key: &CredentialKey) -> bool {
+        let Some(entry) = self.entries.get_mut(key) else {
+            return false;
+        };
+        let granted = entry.granted != Scope::default();
+        entry.granted = Scope::default();
+        if let Some(progress) = entry.grant.take() {
+            end_grant(&progress, GrantEnded::Stopped);
+        }
+        granted
     }
 
     /// Keeps the PIN cached for `key` under `policy` too, from `now` on: the

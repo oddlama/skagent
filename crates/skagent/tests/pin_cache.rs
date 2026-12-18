@@ -6,7 +6,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use skagent::device::DeviceIdentity;
-use skagent::pin_cache::{CachePolicy, CredentialKey, Lookup, Miss, PinCache};
+use skagent::pin_cache::{
+    CachePolicy, CredentialKey, GrantEnded, Granting, Lookup, Miss, PinCache,
+};
+use skagent::touchless::Kind;
 use skagent::touchless::Scope;
 use skagent_secret::SecretBuffer;
 
@@ -417,7 +420,7 @@ fn a_grant_lives_and_ends_with_its_pin() -> Result<()> {
     let start = Instant::now();
     let mut cache = PinCache::new(policy(3600, None));
     // Nothing to grant on without a PIN.
-    ensure!(!cache.grant(&work(), &device(), LOGINS, start));
+    ensure!(!cache.grant(&work(), &device(), LOGINS, start).granted());
     ensure!(cache.granted(&work(), start) == Scope::default());
 
     cache.store(
@@ -432,8 +435,8 @@ fn a_grant_lives_and_ends_with_its_pin() -> Result<()> {
         cache.granted(&work(), start) == Scope::default(),
         "a new PIN grants nothing"
     );
-    ensure!(cache.grant(&work(), &device(), LOGINS, start));
-    ensure!(cache.grant(&work(), &device(), DATA, start));
+    ensure!(cache.grant(&work(), &device(), LOGINS, start).granted());
+    ensure!(cache.grant(&work(), &device(), DATA, start).granted());
     ensure!(
         cache.granted(&work(), start) == LOGINS.and(DATA),
         "grants add up"
@@ -444,8 +447,12 @@ fn a_grant_lives_and_ends_with_its_pin() -> Result<()> {
     );
 
     // Not on another plug-in, nor on a PIN whose time is up.
-    ensure!(!cache.grant(&work(), &replugged(), LOGINS, start));
-    ensure!(!cache.grant(&work(), &device(), LOGINS, at(start, 3600)?));
+    ensure!(!cache.grant(&work(), &replugged(), LOGINS, start).granted());
+    ensure!(
+        !cache
+            .grant(&work(), &device(), LOGINS, at(start, 3600)?)
+            .granted()
+    );
 
     // A PIN typed again starts without it.
     cache.store(
@@ -459,7 +466,7 @@ fn a_grant_lives_and_ends_with_its_pin() -> Result<()> {
     ensure!(cache.granted(&work(), start) == Scope::default());
 
     // Whatever ends the PIN ends the grant.
-    ensure!(cache.grant(&work(), &device(), LOGINS, start));
+    ensure!(cache.grant(&work(), &device(), LOGINS, start).granted());
     ensure!(cache.evict(&work()));
     ensure!(cache.granted(&work(), start) == Scope::default());
     cache.store(
@@ -470,7 +477,7 @@ fn a_grant_lives_and_ends_with_its_pin() -> Result<()> {
         start,
         policy(3600, None),
     );
-    ensure!(cache.grant(&work(), &device(), LOGINS, start));
+    ensure!(cache.grant(&work(), &device(), LOGINS, start).granted());
     let Lookup::Miss(_) = cache.lookup(&work(), &replugged(), 8, start)? else {
         bail!("a replugged device got the PIN");
     };
@@ -483,7 +490,7 @@ fn a_grant_lives_and_ends_with_its_pin() -> Result<()> {
         start,
         policy(3600, None),
     );
-    ensure!(cache.grant(&work(), &device(), LOGINS, start));
+    ensure!(cache.grant(&work(), &device(), LOGINS, start).granted());
     ensure!(cache.expire(at(start, 3600)?) == 1);
     ensure!(cache.granted(&work(), start) == Scope::default());
     Ok(())
@@ -517,7 +524,7 @@ fn a_stricter_policy_shortens_a_cached_pin_at_once_and_nothing_lengthens_it() ->
 
     // Ended at once when its stricter time is up already, grant and all.
     let mut cache = cache_with_work_pin(policy(8 * 3600, None), start)?;
-    ensure!(cache.grant(&work(), &device(), LOGINS, start));
+    ensure!(cache.grant(&work(), &device(), LOGINS, start).granted());
     ensure!(!cache.tighten(&work(), policy(3600, None), at(start, 3 * 3600)?));
     ensure!(cache.is_empty() && cache.granted(&work(), start) == Scope::default());
 
@@ -552,7 +559,7 @@ fn a_stricter_policy_shortens_a_cached_pin_at_once_and_nothing_lengthens_it() ->
 fn a_use_noted_after_the_idle_time_ends_the_pin_instead_of_reviving_it() -> Result<()> {
     let start = Instant::now();
     let mut cache = cache_with_work_pin(policy(3600, Some(3)), start)?;
-    ensure!(cache.grant(&work(), &device(), LOGINS, start));
+    ensure!(cache.grant(&work(), &device(), LOGINS, start).granted());
     expect_hit(cache.lookup(&work(), &device(), 8, at(start, 2)?)?)?;
     // Used at 2 s: kept until 5 s.
     cache.mark_used(&work(), at(start, 2)?);
@@ -639,5 +646,113 @@ fn a_pin_stored_under_no_caching_drops_the_one_before() -> Result<()> {
         policy(0, None),
     );
     ensure!(cache.is_empty());
+    Ok(())
+}
+
+fn stored(cache: &mut PinCache, start: Instant) -> Result<()> {
+    cache.store(
+        work(),
+        SecretBuffer::from_slice(PIN)?,
+        device(),
+        8,
+        start,
+        policy(3600, Some(600)),
+    );
+    Ok(())
+}
+
+/// A grant's notification hears what it signed, and why it ended: the
+/// first grant on a PIN starts it, a wider one only widens it.
+#[test]
+fn a_grant_tells_what_it_signed_and_why_it_ended() -> Result<()> {
+    let start = Instant::now();
+    let mut cache = PinCache::new(policy(3600, None));
+    stored(&mut cache, start)?;
+    let Granting::Started(mut progress) = cache.grant(&work(), &device(), LOGINS, start) else {
+        bail!("no grant started");
+    };
+    ensure!(progress.borrow_and_update().covers == LOGINS);
+    ensure!(progress.borrow().ends_at == at(start, 3600)?);
+    ensure!(matches!(
+        cache.grant(&work(), &device(), DATA, start),
+        Granting::Widened
+    ));
+    ensure!(progress.borrow().covers == LOGINS.and(DATA));
+    cache.signed_touchless(&work(), Kind::Login);
+    cache.signed_touchless(&work(), Kind::Login);
+    cache.signed_touchless(&work(), Kind::Data);
+    let now = *progress.borrow();
+    ensure!(now.logins == 2 && now.data == 1 && now.ended.is_none());
+    // Whatever drops the PIN ends it.
+    ensure!(cache.evict(&work()));
+    ensure!(progress.borrow().ended == Some(GrantEnded::Forgotten));
+    Ok(())
+}
+
+/// Stopping a grant ends it and keeps the PIN: the next signature takes a
+/// touch, not a PIN.
+#[test]
+fn stopping_a_grant_keeps_its_pin() -> Result<()> {
+    let start = Instant::now();
+    let mut cache = PinCache::new(policy(3600, None));
+    stored(&mut cache, start)?;
+    let Granting::Started(progress) = cache.grant(&work(), &device(), LOGINS, start) else {
+        bail!("no grant started");
+    };
+    ensure!(cache.stop_grant(&work()));
+    ensure!(progress.borrow().ended == Some(GrantEnded::Stopped));
+    ensure!(cache.granted(&work(), start) == Scope::default());
+    ensure!(matches!(
+        cache.lookup(&work(), &device(), 8, start)?,
+        Lookup::Hit(_)
+    ));
+    // Granted again: a grant of its own, with a notification of its own.
+    ensure!(matches!(
+        cache.grant(&work(), &device(), LOGINS, start),
+        Granting::Started(_)
+    ));
+    // Dropping the PIN later doesn't take back why the first one ended.
+    ensure!(cache.evict(&work()));
+    ensure!(progress.borrow().ended == Some(GrantEnded::Stopped));
+    Ok(())
+}
+
+/// A grant ends with its PIN's lifetime or idle time, with a new PIN, and
+/// with every PIN cleared.
+#[test]
+fn every_end_of_a_pin_ends_its_grant() -> Result<()> {
+    let start = Instant::now();
+    for end in 0..4 {
+        let mut cache = PinCache::new(policy(3600, None));
+        stored(&mut cache, start)?;
+        let Granting::Started(progress) = cache.grant(&work(), &device(), LOGINS, start) else {
+            bail!("no grant started");
+        };
+        match end {
+            0 => ensure!(cache.expire(at(start, 3600)?) == 1),
+            1 => ensure!(cache.expire(at(start, 600)?) == 1),
+            2 => stored(&mut cache, at(start, 5)?)?,
+            _ => ensure!(cache.clear() == 1),
+        }
+        ensure!(
+            progress.borrow().ended == Some(GrantEnded::Forgotten),
+            "end {end}"
+        );
+        ensure!(cache.granted(&work(), at(start, 5)?) == Scope::default());
+    }
+    Ok(())
+}
+
+/// How long a grant lasts at most is its PIN's lifetime, used or not.
+#[test]
+fn a_pin_lasts_its_lifetime_at_most() -> Result<()> {
+    let start = Instant::now();
+    let mut cache = PinCache::new(policy(3600, None));
+    stored(&mut cache, start)?;
+    ensure!(cache.lasts(&work(), at(start, 100)?) == Some(Duration::from_secs(3500)));
+    ensure!(cache.device_for(&work(), start) == Some(&device()));
+    ensure!(cache.lasts(&work(), at(start, 3600)?).is_none());
+    ensure!(cache.device_for(&work(), at(start, 3600)?).is_none());
+    ensure!(cache.lasts(&personal(), start).is_none());
     Ok(())
 }

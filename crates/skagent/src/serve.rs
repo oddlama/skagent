@@ -328,6 +328,9 @@ pub async fn run(args: ServeArgs, activated: Activated) -> Result<()> {
     let notifier = Arc::new(Notifier::default());
     // Whatever shows the prompts: a batch runs long after them.
     signer = signer.with_standing_notifier(Arc::clone(&notifier));
+    // A grant to sign without a touch shows like an unlock.
+    let (grants, new_grants) = tokio::sync::mpsc::unbounded_channel();
+    signer = signer.with_grant_notifications(grants);
     if let Some(popup) = popup {
         // The popup shows the touch itself.
         signer = signer.with_popup(popup);
@@ -358,6 +361,7 @@ pub async fn run(args: ServeArgs, activated: Activated) -> Result<()> {
         }
     };
     let agent = SkAgent::with_stores(signer, identities, (age, derived), own);
+    agent.watch_grants(new_grants);
     let host_files = if args.known_hosts.is_empty() {
         known_hosts::default_files(std::env::var_os("HOME").map(PathBuf::from).as_deref())
     } else {

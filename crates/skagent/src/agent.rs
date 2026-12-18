@@ -72,8 +72,8 @@ use crate::pin_cache::CredentialKey;
 use crate::popup::cancelled_in_popup;
 use crate::prompt::declined;
 use crate::signer::{
-    self, BatchOutcome, Candidate, Create, Derived, LastWord, Making, NoCredentialOn, Offer,
-    Signer, SigningTicket, decryption_purpose,
+    self, BatchOutcome, Candidate, Create, Derived, LastWord, Making, NewGrant, NoCredentialOn,
+    Offer, Signer, SigningTicket, decryption_purpose,
 };
 use crate::socket::PeerCheckedListener;
 use crate::unlocked::Unlocked;
@@ -188,6 +188,20 @@ impl SkAgent {
                 ..Shared::default()
             }),
         }
+    }
+
+    /// Follows every grant to sign without a touch that `new_grants` tells
+    /// of, until it ends: its notification ([`Signer::watch_grant`]).
+    pub fn watch_grants(&self, mut new_grants: tokio::sync::mpsc::UnboundedReceiver<NewGrant>) {
+        let shared = Arc::clone(&self.shared);
+        drop(tokio::spawn(async move {
+            while let Some(grant) = new_grants.recv().await {
+                let shared = Arc::clone(&shared);
+                drop(tokio::spawn(async move {
+                    shared.signer.watch_grant(grant).await;
+                }));
+            }
+        }));
     }
 
     /// The agent as the socket for age requests serves it: connections there
@@ -1553,16 +1567,15 @@ impl AgentSession {
                     return reply;
                 }
             }
-            let unwrapped = self
-                .unwrap_with(
-                    &identity,
-                    &ticket,
-                    request,
-                    by.clone(),
-                    member.as_ref(),
-                    another.take(),
-                )
-                .await;
+            let unwrapped = Box::pin(self.unwrap_with(
+                &identity,
+                &ticket,
+                request,
+                by.clone(),
+                member.as_ref(),
+                another.take(),
+            ))
+            .await;
             match unwrapped {
                 Ok(Unwrapped::Reply(reply)) => return reply,
                 Ok(Unwrapped::Another(last_word)) => another = Some(*last_word),
@@ -1750,16 +1763,15 @@ impl AgentSession {
             let (key, shown) =
                 Signer::age_popup(&identity, by.clone(), member.as_ref().map(Offer::of));
             let follows = LastWord::open(session, key, shown, touched);
-            let unwrapped = self
-                .unwrap_with(
-                    &identity,
-                    &ticket,
-                    request,
-                    by.clone(),
-                    member.as_ref(),
-                    Some(follows),
-                )
-                .await;
+            let unwrapped = Box::pin(self.unwrap_with(
+                &identity,
+                &ticket,
+                request,
+                by.clone(),
+                member.as_ref(),
+                Some(follows),
+            ))
+            .await;
             tries.tried.push(identity.credential().clone());
             match unwrapped {
                 Ok(Unwrapped::Reply(reply)) => return reply,

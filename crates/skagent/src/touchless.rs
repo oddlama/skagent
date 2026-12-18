@@ -63,6 +63,12 @@ impl Scope {
             && (self.forwarded || !needed.forwarded)
     }
 
+    /// What kind of signature a request that needs this is.
+    #[must_use]
+    pub fn kind(self) -> Kind {
+        if self.logins { Kind::Login } else { Kind::Data }
+    }
+
     /// Everything either covers.
     #[must_use]
     pub fn and(self, other: Self) -> Self {
