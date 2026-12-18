@@ -90,6 +90,21 @@ pub(crate) struct Offer {
 }
 
 impl Offer {
+    /// What the batch grants, as the popup's card says it.
+    pub fn shown(&self) -> skagent_popup::Grant {
+        skagent_popup::Grant {
+            what: skagent_popup::Granted::Batch {
+                of: skagent_popup::Batched::Files,
+                at_most: self.files,
+                command: skagent_popup::CommandLine {
+                    wrappers: Vec::new(),
+                    words: self.command.split_whitespace().map(str::to_owned).collect(),
+                },
+            },
+            lasts_ms: self.seconds.saturating_mul(1000),
+        }
+    }
+
     /// What a decryption for `member`'s batch offers.
     pub fn of(member: &Member) -> Self {
         Self {
@@ -193,16 +208,8 @@ impl Job for DeriveJob {
     }
 
     fn popup_request(&self) -> Request {
-        match &self.batch {
-            Some(offer) => Request::Batch {
-                command: offer.command.clone(),
-                seconds: offer.seconds,
-                files: offer.files,
-                directory: offer.directory.clone(),
-            },
-            None => Request::Decrypt {
-                by: self.by.clone(),
-            },
+        Request::Decrypt {
+            by: self.by.clone(),
         }
     }
 
@@ -293,6 +300,10 @@ impl Job for DeriveJob {
     fn grants(&self) -> bool {
         // The batch keeps what this touch derives.
         self.batch.is_some()
+    }
+
+    fn popup_grant(&self) -> Option<skagent_popup::Grant> {
+        self.batch.as_ref().map(Offer::shown)
     }
 }
 
@@ -398,25 +409,14 @@ impl Signer {
 
     /// How the popup shows a decryption with `identity` for `by`, or for a
     /// batch: its key and its request, for a popup that goes on to it.
-    pub(crate) fn age_popup(
-        identity: &AgeIdentity,
-        by: Requester,
-        batch: Option<Offer>,
-    ) -> (Key, Request) {
-        (popup_key(identity), Self::age_request(by, batch))
+    pub(crate) fn age_popup(identity: &AgeIdentity, by: Requester) -> (Key, Request) {
+        (popup_key(identity), Self::age_request(by))
     }
 
-    /// How the popup names a decryption for `by`, or for a batch.
-    pub(crate) fn age_request(by: Requester, batch: Option<Offer>) -> Request {
-        match batch {
-            Some(offer) => Request::Batch {
-                command: offer.command,
-                seconds: offer.seconds,
-                files: offer.files,
-                directory: offer.directory,
-            },
-            None => Request::Decrypt { by },
-        }
+    /// How the popup names a decryption for `by`: also a batch's first,
+    /// whose card says what the batch is.
+    pub(crate) fn age_request(by: Requester) -> Request {
+        Request::Decrypt { by }
     }
 
     /// Authorizes a request for the age identity `identity`, see

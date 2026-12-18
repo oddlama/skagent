@@ -658,10 +658,11 @@ impl Job for SignJob<'_> {
         matches!(self.batch, Some(InBatch::Offered(_)))
     }
 
-    fn popup_shows_grant(&self) -> bool {
-        // The popup has no words for a batch of signatures yet
-        // (`docs/briefs/popup.md`): never started through it.
-        self.batch.is_none()
+    fn popup_grant(&self) -> Option<PopupGrant> {
+        match &self.batch {
+            Some(InBatch::Offered(offer)) => Some(offer.shown()),
+            Some(InBatch::Granted(_)) | None => None,
+        }
     }
 
     fn granted_by_batch(&self) -> bool {
@@ -1558,8 +1559,10 @@ impl Signer {
                 Signed::NotKept => break,
             }
         }
-        job.batch = Some(InBatch::Offered(SshOffer::of(member, offers)));
-        let ((signature, device), last_word) = self.run_open(&job, ticket.clone(), None).await?;
+        let offer = SshOffer::of(member, offers);
+        job.batch = Some(InBatch::Offered(offer.clone()));
+        let ((signature, device), mut last_word) =
+            self.run_open(&job, ticket.clone(), None).await?;
         let granted = last_word.granted() && last_word.touched();
         let kept = self
             .keep_for_batch(
@@ -1571,6 +1574,7 @@ impl Signer {
             )
             .await?;
         log_started(&job.described, member, kept, granted);
+        last_word.granting(kept.then(|| offer.shown()));
         last_word.done();
         drop(turn);
         Ok(signature)
@@ -2197,8 +2201,7 @@ impl Signer {
         source: &PinSource,
     ) -> Result<(bool, Option<Scope>)> {
         let job = running.job;
-        // Never through the popup, which can't show a batch's grant yet.
-        if job.granted_by_batch() && !in_popup {
+        if job.granted_by_batch() {
             return Ok((false, None));
         }
         let Some(Touchless { needs, offers }) = job.touchless() else {

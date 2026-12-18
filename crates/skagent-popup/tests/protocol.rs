@@ -606,54 +606,6 @@ fn who_asks_goes_with_the_request_when_known() -> Result<()> {
 }
 
 #[test]
-fn a_batch_is_a_request_kind_of_its_own() -> Result<()> {
-    let message = Message::Show {
-        seq: 1,
-        waiting: Vec::new(),
-        state: Box::new(State::Touch {
-            key: key(),
-            request: Request::Batch {
-                command: "agenix rekey".to_owned(),
-                seconds: 600,
-                files: None,
-                directory: None,
-            },
-            security_key: None,
-            timeout_ms: 15_000,
-            again: false,
-            grant: None,
-            warning: None,
-        }),
-    };
-    let text = String::from_utf8(encode_message(&message)?)?;
-    ensure!(
-        text.contains(r#""request":{"kind":"batch","command":"agenix rekey","seconds":600}"#),
-        "{text}"
-    );
-    ensure!(decode_message(text.trim_end())? == message);
-    // A popup that doesn't know batches can't take one for a single file.
-    let older = text.replace(r#""kind":"batch""#, r#""kind":"decrypt""#);
-    ensure!(
-        decode_message(older.trim_end()).is_err(),
-        "decoded as a decryption"
-    );
-    // A number of files goes with the batch, when there is one.
-    let counted = text.replace(r#""seconds":600}"#, r#""seconds":600,"files":30}"#);
-    let Message::Show { state, .. } = decode_message(counted.trim_end())? else {
-        bail!("not a state");
-    };
-    let State::Touch {
-        request: Request::Batch { files, .. },
-        ..
-    } = *state
-    else {
-        bail!("not a batch's touch");
-    };
-    ensure!(files == Some(30), "{files:?}");
-    Ok(())
-}
-
-#[test]
 fn a_failure_says_what_was_asked_unless_it_was_loading() -> Result<()> {
     let failed = |request| Message::Show {
         seq: 2,

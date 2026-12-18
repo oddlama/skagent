@@ -690,6 +690,10 @@ fn kind(link: Link<'_>) -> Kind {
     };
     if WRAPPERS.contains(&link.name) {
         Kind::Wrapper { shown: false }
+    } else if link.name == "skagent" && arguments.get(1).is_some_and(|word| word == "batch") {
+        // `skagent batch -- make deploy`: its command is what asks, and
+        // the batch stands in front of it.
+        Kind::Wrapper { shown: true }
     } else if COMMAND_WRAPPERS.contains(&link.name)
         || (link.name == "nix"
             && arguments

@@ -1000,10 +1000,11 @@ impl Signer {
                 BatchSigned::NotKept => break,
             }
         }
+        let offer = SshOffer::of(member, offers);
         let job = self
-            .derived_job(key, task, (None, Some(SshOffer::of(member, offers))))
+            .derived_job(key, task, (None, Some(offer.clone())))
             .await?;
-        let (Derived { signature, kept }, last_word) =
+        let (Derived { signature, kept }, mut last_word) =
             self.run_open(&job, ticket.clone(), None).await?;
         let signature = signature.context("a signature's derivation signed nothing")?;
         let granted = last_word.granted() && last_word.touched();
@@ -1021,6 +1022,7 @@ impl Signer {
             None => false,
         };
         log_started(&job.described, member, kept, granted);
+        last_word.granting(kept.then(|| offer.shown()));
         last_word.done();
         drop(turn);
         Ok(signature)

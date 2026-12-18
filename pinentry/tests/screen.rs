@@ -591,40 +591,6 @@ fn a_forwarded_decryption_names_the_host_and_its_hop() -> Result<()> {
 }
 
 #[test]
-fn a_batch_says_how_many_files_for_how_long() -> Result<()> {
-    let batch = |files: Option<u64>, seconds: u64| {
-        let state = State::Touch {
-            key: identity(),
-            request: Request::Batch {
-                command: "agenix rekey".to_owned(),
-                seconds,
-                files,
-                directory: Some("~/nixos-config".to_owned()),
-            },
-            security_key: Some(desk()),
-            timeout_ms: 15_000,
-            again: false,
-            grant: None,
-            warning: None,
-        };
-        Screen::of(&state)
-    };
-    let screen = batch(None, 600);
-    ensure!(read(&headline(&screen)) == "Decrypt files for 10 min");
-    ensure!(bold(&screen) == [(Look::Target, "10\u{a0}min".to_owned())]);
-    ensure!(command(&screen)?.text() == "~/nixos-config $ agenix rekey");
-    ensure!(command(&screen)?.program == "agenix rekey");
-    let screen = batch(Some(300), 7200);
-    ensure!(read(&headline(&screen)) == "Decrypt up to 300 files for 2 h");
-    ensure!(bold(&screen) == [(Look::Target, "up to 300 files".to_owned())]);
-    ensure!(read(&headline(&batch(Some(1), 90))) == "Decrypt 1 file for 90 s");
-    // A duration on one line.
-    ensure!(headline(&batch(Some(30), 600)).ends_with("for 10\u{a0}min"));
-    ensure!(matches!(detail(&screen, "Files")?, Value::Text(files) if files == "up to 300"));
-    Ok(())
-}
-
-#[test]
 fn creating_an_identity_and_loading_keys_say_so() -> Result<()> {
     let state = State::Pin {
         key: key(None, "New age identity"),
@@ -1151,18 +1117,6 @@ fn outcomes_keep_the_target_and_close_by_themselves() -> Result<()> {
         });
         ensure!(headline(&screen) == done, "{}", headline(&screen));
     }
-    let batch = Screen::of(&State::Signed {
-        key: identity(),
-        request: Request::Batch {
-            command: "agenix rekey".to_owned(),
-            seconds: 600,
-            files: Some(300),
-            directory: None,
-        },
-        security_key: Some(desk()),
-        grant: None,
-    });
-    ensure!(read(&headline(&batch)) == "Unlocked up to 300 files for 10 min");
     let loaded = Screen::of(&State::Loaded {
         security_key: Some(desk()),
         keys: vec![octopus(); 7],

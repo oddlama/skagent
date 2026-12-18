@@ -743,10 +743,6 @@ enum Doing<'state> {
     DecryptFor {
         host: &'state Host,
     },
-    Batch {
-        seconds: u64,
-        files: Option<u64>,
-    },
     Create,
     /// Reading the recipient of an age identity the security key holds.
     Finish,
@@ -774,10 +770,6 @@ impl<'state> Doing<'state> {
             Some(Request::Decrypt {
                 by: Requester::Forwarded { host, .. },
             }) => Self::DecryptFor { host },
-            Some(Request::Batch { seconds, files, .. }) => Self::Batch {
-                seconds: *seconds,
-                files: *files,
-            },
             Some(Request::Create { finish: true, .. }) => Self::Finish,
             Some(Request::Create { .. }) => Self::Create,
             Some(Request::CreateSshKey { .. }) => Self::CreateSshKey,
@@ -808,7 +800,6 @@ impl<'state> Doing<'state> {
                 words.extend(host_words(host, false));
                 words
             }
-            Self::Batch { seconds, files } => batch_words("Decrypt", *seconds, *files),
             Self::Create => vec![
                 Words::plain("Create "),
                 Words::target("a new age identity", Breaks::Spaces),
@@ -875,7 +866,6 @@ impl<'state> Doing<'state> {
                 words.extend(host_words(host, false));
                 words
             }
-            Self::Batch { seconds, files } => batch_words("Unlocked", *seconds, *files),
             Self::Create => vec![
                 Words::plain("Created "),
                 Words::target("a new age identity", Breaks::Spaces),
@@ -928,7 +918,6 @@ impl<'state> Doing<'state> {
                 words.extend(host_words(host, false));
                 words
             }
-            Self::Batch { .. } => vec![Words::plain("Couldn’t start decrypting")],
             Self::Create => vec![Words::plain("Couldn’t create the identity")],
             Self::Finish => vec![Words::plain("Couldn’t finish the identity")],
             Self::CreateSshKey => vec![
@@ -951,7 +940,6 @@ impl<'state> Doing<'state> {
             self,
             Self::Decrypt { .. }
                 | Self::DecryptFor { .. }
-                | Self::Batch { .. }
                 | Self::Create
                 | Self::Finish
         )
@@ -1051,28 +1039,6 @@ fn file_target(file: Option<&str>) -> Words {
         || Words::target("a file", Breaks::Spaces),
         |file| Words::target(file, Breaks::Never),
     )
-}
-
-/// "Decrypt **up to 30 files** for 10 min", "Decrypt files for **10 min**".
-fn batch_words(verb: &str, seconds: u64, files: Option<u64>) -> Vec<Words> {
-    // "10 min" on one line.
-    let lasting = about(seconds).replace(' ', "\u{a0}");
-    match files {
-        Some(1) => vec![
-            Words::plain(format!("{verb} ")),
-            Words::target("1 file", Breaks::Spaces),
-            Words::plain(format!(" for {lasting}")),
-        ],
-        Some(files) => vec![
-            Words::plain(format!("{verb} ")),
-            Words::target(format!("up to {files} files"), Breaks::Spaces),
-            Words::plain(format!(" for {lasting}")),
-        ],
-        None => vec![
-            Words::plain(format!("{verb} files for ")),
-            Words::target(lasting, Breaks::Spaces),
-        ],
-    }
 }
 
 /// A host in a sentence: its name in bold, or what is wrong with it in
@@ -1660,12 +1626,6 @@ impl<'state> Context<'state> {
             Request::Decrypt {
                 by: Requester::Forwarded { .. },
             } => None,
-            Request::Batch {
-                command, directory, ..
-            } => {
-                let words: Vec<String> = command.split_whitespace().map(str::to_owned).collect();
-                Command::of(directory.as_deref(), &[], &words).map(Line::Command)
-            }
             Request::Create { finish: true, .. } => Some(Line::Plain(Plain::said(
                 "It was made before. One touch reads its recipient.",
             ))),
@@ -2130,28 +2090,6 @@ fn request_details(request: &Request, card: bool, row: &mut impl FnMut(&'static 
             by: Requester::Forwarded { host, via, further },
         } => {
             host_details((host, None), via.as_ref(), further, card, row);
-        }
-        Request::Batch {
-            command,
-            seconds,
-            files,
-            directory,
-        } => {
-            let words: Vec<String> = command.split_whitespace().map(str::to_owned).collect();
-            if let Some(command) = Command::of(None, &[], &words) {
-                row("Command", Value::Command(command));
-            }
-            if let Some(directory) = directory {
-                row("Directory", Value::Text(directory.clone()));
-            }
-            row("Lasts", Value::Text(format!("up to {}", about(*seconds))));
-            row(
-                "Files",
-                Value::Text(files.map_or_else(
-                    || "as many as it asks for".to_owned(),
-                    |files| format!("up to {files}"),
-                )),
-            );
         }
         Request::Create { .. }
         | Request::CreateSshKey { .. }

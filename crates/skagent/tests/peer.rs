@@ -502,6 +502,37 @@ fn the_command_is_what_the_user_ran_with_its_wrappers_in_front() {
             words: words("git push origin main"),
         })
     );
+    // `skagent batch -- ansible-playbook site.yml`: the playbook asks, with
+    // the batch in front of it, as typed.
+    let batched = [
+        ("ssh", command_line(&["ssh", "web1", "python3"])),
+        (
+            "ansible-playbook",
+            command_line(&["ansible-playbook", "site.yml"]),
+        ),
+        (
+            "skagent",
+            command_line(&[
+                "skagent",
+                "batch",
+                "--signatures",
+                "50",
+                "--",
+                "ansible-playbook",
+                "site.yml",
+            ]),
+        ),
+        ("zsh", command_line(&["zsh"])),
+    ];
+    let who = asked(&chain(&batched));
+    assert_eq!((who.asking, who.started), (1, None));
+    assert_eq!(
+        who.command,
+        Some(CommandLine {
+            wrappers: words("skagent batch --signatures 50 --"),
+            words: words("ansible-playbook site.yml"),
+        })
+    );
     // `timeout 40 ssh build01 sudo nixos-rebuild switch`: ssh asks, with
     // `timeout 40` in front.
     let rebuild = [

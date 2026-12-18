@@ -280,8 +280,7 @@ impl Signer {
 
     /// The running batch the client `peer` (its pid, and a pidfd of it)
     /// belongs to for its signatures with a key of `credential`, whose PIN
-    /// is cached under `policy`, if any: never with the popup, which can't
-    /// show what a batch's grant is yet, never for a client the kernel
+    /// is cached under `policy`, if any: never for a client the kernel
     /// couldn't pin, and never where that PIN couldn't be cached: what the
     /// batch would keep is kept under the same conditions.
     ///
@@ -294,9 +293,6 @@ impl Signer {
         peer: Option<(u32, &OwnedFd)>,
         (credential, policy): (&CredentialKey, CachePolicy),
     ) -> Result<Option<Member>> {
-        if self.popup.is_some() {
-            return Ok(None);
-        }
         let Some((pid, pidfd)) = peer else {
             return Ok(None);
         };

@@ -1735,8 +1735,8 @@ impl AgentSession {
             let before = tries.another.take();
             let touched = before.as_ref().is_some_and(LastWord::touched);
             let follows = before.and_then(LastWord::into_session);
-            // What the popup says if no key comes: a decryption, or a batch.
-            let asked = Signer::age_request(by.clone(), member.as_ref().map(Offer::of));
+            // What the popup says if no key comes.
+            let asked = Signer::age_request(by.clone());
             let picked = Hangup::unless_closed(
                 self.hangup.as_ref(),
                 self.shared
@@ -1760,8 +1760,7 @@ impl AgentSession {
                 }
                 self.shared.signer.ticket_for_age(&identity).await
             };
-            let (key, shown) =
-                Signer::age_popup(&identity, by.clone(), member.as_ref().map(Offer::of));
+            let (key, shown) = Signer::age_popup(&identity, by.clone());
             let follows = LastWord::open(session, key, shown, touched);
             let unwrapped = Box::pin(self.unwrap_with(
                 &identity,
@@ -1934,7 +1933,9 @@ impl AgentSession {
             .open_with(identity, ticket, request, starting, derived, &purpose)
             .await
         {
-            Ok(Opened::FileKey(file_key)) => {
+            Ok(Opened::FileKey(file_key, started)) => {
+                let mut last_word = last_word;
+                last_word.granting(started);
                 last_word.done();
                 Ok(Unwrapped::Reply(UnwrapReply::FileKey(file_key)))
             }
@@ -1995,6 +1996,8 @@ impl AgentSession {
             return Ok(Opened::AnotherIdentity);
         }
         let unwrapped = seed.unwrap(&request.stanzas)?;
+        // What the popup's last screen says the batch now does.
+        let mut started = None;
         if let Some(Starting { member, granted }) = starting {
             // The user agreed to the batch with this request's touch, if
             // they saw that it starts one.
@@ -2014,6 +2017,7 @@ impl AgentSession {
                 )
                 .await?;
             if kept {
+                started = Some(Offer::of(member).shown());
                 tracing::info!(
                     identity = %recipient.abbreviated(),
                     batch = %member.id,
@@ -2052,7 +2056,9 @@ impl AgentSession {
             matched = unwrapped.is_some(),
             "decrypted"
         );
-        Ok(unwrapped.map_or(Opened::Nothing, Opened::FileKey))
+        Ok(unwrapped.map_or(Opened::Nothing, |file_key| {
+            Opened::FileKey(file_key, started)
+        }))
     }
 
     /// Answers `age-new@skagent`: creates an identity on a security key and
@@ -2426,8 +2432,9 @@ impl AgentSession {
 
 /// What a security key's answer for an identity opened of a request.
 enum Opened {
-    /// One of the file's stanzas: the file key.
-    FileKey(FileKey),
+    /// One of the file's stanzas: the file key, and what the batch the
+    /// request started does now, as the popup's last screen says it.
+    FileKey(FileKey, Option<skagent_popup::Grant>),
     /// None of them.
     Nothing,
     /// Nothing was tried: the identity is another one than the one the
