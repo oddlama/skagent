@@ -553,3 +553,43 @@ fn a_confirming_touch_is_the_credentials_signature_over_its_challenge() -> Resul
     ensure!(!confirmed_by(&garbled, &public_key));
     Ok(())
 }
+
+/// What `skagent age new` does on a security key, by the age credentials
+/// it lists and those this machine has a recipient for: it finishes the
+/// one identity it has none for (what a missed second touch leaves),
+/// creates one where there is none or `--another` asks, and refuses where
+/// nothing says what to do.
+#[test]
+fn a_new_identity_finishes_the_one_a_missed_touch_left() -> Result<()> {
+    use skagent::signer::AgePlan;
+    let listed = |bytes: &[u8]| -> Result<Vec<_>> {
+        bytes
+            .iter()
+            .map(|&byte| Ok((credential(byte)?, [byte; 32])))
+            .collect()
+    };
+    let finished =
+        |bytes: &[u8]| -> Result<Vec<_>> { bytes.iter().map(|&byte| credential(byte)).collect() };
+    for another in [false, true] {
+        ensure!(AgePlan::of(&[], (another, &[]))? == AgePlan::Create);
+        // One this machine has no recipient for: finished, also next to
+        // others it has, and also with --another.
+        ensure!(
+            AgePlan::of(&listed(&[1])?, (another, &[]))?
+                == AgePlan::Finish(credential(1)?, [1; 32])
+        );
+        ensure!(
+            AgePlan::of(&listed(&[1, 2])?, (another, &finished(&[2])?))?
+                == AgePlan::Finish(credential(1)?, [1; 32])
+        );
+    }
+    // Only finished ones: refused, before any touch; another one on
+    // request.
+    ensure!(AgePlan::of(&listed(&[1])?, (false, &finished(&[1])?)).is_err());
+    ensure!(AgePlan::of(&listed(&[1])?, (true, &finished(&[1])?))? == AgePlan::Create);
+    // Several it has no recipient for: nothing says which, so refused;
+    // another one on request.
+    ensure!(AgePlan::of(&listed(&[1, 2])?, (false, &[])).is_err());
+    ensure!(AgePlan::of(&listed(&[1, 2])?, (true, &[]))? == AgePlan::Create);
+    Ok(())
+}
