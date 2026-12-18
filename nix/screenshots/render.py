@@ -637,6 +637,23 @@ VARIANTS: list[tuple[str, dict, list[dict], str]] = [
         [],
         "",
     ),
+    # A two-line headline, a two-line command and a message: the message
+    # is the first to run out of room.
+    (
+        "pin-batch-sign-long-wrong-pin",
+        pin(
+            SATELLITE,
+            login(
+                named(CLOUD),
+                by=caller("ansible-playbook", command=ran("ansible-playbook site.yml --limit production-webservers", "skagent batch --signatures 50 --")),
+                user="deploy",
+            ),
+            tries=6,
+            grant=batched("ansible-playbook site.yml --limit production-webservers", False, 50),
+        ),
+        [],
+        "",
+    ),
     ("touch-remote-unlocked-long", touch(LONG_LAPTOP, login(named(CLOUD), named(BUILD), by=None, user="ec2-user"), warning=REMOTE_WARNING), [], ""),
     ("ssh-unlock-detached-long", touch(LONG_LAPTOP, {"kind": "unlock", "command": {"words": ["skagent", "ssh", "unlock", LONG_LAPTOP["label"]]}}, LONG_NAME, grant=unlock(detached=True)), [], ""),
     ("timeout-unnamed-yubikey", stuck("timeout", security_key=U2), [], ""),
