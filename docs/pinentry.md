@@ -404,6 +404,7 @@ be done ("Couldn't log in to **github.com**").
 | `tpm-other-key` | a per-host key derives another key: the TPM was cleared, or another machine | `This machine's TPM gives another key than work laptop`; stays |
 | `batch-used-up` | a batch's number reached; `used_up` | `The batch made the 3 signatures it was started for`; stays, the card has its command |
 | `tpm-unavailable` | a per-host key's TPM can't be asked; shown before any question | `This machine's TPM can't be opened`; stays |
+| `boot-state-changed` | a per-host key bound to the Secure Boot state, which changed since it was made (or is off); shown before any question | `This machine's Secure Boot state changed since work laptop was made`; stays, the card says what brings it back |
 | `other` | anything else, and reasons the popup doesn't know yet | `Something went wrong. See skagent's log.` |
 
 ### headline and line per request kind
@@ -574,9 +575,12 @@ or has to compare.
   more (its first request with a `batch` grant).
 - **Failures:** `no-credential`, `other-security-key` (with the one named),
   `answer-changed`, `tpm-other-key`, `batch-used-up` (with what it made and
-  its command), `tpm-unavailable`.
+  its command), `tpm-unavailable`, `boot-state-changed` (after v7.2; its
+  words are skagent's, for the designer to look at).
 - **Keys:** `kind`: the algorithm, post-quantum, this machine only, and a
-  derived key's policy.
+  derived key's policy; `any_boot` with `this_machine`, a key of this
+  machine in any boot, not bound to its Secure Boot state (after v7.2: the
+  same mark, Details says "in any boot").
 - **Colours:** `card-line`, `card-line-soft`, `mark`, `mark-text`.
 
 ### steps

@@ -745,10 +745,17 @@ with your security key, the PIN and a touch, derive the key anywhere.
 Clearing the TPM (a firmware reset, some firmware updates) changes the key
 for good: make a new one then.
 
-Today the key is the same in any boot of the machine. Planned: bound to its
-Secure Boot state by default, so that the machine booted otherwise, from a
-stick say, derives none; a key without that will be a choice of its own,
-made explicitly.
+The key is also bound to the machine's Secure Boot state: booted otherwise,
+from a stick, with Secure Boot off or with other keys enrolled, the machine
+derives none, and skagent says so before it asks for anything. That takes
+Secure Boot; without it nothing is made. An update of the Secure Boot keys
+or databases (a new `dbx` from a firmware update, say) ends the key like a
+cleared TPM; turning Secure Boot back on after it was off brings it back.
+
+`--host-in-any-boot-state` makes a key that any boot of the machine
+derives, for machines without Secure Boot. skagent warns every time: whoever
+boots the machine otherwise and has your security key and its PIN derives
+that key too.
 
 #### Many logins with one touch
 

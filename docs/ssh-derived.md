@@ -62,10 +62,10 @@ Agreed in the design discussion and its review.
 - **Per-host keys chain the TPM into the salt and mix it into the key.** The
   key is derived from the machine, not bound to it.
 - **A per-host key is bound to the machine's Secure Boot state (PCR 7) by
-  default.** One that any boot of the machine derives is an explicit choice,
-  named so that nobody makes one by mistake, and says what it gives up
-  every time it is made. Not built yet: today's `--host` uses no PCR, and
-  may not ship as the default ([per-host keys](#per-host-keys), PCR 7).
+  default** (`--host`, the mode `host`). One that any boot of the machine
+  derives is an explicit choice, named so that nobody makes one by mistake
+  (`--host-in-any-boot-state`, the mode `host-any-boot`), and says what it
+  gives up every time it is made ([per-host keys](#per-host-keys), PCR 7).
 - **Accepted:** a recording of the USB traffic broken later by a quantum
   computer, and a relay on the USB path, for keys that aren't per host.
 - **age keeps one kind of identity** ([`age.md`](age.md), decisions), which
@@ -290,9 +290,8 @@ seed = HKDF-SHA-256(ikm = out, salt = "", info = "skagent/ssh/v1/<algorithm>")  
 - **The recovery descriptor** is the comment of the public key
   `skagent ssh new` prints, versioned:
   `skagent:v1:<mode>:<policy>:<id>`, the mode `portable`, `host` (bound to
-  PCR 7, the default for a per-host key) or the mode of a per-host key in
-  any boot state (its name is open), the id in 32 lowercase hex
-  digits; the algorithm is the key line's. A comment of the user's follows it
+  PCR 7, the default for a per-host key) or `host-any-boot` (a per-host key
+  in any boot state), the id in 32 lowercase hex digits; the algorithm is the key line's. A comment of the user's follows it
   after a space and never replaces it. Recovering from a key line derives
   the key and compares it with the line's public key; a mismatch recovers
   nothing.
@@ -382,16 +381,20 @@ granted, follows consent.
 ## per-host keys
 
 ```
-s    = HMAC_TPM("skagent/ssh/v1/host/salt/<policy>/[<type>/]" ‖ hex(id))   32 bytes, to the security key
-m    = HMAC_TPM("skagent/ssh/v1/host/mix/<policy>/[<type>/]" ‖ hex(id))    32 bytes, never crosses USB
+s    = HMAC_TPM("skagent/ssh/v1/<mode>/salt/<policy>/[<type>/]" ‖ hex(id))   32 bytes, to the security key
+m    = HMAC_TPM("skagent/ssh/v1/<mode>/mix/<policy>/[<type>/]" ‖ hex(id))    32 bytes, never crosses USB
 out  = hmac-secret(s)
 seed = HKDF-SHA-256(ikm = out, salt = m, info = "skagent/ssh/v1/<type>")
 ```
 
 The type is in both labels where a portable key's salt has it: for any type
-but `ssh-ed25519`. The descriptor says `host`:
-`skagent:v1:host:<policy>[:<type>]:<id>`. `skagent ssh new --host` makes
-one.
+but `ssh-ed25519`. `<mode>` is the descriptor's: `host`, under the TPM's
+key bound to the Secure Boot state
+(`skagent:v1:host:<policy>[:<type>]:<id>`, made by `skagent ssh new
+--host`), or `host-any-boot`, under its key for any boot
+(`skagent:v1:host-any-boot:…`, `--host-in-any-boot-state`). Each mode has
+its labels and its TPM key: neither alone would let one key stand for the
+other.
 
 - **Chained (`s`):** the security key's answer differs on every machine. Were
   a common answer combined with the TPM's afterwards, every machine the key
@@ -420,10 +423,12 @@ The TPM:
   identities, which would lose files. The template
   (`skagent_tpm::hmac_template`, pinned byte for byte in its tests):
   `KEYEDHASH`, SHA-256 names, fixedTPM, fixedParent, sensitiveDataOrigin,
-  userWithAuth, noDA and sign, no policy, HMAC with SHA-256, and unique
+  noDA and sign, HMAC with SHA-256, and unique
   `SHA-256("skagent/ssh/v1/host/key")`, so that it is skagent's key and no
-  other program's of the same template. The owner hierarchy without a
-  password; one that has one is refused.
+  other program's of the same template. For `host-any-boot` with
+  userWithAuth and no policy; for `host` with the policy below and without
+  userWithAuth. The owner hierarchy without a password; one that has one is
+  refused.
 - **Who may ask it:** the TPM names the machine; the security key
   authorizes. The agent asks the TPM itself, through the kernel's resource
   manager (`/dev/tpmrm0`), which the user has to be allowed to open (on
@@ -432,44 +437,62 @@ The TPM:
   user or the security key: no TPM, no access to it, refuses with nothing
   asked. A service that alone may ask (like [`tpm.md`](tpm.md)'s
   `skagent-tpmd`) narrows who can ask, not what they keep: not built.
-- **PCR 7, by default** (decided, not built yet; built today: no PCR at
-  all, see below). The TPM's HMAC key carries a policy on PCR 7 of the
-  SHA-256 bank, the value it had when the key was made: the TPM computes
-  `s` and `m` only while the machine is in that Secure Boot state, its
-  keys (PK, KEK) and databases (`db`, `dbx`) included. Booted with Secure
-  Boot off, with other keys enrolled, or into something the enrolled keys
-  don't trust, the machine derives no per-host key: whoever boots it from a
-  stick gets nothing from its TPM. It doesn't help against what runs in the
-  trusted boot as the user (the same `s` and `m`, as now).
+- **PCR 7, by default.** A key of the mode `host` takes a TPM key that
+  carries a policy on PCR 7 of the SHA-256 bank (`TPM2_PolicyPCR`), the
+  value it had when the key was made: the TPM computes `s` and `m` only
+  while the machine is in that Secure Boot state, its keys (PK, KEK) and
+  databases (`db`, `dbx`) included. Booted with Secure Boot off, with other
+  keys enrolled, or into something the enrolled keys don't trust, the
+  machine derives no such key: whoever boots it from a stick gets nothing
+  from its TPM. It doesn't help against what runs in the trusted boot as
+  the user (the same `s` and `m`).
+  - **The value is kept:** the PCR's value when the key was made (or
+    recovered) is in `ssh.toml` with the key (`boot-state`, not secret; it
+    ties the keys made in one boot state together there, as the
+    credential's id ties the keys of one security key). The TPM key is
+    made from it, not from what the PCR holds now: the agent reads the PCR
+    first and refuses another value, and the TPM refuses its policy too, if
+    the PCR changed after it was read. A key the configuration names, which
+    this machine never made or recovered, has no value kept: it is derived
+    in the state the machine is in, and a changed one shows after the
+    touch, as another key (`tpm-other-key`). Recovering from the descriptor
+    alone does the same, and recovering from a key line checks it.
   - **What changes it:** an update of the Secure Boot databases (a new
     `dbx`, which fwupd installs), turning Secure Boot off, enrolling keys
     (`sbctl`, lanzaboote). Kernel and initrd updates don't. After a change
     every per-host key is gone like after a cleared TPM, and new ones are
-    made and handed out. The TPM refuses the policy before the security key
-    is asked: the agent says "the Secure Boot state changed since the key
-    was made", with no touch spent ([`tpm.md`](tpm.md), boot state, has the
-    same trade).
+    made and handed out; turning Secure Boot back on brings the keys back.
+    Before anything is asked the agent says "this machine's Secure Boot
+    state changed since the key was made", with no PIN and no touch spent,
+    and the popup `boot-state-changed` ([`tpm.md`](tpm.md), boot state, has
+    the same trade).
   - **Secure Boot is required:** without it PCR 7 holds the same value
-    whatever boots, and the binding means nothing. A per-host key of the
-    default mode isn't made without Secure Boot; the error names the
-    explicit choice below. VM tests have no Secure Boot: an override for
-    them only binds to the resettable debug PCR 16, which a test extends to
-    stand for another boot, as `tpm.md` plans.
+    whatever boots, and the binding means nothing. A key of the mode `host`
+    isn't made or recovered without Secure Boot (UEFI's `SecureBoot`
+    variable, read by `skagent_tpm::secure_boot`), before the TPM is
+    opened: `skagent ssh new` gets `no-secure-boot` and names the explicit
+    choice below. VM tests have no Secure Boot: `skagent serve
+    --tpm-boot-pcr-for-tests 16` (hidden, logged as a warning) binds to the
+    resettable debug PCR 16 instead and asks for no Secure Boot; the test
+    extends it to stand for another boot, as `tpm.md` plans.
   - **The template:** the policy digest goes into the HMAC key's template,
     so another PCR 7 value is also another key, and `userWithAuth` is off:
-    the key works through a policy session alone. A test pins the template
-    with its policy, as it pins today's.
+    the key works through a policy session alone, restarted before each
+    HMAC. The tests pin the template with a policy, compute the policy as
+    the TPM does (a trial session agrees), and show the key refused with
+    an empty password.
   - **The explicit choice:** a per-host key that any boot of the machine
-    derives, as `--host` makes today. It has a mode of its own in the
-    descriptor (so another key), a flag of its own whose name says what it
-    gives up (`--host-in-any-boot-state`, say; not a modifier of `--host`),
-    and a warning on every creation that says it plainly: whoever boots the
-    machine otherwise, from a stick say, derives the key with the security
-    key and its PIN. `skagent new` offers it only as an item of its own,
-    after the default, with that warning as its hint. The names are open.
-  - **Before any release:** `--host` and the mode `host` mean PCR 7. The
-    per-host keys made today, in tests only, use no PCR; their `host` is
-    renamed to the explicit mode, or they are made again.
+    derives: the mode `host-any-boot` in the descriptor (another key), the
+    flag `--host-in-any-boot-state` (not a modifier of `--host`, which it
+    conflicts with), and a warning on every creation, before anything is
+    asked: whoever boots the machine otherwise, from a stick, with Secure
+    Boot off or other keys enrolled, and has the security key and its PIN,
+    derives the key too. `skagent new` offers it only as an item of its own
+    after the default, "Only this one, in any boot", with that as its hint,
+    and shows the warning when it is chosen. Without Secure Boot it says so
+    before the question and offers that item, not the default. The popup
+    marks both kinds as this machine's; Details says "in any boot" for this
+    one (`any_boot` in a key's kind).
 - **A discrete TPM's bus** can be sniffed like USB: the HMAC goes through a
   session salted with a P-256 primary key, with parameter encryption both
   ways. The salt key isn't checked against an endorsement: that keeps a
@@ -614,7 +637,8 @@ other data its touch.
   credential, id, policy, algorithm, per host or not, public key, comment.
 - **State:** `$XDG_STATE_HOME/skagent/ssh.toml` (private, atomic): per key the
   credential's id and public key, the derivation id, the policy, algorithm,
-  per host or not, the public key, and whether it was removed. Nothing
+  per host or not, the public key, whether it was removed, and for a key
+  bound to the Secure Boot state the PCR's value it was made in. Nothing
   secret.
 - **Listed** by `REQUEST_IDENTITIES` with the others; held keys first where
   their unlock would sign a login for the connection (from this machine, or
@@ -629,8 +653,8 @@ other data its touch.
   pairing, PIN cache, retry guard, tickets, cancellation, `SHOWN` before the
   touch. The rules hold because the code is shared, as for decryptions.
 - **Commands:** `skagent ssh new [--policy touch|unlocked|unlocked-detached]
-  [--type ed25519|mldsa44-ed25519] [--host] [--create-credential] [--comment
-  …]` makes a key and prints its public key. It derives from the credential
+  [--type ed25519|mldsa44-ed25519] [--host | --host-in-any-boot-state]
+  [--create-credential] [--comment …]` makes a key and prints its public key. It derives from the credential
   the security key holds; only with `--create-credential` does it create one
   on a security key that holds none, which changes the security key, takes
   one of its few slots for discoverable credentials and decides where every
@@ -698,7 +722,7 @@ other data its touch.
 | signed data | a touch by default for every kind | a grant for it; verifiers don't check the flag |
 | USB, recorded | the key agreed per request (P-256) | P-256 falls (accepted) |
 | USB, a relay | an answer is checked against trusted public keys | it reads `out` and the PIN (accepted, except per-host keys) |
-| per-host keys | `s` and `m` computed only by that machine's TPM (planned: only in its Secure Boot state); `m` never on USB | whoever asked that TPM once kept `s` and `m`, and gets one derivation of `s` with the PIN and a touch |
+| per-host keys | `s` and `m` computed only by that machine's TPM, for `host` only in its Secure Boot state; `m` never on USB | whoever asked that TPM once kept `s` and `m`, and gets one derivation of `s` with the PIN and a touch |
 | forwarded | a touch and a warning by default | the configuration offers otherwise and the user grants it |
 
 ### what it doesn't give
@@ -912,14 +936,15 @@ watch the test fail, restore.
    `TSS2_LOG` and a closed `/dev/tpmrm0` refusing with nothing asked, the
    second machine deriving the same portable key and another per-host one,
    a cleared TPM refusing the old key and making new ones.
-10. **PCR 7 for per-host keys, by default.** The policy in the HMAC key's
-    template, Secure Boot required (an override for VM tests, on PCR 16),
-    the explicit mode without it with its own flag, descriptor mode and
-    warning, `skagent new`'s items, the error for a changed Secure Boot
-    state before any touch. VM tests: a key made, PCR 16 extended, the key
-    refused before the touch and saying why; the explicit mode unaffected
-    by it; no key of the default mode without Secure Boot outside the
-    override. **Before any release.**
+10. ~~**PCR 7 for per-host keys, by default.**~~ Done: the policy in the
+    HMAC key's template, its value kept in `ssh.toml`, Secure Boot required
+    (`--tpm-boot-pcr-for-tests` for VM tests, on PCR 16), the mode
+    `host-any-boot` with `--host-in-any-boot-state` and its warning,
+    `skagent new`'s items, `boot-state-changed` before any PIN or touch.
+    `vm-ssh-per-host`: a key made, PCR 16 extended, the key refused with
+    nothing asked and saying why, in the log and the popup; a key of any
+    boot and a portable one going on; the key back once PCR 16 is reset; no
+    `--host` key without Secure Boot outside the override.
 
 ## open questions
 
@@ -927,14 +952,12 @@ watch the test fail, restore.
   names (`touch-data`), until the first key on real hardware fixes them.
 - A socket of its own for forwarding (`ForwardAgent` pointing at it, all of
   it forwarded), for clients that never bind.
-- PCR 7 by default for per-host keys (decided, above): the names of the
-  explicit choice without it (its flag, its descriptor mode, the wizard's
-  words), and whether a machine without Secure Boot gets a word from
-  `skagent new` before it offers per-host keys at all.
+- The popup's mark for a key of this machine in any boot: today the same
+  as the default's, Details tells them apart (for the designer).
 - A service that alone asks the TPM.
 - Telling a cleared TPM before the touch: a value of the TPM's kept with
-  each per-host key would say it, and would tie the keys of one machine
-  together in `ssh.toml`.
+  each per-host key would say it, as the boot state kept with `host` keys
+  says a changed Secure Boot state.
 - The popup's screens and words for grants, unlocks, batches of
   signatures, the warning, the new failures and the kinds of key, for
   [`pinentry.md`](pinentry.md): the designer's brief is

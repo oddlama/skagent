@@ -209,6 +209,10 @@ for "only on this machine, only in this boot state".
   Then the keys can't be used any more, and the service's credential can't
   be read either; the agent says why. New keys are `skagent tpm new` and
   handing out their public keys; the service makes itself a new secret.
+  The per-host derived SSH keys bind to PCR 7 like this already
+  ([`ssh-derived.md`](ssh-derived.md), PCR 7): `skagent_tpm::Binding`,
+  `boot_policy`, the Secure Boot check and the test override on PCR 16 are
+  there to share.
 - **More PCRs** (4, 9, 11: the boot loader, the kernel and initrd, the
   unified kernel image) pin the boot further, and change with every NixOS
   generation. Only usable with a policy that can follow them: `PolicyAuthorize`

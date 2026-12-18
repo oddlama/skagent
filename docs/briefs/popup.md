@@ -1,7 +1,13 @@
 # brief: the popup's next screens
 
 > Answered by design v7.2: what skagent does with it is in
-> [`pinentry.md`](../pinentry.md), design v7.2.
+> [`pinentry.md`](../pinentry.md), design v7.2. Since then, per-host keys
+> are bound to the Secure Boot state, and two things came with it, worded
+> and drawn by skagent for now: the failure `boot-state-changed` (the
+> screenshot `failed-boot-state-changed`), and a key of this machine in
+> any boot, which has the default's mark and "in any boot" in Details
+> (`key-any-boot-details`). Whether the second needs a mark of its own is
+> the designer's to say.
 
 For the designer of skagent's popup (design v7.1, behaviour in
 [`pinentry.md`](../pinentry.md)). Everything the agent does now that the
