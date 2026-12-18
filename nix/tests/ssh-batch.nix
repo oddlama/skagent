@@ -492,6 +492,17 @@ pkgs.testers.runNixOSTest {
         command = states[1]["request"]["by"]["command"]
         assert command["wrappers"][:2] == ["skagent", "batch"], command
         assert "the batch started for the key" in journal("skagent-popup")
+
+    with subtest("in the popup, a batch whose number is reached says so, with its command, and stays"):
+        mark = len(machine.succeed("cat ${popupLog}").splitlines())
+        before = counts()
+        status, out = touching("skagent batch --signatures 1 -- ./logins derived.pub 2", 1)
+        assert out.count("logged-in") == 1, out
+        assert counts()[1] == before[1] + 1, (before, counts())
+        shown = [json.loads(entry) for entry in machine.succeed("cat ${popupLog}").splitlines()[mark:] if entry.startswith("{")]
+        failed = [message["state"] for message in shown if message["type"] == "show" and message["state"]["name"] == "failed"]
+        assert failed and failed[-1]["reason"] == "batch-used-up", shown
+        assert failed[-1]["used_up"] == {"of": "signatures", "count": 1, "command": {"words": ["./logins", "derived.pub", "2"]}}, failed
         stop_agent("skagent-popup")
 
     with subtest("PINs never reach the journal"):

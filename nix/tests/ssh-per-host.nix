@@ -31,6 +31,7 @@ let
       package
       testkey
       common.testAskpass
+      common.fakePopup
       pkgs.libfido2
       pkgs.openssh
       pkgs.tpm2-tools
@@ -60,6 +61,7 @@ pkgs.testers.runNixOSTest {
 
   testScript = ''
     import base64
+    import json
     import re
     import shlex
 
@@ -125,14 +127,15 @@ pkgs.testers.runNixOSTest {
         )
         m.wait_until_succeeds("fido2-token -L | grep -F 'test key one' >/dev/null")
 
-    def start_agent(m: BaseMachine, unit: str, *setenv: str) -> None:
+    def start_agent(m: BaseMachine, unit: str, *setenv: str, popup: bool = False) -> None:
         extra = "".join(f" --setenv {variable}" for variable in setenv)
+        prompt = "--popup /run/current-system/sw/bin/fake-popup" if popup else "--askpass /run/current-system/sw/bin/test-askpass"
         m.succeed(
             f"systemd-run --unit {unit} --uid alice{extra}"
             " --setenv SKAGENT_TEST_ANSWER_FILE=${answerFile}"
             " --setenv SKAGENT_TEST_ASKPASS_LOG=${promptLog}"
-            " ${package}/bin/skagent serve --no-pairing --no-touch-notification"
-            " --askpass /run/current-system/sw/bin/test-askpass --socket ${socket}"
+            " --setenv SKAGENT_TEST_POPUP_DIR=${socketDir}"
+            f" ${package}/bin/skagent serve --no-pairing --no-touch-notification {prompt} --socket ${socket}"
         )
         m.wait_for_file("${socket}")
         m.wait_for_file("${ageSocket}")
@@ -268,6 +271,41 @@ pkgs.testers.runNixOSTest {
         assert key_bytes(renewed) != key_bytes(line)
         alice_ok(here, f"echo {shlex.quote(renewed)} > ~/renewed.pub && cat ~/renewed.pub >> ~/.ssh/authorized_keys")
         logged_in(here, "renewed.pub")
+
+    def popup_lines(m: BaseMachine) -> list[str]:
+        return m.succeed("cat ${socketDir}/log 2>/dev/null || true").splitlines()
+
+    def popup_states(m: BaseMachine, since: int) -> list[dict]:
+        """The states the fake popup was shown after its line `since`."""
+        sent = [json.loads(line) for line in popup_lines(m)[since:] if line.startswith("{")]
+        return [message["state"] for message in sent if message["type"] == "show"]
+
+    with subtest("in the popup, a TPM that gives another key, or that can't be opened, is said, and the failure stays"):
+        stop_agent(here, "skagent-third")
+        start_agent(here, "skagent-popup", popup=True)
+        units["here"].append("skagent-popup")
+        # The TPM was cleared above: the old per-host key's line derives
+        # another key.
+        mark = len(popup_lines(here))
+        status, out = touching(here, login_command("host.pub"), 1)
+        assert status != 0 and "logged-in" not in out, out
+        failed = popup_states(here, mark)[-1]
+        assert (failed["name"], failed["reason"]) == ("failed", "tpm-other-key"), popup_states(here, mark)
+        # No access to the TPM: the popup opens to say so, before anything
+        # is asked, and stays.
+        here.succeed("chmod 0600 /dev/tpmrm0")
+        mark = len(popup_lines(here))
+        touches_before = counts(here)[1]
+        status, out = alice(here, login_command("host.pub"))
+        here.succeed("chmod 0660 /dev/tpmrm0")
+        assert status != 0 and "logged-in" not in out, out
+        assert counts(here)[1] == touches_before
+        shown = popup_states(here, mark)
+        assert [(popup_state["name"], popup_state.get("reason")) for popup_state in shown] == [("failed", "tpm-unavailable")], shown
+        assert "renewed" not in json.dumps(shown), shown
+        here.sleep(3)
+        here.succeed("pgrep -u alice -f fake-popup >/dev/null")
+        stop_agent(here, "skagent-popup")
 
     with subtest("PINs never reach the journal"):
         for m, name in [(here, "here"), (there, "there")]:

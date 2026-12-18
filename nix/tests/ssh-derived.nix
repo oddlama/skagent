@@ -1070,6 +1070,15 @@ pkgs.testers.runNixOSTest {
         assert status != 0 or "inner" not in out, out
         assert journal("skagent-popup-unlock").count(confirmed) == signed_before + 1
         quietly("unlocking.pub")
+        # A confirmation changed on its way: the popup says so, amber, and
+        # the failure stays until the next request.
+        machine.succeed("touch ${tamperFile}")
+        mark = len(popup_lines())
+        status, out = touching(f"ssh -A {unlocking_login} {from_there}", 1)
+        machine.succeed("rm ${tamperFile}")
+        assert status != 0 or "inner" not in out, out
+        failed = popup_states(mark)[-1]
+        assert (failed["name"], failed["reason"]) == ("failed", "answer-changed"), popup_states(mark)
 
     with subtest("in the popup, skagent ssh unlock is a request of its own, and a detached unlock says it lasts unplugged"):
         mark = len(popup_lines())
