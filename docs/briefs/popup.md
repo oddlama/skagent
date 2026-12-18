@@ -1,5 +1,8 @@
 # brief: the popup's next screens
 
+> Answered by design v7.2: what skagent does with it is in
+> [`pinentry.md`](../pinentry.md), design v7.2.
+
 For the designer of skagent's popup (design v7.1, behaviour in
 [`pinentry.md`](../pinentry.md)). Everything the agent does now that the
 popup has no screen or no words for, in one brief, so that it can be

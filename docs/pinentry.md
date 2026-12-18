@@ -427,3 +427,143 @@ be done ("Couldn't log in to **github.com**").
    do: `replug` waiting for the re-plug instead of ending.
 6. **Host names** from `known_hosts`, the touch timeout measured on a
    YubiKey.
+
+## design v7.2
+
+The designer's answer to [`briefs/popup.md`](briefs/popup.md): grants,
+unlocks, batches of signatures, the warning when a remote host uses an
+unlocked key, failures with words, making keys, the kinds of key and the
+wizard's words. The handoff (`V72.md`, boards and renders) is kept outside
+this repository, like v7's; this section is what skagent does with it.
+
+### the idea
+
+The popup stays about this request. Whatever agreeing also does goes on a
+**card attached under the popup**, the same 360 wide, 8 apart, like the
+host key's fingerprint card: an icon, a title with the scope in bold, lines
+(when it ends, in numbers), rows of their own (amber for forwarded
+requests, neutral for "also while unplugged"), a divider and a foot (the
+notification, and what agrees: "Typing your PIN agrees to this", "Your
+touch agrees to this"). One screen, one action: the PIN or the touch
+agrees to the request and to the card, Esc refuses both. The card is part
+of the window, so it is on the screen when the popup says `SHOWN`, which
+the agent waits for before any PIN or touch counts as agreeing. At most
+one card per screen, and only for what the user agrees to, has to act on,
+or has to compare.
+
+### what the screens say
+
+- **No touch for a key** (an sk key with `no-touch-required`): `pin` and
+  `touch` with the card "Then no touch for **logins**" (**logins and
+  signatures**, **signatures**), "Until you lock the screen or unplug the
+  key, 23:04 at the latest." The agent sends what is left of the PIN's
+  lifetime; the popup says it as a clock time, and under an hour "in 40
+  min, at 15:44 at the latest". With forwarded requests in the scope, an
+  amber row "Also when a remote host asks through a forwarded agent", the
+  card, the slot and the ring amber. After it, `signed` with "Now no touch
+  for …" and "To end it sooner, unplug Desk 5C NFC or lock the screen."
+  With a cached PIN the touch screen is the confirmation: no Allow step.
+- **Unlocks** (derived keys of the policies `unlocked`,
+  `unlocked-detached`): the same card, "Then no touch for **logins from
+  this machine**", "The key stays unlocked in memory until …", the
+  notification's line in the foot. A detached unlock says "until you lock
+  the screen" and has a row "Also while Desk 5C NFC is unplugged".
+  `skagent ssh unlock` is a request of its own: "Unlock **work laptop**".
+- **Batches**, of signatures and of decryptions alike: the headline is the
+  first request (the login, the file), the batch is the card ("Then no
+  touch for **the logins this command asks for**", "**the files this
+  command decrypts**", "For 10 min, up to 50 of them."), and the line
+  shows the command with `skagent batch --` in front, dimmed.
+- **A remote host using an unlocked key**: no card, it isn't a grant. The
+  popup's own "look twice" form: line 2 "from build01, through a forwarded
+  agent", the amber message "A remote host is using your unlocked key", the
+  slot and the ring amber. With a cached PIN the touch screen is the
+  confirmation; Esc ends the request.
+- **Failures the user has to act on** stay open until closed, with a card
+  saying what to do: no credential for SSH keys, another security key than
+  the one named, an answer changed on its way (the shield, amber), a TPM
+  that gives another key, a batch's signatures used up, a TPM that can't
+  be opened. Those a retry fixes close by themselves, as before. `new-pin`
+  and `locked` get such a card too (the `ykman` command with a copy button
+  for a YubiKey only), and `pair` a card "From now on, skagent trusts …".
+- **A failure before any question** opens the popup, for a request that
+  would have opened it anyway: a per-host key whose TPM can't be opened.
+  Requests that go through silently stay silent.
+- **Making keys**: the message "Touch the key each time it blinks" on the
+  PIN and the touch, also for pinentry and askpass ("(touch the key each
+  time it blinks)"); finishing an age identity is "Finish **the age
+  identity** Desk 5C NFC holds", "Finished …", "Nothing new was created".
+  The line is the command as the user ran it.
+- **Kinds of key**: two marks after the key's label in the footer, PQ for
+  post-quantum and a computer for "this machine only", which never shorten
+  (the label does). Details spells them out: Kind, Machines, Touch.
+- **Serials never break** across lines ("41 183 222" stays together).
+
+### decisions
+
+- **What is granted is said as it is.** `touch-data` covers every SSHSIG
+  signature, not only git's: the card says "logins and signatures" where
+  the design says "logins and git signatures", and "signatures" for data
+  alone.
+- **A grant of a key without a touch gets a standing notification** with
+  its count and a Stop button, like an unlock (the design's answer to
+  "seeing a grant later"): one thing means "something signs without asking
+  right now". Stop ends the grant, not the PIN.
+- **The clock** is the local time of the popup's machine, in 24 hours
+  (`23:04`), counted from when the state arrived.
+- **A failure that stays** stays until it is closed or the next request
+  takes the popup. The agent keeps such a popup running instead of closing
+  it after a second, and ends it once the user closed it, or after 10
+  minutes nobody did.
+- **Protocol version 4.** A popup of another version is refused, as
+  before: one that doesn't know grants can never show a request whose
+  touch grants more without saying so.
+- **What the design asks of the wizard** (`skagent new`), but for one
+  thing: the same key can't be made on a second security key (a derived
+  key comes from that security key's secret). The end says what losing the
+  security key means and suggests a key on a second one. "Try it" names
+  GitHub as the example it is.
+
+### protocol version 4
+
+- **`grant`** on `pin`, `touch` (what agreeing also does) and `signed`
+  (what it did): what (`no-touch` with its scope, `unlock` with its scope
+  and whether it lasts unplugged, `batch` of signatures or files with its
+  number and command) and how long it lasts at most (`lasts_ms`, from when
+  the state was sent).
+- **`warning`** on `pin` and `touch`: `remote-uses-unlocked`.
+- **Requests:** `unlock` (`skagent ssh unlock`); `create` with `finish`;
+  the command the user ran with `create`, `create-ssh-key`,
+  `recover-ssh-key` and `unlock`; a batch is no request of its own any
+  more (its first request with a `batch` grant).
+- **Failures:** `no-credential`, `other-security-key` (with the one named),
+  `answer-changed`, `tpm-other-key`, `batch-used-up` (with what it made and
+  its command), `tpm-unavailable`.
+- **Keys:** `kind`: the algorithm, post-quantum, this machine only, and a
+  derived key's policy.
+- **Colours:** `card-line`, `card-line-soft`, `mark`, `mark-text`.
+
+### steps
+
+1. **Protocol version 4** and the new colours: the types, their tests, the
+   style's presets, home-manager's options. The agent sends nothing new
+   yet.
+2. **The popup:** the card, its fit and drawing; the footer's marks and
+   Details' rows; every screen above, its fixtures and previews, failures
+   that stay; the screenshots' states. Checked against the boards.
+3. **Grants of keys without a touch through the popup,** and their
+   standing notification.
+4. **Unlocks through the popup** (`skagent ssh unlock` too), and the
+   warning when a remote host uses an unlocked key.
+5. **Batches** of signatures through the popup, and decryption batches in
+   the new form.
+6. **Failures with words:** their reasons and values, the failure before
+   any question, failures that stay.
+7. **Making keys and kinds of key:** create or finish, the command the
+   user ran, the pinentry and askpass words, the key's kind.
+8. **The wizard's words and order.**
+9. **Docs and pictures:** this section folded into the ones above, the
+   README's picture.
+
+Each step comes with its Rust and VM tests and ends with `nix flake check`
+green.
