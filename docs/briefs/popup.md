@@ -193,7 +193,10 @@ fingerprint (in Details). Since the last design a key can be:
   Ed25519; a signature has to pass both);
 - of those, one any machine derives with the security key, or one **bound
   to this machine**: derived with this machine's TPM too, so every machine
-  has another key, and only this one derives it;
+  has another key, and only this one derives it. Planned: such a key is
+  also bound to the machine's Secure Boot state by default, and one that
+  isn't is an explicit choice, which the screens should tell apart from
+  the default at a glance;
 - of the policy `touch` (a touch for every signature), `unlocked` or
   `unlocked-detached` (1b).
 
@@ -260,6 +263,12 @@ Other moments:
   made elsewhere): nothing was created, and its recipient follows.";
 - the end: "Nothing was made" where the user stopped before anything was
   asked of a security key, "Ended by the error below" otherwise.
+
+Planned, and worth designing with it: "Only this one" becomes bound to
+the machine's Secure Boot state, and a third item offers a key for this
+machine in any boot state, with a hint that says what it gives up (whoever
+boots the machine otherwise derives it with the security key and its PIN).
+A machine without Secure Boot may need a word before the question.
 
 Wanted, if you have the time: better words, a better order of the
 questions, what a new user is missing. The form stays a terminal's (no

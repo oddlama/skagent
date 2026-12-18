@@ -732,6 +732,11 @@ with your security key, the PIN and a touch, derive the key anywhere.
 Clearing the TPM (a firmware reset, some firmware updates) changes the key
 for good: make a new one then.
 
+Today the key is the same in any boot of the machine. Planned: bound to its
+Secure Boot state by default, so that the machine booted otherwise, from a
+stick say, derives none; a key without that will be a choice of its own,
+made explicitly.
+
 #### Many logins with one touch
 
 `skagent batch` serves SSH logins too:
