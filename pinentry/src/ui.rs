@@ -2393,13 +2393,14 @@ fn detail_value(value: &Value, theme: &Theme) -> AnyElement {
             .into_any_element(),
         // Laid out apart.
         Value::Command(command) => div().child(command.text()).into_any_element(),
+        // The text wraps; the mark follows it, on the next line if it must.
         Value::Marked(text, mark) => div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(theme.px(4.))
             .text_color(theme.text)
-            .child(text.clone())
+            .child(div().max_w_full().child(text.clone()))
             .child(mark_element(*mark, theme))
             .into_any_element(),
     }

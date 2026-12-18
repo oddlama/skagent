@@ -526,9 +526,11 @@ impl Span {
         }
     }
 
+    /// A command: it breaks at its spaces, never at a hyphen of an option
+    /// (`--create-credential`).
     fn code(text: impl Into<String>) -> Self {
         Self {
-            text: text.into(),
+            text: text.into().replace('-', "-\u{2060}"),
             code: true,
         }
     }
@@ -825,7 +827,13 @@ impl<'state> Doing<'state> {
                     Words::target("the age identity", Breaks::Spaces),
                 ];
                 if let Some(security_key) = security_key {
-                    words.push(Words::plain(format!(" {} holds", in_text(security_key))));
+                    words.push(Words::plain(" "));
+                    words.push(Words::new(
+                        in_text(security_key),
+                        Look::Plain,
+                        Breaks::Never,
+                    ));
+                    words.push(Words::plain(" holds"));
                 }
                 words
             }

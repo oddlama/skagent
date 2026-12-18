@@ -604,13 +604,10 @@ fn failures_to_act_on_stay_with_what_to_do() -> Result<()> {
     ensure!(note(&changed)?.warning && note(&changed)?.icon == NoteIcon::Shield);
     // The batch's command, to start another.
     let used_up = Screen::of(&failed(Some(octopus()), github(), Failure::BatchUsedUp));
-    ensure!(
-        note(&used_up)?
-            .lines
-            .iter()
-            .flatten()
-            .any(|span| span.code && span.text == "skagent batch -- ansible-playbook site.yml")
-    );
+    ensure!(note(&used_up)?.lines.iter().flatten().any(|span| span.code
+                && span.text.replace('\u{2060}', "") == "skagent batch -- ansible-playbook site.yml"
+                // Never broken at a hyphen.
+                && span.text.contains("-\u{2060}-\u{2060}")));
     // One a retry fixes closes by itself.
     let unplugged = Screen::of(&failed(Some(octopus()), github(), Failure::Unplugged));
     ensure!(unplugged.note.is_none() && unplugged.lingers.is_some());
