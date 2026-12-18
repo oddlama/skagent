@@ -573,7 +573,12 @@ other data its touch.
 - **Listed** by `REQUEST_IDENTITIES` with the others; held keys first where
   their unlock would sign a login for the connection (from this machine, or
   through a forwarded agent their unlock covers), keys whose security key is
-  plugged in next.
+  plugged in next. ssh reads a listing up to 256 KiB, and over it takes no
+  key at all, which 181 `ssh-mldsa44-ed25519` keys reach: the agent leaves
+  the last ones out and logs it (`frames::fitting`), and makes, recovers or
+  adds no derived key beyond 224 KiB of them (`MAX_LISTED_BYTES`, the rest
+  for sk keys), reckoning a key yet to be made at the largest one takes. A
+  file of more, from before, is read whole.
 - **Signing** through `Signer::run` with a job of its own: routing, bindings,
   pairing, PIN cache, retry guard, tickets, cancellation, `SHOWN` before the
   touch. The rules hold because the code is shared, as for decryptions.

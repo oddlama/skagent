@@ -10,10 +10,11 @@ use anyhow::{Context as _, Result, ensure};
 use signature::Verifier as _;
 use skagent::derived::{
     DerivationId, DerivedKey, DerivedKeys, DerivedSeed, Descriptor, KeyType, MAX_COMMENT_BYTES,
-    MAX_KEYS, MAX_RECOVERY_BYTES, MachineKey, Mode, NewKey, NoCredential, Permit, Policy, Recovery,
-    UnlockReply, decode_new_key_reply, decode_new_reply, decode_new_request,
-    decode_recover_request, decode_unlock_reply, decode_unlock_request, listed_credential,
-    new_reply, new_request, no_credential_reply, recover_request, unlock_reply, unlock_request,
+    MAX_IDENTITY_BYTES, MAX_KEYS, MAX_LISTED_BYTES, MAX_RECOVERY_BYTES, MachineKey, Mode, NewKey,
+    NoCredential, Permit, Policy, Recovery, UnlockReply, decode_new_key_reply, decode_new_reply,
+    decode_new_request, decode_recover_request, decode_unlock_reply, decode_unlock_request,
+    listed_credential, new_reply, new_request, no_credential_reply, recover_request, unlock_reply,
+    unlock_request,
 };
 use skagent::pin_cache::{CredentialKey, KeyId};
 use skagent_fido::SshCredential;
@@ -967,6 +968,123 @@ fn post_quantum_keys_are_remembered() -> Result<()> {
     std::fs::write(&broken, text.replacen(&pq_public, &classic_public, 1))?;
     let refused = DerivedKeys::remembered_in(broken);
     ensure!(refused.all().is_empty() && refused.check_room().is_err());
+    Ok(())
+}
+
+/// What a derived key takes of a listing is bounded: the largest one, a
+/// post-quantum key with the longest descriptor and comment, takes all of
+/// `MAX_IDENTITY_BYTES`.
+#[test]
+fn the_largest_key_takes_all_a_key_may_of_a_listing() -> Result<()> {
+    let largest = post_quantum_key(
+        1,
+        Policy::UnlockedDetached,
+        Some(&"x".repeat(MAX_COMMENT_BYTES)),
+    )?;
+    ensure!(
+        largest.listed_bytes() == MAX_IDENTITY_BYTES,
+        "{} bytes",
+        largest.listed_bytes()
+    );
+    ensure!(key(1, Some(&"x".repeat(MAX_COMMENT_BYTES)))?.listed_bytes() < MAX_IDENTITY_BYTES);
+    Ok(())
+}
+
+/// The known derived keys always fit into a listing ssh reads: the key
+/// that wouldn't isn't made, recovered or added, and room comes back with a
+/// removal. A file of more than fits, from before, is read whole.
+#[test]
+fn derived_keys_keep_to_what_a_listing_can_hold() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let file = directory.path().join("ssh.toml");
+    let mut known = DerivedKeys::remembered_in(file.clone());
+    // Keys of the largest size, so that the room is exact.
+    let largest = |byte: u8| {
+        post_quantum_key(
+            byte,
+            Policy::UnlockedDetached,
+            Some(&"x".repeat(MAX_COMMENT_BYTES)),
+        )
+    };
+    let mut byte = 0_u8;
+    while known.check_room().is_ok() {
+        byte = byte.checked_add(1).context("room for every byte")?;
+        known.add(largest(byte)?)?;
+    }
+    let listed: usize = known.all().iter().map(DerivedKey::listed_bytes).sum();
+    ensure!(listed <= MAX_LISTED_BYTES, "{listed} bytes");
+    ensure!(
+        listed + MAX_IDENTITY_BYTES > MAX_LISTED_BYTES,
+        "room was left"
+    );
+    let next = byte.checked_add(1).context("a byte for the next key")?;
+    let refused = known.add(largest(next)?);
+    ensure!(
+        refused.is_err_and(|error| format!("{error:#}").contains("wouldn't fit into the listing")),
+        "a key over the listing's room"
+    );
+    // A removal makes room, which another key takes; the removed one isn't
+    // recovered beyond it.
+    let last = largest(byte)?;
+    ensure!(known.remove(&last.key_data())?.is_some());
+    ensure!(known.check_room().is_ok());
+    // A load adds what the configuration names as far as it fits: one.
+    let after = next.checked_add(1).context("a byte after the next")?;
+    let configured = [next, after]
+        .into_iter()
+        .map(|byte| {
+            let key = largest(byte)?;
+            Ok(skagent::config::ConfiguredDerived {
+                fingerprint: key.fingerprint(),
+                descriptor: *key.descriptor(),
+                public: key.public().clone(),
+                comment: key.user_comment().map(str::to_owned),
+                security_key: None,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let additions = known.configured_additions(
+        &configured,
+        (&SshCredential::new(vec![9; 32])?, [8; 32]),
+        |_| true,
+    )?;
+    ensure!(
+        additions.len() == 1,
+        "{} configured keys added",
+        additions.len()
+    );
+    known.add(largest(next)?)?;
+    ensure!(
+        known.recover(last.descriptor()).is_err(),
+        "recovered beyond the room"
+    );
+    drop(known);
+
+    // More than fits, written before: read whole.
+    let text = std::fs::read_to_string(&file)?;
+    let more = directory.path().join("more.toml");
+    let mut extra = DerivedKeys::remembered_in(more.clone());
+    for extra_byte in 200..=210_u8 {
+        extra.add(post_quantum_key(extra_byte, Policy::Unlocked, None)?)?;
+    }
+    drop(extra);
+    let extra_text = std::fs::read_to_string(&more)?;
+    let entries = extra_text.find("[[key]]").context("no key in the file")?;
+    let combined = directory.path().join("combined.toml");
+    std::fs::write(
+        &combined,
+        format!("{text}{}", extra_text.get(entries..).unwrap_or_default()),
+    )?;
+    let read = DerivedKeys::remembered_in(combined);
+    ensure!(
+        read.all().len() == usize::from(byte) + 11,
+        "{} keys read",
+        read.all().len()
+    );
+    ensure!(
+        read.check_room().is_err(),
+        "room in a file over the listing's"
+    );
     Ok(())
 }
 

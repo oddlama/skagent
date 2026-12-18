@@ -131,3 +131,56 @@ async fn a_message_of_an_unknown_type_is_answered_with_failure() -> Result<()> {
     ensure!(body == [12, 0, 0, 0, 0], "{body:?}");
     agent.stop().await
 }
+
+/// An identity of an `ssh-ed25519` key of seed `byte` with a comment of
+/// `comment` bytes.
+fn identity(byte: u8, comment: usize) -> ssh_agent_lib::proto::Identity {
+    let key = ssh_agent_lib::ssh_key::private::Ed25519Keypair::from_seed(&[byte; 32]).public;
+    ssh_agent_lib::proto::Identity {
+        credential: ssh_agent_lib::proto::PublicCredential::Key(
+            ssh_agent_lib::ssh_key::public::KeyData::Ed25519(key),
+        ),
+        comment: "x".repeat(comment),
+    }
+}
+
+/// What a listing of `identities` takes: the message type, their number,
+/// each of them.
+fn listing_len(identities: &[ssh_agent_lib::proto::Identity]) -> Result<usize> {
+    use ssh_agent_lib::ssh_encoding::Encode as _;
+    identities.iter().try_fold(5_usize, |used, identity| {
+        Ok(used.saturating_add(identity.encoded_len()?))
+    })
+}
+
+/// A listing keeps to what ssh reads, 256 KiB and 2048 identities: over
+/// either it lists no key at all. The first ones are kept, in order.
+#[test]
+fn a_listing_keeps_to_what_ssh_reads() -> Result<()> {
+    use skagent::frames::{MAX_LISTED, fitting};
+    let limit = usize::try_from(MAX_MESSAGE_LEN)?;
+    let many: Vec<_> = (0..100_u8).map(|byte| identity(byte, 4000)).collect();
+    let (kept, left_out) = fitting(many.clone());
+    ensure!(left_out > 0 && kept.len() + left_out == many.len());
+    ensure!(
+        listing_len(&kept)? <= limit,
+        "{} bytes",
+        listing_len(&kept)?
+    );
+    let with_next = many.get(..kept.len() + 1).unwrap_or_default();
+    ensure!(listing_len(with_next)? > limit, "one more would have fit");
+    ensure!(
+        kept.as_slice() == many.get(..kept.len()).unwrap_or_default(),
+        "not the first ones"
+    );
+
+    let tiny: Vec<_> = (0..=MAX_LISTED)
+        .map(|index| identity(u8::try_from(index % 256).unwrap_or(0), 0))
+        .collect();
+    let (kept, left_out) = fitting(tiny);
+    ensure!(kept.len() == MAX_LISTED && left_out == 1);
+
+    let few: Vec<_> = (0..3_u8).map(|byte| identity(byte, 10)).collect();
+    ensure!(fitting(few.clone()) == (few, 0));
+    Ok(())
+}

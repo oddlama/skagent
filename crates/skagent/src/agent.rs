@@ -2562,12 +2562,23 @@ impl Session for AgentSession {
             duration_ms = crate::logging::millis(started.elapsed()),
             "listed the keys, those on a plugged-in security key first"
         );
-        Ok(held
+        let listed = held
             .iter()
             .map(DerivedKey::identity)
             .chain(ordered.iter().map(SkIdentity::identity))
             .chain(derived.iter().map(DerivedKey::identity))
-            .collect())
+            .collect();
+        // ssh takes no listing beyond its limit, and then no key at all.
+        let (listed, left_out) = crate::frames::fitting(listed);
+        if left_out > 0 {
+            tracing::warn!(
+                left_out,
+                listed = listed.len(),
+                "left keys out of the listing, the last ones in its order: ssh reads 256 KiB of \
+                 it at most, and nothing beyond"
+            );
+        }
+        Ok(listed)
     }
 
     async fn sign(&mut self, request: SignRequest) -> Result<Signature, AgentError> {

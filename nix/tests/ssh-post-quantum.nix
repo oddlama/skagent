@@ -305,6 +305,37 @@ pkgs.testers.runNixOSTest {
         assert len(composite) == 4 + 19 + 4 + 1344, len(composite)
         assert base64.b64decode(other.split()[1])[-32:] != composite[-32:]
 
+    with subtest("a listing ssh reads whole: more keys than fit into 256 KiB leave the last ones out"):
+        # 181 post-quantum keys, more than skagent makes now, in a file as an
+        # agent before could have written it: read whole, listed as far as
+        # ssh reads, never all refused.
+        stop_agent("skagent-fresh")
+        entry = machine.succeed(f"cat {state}").split("public-key = ")[0].split("[[key]]")[1]
+        status, lines = alice(
+            'for i in $(seq 181); do ssh-keygen -q -t mldsa44-ed25519 -N "" -C "" -f ~/many'
+            " && cat ~/many.pub && rm ~/many ~/many.pub; done"
+        )
+        assert status == 0, lines
+        publics = lines.split()
+        publics = [" ".join(publics[i:i + 2]) for i in range(0, len(publics), 2)]
+        assert len(publics) == 181, len(publics)
+        machine.succeed(f"truncate -s 0 {state}")
+        for start in range(0, 181, 20):
+            chunk = "".join(
+                f'[[key]]{entry}public-key = "{public}"\ncomment = "skagent:v1:portable:touch:mldsa44-ed25519:{index:032x}"\n'
+                for index, public in enumerate(publics[start:start + 20], start)
+            )
+            machine.succeed(f"printf %s {shlex.quote(chunk)} >> {state}")
+        start_agent("skagent-many")
+        units.append("skagent-many")
+        status, out = alice("ssh-add -l")
+        assert status == 0, out
+        shown = len(out.splitlines())
+        assert 170 < shown < 181, (shown, out[:200])
+        assert "left keys out of the listing" in journal("skagent-many")
+        assert "can't read the derived SSH keys" not in journal("skagent-many")
+        stop_agent("skagent-many")
+
     with subtest("PINs never reach the journal"):
         for unit in units:
             assert "${pin}" not in messages(unit), unit

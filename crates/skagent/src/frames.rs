@@ -7,11 +7,16 @@
 //! follows the message boundaries as the bytes go by and fails the read as
 //! soon as a length above [`MAX_MESSAGE_LEN`] arrives, like OpenSSH's
 //! ssh-agent does (`AGENT_MAX_LEN`). The library then drops the connection.
+//!
+//! The same limit holds for answers, which ssh refuses whole over it: a
+//! listing keeps to it ([`fitting`]).
 
 use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 
+use ssh_agent_lib::proto::Identity;
+use ssh_agent_lib::ssh_encoding::Encode as _;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 /// Longest message accepted, without its length prefix (OpenSSH:
@@ -20,6 +25,37 @@ pub const MAX_MESSAGE_LEN: u32 = 256 * 1024;
 
 /// Bytes in a message's length prefix.
 const LENGTH_PREFIX: usize = 4;
+
+/// The most identities OpenSSH takes from one listing
+/// (`MAX_AGENT_IDENTITIES`).
+pub const MAX_LISTED: usize = 2048;
+
+/// The identities of `listed`, in its order, that fit into one listing
+/// ssh reads: OpenSSH takes no answer longer than [`MAX_MESSAGE_LEN`] and
+/// none of more than [`MAX_LISTED`] identities (`authfd.c`), and then lists
+/// no key at all. Also how many were left out, from the end.
+#[must_use]
+pub fn fitting(listed: Vec<Identity>) -> (Vec<Identity>, usize) {
+    let total = listed.len();
+    // The message type and the number of identities.
+    let mut used: usize = 1 + 4;
+    let limit = usize::try_from(MAX_MESSAGE_LEN).unwrap_or(usize::MAX);
+    let mut kept = Vec::new();
+    for identity in listed {
+        let next = identity
+            .encoded_len()
+            .ok()
+            .and_then(|size| used.checked_add(size))
+            .filter(|next| *next <= limit);
+        let Some(next) = next.filter(|_| kept.len() < MAX_LISTED) else {
+            break;
+        };
+        used = next;
+        kept.push(identity);
+    }
+    let left_out = total.saturating_sub(kept.len());
+    (kept, left_out)
+}
 
 /// A stream that refuses agent messages longer than [`MAX_MESSAGE_LEN`].
 /// Bytes pass through unchanged; writes aren't looked at.

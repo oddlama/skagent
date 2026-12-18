@@ -61,6 +61,17 @@ pub const MAX_KEYS: usize = 256;
 /// Longest comment of a derived key, in bytes.
 pub const MAX_COMMENT_BYTES: usize = 256;
 
+/// The most the known derived keys take of a listing (the answer to
+/// `REQUEST_IDENTITIES`), which ssh reads up to 256 KiB and not at all
+/// beyond ([`crate::frames::fitting`]): the rest is for sk keys. A key that
+/// would take more isn't made, recovered or added.
+pub const MAX_LISTED_BYTES: usize = 224 * 1024;
+
+/// The most one derived key takes of a listing: an `ssh-mldsa44-ed25519`
+/// key (its blob, 1371 bytes, as a string) with the longest descriptor (86
+/// bytes) and comment, after a space, as a string.
+pub const MAX_IDENTITY_BYTES: usize = 4 + 1371 + 4 + 86 + 1 + MAX_COMMENT_BYTES;
+
 /// Bytes of a derivation id.
 pub const DERIVATION_ID_BYTES: usize = 16;
 
@@ -833,6 +844,13 @@ impl DerivedKey {
         self.comment.as_deref()
     }
 
+    /// What its entry takes of a listing ([`DerivedKey::identity`]).
+    #[must_use]
+    pub fn listed_bytes(&self) -> usize {
+        use ssh_agent_lib::ssh_encoding::Encode as _;
+        self.identity().encoded_len().unwrap_or(usize::MAX)
+    }
+
     /// The `REQUEST_IDENTITIES` entry for this key.
     #[must_use]
     pub fn identity(&self) -> Identity {
@@ -1057,12 +1075,37 @@ impl DerivedKeys {
     ///
     /// Returns an error naming why not.
     pub fn check_room(&self) -> Result<()> {
+        self.check_room_for(MAX_IDENTITY_BYTES)
+    }
+
+    /// [`DerivedKeys::check_room`] for a key that takes `listed` bytes of a
+    /// listing.
+    fn check_room_for(&self, listed: usize) -> Result<()> {
         if let Store::Unusable { reason } = &self.store {
             bail!("{reason}");
         }
         ensure!(
             self.known.len().saturating_add(self.removed.len()) < MAX_KEYS,
             "skagent knows {MAX_KEYS} derived keys already, removed ones included"
+        );
+        self.fits_listing(listed)
+    }
+
+    /// What the known keys take of a listing.
+    fn listed_bytes(&self) -> usize {
+        self.known
+            .iter()
+            .map(DerivedKey::listed_bytes)
+            .fold(0, usize::saturating_add)
+    }
+
+    /// Fails unless a key that takes `listed` bytes of a listing fits next
+    /// to the known ones ([`MAX_LISTED_BYTES`]).
+    fn fits_listing(&self, listed: usize) -> Result<()> {
+        ensure!(
+            self.listed_bytes().saturating_add(listed) <= MAX_LISTED_BYTES,
+            "another derived key wouldn't fit into the listing of keys ssh reads (256 KiB, sk \
+             keys included): remove one first"
         );
         Ok(())
     }
@@ -1180,7 +1223,15 @@ impl DerivedKeys {
     ///
     /// Returns an error naming why not.
     pub fn check(&self, key: &DerivedKey) -> Result<()> {
-        self.check_room()?;
+        self.check_room_for(key.listed_bytes())?;
+        self.check_consistent(key)
+    }
+
+    /// Whether `key` agrees with the keys known and removed: no public key
+    /// or descriptor twice, one public key for its credential. What a file
+    /// is read by, which no limit of room refuses: a file of more keys than
+    /// make fits now is read whole.
+    fn check_consistent(&self, key: &DerivedKey) -> Result<()> {
         ensure!(
             !self.every().any(|known| known.public == key.public
                 || (known.credential == key.credential && known.descriptor == key.descriptor)),
@@ -1318,6 +1369,7 @@ impl DerivedKeys {
             return Ok(Vec::new());
         }
         let room = MAX_KEYS.saturating_sub(self.every().count());
+        let mut listed = self.listed_bytes();
         configured
             .iter()
             .filter(|named| named.security_key.as_deref().is_none_or(&holds))
@@ -1337,6 +1389,14 @@ impl DerivedKeys {
                 .map(DerivedKey::unverified)
             })
             .take(room)
+            // As many as fit into a listing.
+            .take_while(|key| {
+                let Ok(key) = key else {
+                    return true;
+                };
+                listed = listed.saturating_add(key.listed_bytes());
+                listed <= MAX_LISTED_BYTES
+            })
             .collect()
     }
 
@@ -1407,6 +1467,7 @@ impl DerivedKeys {
         };
         let mut removed = self.removed.clone();
         let recovered = removed.remove(position);
+        self.fits_listing(recovered.listed_bytes())?;
         let mut known = self.known.clone();
         known.push(recovered.clone());
         self.store
@@ -1518,7 +1579,7 @@ fn read_remembered(file: &Path) -> Result<(Vec<DerivedKey>, Vec<DerivedKey>, Opt
         } else {
             key
         };
-        known.check(&key)?;
+        known.check_consistent(&key)?;
         if remembered.removed {
             known.removed.push(key);
         } else {
