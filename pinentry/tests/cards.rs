@@ -14,8 +14,8 @@ use jiff::civil::date;
 use jiff::tz::TimeZone;
 use skagent_pinentry::fit::{HEIGHT, fit, note_height, window_height};
 use skagent_pinentry::screen::{
-    Badge, Close, Field, Frame, Line, Mark, Note, NoteIcon, Picture, Ring, RowIcon, Screen, Slot,
-    Tone, Value, clock, line_text, scope_words, text_of, until,
+    Badge, Close, Field, Frame, Hours, Line, Mark, Note, NoteIcon, Picture, Ring, RowIcon, Screen,
+    Slot, Tone, Value, clock, line_text, scope_words, text_of, until,
 };
 use skagent_popup::{
     Batched, CommandLine, Counted, Failure, Grant, Granted, Key, KeyKind, Request, Scope,
@@ -207,19 +207,19 @@ fn the_receipt_says_the_grant_is_in_place_and_how_to_end_it() -> Result<()> {
 #[test]
 fn when_it_ends_is_a_clock_time_and_under_an_hour_also_how_soon() -> Result<()> {
     let now = evening()?;
-    ensure!(clock(Duration::from_hours(1), &now) == "23:04");
-    ensure!(clock(Duration::from_mins(40), &now) == "22:44");
+    ensure!(clock(Duration::from_hours(1), &now, Hours::TwentyFour) == "23:04");
+    ensure!(clock(Duration::from_mins(40), &now, Hours::TwentyFour) == "22:44");
     // Past midnight, still within a day: the time alone.
-    ensure!(clock(Duration::from_hours(8), &now) == "06:04");
+    ensure!(clock(Duration::from_hours(8), &now, Hours::TwentyFour) == "06:04");
     // More than a day away: the day too.
-    ensure!(clock(Duration::from_hours(30), &now) == "Sun 04:04");
+    ensure!(clock(Duration::from_hours(30), &now, Hours::TwentyFour) == "Sun 04:04");
     ensure!(until(Duration::from_hours(1), "23:04") == "23:04 at the latest");
     ensure!(until(Duration::from_mins(40), "22:44") == "in 40 min, at 22:44 at the latest");
     // The popup's own time zone.
     let berlin = date(2026, 12, 18)
         .at(22, 4, 0, 0)
         .to_zoned(TimeZone::get("Europe/Berlin").unwrap_or(TimeZone::fixed(jiff::tz::offset(1))))?;
-    ensure!(clock(Duration::from_hours(1), &berlin) == "23:04");
+    ensure!(clock(Duration::from_hours(1), &berlin, Hours::TwentyFour) == "23:04");
     let soon = Screen::at(
         &pin_granting(
             github(),
@@ -666,7 +666,7 @@ fn making_keys_say_touch_each_time_it_blinks_and_finishing_says_nothing_new() ->
             .is_some_and(|identity| identity.label == "work laptop")
     );
     let finishing = Request::Create {
-        finish: true,
+        finish: Some(true),
         command: None,
     };
     let touch = Screen::at(&touch_granting(identity(), finishing.clone(), None), &now);
@@ -827,5 +827,97 @@ fn locked_says_the_way_out_and_its_price_amber() -> Result<()> {
                 "Reset it with the tool for Nitrokey 3."
             ]
     );
+    Ok(())
+}
+
+/// Clock times follow the locale: 12 hours where its territory writes them
+/// so (US readers read "23:04" more slowly), else 24.
+#[test]
+fn clock_times_follow_the_locale() -> Result<()> {
+    let now = evening()?;
+    ensure!(clock(Duration::from_hours(1), &now, Hours::Twelve) == "11:04\u{a0}PM");
+    ensure!(clock(Duration::from_hours(12), &now, Hours::Twelve) == "10:04\u{a0}AM");
+    ensure!(clock(Duration::from_hours(30), &now, Hours::Twelve) == "Sun 4:04\u{a0}AM");
+    let of = |values: &[(&str, &str)]| {
+        let values: Vec<(String, String)> = values
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
+        Hours::of_locale(move |name| {
+            values
+                .iter()
+                .find(|(known, _)| known == name)
+                .map(|(_, value)| value.clone())
+        })
+    };
+    ensure!(of(&[("LANG", "en_US.UTF-8")]) == Hours::Twelve);
+    ensure!(of(&[("LANG", "de_DE.UTF-8")]) == Hours::TwentyFour);
+    ensure!(of(&[("LANG", "en_GB.UTF-8")]) == Hours::TwentyFour);
+    // LC_TIME before LANG, LC_ALL before both; an empty one doesn't count.
+    ensure!(of(&[("LANG", "de_DE.UTF-8"), ("LC_TIME", "en_US.UTF-8")]) == Hours::Twelve);
+    ensure!(of(&[("LC_TIME", "en_US.UTF-8"), ("LC_ALL", "en_GB.UTF-8")]) == Hours::TwentyFour);
+    ensure!(of(&[("LC_ALL", ""), ("LANG", "en_CA.UTF-8@x")]) == Hours::Twelve);
+    ensure!(of(&[]) == Hours::TwentyFour);
+    let screen = Screen::at_in(
+        &pin_granting(github(), no_touch(false, false)),
+        &now,
+        Hours::Twelve,
+    );
+    ensure!(
+        lines(note(&screen)?)
+            == ["Until you lock the screen or unplug the key, 11:04\u{a0}PM at the latest."]
+    );
+    Ok(())
+}
+
+/// Before the PIN skagent doesn't know whether the security key holds an
+/// identity to finish: words that hold either way.
+#[test]
+fn an_identity_is_set_up_until_skagent_knows_which() -> Result<()> {
+    let pin = |finish| State::Pin {
+        key: identity(),
+        request: Request::Create {
+            finish,
+            command: None,
+        },
+        security_key: Some(desk()),
+        mistake: None,
+        grant: None,
+        warning: None,
+    };
+    let set_up = Screen::of(&pin(None));
+    ensure!(text_of(&set_up.headline) == "Set up an age identity");
+    ensure!(
+        set_up
+            .message
+            .as_ref()
+            .is_some_and(|message| message.text == "Touch the key each time it blinks")
+    );
+    ensure!(text_of(&Screen::of(&pin(Some(false))).headline) == "Create a new age identity");
+    ensure!(
+        read(&text_of(&Screen::of(&pin(Some(true))).headline))
+            == "Finish the age identity Desk 5C NFC holds"
+    );
+    Ok(())
+}
+
+/// A window that couldn't grow for the card fails the request, and says
+/// why in the popup's own frame: it closes by itself.
+#[test]
+fn no_room_for_the_card_is_said_in_the_frame() -> Result<()> {
+    let screen = Screen::of(&State::Failed {
+        key: Some(octopus()),
+        security_key: Some(desk()),
+        reason: Failure::NoRoom,
+        request: Some(github()),
+        named: None,
+        used_up: None,
+    });
+    ensure!(text_of(&screen.headline) == "Couldn’t log in to github.com");
+    let Some(Line::Plain(line)) = &screen.line else {
+        bail!("{:?}", screen.line);
+    };
+    ensure!(read(&text_of(&line.words)) == "The screen had no room to show what agreeing allows");
+    ensure!(screen.note.is_none() && screen.lingers.is_some());
     Ok(())
 }

@@ -742,7 +742,7 @@ fn making(name: &str) -> Option<State> {
         command: Some(words(&["skagent", "ssh", "new", "--comment=work laptop"])),
     };
     let finishing = Request::Create {
-        finish: true,
+        finish: Some(true),
         command: Some(ran("skagent age new")),
     };
     let this_machine = of_kind(false, true, false);

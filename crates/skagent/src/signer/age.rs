@@ -147,9 +147,10 @@ pub(crate) struct Derived {
 
 /// `identity` as the popup shows it: its recipient cut short where an SSH
 /// key has its fingerprint.
-/// Creating an age identity for `command`, or finishing one the security
-/// key holds: what the prompt, the popup and errors say.
-fn identity_creating(command: Option<&CommandLine>, finish: bool) -> Creating<'static> {
+/// Setting up an age identity for `command`: creating it, finishing one
+/// the security key holds, or (`None`) not known yet. What the prompt, the
+/// popup and errors say.
+fn identity_creating(command: Option<&CommandLine>, finish: Option<bool>) -> Creating<'static> {
     Creating {
         request: creating_identity(command, finish),
         what: "a new age identity",
@@ -160,9 +161,10 @@ fn identity_creating(command: Option<&CommandLine>, finish: bool) -> Creating<'s
     }
 }
 
-/// Creating an age identity, as the popup shows it, for `command`; or
-/// finishing one the security key holds.
-fn creating_identity(command: Option<&CommandLine>, finish: bool) -> Request {
+/// Setting up an age identity, as the popup shows it, for `command`:
+/// creating it, finishing one the security key holds, or (`None`) not
+/// known yet.
+fn creating_identity(command: Option<&CommandLine>, finish: Option<bool>) -> Request {
     Request::Create {
         finish,
         command: command.cloned(),
@@ -520,7 +522,7 @@ impl Signer {
                 session,
                 Shown::Finding {
                     key: key.clone(),
-                    request: creating_identity(command.as_ref(), false),
+                    request: creating_identity(command.as_ref(), None),
                     // Whichever security key is plugged in.
                     security_key: None,
                 },
@@ -549,7 +551,7 @@ impl Signer {
                         &ticket,
                         Some(key),
                         security_key,
-                        Some(creating_identity(command.as_ref(), false)),
+                        Some(creating_identity(command.as_ref(), None)),
                     )
                 {
                     show_best_effort(session, state);
@@ -567,7 +569,7 @@ impl Signer {
         mut session: Option<&mut PopupSession>,
         security_key: &mut Option<skagent_popup::SecurityKey>,
     ) -> Result<CreatedIdentity> {
-        let creating = identity_creating(command, false);
+        let creating = identity_creating(command, None);
         // Listing takes the PIN and no touch, so a wrong PIN or an identity
         // that exists already never asks for one.
         let Opened {
@@ -593,12 +595,9 @@ impl Signer {
         let device_name = self.device_name(&routed);
         // Finishing an identity the security key holds says so: one touch,
         // nothing created.
-        let finishing = identity_creating(command, true);
-        let creating = if matches!(plan, Plan::Finish(..)) {
-            &finishing
-        } else {
-            &creating
-        };
+        // Known now: created, or finished.
+        let decided = identity_creating(command, Some(matches!(plan, Plan::Finish(..))));
+        let creating = &decided;
         let shown = Touches {
             ticket,
             key,

@@ -595,7 +595,7 @@ fn creating_an_identity_and_loading_keys_say_so() -> Result<()> {
     let state = State::Pin {
         key: key(None, "New age identity"),
         request: Request::Create {
-            finish: false,
+            finish: None,
             command: None,
         },
         security_key: Some(desk()),
@@ -604,7 +604,8 @@ fn creating_an_identity_and_loading_keys_say_so() -> Result<()> {
         warning: None,
     };
     let screen = Screen::of(&state);
-    ensure!(headline(&screen) == "Create a new age identity");
+    // Before the PIN skagent doesn't know whether it creates or finishes.
+    ensure!(headline(&screen) == "Set up an age identity");
     ensure!(command(&screen)?.text() == "skagent age new");
     // A key being made has its name in the footer, as the agent sends it.
     let ssh = Screen::of(&State::Touch {
@@ -1095,7 +1096,7 @@ fn outcomes_keep_the_target_and_close_by_themselves() -> Result<()> {
         (agenix(), "Decrypted wifi.age"),
         (
             Request::Create {
-                finish: false,
+                finish: Some(false),
                 command: None,
             },
             "Created a new age identity",
@@ -1237,7 +1238,7 @@ fn failures_say_what_couldnt_be_done() -> Result<()> {
         (agenix(), "Couldn’t decrypt wifi.age"),
         (
             Request::Create {
-                finish: false,
+                finish: Some(false),
                 command: None,
             },
             "Couldn’t create the identity",

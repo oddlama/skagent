@@ -746,6 +746,8 @@ enum Doing<'state> {
     Create,
     /// Reading the recipient of an age identity the security key holds.
     Finish,
+    /// One or the other, before skagent knows which.
+    SetUp,
     CreateSshKey,
     RecoverSshKey,
     Unlock {
@@ -770,8 +772,14 @@ impl<'state> Doing<'state> {
             Some(Request::Decrypt {
                 by: Requester::Forwarded { host, .. },
             }) => Self::DecryptFor { host },
-            Some(Request::Create { finish: true, .. }) => Self::Finish,
-            Some(Request::Create { .. }) => Self::Create,
+            Some(Request::Create {
+                finish: Some(true), ..
+            }) => Self::Finish,
+            Some(Request::Create {
+                finish: Some(false),
+                ..
+            }) => Self::Create,
+            Some(Request::Create { finish: None, .. }) => Self::SetUp,
             Some(Request::CreateSshKey { .. }) => Self::CreateSshKey,
             Some(Request::RecoverSshKey { .. }) => Self::RecoverSshKey,
             Some(Request::Unlock { .. }) => Self::Unlock {
@@ -811,6 +819,10 @@ impl<'state> Doing<'state> {
             Self::RecoverSshKey => vec![
                 Words::plain("Recover "),
                 Words::target("an SSH key", Breaks::Spaces),
+            ],
+            Self::SetUp => vec![
+                Words::plain("Set up "),
+                Words::target("an age identity", Breaks::Spaces),
             ],
             Self::Finish => {
                 let mut words = vec![
@@ -882,6 +894,10 @@ impl<'state> Doing<'state> {
                 Words::plain("Finished "),
                 Words::target("the age identity", Breaks::Spaces),
             ],
+            Self::SetUp => vec![
+                Words::plain("Set up "),
+                Words::target("an age identity", Breaks::Spaces),
+            ],
             Self::Unlock { label } => vec![
                 Words::plain("Unlocked "),
                 Words::target(*label, Breaks::Spaces),
@@ -920,6 +936,7 @@ impl<'state> Doing<'state> {
             }
             Self::Create => vec![Words::plain("Couldn’t create the identity")],
             Self::Finish => vec![Words::plain("Couldn’t finish the identity")],
+            Self::SetUp => vec![Words::plain("Couldn’t set up the identity")],
             Self::CreateSshKey => vec![
                 Words::plain("Couldn’t make "),
                 Words::target("a new SSH key", Breaks::Spaces),
@@ -938,7 +955,11 @@ impl<'state> Doing<'state> {
     const fn age(&self) -> bool {
         matches!(
             self,
-            Self::Decrypt { .. } | Self::DecryptFor { .. } | Self::Create | Self::Finish
+            Self::Decrypt { .. }
+                | Self::DecryptFor { .. }
+                | Self::Create
+                | Self::Finish
+                | Self::SetUp
         )
     }
 }
@@ -1338,21 +1359,64 @@ pub fn until(lasts: Duration, at: &str) -> String {
     }
 }
 
-/// The clock time `lasts` after `now`, in hours and minutes (`23:04`),
-/// with the day where it is more than a day away (`Sat 09:12`). A time
-/// beyond what the calendar holds is said as how long it is.
+/// How clock times are written: as the system's locale has them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Hours {
+    /// `23:04`.
+    #[default]
+    TwentyFour,
+    /// `11:04 PM`.
+    Twelve,
+}
+
+/// Locales whose territory writes the time in 12 hours: language and
+/// territory, as glibc's locales have them.
+const TWELVE_HOURS: [&str; 8] = [
+    "en_US", "es_US", "en_CA", "en_AU", "en_NZ", "en_PH", "fil_PH", "en_IN",
+];
+
+impl Hours {
+    /// As the locale for times says (`LC_ALL`, else `LC_TIME`, else
+    /// `LANG`), which `variable` looks up: 12 hours where its language and
+    /// territory write them so, else 24.
+    #[must_use]
+    pub fn of_locale(variable: impl Fn(&str) -> Option<String>) -> Self {
+        let locale = ["LC_ALL", "LC_TIME", "LANG"]
+            .into_iter()
+            .find_map(|name| variable(name).filter(|value| !value.is_empty()));
+        let Some(locale) = locale else {
+            return Self::TwentyFour;
+        };
+        // `en_US.UTF-8@euro`: language and territory alone.
+        let named = locale.split(['.', '@']).next().unwrap_or_default();
+        if TWELVE_HOURS.contains(&named) {
+            Self::Twelve
+        } else {
+            Self::TwentyFour
+        }
+    }
+}
+
+/// The clock time `lasts` after `now`, in hours and minutes as `hours`
+/// says (`23:04`, `11:04 PM`), with the day where it is more than a day
+/// away (`Sat 09:12`). A time beyond what the calendar holds is said as how
+/// long it is.
 #[must_use]
-pub fn clock(lasts: Duration, now: &Zoned) -> String {
+pub fn clock(lasts: Duration, now: &Zoned, hours: Hours) -> String {
     let Some(at) = jiff::SignedDuration::try_from(lasts)
         .ok()
         .and_then(|lasts| now.checked_add(lasts).ok())
     else {
         return format!("in {}", about(lasts.as_secs()));
     };
+    let time = match hours {
+        Hours::TwentyFour => "%H:%M",
+        Hours::Twelve => "%-I:%M\u{a0}%p",
+    };
     if lasts < Duration::from_hours(24) {
-        at.strftime("%H:%M").to_string()
+        at.strftime(time).to_string()
     } else {
-        at.strftime("%a %H:%M").to_string()
+        at.strftime(&format!("%a {time}")).to_string()
     }
 }
 
@@ -1405,7 +1469,7 @@ struct Context<'state> {
     /// What the user has to see before they agree.
     warned: Option<Warning>,
     /// When the state came, for when a grant ends.
-    now: Option<&'state Zoned>,
+    now: Option<(&'state Zoned, Hours)>,
 }
 
 impl<'state> Context<'state> {
@@ -1430,7 +1494,7 @@ impl<'state> Context<'state> {
     fn granting(
         self,
         (grant, warned): (Option<&'state Grant>, Option<Warning>),
-        now: &'state Zoned,
+        now: (&'state Zoned, Hours),
     ) -> Self {
         Self {
             grant,
@@ -1451,9 +1515,10 @@ impl<'state> Context<'state> {
     fn ends(&self) -> Option<(Duration, String)> {
         let grant = self.grant?;
         let lasts = Duration::from_millis(grant.lasts_ms);
-        let at = self
-            .now
-            .map_or_else(|| about(lasts.as_secs()), |now| clock(lasts, now));
+        let at = self.now.map_or_else(
+            || about(lasts.as_secs()),
+            |(now, hours)| clock(lasts, now, hours),
+        );
         Some((lasts, at))
     }
 
@@ -1623,7 +1688,9 @@ impl<'state> Context<'state> {
             Request::Decrypt {
                 by: Requester::Forwarded { .. },
             } => None,
-            Request::Create { finish: true, .. } => Some(Line::Plain(Plain::said(
+            Request::Create {
+                finish: Some(true), ..
+            } => Some(Line::Plain(Plain::said(
                 "It was made before. One touch reads its recipient.",
             ))),
             Request::Create { command, .. } => skagent_line(command.as_ref(), ["age", "new"]),
@@ -1782,7 +1849,11 @@ impl<'state> Context<'state> {
                 screen.message = Some(Message::warning("A remote host is using your unlocked key"));
             }
         }
-        if matches!(self.doing, Doing::Create | Doing::CreateSshKey) && screen.message.is_none() {
+        if matches!(
+            self.doing,
+            Doing::Create | Doing::SetUp | Doing::CreateSshKey
+        ) && screen.message.is_none()
+        {
             screen.message = Some(Message::neutral("Touch the key each time it blinks"));
         }
         if self.doing == Doing::Finish && !by_pin {
@@ -2183,7 +2254,14 @@ impl Screen {
     /// as a clock time from there.
     #[must_use]
     pub fn at(state: &State, now: &Zoned) -> Self {
-        let mut screen = compose(state, now);
+        Self::at_in(state, now, Hours::TwentyFour)
+    }
+
+    /// The screen for `state`, arrived at `now`, its clock times written as
+    /// `hours` says.
+    #[must_use]
+    pub fn at_in(state: &State, now: &Zoned, hours: Hours) -> Self {
+        let mut screen = compose(state, (now, hours));
         screen.announcement = screen.announce();
         screen
     }
@@ -2243,7 +2321,7 @@ impl Screen {
     clippy::too_many_lines,
     reason = "one arm per state, each a few lines: apart they say less"
 )]
-fn compose(state: &State, now: &Zoned) -> Screen {
+fn compose(state: &State, now: (&Zoned, Hours)) -> Screen {
     match state {
         State::Finding {
             key,
@@ -2894,6 +2972,7 @@ fn failed(
         Failure::TpmOtherKey => format!("This machine’s TPM gives another key than {label}"),
         Failure::BatchUsedUp => "The batch made what it was started for".to_owned(),
         Failure::TpmUnavailable => "This machine’s TPM can’t be opened".to_owned(),
+        Failure::NoRoom => "The screen had no room to show what agreeing allows".to_owned(),
         Failure::Other => "Something went wrong. See skagent’s log.".to_owned(),
     };
     context.ending(
@@ -2991,6 +3070,7 @@ fn to_act_on(
         | Failure::Unrecognized
         | Failure::NotForIdentity
         | Failure::AnotherIdentity
+        | Failure::NoRoom
         | Failure::Other => return None,
     };
     Some(acted_on)

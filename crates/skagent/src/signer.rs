@@ -3317,6 +3317,12 @@ fn failure(error: &anyhow::Error, kind: Option<ErrorKind>) -> Failure {
     if unrecognized.is_some() {
         return Failure::Unrecognized;
     }
+    if error
+        .chain()
+        .any(<dyn std::error::Error>::is::<crate::popup::NoRoom>)
+    {
+        return Failure::NoRoom;
+    }
     if let Some(failure) = to_act_on(error) {
         return failure;
     }

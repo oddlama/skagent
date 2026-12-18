@@ -294,13 +294,13 @@ fn after_ssh_key(mode: Mode) -> &'static str {
     match mode {
         Mode::Portable => {
             "The descriptor isn't secret: with it, the security key makes the key again on any \
-             machine (skagent ssh recover). Without the security key nobody can: make a key on \
-             a second security key too, and add both lines."
+             machine (skagent ssh recover). Without the security key nobody can. Make a key on \
+             a second security key too, as a backup? Add both to your servers."
         }
         Mode::Host => {
             "The descriptor isn't secret: with it, the security key makes the key again on this \
              machine (skagent ssh recover), as long as its TPM isn't cleared. Make a key on a \
-             second security key too, and add both lines."
+             second security key too, as a backup? Add both to your servers."
         }
     }
 }

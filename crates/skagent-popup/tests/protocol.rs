@@ -447,6 +447,7 @@ fn failure_reasons_have_their_names_on_the_wire() -> Result<()> {
         (Failure::TpmOtherKey, "tpm-other-key"),
         (Failure::BatchUsedUp, "batch-used-up"),
         (Failure::TpmUnavailable, "tpm-unavailable"),
+        (Failure::NoRoom, "no-room"),
         (Failure::Other, "other"),
     ] {
         let state = State::Failed {
@@ -567,7 +568,7 @@ fn creating_an_identity_is_a_request_kind_of_its_own() -> Result<()> {
         state: Box::new(State::Signed {
             key: key(),
             request: Request::Create {
-                finish: false,
+                finish: None,
                 command: None,
             },
             security_key: None,
@@ -1130,7 +1131,7 @@ fn finishing_an_identity_is_creating_one_that_says_so() -> Result<()> {
     let message = show(State::Touch {
         key: key(),
         request: Request::Create {
-            finish: true,
+            finish: Some(true),
             command: Some(words(&["skagent", "age", "new"])),
         },
         security_key: Some(desk()),
@@ -1197,6 +1198,7 @@ fn what_the_user_has_to_act_on_stays() -> Result<()> {
         Failure::Unrecognized,
         Failure::NotForIdentity,
         Failure::AnotherIdentity,
+        Failure::NoRoom,
         Failure::Other,
     ] {
         ensure!(!reason.to_act_on() && !failed(reason).stays(), "{reason:?}");
@@ -1222,5 +1224,43 @@ fn what_the_user_has_to_act_on_stays() -> Result<()> {
             .iter()
             .any(|state| matches!(state, State::Signed { .. }) && state.stays())
     );
+    Ok(())
+}
+
+/// A popup whose window couldn't grow for the card says so for the state,
+/// which it never says it shows.
+#[test]
+fn no_room_is_an_answer_of_its_own() -> Result<()> {
+    ensure!(skagent_popup::no_room_line(7) == "NOROOM 7\n");
+    ensure!(matches!(
+        parse_intent(b"NOROOM 7")?,
+        Intent::NoRoom { seq: 7 }
+    ));
+    ensure!(parse_intent(b"NOROOM").is_err());
+    Ok(())
+}
+
+/// Before the PIN, whether an age identity is created or finished isn't
+/// known: absent then, said once it is.
+#[test]
+fn an_identity_is_set_up_before_it_is_known_which() -> Result<()> {
+    for (finish, wire) in [
+        (None, r#""request":{"kind":"create"}"#),
+        (Some(false), r#""request":{"kind":"create","finish":false}"#),
+        (Some(true), r#""request":{"kind":"create","finish":true}"#),
+    ] {
+        let message = show(State::Signed {
+            key: key(),
+            request: Request::Create {
+                finish,
+                command: None,
+            },
+            security_key: None,
+            grant: None,
+        });
+        let line = line_of(&message)?;
+        ensure!(line.contains(wire), "{line}");
+        ensure!(decode_message(&line)? == message, "{line}");
+    }
     Ok(())
 }

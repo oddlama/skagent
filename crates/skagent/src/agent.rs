@@ -1938,12 +1938,12 @@ impl AgentSession {
             None => decryption_purpose(&by),
         };
         // Only the device work is cut short when the client leaves.
-        let (derived, last_word) = Hangup::unless_closed(
+        let (derived, last_word) = Box::pin(Hangup::unless_closed(
             self.hangup.as_ref(),
             self.shared
                 .signer
                 .derive(identity, by, member.map(Offer::of), ticket.clone(), follows),
-        )
+        ))
         .await?;
         // Only now is it known what the touch was good for.
         let starting = member.map(|member| Starting {

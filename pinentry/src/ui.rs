@@ -37,9 +37,9 @@ use crate::fuse::{self, Outline};
 use crate::motion::{CROSSFADE, Pose, Tween, ease_out, fraction, phase};
 use crate::pin::PinInput;
 use crate::screen::{
-    Badge, Breaks, Close, Detail, Face, Field, Fingerprint, Frame, Fuse, Glyph, Identity, Line,
-    Look, Mark, Note, NoteIcon, NoteRow, Picture, Plain, Ring, RowIcon, Screen, Slot, Span, Tone,
-    Value, Words, card_hint, glyph, text_of,
+    Badge, Breaks, Close, Detail, Face, Field, Fingerprint, Frame, Fuse, Glyph, Hours, Identity,
+    Line, Look, Mark, Note, NoteIcon, NoteRow, Picture, Plain, Ring, RowIcon, Screen, Slot, Span,
+    Tone, Value, Words, card_hint, glyph, text_of,
 };
 use crate::theme::{Fonts, Mode, Theme};
 
@@ -99,6 +99,34 @@ struct Shown {
     before: Option<Screen>,
     /// What fits of `screen`.
     fitted: Option<Fitted>,
+    /// How long its countdown stood still while the pointer rested on its
+    /// card, so far.
+    paused: Duration,
+    /// Since when it stands still, while it does.
+    paused_since: Option<Instant>,
+}
+
+impl Shown {
+    /// How long it has been shown, less the time its countdown stood
+    /// still: what the closing ring and a final screen's moment count.
+    fn counted(&self) -> Duration {
+        let standing = self
+            .paused_since
+            .map_or(Duration::ZERO, |since| since.elapsed());
+        self.since
+            .elapsed()
+            .saturating_sub(self.paused)
+            .saturating_sub(standing)
+    }
+}
+
+/// What follows a final screen's moment.
+#[derive(Debug, Clone, Copy)]
+enum AfterLinger {
+    /// The state that came meanwhile.
+    Pending,
+    /// The end: the agent closed the input.
+    Quit,
 }
 
 /// The popup's one view.
@@ -138,6 +166,8 @@ pub struct Popup {
     ticking: bool,
     /// When states arrive, for a preview; else the time they do.
     clock: Option<jiff::Zoned>,
+    /// How clock times are written: as the locale says.
+    hours: Hours,
 }
 
 impl Popup {
@@ -177,6 +207,7 @@ impl Popup {
             copied: None,
             ticking: false,
             clock: None,
+            hours: Hours::of_locale(|name| std::env::var(name).ok()),
         }
     }
 
@@ -198,16 +229,11 @@ impl Popup {
         self.waiting = waiting;
         let received = Instant::now();
         match self.remaining_linger() {
-            Some(remaining) => {
+            Some(_) => {
                 let first = self.pending.is_none();
                 self.pending = Some((seq, state, received));
                 if first {
-                    Self::after(remaining, cx, |this, cx| {
-                        if let Some((seq, state, received)) = this.pending.take() {
-                            this.apply(seq, &state, received);
-                            cx.notify();
-                        }
-                    });
+                    self.after_linger(AfterLinger::Pending, cx);
                 }
             }
             None => self.apply(seq, &state, received),
@@ -241,10 +267,7 @@ impl Popup {
         if stays || self.pending.is_some() {
             return;
         }
-        match self.remaining_linger() {
-            Some(remaining) => Self::after(remaining, cx, |_, cx| cx.quit()),
-            None => cx.quit(),
-        }
+        self.after_linger(AfterLinger::Quit, cx);
     }
 
     fn apply(&mut self, seq: u64, state: &State, received: Instant) {
@@ -255,7 +278,7 @@ impl Popup {
             .ok()
             .and_then(|ago| now.checked_sub(ago).ok())
             .unwrap_or(now);
-        let screen = Screen::at(state, &arrived);
+        let screen = Screen::at_in(state, &arrived, self.hours);
         self.field_error = matches!(
             screen.slot,
             Slot::Pin {
@@ -280,14 +303,60 @@ impl Popup {
             received,
             before,
             fitted: None,
+            paused: Duration::ZERO,
+            paused_since: None,
         });
+    }
+
+    /// Runs `then` once the final screen shown had its moment: again later
+    /// if its countdown stood still meanwhile.
+    fn after_linger(&mut self, then: AfterLinger, cx: &mut Context<Self>) {
+        match self.remaining_linger() {
+            Some(remaining) => Self::after(remaining, cx, move |this, cx| {
+                this.after_linger(then, cx);
+            }),
+            None => match then {
+                AfterLinger::Pending => {
+                    if let Some((seq, state, received)) = self.pending.take() {
+                        self.apply(seq, &state, received);
+                        cx.notify();
+                    }
+                }
+                AfterLinger::Quit => cx.quit(),
+            },
+        }
+    }
+
+    /// The pointer rests on the card under the popup (`over`), or left it:
+    /// a final screen's countdown stands still meanwhile, so its card can
+    /// be read to the end.
+    fn hover_card(&mut self, over: bool, cx: &mut Context<Self>) {
+        let Some(shown) = self.shown.as_mut() else {
+            return;
+        };
+        if shown.screen.lingers.is_none() {
+            return;
+        }
+        match (over, shown.paused_since) {
+            (true, None) => shown.paused_since = Some(Instant::now()),
+            (false, Some(since)) => {
+                shown.paused = shown.paused.saturating_add(since.elapsed());
+                shown.paused_since = None;
+            }
+            _ => {}
+        }
+        cx.notify();
     }
 
     /// How long the final screen shown still has to stay, if any.
     fn remaining_linger(&self) -> Option<Duration> {
         let shown = self.shown.as_ref()?;
         let lingers = shown.screen.lingers?;
-        let remaining = lingers.saturating_sub(shown.since.elapsed());
+        let remaining = lingers.saturating_sub(shown.counted());
+        // While it stands still, look again a moment later.
+        if shown.paused_since.is_some() {
+            return Some(remaining.max(Duration::from_millis(100)));
+        }
         (!remaining.is_zero()).then_some(remaining)
     }
 
@@ -549,6 +618,7 @@ impl Render for Popup {
         let grown = viewport + 0.5 >= wanted;
         let gave_up = self.height.1.elapsed() >= GROWING;
         let elapsed = shown.since.elapsed();
+        let counted = shown.counted();
         if moves(&fitted.screen) || elapsed < INTRO || !(grown || gave_up) {
             window.request_animation_frame();
         }
@@ -574,6 +644,7 @@ impl Render for Popup {
                 .is_some_and(|copied| copied.elapsed() < Duration::from_millis(1500)),
             waiting: &self.waiting,
             received,
+            counted,
         };
         let details_rows = if self.details.open {
             let measure = Measured {
@@ -585,9 +656,7 @@ impl Render for Popup {
             None
         };
         let card_shown = fitted.card > 0. && grown;
-        // What the user agrees to on this screen has to be on it: a window
-        // that couldn't grow for its card never says it is shown.
-        let sized = grown || (gave_up && !agreed_below(fitted));
+        let agreed = agreed_below(fitted);
         let above = if grown {
             ((viewport - HEIGHT) / 2.).max(0.)
         } else {
@@ -602,7 +671,7 @@ impl Render for Popup {
             .child(div().flex_none().h(theme.px(above)))
             .child(popup)
             .children(card);
-        self.tell_shown(window, sized, cx);
+        self.tell_shown_or_not(window, (grown, gave_up, agreed), cx);
         self.keep_burning(burns, cx);
         root
     }
@@ -654,6 +723,8 @@ struct Drawn<'frame> {
     waiting: &'frame [Queued],
     /// Since the state came: what a wait has left counts from there.
     received: Duration,
+    /// How long it was shown, less the time its countdown stood still.
+    counted: Duration,
 }
 
 impl Drawn<'_> {
@@ -802,7 +873,14 @@ impl Drawn<'_> {
                 match tile.frame {
                     Frame::Ring { ring, duration } => {
                         let (track, arc) = ring_colors(ring, theme);
-                        let remaining = 1. - fraction(elapsed, duration);
+                        // A result's ring stands still while its card is
+                        // read; a touch's runs on.
+                        let counted = if ring == Ring::Closing {
+                            self.counted
+                        } else {
+                            elapsed
+                        };
+                        let remaining = 1. - fraction(counted, duration);
                         picture = picture.child(
                             div()
                                 .absolute()
@@ -1419,6 +1497,9 @@ impl Drawn<'_> {
         let rows = note.rows.iter().map(|row| note_row(row, theme));
         let foot = (!note.foot.is_empty()).then(|| note_foot(&note.foot, theme));
         div()
+            .id("note")
+            // A receipt's countdown stands still while it is read.
+            .on_hover(cx.listener(|this, over: &bool, _, cx| this.hover_card(*over, cx)))
             .flex_none()
             .mt(theme.px(fit::CARD_GAP))
             .w(theme.px(WIDTH))
@@ -2452,6 +2533,43 @@ impl Popup {
     /// unless the window manager kept the window from growing), and the
     /// frame drawn now was taken. The display server asks for the next frame
     /// only once it took this one, and never for a window it doesn't show.
+    /// Tells the agent that the state shown is on the screen, once it
+    /// grew for its card (`grown`) or stopped trying (`gave_up`). What the
+    /// user agrees to on this screen (`agreed`) has to be on it: a window
+    /// that couldn't grow for that card never says it is shown, and the
+    /// agent hears that there was no room, and says why the request ends.
+    fn tell_shown_or_not(
+        &mut self,
+        window: &Window,
+        (grown, gave_up, agreed): (bool, bool, bool),
+        cx: &mut Context<Self>,
+    ) {
+        if gave_up && !grown && agreed {
+            self.tell_no_room();
+        } else {
+            self.tell_shown(window, grown || gave_up, cx);
+        }
+    }
+
+    /// Tells the agent, once, that the state shown had no room for the card
+    /// that says what agreeing also does: it is never said to be shown, and
+    /// the agent ends the request saying why.
+    fn tell_no_room(&mut self) {
+        let Some(seq) = self.shown.as_ref().map(|shown| shown.seq) else {
+            return;
+        };
+        if self.shown_due == Some(seq) {
+            return;
+        }
+        self.shown_due = Some(seq);
+        self.answers
+            .send(skagent_popup::no_room_line(seq).as_bytes());
+        tracing::warn!(
+            seq,
+            "the window couldn't grow for the card: no room to show it"
+        );
+    }
+
     fn tell_shown(&mut self, window: &Window, sized: bool, cx: &mut Context<Self>) {
         let Some((seq, faded)) = self
             .shown

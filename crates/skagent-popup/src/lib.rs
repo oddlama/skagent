@@ -648,15 +648,16 @@ pub enum Request {
         /// Who asks.
         by: Requester,
     },
-    /// Creating an age identity on a security key: the PIN, a touch for the
-    /// credential and one more to read its recipient. The [`Key`] of the
-    /// state stands for the identity to be.
+    /// Setting up an age identity on a security key: the PIN, a touch for
+    /// the credential and one more to read its recipient. The [`Key`] of
+    /// the state stands for the identity to be.
     Create {
-        /// The security key holds an identity this machine has no
-        /// recipient for (a touch was missed): one touch reads it, and
-        /// nothing is created.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        finish: bool,
+        /// Whether it is finished rather than created: the security key
+        /// holds an identity this machine has no recipient for (a touch was
+        /// missed), so one touch reads it and nothing is created. `None`
+        /// until skagent knows, which takes the PIN: "Set up".
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        finish: Option<bool>,
         /// The command the user ran, as the process list has it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         command: Option<CommandLine>,
@@ -890,6 +891,9 @@ pub enum Failure {
     /// The key is bound to this machine, and its TPM can't be opened.
     /// Nothing was asked of the security key.
     TpmUnavailable,
+    /// The popup had no room to show what agreeing to the request also
+    /// does (its window couldn't grow for the card): nothing was asked.
+    NoRoom,
     /// Something else; the agent's log says what. Also any reason this
     /// popup doesn't know yet.
     #[serde(other)]
@@ -944,6 +948,13 @@ pub enum Intent {
         /// The state the user retried in.
         seq: u64,
     },
+    /// State `seq` can't be shown whole: its window couldn't grow for the
+    /// card that says what agreeing also does. It is never said to be
+    /// shown.
+    NoRoom {
+        /// The state that had no room.
+        seq: u64,
+    },
 }
 
 /// `message` as a line for the popup's stdin.
@@ -988,6 +999,9 @@ pub fn parse_intent(line: &[u8]) -> Result<Intent> {
         b"RETRY" => Ok(Intent::Retry {
             seq: parse_number(rest).context("a RETRY line without a sequence number")?,
         }),
+        b"NOROOM" => Ok(Intent::NoRoom {
+            seq: parse_number(rest).context("a NOROOM line without a sequence number")?,
+        }),
         b"PIN" => {
             let (seq, data) = split_word(rest);
             let seq = parse_number(seq).context("a PIN line without a sequence number")?;
@@ -1016,6 +1030,12 @@ pub fn shown_line(seq: u64) -> String {
 #[must_use]
 pub fn cancel_line(seq: u64) -> String {
     format!("CANCEL {seq}\n")
+}
+
+/// The `NOROOM` line for state `seq`, with its newline.
+#[must_use]
+pub fn no_room_line(seq: u64) -> String {
+    format!("NOROOM {seq}\n")
 }
 
 /// The `RETRY` line for state `seq`, with its newline.

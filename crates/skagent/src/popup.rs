@@ -108,6 +108,22 @@ impl fmt::Display for NotShown {
 
 impl std::error::Error for NotShown {}
 
+/// The popup had no room to show a state whole: its window couldn't grow
+/// for the card that says what agreeing also does. Nothing was asked.
+#[derive(Debug, Clone, Copy)]
+pub struct NoRoom;
+
+impl fmt::Display for NoRoom {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(
+            "the popup's window couldn't grow to show what agreeing to the request also does; \
+             nothing was asked of the security key",
+        )
+    }
+}
+
+impl std::error::Error for NoRoom {}
+
 /// Whether `error` comes from a popup that didn't show a state in time.
 #[must_use]
 pub fn not_shown(error: &anyhow::Error) -> bool {
@@ -329,6 +345,7 @@ impl PopupSession {
             lines: running.lines.downgrade(),
             staying: Arc::clone(&running.staying),
             shown: running.shown.clone(),
+            no_room: running.no_room.clone(),
             broken: Arc::clone(&running.broken),
             started: self.started,
         })
@@ -549,6 +566,8 @@ pub struct Shower {
     staying: Arc<AtomicU64>,
     /// The highest state the popup said it shows.
     shown: watch::Receiver<u64>,
+    /// The highest state the popup said it had no room for.
+    no_room: watch::Receiver<u64>,
     /// Set when the popup didn't show a state in time.
     broken: Arc<AtomicBool>,
     /// When the request started, for the times logged with its states.
@@ -574,8 +593,31 @@ impl Shower {
     async fn visible(&self, seq: u64) -> Result<()> {
         let patience = self.popup.shows_within;
         let mut shown = self.shown.clone();
-        match tokio::time::timeout(patience, shown.wait_for(|latest| *latest >= seq)).await {
-            Ok(Ok(_)) => {
+        let mut no_room = self.no_room.clone();
+        // What the popup said first; a popup that said it shows the state
+        // and left right after closes both, and that counts as shown.
+        let seen = async {
+            tokio::select! {
+                biased;
+                shown = shown.wait_for(|latest| *latest >= seq) => shown.map(|_| true),
+                Ok(_) = no_room.wait_for(|latest| *latest >= seq) => Ok(false),
+            }
+        };
+        let seen = match tokio::time::timeout(patience, seen).await {
+            Ok(Ok(false)) => {
+                tracing::warn!(
+                    seq,
+                    "the popup's window couldn't grow to show what agreeing also does; nothing \
+                     is asked"
+                );
+                return Err(anyhow::Error::new(NoRoom));
+            }
+            Ok(Ok(true)) => Ok(Ok(())),
+            Ok(Err(closed)) => Ok(Err(closed)),
+            Err(elapsed) => Err(elapsed),
+        };
+        match seen {
+            Ok(Ok(())) => {
                 tracing::debug!(
                     seq,
                     elapsed_ms = crate::logging::millis(self.started.elapsed()),
@@ -606,6 +648,10 @@ impl Shower {
     pub fn show(&self, state: State) -> Result<u64> {
         let seq = self.popup.next_seq();
         let stays = state.stays();
+        let failed = match &state {
+            State::Failed { reason, .. } => Some(*reason),
+            _ => None,
+        };
         tracing::debug!(
             seq,
             state = state.name(),
@@ -624,6 +670,11 @@ impl Shower {
             .map_err(|_closed| anyhow!("the popup exited"))?;
         self.staying
             .store(if stays { seq } else { 0 }, Ordering::SeqCst);
+        // What a failure says stays in the log, also once another request
+        // took the popup.
+        if let Some(reason) = failed {
+            tracing::info!(seq, ?reason, stays, "the popup says why the request failed");
+        }
         Ok(seq)
     }
 }
@@ -639,6 +690,9 @@ struct Running {
     /// The highest state the popup said it shows. Closed when its stdout
     /// is.
     shown: watch::Receiver<u64>,
+    /// The highest state the popup said it had no room for. Closed when
+    /// its stdout is.
+    no_room: watch::Receiver<u64>,
     /// The popup didn't show a state in time: it isn't used again.
     broken: Arc<AtomicBool>,
     /// The state shown last, if it stays until the user closes it; 0 if
@@ -667,10 +721,11 @@ impl Running {
         drop(tokio::spawn(write_lines(stdin, pending)));
         let (intents_sender, mut intents) = mpsc::channel(INTENT_QUEUE);
         let (shown_sender, shown) = watch::channel(0);
+        let (no_room_sender, no_room) = watch::channel(0);
         drop(tokio::spawn(read_intents(
             stdout,
             intents_sender,
-            shown_sender,
+            (shown_sender, no_room_sender),
         )));
 
         let ready = tokio::time::timeout(START_TIMEOUT, intents.recv())
@@ -704,6 +759,7 @@ impl Running {
             lines,
             intents,
             shown,
+            no_room,
             broken: Arc::default(),
             staying: Arc::default(),
             queue,
@@ -771,7 +827,7 @@ async fn write_lines(mut stdin: ChildStdin, mut pending: mpsc::UnboundedReceiver
 async fn read_intents(
     mut stdout: ChildStdout,
     intents: mpsc::Sender<Intent>,
-    shown: watch::Sender<u64>,
+    (shown, no_room): (watch::Sender<u64>, watch::Sender<u64>),
 ) {
     let mut line = match SecretBuffer::with_capacity(MAX_INTENT_LINE) {
         Ok(line) => line,
@@ -797,8 +853,13 @@ async fn read_intents(
                 return;
             }
         };
-        if let Intent::Shown { seq } = intent {
-            shown.send_if_modified(|latest| {
+        let said = match intent {
+            Intent::Shown { seq } => Some((&shown, seq)),
+            Intent::NoRoom { seq } => Some((&no_room, seq)),
+            _ => None,
+        };
+        if let Some((latest_of, seq)) = said {
+            latest_of.send_if_modified(|latest| {
                 let newer = seq > *latest;
                 if newer {
                     *latest = seq;

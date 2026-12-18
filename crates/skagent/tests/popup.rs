@@ -41,7 +41,8 @@ while IFS= read -r line; do
   case "$line" in
     *'"type":"show"'*)
       if [ -e {dir}/slow ]; then sleep 0.4; fi
-      if [ ! -e {dir}/blind ]; then echo "SHOWN $seq"; fi
+      if [ -e {dir}/no-room ]; then echo "NOROOM $seq"
+      elif [ ! -e {dir}/blind ]; then echo "SHOWN $seq"; fi
       if [ -e {dir}/leave ]; then break; fi ;;
   esac
   case "$line" in
@@ -388,6 +389,35 @@ async fn the_popup_closes_a_moment_after_its_last_request() -> Result<()> {
         "closed after {} ms",
         kept.as_millis()
     );
+    Ok(())
+}
+
+/// A popup whose window couldn't grow for the card says so: the request
+/// ends at once, saying why, instead of waiting until the popup is taken
+/// for broken; the popup isn't, and stays for the next request.
+#[tokio::test]
+async fn no_room_for_the_card_ends_the_request_at_once() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("no-room"), "")?;
+    let popup = popup(dir.path())?;
+    let mut session = popup.session(SOON, queued()).await?;
+    session.start().await?;
+    let started = std::time::Instant::now();
+    let Err(error) = session.show_visibly(touch_state()).await else {
+        bail!("shown without room for its card");
+    };
+    ensure!(
+        error
+            .chain()
+            .any(<dyn std::error::Error>::is::<skagent::popup::NoRoom>),
+        "{error:#}"
+    );
+    ensure!(started.elapsed() < Duration::from_secs(2), "waited");
+    ensure!(!not_shown(&error), "taken for broken");
+    // The failure that says so goes to the same popup.
+    session.show(failure_to_act_on())?;
+    let text = log(dir.path());
+    ensure!(text.matches("start").count() == 1, "{text}");
     Ok(())
 }
 
