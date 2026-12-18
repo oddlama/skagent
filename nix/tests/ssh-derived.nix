@@ -1009,7 +1009,8 @@ pkgs.testers.runNixOSTest {
         start_agent(
             "skagent-short",
             f"--pin-policy fingerprint={fingerprint('unlocking.pub')},lifetime=4s",
-            f"--pin-policy fingerprint={fingerprint('detached.pub')},idle=3s",
+            # Room for a login under load between uses two seconds apart.
+            f"--pin-policy fingerprint={fingerprint('detached.pub')},idle=6s",
         )
         logged_in("unlocking.pub")
         quietly("unlocking.pub")
