@@ -400,3 +400,99 @@ fn only_a_pcr_a_selection_holds_binds_a_key() -> Result<()> {
     ensure!(policies.len() == 24 && distinct.len() == 24);
     Ok(())
 }
+
+/// One try at an HMAC with `key`, through a policy session whose
+/// `TPM2_PolicyPCR` on PCR 16 names `digest` (empty: the PCR's value now):
+/// whether the TPM computed it.
+fn hmac_through_policy(
+    context: &mut tss_esapi::Context,
+    key: tss_esapi::handles::KeyHandle,
+    digest: Vec<u8>,
+) -> Result<bool> {
+    use tss_esapi::interface_types::session_handles::PolicySession;
+    use tss_esapi::structures::{MaxBuffer, PcrSelectSize, PcrSelectionList, PcrSlot};
+    let session = context
+        .start_auth_session(
+            None,
+            None,
+            None,
+            tss_esapi::constants::SessionType::Policy,
+            tss_esapi::structures::SymmetricDefinition::AES_128_CFB,
+            HashingAlgorithm::Sha256,
+        )
+        .map_err(|error| anyhow::anyhow!("{error}"))?
+        .context("no policy session")?;
+    let policy = PolicySession::try_from(session).map_err(|error| anyhow::anyhow!("{error}"))?;
+    let selection = PcrSelectionList::builder()
+        .with_size_of_select(PcrSelectSize::ThreeOctets)
+        .with_selection(HashingAlgorithm::Sha256, &[PcrSlot::Slot16])
+        .build()
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    let digest = Digest::try_from(digest).map_err(|error| anyhow::anyhow!("{error}"))?;
+    let label =
+        MaxBuffer::try_from(b"salt".to_vec()).map_err(|error| anyhow::anyhow!("{error}"))?;
+    let computed = context.policy_pcr(policy, digest, selection).is_ok()
+        && context
+            .execute_with_session(Some(session), |context| {
+                context.hmac(key.into(), label, HashingAlgorithm::Sha256)
+            })
+            .is_ok();
+    context
+        .flush_context(tss_esapi::handles::SessionHandle::from(session).into())
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    Ok(computed)
+}
+
+/// The TPM itself keeps a key bound to the boot state to that state,
+/// whoever asks it with their own code: once the PCR holds another value,
+/// neither a policy naming the value the key was made with nor one naming
+/// the value now authorizes its HMAC. Not the agent's check before asking,
+/// which a program of its own wouldn't make.
+#[test]
+fn the_tpm_refuses_a_bound_key_in_another_boot_state() -> Result<()> {
+    let swtpm = Swtpm::start()?;
+    let mut context = context(&swtpm)?;
+    // PCR 16 holds zeros after a reset: the key is made for that.
+    let value = [0_u8; 32];
+    let template = skagent_tpm::hmac_template(Some(boot_policy(test_pcr()?, &value)))
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    let key = context
+        .execute_with_nullauth_session(|context| {
+            context.create_primary(
+                tss_esapi::interface_types::resource_handles::Hierarchy::Owner,
+                template,
+                None,
+                None,
+                None,
+                None,
+            )
+        })
+        .map_err(|error| anyhow::anyhow!("{error}"))?
+        .key_handle;
+    let made_with = <sha2::Sha256 as sha2::Digest>::digest(value).to_vec();
+    ensure!(
+        hmac_through_policy(&mut context, key, made_with.clone())?,
+        "in its state"
+    );
+    ensure!(
+        hmac_through_policy(&mut context, key, Vec::new())?,
+        "in its state, now"
+    );
+    let mut values = DigestValues::new();
+    values.set(
+        HashingAlgorithm::Sha256,
+        Digest::try_from(vec![0x42; 32]).map_err(|error| anyhow::anyhow!("{error}"))?,
+    );
+    context
+        .execute_with_nullauth_session(|context| context.pcr_extend(PcrHandle::Pcr16, values))
+        .map_err(|error| anyhow::anyhow!("extending PCR 16: {error}"))?;
+    ensure!(
+        !hmac_through_policy(&mut context, key, made_with)?,
+        "with the old value"
+    );
+    ensure!(
+        !hmac_through_policy(&mut context, key, Vec::new())?,
+        "with the value now"
+    );
+    Ok(())
+}
