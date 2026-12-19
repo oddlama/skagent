@@ -794,8 +794,6 @@ for age files; only the agent that keeps `ssh.toml` does. Where your PIN
 isn't cached (`--pin-lifetime 0`, or a `--pin-policy` that keeps none for
 the key), a batch keeps nothing either.
 
-Post-quantum keys are planned ([`docs/ssh-derived.md`](docs/ssh-derived.md)).
-
 ### age
 
 skagent decrypts [age](https://age-encryption.org) files with a key that comes
