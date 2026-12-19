@@ -113,6 +113,17 @@ pub struct Signer {
     machine: Option<Arc<dyn crate::derived::MachineKey>>,
 }
 
+/// A plugged-in security key, as the log names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluggedIn {
+    /// Its device node, `/dev/hidraw…`.
+    pub device: String,
+    /// Its YubiKey serial, if it reports one.
+    pub serial: Option<u32>,
+    /// A YubiKey's model, another make's product string.
+    pub make: Option<String>,
+}
+
 /// Captured while the agent authorizes a request, before it queues for the
 /// device. Revoked by evictions that cover it: every global one (lock,
 /// forget, remove-all, sleep, monitoring changes), and the removal or expiry
@@ -2497,10 +2508,20 @@ impl Signer {
         }
     }
 
-    /// Learns about the security keys just plugged in what placing and
-    /// routing the bound keys needs, see `Router::learn`.
-    pub async fn learn_devices(&self) {
-        self.router.learn().await;
+    /// The plugged-in security keys, after learning their serials and
+    /// pairing proofs as a request would: each one's device path, YubiKey
+    /// serial and make, for the log.
+    pub async fn plugged_in(&self) -> Vec<PluggedIn> {
+        self.router
+            .plugged_in()
+            .await
+            .into_iter()
+            .map(|(identity, plugged)| PluggedIn {
+                device: identity.path().to_owned(),
+                serial: plugged.serial,
+                make: plugged.make,
+            })
+            .collect()
     }
 
     /// Pairs with the security key `routed`, right after a PIN the user

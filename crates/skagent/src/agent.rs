@@ -300,10 +300,11 @@ impl SkAgent {
         self.shared.signer.caching_pending().await;
     }
 
-    /// A security key was plugged in, or access to one granted: learns what
-    /// placing and routing keys needs from it, before a request does.
-    pub async fn plugged_in(&self) {
-        self.shared.signer.learn_devices().await;
+    /// The plugged-in security keys, after learning what placing and
+    /// routing keys needs from new ones, before a request does: called when
+    /// security keys came or went, for the log of what changed.
+    pub async fn security_keys(&self) -> Vec<crate::signer::PluggedIn> {
+        self.shared.signer.plugged_in().await
     }
 
     /// Removes identities whose `ssh-add -t` lifetime ended (with their PINs

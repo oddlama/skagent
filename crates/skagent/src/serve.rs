@@ -560,6 +560,10 @@ async fn watch_plugs(agent: SkAgent) {
     let watched: Result<std::convert::Infallible> = async {
         let mut watcher = hotplug::Watcher::new(Path::new(hotplug::DEV))?;
         tracing::debug!(directory = hotplug::DEV, "watching for security keys");
+        let mut known = agent.security_keys().await;
+        for security_key in &known {
+            log_plug(security_key, "a security key is plugged in");
+        }
         loop {
             let changes = watcher.next().await?;
             tracing::debug!(
@@ -570,9 +574,16 @@ async fn watch_plugs(agent: SkAgent) {
             if changes.gone {
                 agent.expire().await;
             }
-            if changes.appeared {
-                agent.plugged_in().await;
+            // Learns what a plug-in says about itself, as `plugged_in`
+            // would, and tells the log what came and went.
+            let now = agent.security_keys().await;
+            for gone in known.iter().filter(|before| !now.contains(before)) {
+                log_plug(gone, "a security key was unplugged");
             }
+            for came in now.iter().filter(|after| !known.contains(after)) {
+                log_plug(came, "a security key was plugged in");
+            }
+            known = now;
         }
     }
     .await;
@@ -584,6 +595,17 @@ async fn watch_plugs(agent: SkAgent) {
         SWEEP_INTERVAL.as_secs()
     );
     std::future::pending::<()>().await;
+}
+
+/// Logs `security_key` with `what` happened to it: when, which node, which
+/// YubiKey. The events a request's log lines are read against.
+fn log_plug(security_key: &crate::signer::PluggedIn, what: &str) {
+    tracing::info!(
+        device = %security_key.device,
+        serial = security_key.serial,
+        make = security_key.make.as_deref(),
+        "{what}"
+    );
 }
 
 /// SIGINT and SIGTERM handlers, installed up front.
