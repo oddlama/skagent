@@ -18,10 +18,8 @@ let
   pin = "246810";
   dir = "/run/skagent-alice";
   socket = "${dir}/agent.sock";
-  deskTouch = "/run/desk-touch";
-  otherTouch = "/run/other-touch";
-  # While these exist, the keys are unplugged.
-  deskUnplugged = "/run/desk-unplugged";
+  # While /run/<key>-unplugged exists, that key is unplugged; this one is
+  # named before the agent runs, the others through `unplug` and `plug_in`.
   otherUnplugged = "/run/other-unplugged";
   popupLog = "${dir}/log";
   ssh = "${pkgs.openssh}/bin/ssh";
