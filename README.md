@@ -491,7 +491,10 @@ Work and personal keys work side by side, each with its own PIN cache.
 - **Not plugged in:** keys on a plugged-in security key are listed first, so of
   two keys a server accepts, ssh uses the one you have at hand. For a key that
   isn't plugged in, skagent waits 2 minutes and tells you which YubiKey it
-  needs. Esc in the popup or Ctrl-C on `ssh` stops the wait.
+  needs. When you log in, it waits for the security keys of the keys ssh
+  offers next as well: with a primary and a backup key on your servers, plug
+  in either, and ssh goes on with that one. Esc in the popup or Ctrl-C on
+  `ssh` stops the wait, for all of them.
 
 <details>
 <summary>Several accounts on one host, like two GitHub accounts</summary>

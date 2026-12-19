@@ -108,8 +108,9 @@ protocol is the `skagent-popup` crate, shared with the popup.
   sudo nixos-rebuild switch`. A program names itself, so it is a hint,
   and it is the first thing to give way. The agent's log doesn't get the
   command line: arguments can hold anything.
-- **Any of several keys** (`any-key`, for a git signature or an age line
-  naming several identities): a row of the security keys any of which will
+- **Any of several keys** (`any-key`, for a git signature, an age line
+  naming several identities, or a login whose wait takes the security keys
+  of the keys ssh offers next): a row of the security keys any of which will
   do (`holders`), dashed; the line above the slot names them ("Desk 5C NFC
   or Keychain 5 Nano", "Desk 5C NFC, Keychain 5 Nano or 2 others") and the
   slot says "Plug in one of these keys", short enough to sit beside the
