@@ -1939,6 +1939,14 @@ impl Signer {
                 tokio::select! {
                     biased;
                     () = ticket.revoked() => bail!("PIN prompt cancelled by PIN eviction or key removal"),
+                    // Not after the user typed a PIN for a key that is gone.
+                    gone = unplugged(&running.device) => {
+                        tracing::info!(
+                            device = running.device.path(),
+                            "the security key was unplugged while its PIN was asked for"
+                        );
+                        return Err(gone.context("the security key was unplugged while its PIN was asked for"));
+                    }
                     source = self.pin_for(job, &running.device, retries, popup) => source?,
                 }
             }
@@ -3231,6 +3239,17 @@ fn wait_notified(
         // Replacing the guard closes the previous notification.
         drop(shown.replace(notifier.show(&summary, &body)));
     })
+}
+
+/// Completes once the security key `identity` is unplugged, with why:
+/// looked at every [`crate::routing::PLUG_IN_POLL`]. Cancel-safe.
+async fn unplugged(identity: &DeviceIdentity) -> anyhow::Error {
+    loop {
+        tokio::time::sleep(crate::routing::PLUG_IN_POLL).await;
+        if let Err(gone) = identity.ensure_present() {
+            return gone;
+        }
+    }
 }
 
 /// Shows a final state; the request's outcome doesn't depend on it.
