@@ -19,14 +19,15 @@ use std::time::{Duration, Instant};
 use gpui::{
     AnyElement, ClipboardItem, Context, FocusHandle, Font, FontStyle, FontWeight, Hsla,
     IntoElement, KeyDownEvent, LineCap, LineJoin, ModifiersChangedEvent, PathBuilder, PathStyle,
-    Pixels, Render, SharedString, StrokeOptions, StyledText, TextRun, Transformation, Window,
-    WindowAppearance, WindowTextSystem, canvas, div, linear_color_stop, linear_gradient, point,
-    prelude::*, px, radians, size, svg,
+    Pixels, Render, SharedString, StrokeOptions, StyledText, Subscription, TextRun, Transformation,
+    Window, WindowAppearance, WindowTextSystem, canvas, div, linear_color_stop, linear_gradient,
+    point, prelude::*, px, radians, size, svg,
 };
 use skagent_popup::style::{DetailsKey, Style};
 use skagent_popup::{Queued, State};
 
 use crate::answers::Answers;
+use crate::caret;
 use crate::fit::{
     self, BADGE, CARD_PAD, COMMAND_GAP, CONTENT, FOOTER, FOOTER_TOP, Fitted, HEADLINE,
     HEADLINE_SMALL, HEADLINE_TOP, HEIGHT, Kind, LINE, LOADED, LOADED_GAP, Laid, MESSAGE_GAP,
@@ -171,6 +172,8 @@ pub struct Popup {
     clock: Option<jiff::Zoned>,
     /// How clock times are written: as the locale says.
     hours: Hours,
+    /// The keyboard and the PIN field's caret.
+    caret: Caret,
 }
 
 impl Popup {
@@ -211,7 +214,26 @@ impl Popup {
             ticking: false,
             clock: None,
             hours: Hours::of_locale(|name| std::env::var(name).ok()),
+            caret: Caret {
+                keyboard: false,
+                watch: None,
+                since: Instant::now(),
+                steady: false,
+                blinking: false,
+            },
         }
+    }
+
+    /// Draws anew when `window` gets or loses the keyboard.
+    pub fn watch_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.caret.watch = Some(cx.observe_window_activation(window, |_, _, cx| {
+            cx.notify();
+        }));
+    }
+
+    /// The caret doesn't blink: for previews and screenshots.
+    pub fn steady_caret(&mut self) {
+        self.caret.steady = true;
     }
 
     /// The focus handle that takes the keyboard.
@@ -326,6 +348,7 @@ impl Popup {
             paused_since: None,
             cancel_ends: state.cancel_ends_request(),
         });
+        self.caret.since = Instant::now();
     }
 
     /// Runs `then` once the final screen shown had its moment: again later
@@ -556,6 +579,7 @@ impl Popup {
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // Another key: the one for Details wasn't pressed alone.
         self.details.held = false;
+        self.caret.since = Instant::now();
         let keystroke = &event.keystroke;
         match keystroke.key.as_str() {
             "escape" => self.close(window, cx),
@@ -623,6 +647,7 @@ impl Render for Popup {
             });
         let theme = Theme::styled(&self.style, mode, &self.fonts);
         let viewport = f32::from(window.viewport_size().height) / theme.scale;
+        let caret = self.caret_now(window, cx);
         let root = div()
             .id("popup")
             .track_focus(&self.focus)
@@ -673,6 +698,7 @@ impl Render for Popup {
             theme: &theme,
             typed: self.pin.as_ref().map_or(0, PinInput::chars),
             field_error: self.field_error,
+            caret,
             focused: self.focused,
             details_key: self.style.details_key,
             details_open: self.details.open,
@@ -715,6 +741,47 @@ impl Render for Popup {
 }
 
 impl Popup {
+    /// The PIN field's caret now, where the screen asks for the PIN and
+    /// `window` has the keyboard: whether it is drawn, and its next blink
+    /// drawn when it is due. `None` elsewhere.
+    fn caret_now(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<bool> {
+        let keyboard = self.has_keyboard(window);
+        let asks_pin = self
+            .shown
+            .as_ref()
+            .is_some_and(|shown| matches!(shown.screen.slot, Slot::Pin { .. }));
+        if !(keyboard && asks_pin) {
+            return None;
+        }
+        let (drawn, due) = caret::caret(self.caret.since.elapsed(), self.caret.steady);
+        if let Some(due) = due
+            && !self.caret.blinking
+        {
+            self.caret.blinking = true;
+            Self::after(due, cx, |this, cx| {
+                this.caret.blinking = false;
+                cx.notify();
+            });
+        }
+        Some(drawn)
+    }
+
+    /// Whether `window` has the keyboard, and notes and logs when that
+    /// changed: the caret starts a blink shown when it comes back.
+    fn has_keyboard(&mut self, window: &Window) -> bool {
+        let keyboard = window.is_window_active() && self.focus.is_focused(window);
+        if keyboard != self.caret.keyboard {
+            self.caret.keyboard = keyboard;
+            self.caret.since = Instant::now();
+            if keyboard {
+                tracing::debug!("has the keyboard");
+            } else {
+                tracing::debug!("lost the keyboard");
+            }
+        }
+        keyboard
+    }
+
     /// Draws a burning fuse anew in a moment.
     fn keep_burning(&mut self, burns: bool, cx: &mut Context<Self>) {
         if burns && !self.ticking {
@@ -725,6 +792,22 @@ impl Popup {
             });
         }
     }
+}
+
+/// The window's keyboard and the PIN field's caret, which is drawn only
+/// while the window has the keyboard: what typed goes to the PIN only then.
+struct Caret {
+    /// Whether the window had the keyboard when it was drawn last.
+    keyboard: bool,
+    /// Follows the window getting and losing the keyboard.
+    watch: Option<Subscription>,
+    /// When the caret last started a blink shown: a new screen, a key, the
+    /// keyboard coming.
+    since: Instant,
+    /// The caret doesn't blink (`--steady-caret`, previews).
+    steady: bool,
+    /// The caret's next blink is to be drawn soon.
+    blinking: bool,
 }
 
 /// How far a screen's parts have faded in: what looks as it did on the
@@ -753,6 +836,9 @@ struct Drawn<'frame> {
     theme: &'frame Theme,
     typed: usize,
     field_error: bool,
+    /// Whether the window has the keyboard, and then whether the caret is
+    /// drawn: `None` without the keyboard.
+    caret: Option<bool>,
     focused: Option<Focus>,
     details_key: DetailsKey,
     details_open: bool,
@@ -1278,6 +1364,44 @@ impl Drawn<'_> {
             .into_any_element()
     }
 
+    /// The PIN field's text, a dot for each character typed, else
+    /// `placeholder`; with the caret, in `ink`, after what was typed or
+    /// before the placeholder, where the window has the keyboard.
+    fn typed_text(&self, placeholder: &str, ink: Hsla) -> gpui::Div {
+        let theme = self.theme;
+        let caret = self.caret.map(|drawn| {
+            div()
+                .flex_none()
+                .w(theme.px(2.))
+                .h(theme.px(20.))
+                .rounded(theme.px(1.))
+                .bg(ink)
+                .opacity(if drawn { 1. } else { 0. })
+        });
+        let row = div().flex().items_center().min_w(theme.px(0.));
+        if self.typed == 0 {
+            row.gap(theme.px(2.)).children(caret).child(
+                div()
+                    .min_w(theme.px(0.))
+                    .truncate()
+                    .text_size(theme.px(16.))
+                    .text_color(theme.placeholder)
+                    .child(placeholder.to_owned()),
+            )
+        } else {
+            row.gap(theme.px(3.))
+                .child(
+                    div()
+                        .min_w(theme.px(0.))
+                        .truncate()
+                        .text_size(theme.px(18.))
+                        .text_color(theme.text)
+                        .child("•".repeat(self.typed)),
+                )
+                .children(caret)
+        }
+    }
+
     fn pin_field(&self, tone: Field, placeholder: &str, cx: &mut Context<Popup>) -> AnyElement {
         let theme = self.theme;
         let error = tone == Field::Error && self.field_error;
@@ -1295,26 +1419,20 @@ impl Drawn<'_> {
             Field::Warning => theme.on_warning,
             Field::Normal | Field::Error => theme.on_accent,
         };
+        // The ring says where typing goes: only while the window has the
+        // keyboard. A wrong PIN's or a warning's ring stays, for what it
+        // says.
+        let ring = match (self.caret, tone) {
+            (None, Field::Normal) => theme.border,
+            _ => ring,
+        };
+
         let shake = if error {
             shake_offset(fraction(self.fade.elapsed, Duration::from_millis(400)))
         } else {
             0.
         };
-        let text = if self.typed == 0 {
-            div()
-                .min_w(theme.px(0.))
-                .truncate()
-                .text_size(theme.px(16.))
-                .text_color(theme.placeholder)
-                .child(placeholder.to_owned())
-        } else {
-            div()
-                .min_w(theme.px(0.))
-                .truncate()
-                .text_size(theme.px(18.))
-                .text_color(theme.text)
-                .child("•".repeat(self.typed))
-        };
+        let text = self.typed_text(placeholder, ring);
         let submit_focused = self.focused == Some(Focus::Submit);
         div()
             .relative()

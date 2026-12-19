@@ -7,6 +7,7 @@
 
 pub mod answers;
 pub mod assets;
+pub mod caret;
 pub mod fit;
 pub mod fixtures;
 pub mod fonts;

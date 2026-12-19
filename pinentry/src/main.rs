@@ -53,6 +53,11 @@ struct Cli {
     /// configuration says (`[popup] renderer`).
     #[arg(long, value_enum)]
     renderer: Option<RendererArg>,
+
+    /// The PIN field's caret doesn't blink: for screenshots, which would
+    /// catch it shown or not. Previews never blink.
+    #[arg(long)]
+    steady_caret: bool,
 }
 
 /// `--theme`: the appearance to show, whatever the desktop's is.
@@ -150,6 +155,7 @@ fn run(cli: Cli) -> Result<()> {
                 match open(cx, Answers::Preview, mode, style, fonts, renderer).await {
                     Ok(popup) => popup.update(cx, |popup, cx| {
                         popup.stop_clock(fixtures::preview_time());
+                        popup.steady_caret();
                         popup.show(1, fixture.state, fixture.waiting, cx);
                         if fixture.details {
                             popup.open_details(cx);
@@ -174,7 +180,8 @@ fn run(cli: Cli) -> Result<()> {
     app.run(move |cx: &mut App| {
         fonts::load_bundled(cx);
         Answers::Agent.send(ready_line().as_bytes());
-        cx.spawn(async move |cx| serve(receiver, mode, renderer, cx).await)
+        let steady = cli.steady_caret;
+        cx.spawn(async move |cx| serve(receiver, (mode, renderer, steady), cx).await)
             .detach();
     });
     Ok(())
@@ -202,8 +209,7 @@ fn read_input(sender: &mpsc::UnboundedSender<Input>) {
 
 async fn serve(
     mut receiver: mpsc::UnboundedReceiver<Input>,
-    mode: Option<Mode>,
-    renderer: Renderer,
+    (mode, renderer, steady): (Option<Mode>, Renderer, bool),
     cx: &mut AsyncApp,
 ) {
     let mut popup: Option<Entity<Popup>> = None;
@@ -246,6 +252,9 @@ async fn serve(
                                     .unwrap_or(u64::MAX),
                                 "opened the window"
                             );
+                            if steady {
+                                opened.update(cx, |popup, _| popup.steady_caret());
+                            }
                             popup = Some(opened);
                         }
                         Err(error) => {
@@ -380,7 +389,11 @@ async fn open(
     let cant_open = || format!("opening the window ({})", rendering::needs(renderer));
     let build = |style: Style, fonts: Fonts| {
         move |window: &mut gpui::Window, cx: &mut App| {
-            let popup = cx.new(|cx| Popup::new(answers, mode, style, fonts, cx));
+            let popup = cx.new(|cx| {
+                let mut popup = Popup::new(answers, mode, style, fonts, cx);
+                popup.watch_keyboard(window, cx);
+                popup
+            });
             let focus = popup.read(cx).focus_handle();
             focus.focus(window, cx);
             popup
