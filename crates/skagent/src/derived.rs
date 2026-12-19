@@ -73,10 +73,16 @@ pub const MAX_COMMENT_BYTES: usize = 256;
 /// would take more isn't made, recovered or added.
 pub const MAX_LISTED_BYTES: usize = 224 * 1024;
 
+/// The longest recovery descriptor:
+/// `skagent:v1:host-any-boot:unlocked-detached:mldsa44-ed25519:` and 32 hex
+/// digits. A mode, policy or type with a longer name changes it, and what
+/// room a key is given in a listing.
+pub const MAX_DESCRIPTOR_BYTES: usize = 91;
+
 /// The most one derived key takes of a listing: an `ssh-mldsa44-ed25519`
-/// key (its blob, 1371 bytes, as a string) with the longest descriptor (86
-/// bytes) and comment, after a space, as a string.
-pub const MAX_IDENTITY_BYTES: usize = 4 + 1371 + 4 + 86 + 1 + MAX_COMMENT_BYTES;
+/// key (its blob, 1371 bytes, as a string) with the longest descriptor
+/// ([`MAX_DESCRIPTOR_BYTES`]) and comment, after a space, as a string.
+pub const MAX_IDENTITY_BYTES: usize = 4 + 1371 + 4 + MAX_DESCRIPTOR_BYTES + 1 + MAX_COMMENT_BYTES;
 
 /// Bytes of a derivation id.
 pub const DERIVATION_ID_BYTES: usize = 16;
@@ -293,6 +299,9 @@ pub enum Mode {
 }
 
 impl Mode {
+    /// Every mode.
+    pub const ALL: [Self; 3] = [Self::Portable, Self::Host, Self::HostAnyBoot];
+
     /// Its name in descriptors.
     #[must_use]
     pub fn label(self) -> &'static str {
@@ -2186,8 +2195,8 @@ pub fn decode_recover_request(details: &[u8]) -> Result<Recovery> {
 
 /// The longest a recovery request's text is: a public key line with the
 /// longest descriptor and comment, room to spare. An `ssh-mldsa44-ed25519`
-/// line has 1848 bytes before its comment, a descriptor at most 86, a
-/// comment [`MAX_COMMENT_BYTES`].
+/// line has 1848 bytes before its comment, a descriptor at most
+/// [`MAX_DESCRIPTOR_BYTES`], a comment [`MAX_COMMENT_BYTES`].
 pub const MAX_RECOVERY_BYTES: usize = 4096;
 
 /// The extension `skagent ssh unlock` asks the agent with, on the socket

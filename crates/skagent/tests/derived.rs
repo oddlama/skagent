@@ -10,11 +10,12 @@ use anyhow::{Context as _, Result, ensure};
 use signature::Verifier as _;
 use skagent::derived::{
     BootState, DerivationId, DerivedKey, DerivedKeys, DerivedSeed, Descriptor, KeyType,
-    MAX_COMMENT_BYTES, MAX_IDENTITY_BYTES, MAX_KEYS, MAX_LISTED_BYTES, MAX_RECOVERY_BYTES,
-    MachineKey, Mode, NewKey, NoCredential, NotMade, Permit, Policy, Recovery, UnlockReply,
-    decode_new_key_reply, decode_new_reply, decode_new_request, decode_recover_request,
-    decode_unlock_reply, decode_unlock_request, listed_credential, new_reply, new_request,
-    no_credential_reply, no_secure_boot_reply, recover_request, unlock_reply, unlock_request,
+    MAX_COMMENT_BYTES, MAX_DESCRIPTOR_BYTES, MAX_IDENTITY_BYTES, MAX_KEYS, MAX_LISTED_BYTES,
+    MAX_RECOVERY_BYTES, MachineKey, Mode, NewKey, NoCredential, NotMade, Permit, Policy, Recovery,
+    UnlockReply, decode_new_key_reply, decode_new_reply, decode_new_request,
+    decode_recover_request, decode_unlock_reply, decode_unlock_request, listed_credential,
+    new_reply, new_request, no_credential_reply, no_secure_boot_reply, recover_request,
+    unlock_reply, unlock_request,
 };
 use skagent::pin_cache::{CredentialKey, KeyId};
 use skagent_fido::SshCredential;
@@ -1152,10 +1153,22 @@ fn post_quantum_keys_are_remembered() -> Result<()> {
 /// `MAX_IDENTITY_BYTES`.
 #[test]
 fn the_largest_key_takes_all_a_key_may_of_a_listing() -> Result<()> {
+    let longest = Descriptor {
+        mode: Mode::HostAnyBoot,
+        ..post_quantum_key(1, Policy::UnlockedDetached, None)?
+            .descriptor()
+            .to_owned()
+    };
     let largest = post_quantum_key(
         1,
         Policy::UnlockedDetached,
         Some(&"x".repeat(MAX_COMMENT_BYTES)),
+    )?;
+    let largest = DerivedKey::new(
+        (largest.credential().clone(), *largest.credential_key()),
+        longest,
+        largest.public().clone(),
+        Some("x".repeat(MAX_COMMENT_BYTES)),
     )?;
     ensure!(
         largest.listed_bytes() == MAX_IDENTITY_BYTES,
@@ -1935,5 +1948,30 @@ fn a_descriptor_says_what_kind_of_key_it_is() -> Result<()> {
             "{kind:?}"
         );
     }
+    Ok(())
+}
+
+/// The longest descriptor of every mode, policy and type is the one a
+/// listing gives a key room for: a longer name would make a key pass the
+/// check for room, cost the PIN and the touches, and be refused after them.
+#[test]
+fn no_descriptor_is_longer_than_the_room_it_is_given() -> Result<()> {
+    let mut longest = 0;
+    for mode in Mode::ALL {
+        for policy in Policy::ALL {
+            for key_type in KeyType::ALL {
+                let text = Descriptor {
+                    mode,
+                    key_type,
+                    policy,
+                    id: DerivationId::from([0xff; 16]),
+                }
+                .to_string();
+                ensure!(text.len() <= MAX_DESCRIPTOR_BYTES, "{text}");
+                longest = longest.max(text.len());
+            }
+        }
+    }
+    ensure!(longest == MAX_DESCRIPTOR_BYTES, "{longest}");
     Ok(())
 }
