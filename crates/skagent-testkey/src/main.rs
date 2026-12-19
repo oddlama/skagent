@@ -70,7 +70,9 @@ struct Cli {
 
     /// While this file exists, the key is unplugged: its HID device is gone.
     /// Removing the file plugs it back in, as a new device node with the
-    /// same credentials, PIN and serial, like replugging a real key.
+    /// same credentials, PIN and serial, like replugging a real key. It
+    /// also unplugs a key that waits for a touch: the request it works on
+    /// gets no answer.
     #[arg(long)]
     unplugged_file: Option<PathBuf>,
 
@@ -182,6 +184,7 @@ fn run(cli: Cli) -> Result<()> {
         undo,
         catalog: Catalog::from_entries(saved.catalog),
         device: Rc::clone(&port),
+        unplugged_file: cli.unplugged_file.clone(),
         tamper_file: cli.tamper_file.clone(),
         state_file: cli.state_file.clone(),
     });
@@ -227,6 +230,12 @@ fn run(cli: Cli) -> Result<()> {
         let responses = handler
             .process_packet(Packet::from_bytes(packet))
             .map_err(|error| anyhow!("processing a CTAPHID packet: {error}"))?;
+        // Unplugged while it worked on the request: its answer goes nowhere,
+        // and the device goes at the top of the loop.
+        if is_unplugged(cli.unplugged_file.as_deref()) {
+            tracing::info!("unplugged before answering");
+            continue;
+        }
         for response in responses {
             device
                 .write_packet(response.as_bytes())
@@ -263,6 +272,8 @@ struct CborHandler {
     catalog: Catalog,
     /// Read while waiting for a touch, to notice `CTAPHID_CANCEL`.
     device: Rc<Port>,
+    /// `--unplugged-file`: looked at while waiting for a touch too.
+    unplugged_file: Option<PathBuf>,
     /// `--tamper-file`.
     tamper_file: Option<PathBuf>,
     /// `--state-file`.
@@ -288,10 +299,15 @@ impl CborHandler {
         )
     }
 
-    /// Asks for a touch, ending the wait early when the host cancels.
+    /// Asks for a touch, ending the wait early when the host cancels or the
+    /// key is unplugged.
     fn touch(&self, operation: &str, rp_id: &str) -> TouchOutcome {
         let port = Rc::clone(&self.device);
-        let mut cancelled = move || port.current().is_some_and(|device| cancel_arrived(&device));
+        let unplugged = self.unplugged_file.clone();
+        let mut cancelled = move || {
+            is_unplugged(unplugged.as_deref())
+                || port.current().is_some_and(|device| cancel_arrived(&device))
+        };
         self.touch.request(operation, rp_id, &mut cancelled)
     }
 
