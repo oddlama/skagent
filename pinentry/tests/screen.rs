@@ -1445,3 +1445,19 @@ fn a_signature_for_another_machine_says_where_it_comes_from() -> Result<()> {
     ensure!(Screen::of(&pin(git_commit())).via.is_none());
     Ok(())
 }
+
+/// Every screen that closes, a final one, shows a state that ends its
+/// request: what a popup still shows after the agent closed it.
+#[test]
+fn final_screens_end_their_request() -> Result<()> {
+    let mut finals = 0;
+    for name in NAMES {
+        let fixture = fixture(name).context("a fixture without data")?;
+        if Screen::of(&fixture.state).close == Close::Close {
+            finals += 1;
+            ensure!(fixture.state.ends_request(), "{name}");
+        }
+    }
+    ensure!(finals > 5, "{finals} final screens");
+    Ok(())
+}

@@ -323,6 +323,23 @@ fn state_names_are_the_ones_on_the_wire() -> Result<()> {
     Ok(())
 }
 
+/// The last state of a request says how it ended; the others ask or wait.
+/// A popup that held one of the others back shows nothing of it once the
+/// agent closed it.
+#[test]
+fn the_states_that_end_a_request() -> Result<()> {
+    let ending: Vec<&str> = every_state()
+        .iter()
+        .filter(|state| state.ends_request())
+        .map(State::name)
+        .collect();
+    ensure!(
+        ending == ["signed", "loaded", "replug", "locked", "new-pin", "failed"],
+        "{ending:?}"
+    );
+    Ok(())
+}
+
 #[test]
 fn any_key_says_what_for_unless_the_agent_doesnt() -> Result<()> {
     let line = |request: &str| {

@@ -229,7 +229,12 @@ impl Popup {
         self.waiting = waiting;
         let received = Instant::now();
         match self.remaining_linger() {
-            Some(_) => {
+            Some(remaining) => {
+                tracing::debug!(
+                    seq,
+                    remaining_ms = u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX),
+                    "held back while the final screen has its moment"
+                );
                 let first = self.pending.is_none();
                 self.pending = Some((seq, state, received));
                 if first {
@@ -261,6 +266,17 @@ impl Popup {
     /// dead ends until the user closes them; otherwise the popup goes.
     pub fn end(&mut self, cx: &mut Context<Self>) {
         self.ended = true;
+        // Held back for a request that is over: a prompt or a wait nobody
+        // answers any more isn't shown, a final screen still is.
+        if let Some((seq, state, _)) = &self.pending
+            && !state.ends_request()
+        {
+            tracing::debug!(
+                seq = *seq,
+                "dropped: its request ended while it was held back"
+            );
+            self.pending = None;
+        }
         let stays = self.shown.as_ref().is_some_and(|shown| {
             shown.screen.lingers.is_none() && shown.screen.close == Close::Close
         });
@@ -319,6 +335,10 @@ impl Popup {
                 AfterLinger::Pending => {
                     if let Some((seq, state, received)) = self.pending.take() {
                         self.apply(seq, &state, received);
+                        // Its own moment, then gone, where nothing follows.
+                        if self.ended {
+                            self.end(cx);
+                        }
                         cx.notify();
                     }
                 }
@@ -428,6 +448,9 @@ impl Popup {
                 // stays until closed.
                 if let Some((seq, state, received)) = self.pending.take() {
                     self.apply(seq, &state, received);
+                    if self.ended {
+                        self.end(cx);
+                    }
                 } else {
                     if !self.ended {
                         self.answers

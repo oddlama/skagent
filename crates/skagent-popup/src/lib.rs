@@ -346,6 +346,32 @@ impl State {
         }
     }
 
+    /// Whether it is the last a request shows, how it ended; every other
+    /// state asks for something or waits. A popup that holds a state back
+    /// behind a final screen still shows it after its input ended only if
+    /// it is one of these: nobody answers the others any more.
+    #[must_use]
+    pub const fn ends_request(&self) -> bool {
+        match self {
+            Self::Signed { .. }
+            | Self::Loaded { .. }
+            | Self::Replug { .. }
+            | Self::Locked { .. }
+            | Self::NewPin { .. }
+            | Self::Failed { .. } => true,
+            Self::Finding { .. }
+            | Self::Select { .. }
+            | Self::Pin { .. }
+            | Self::LoadPin { .. }
+            | Self::Touch { .. }
+            | Self::Pair { .. }
+            | Self::WrongKey { .. }
+            | Self::AnyKey { .. }
+            | Self::NoKey { .. }
+            | Self::Timeout { .. } => false,
+        }
+    }
+
     /// The state's name on the wire (its `name` field), for logs.
     #[must_use]
     pub fn name(&self) -> &'static str {
