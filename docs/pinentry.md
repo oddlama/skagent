@@ -124,7 +124,18 @@ protocol is the `skagent-popup` crate, shared with the popup.
   and goes is one wait: the agent sends what is left of it, and the slot
   doesn't fade in again. It ends with the key (on to the PIN or the
   touch), Esc, the client hanging up, or the time (`failed`,
-  `not-plugged-in`).
+  `not-plugged-in`). While that failure has its moment, a request that
+  would wait for the same security key fails at once without a popup or a
+  state of its own (`bindings::RanOut`, the log says "not waiting
+  again"): ssh tries its next key right after a refusal, and a second wait
+  behind the screen that says it was too late asked for the PIN once the
+  user plugged the key in, for a request they took for over. One that
+  waited in line for the popup meanwhile ends the same way, without a
+  word.
+- **Unplugged during the PIN prompt**, the prompt ends at once with
+  `failed`, `unplugged`: the agent looks at the security key every 250 ms
+  while it waits for the PIN, so nobody types a PIN for a key that is
+  gone.
 - **The first state comes at once.** A request shows `finding` (the
   security key's picture with a segment of the accent running round the
   ring's track, dashed while no key is known yet) as soon as it has the popup,
@@ -377,9 +388,17 @@ copy from the data.
 Keys without a serial (not YubiKeys) are called what their USB product string
 says, and nothing where it says nothing. A final state stays for its moment (900 ms for
 `signed` and `loaded`, 5 s for `failed`) before the next request's state or
-the end of input replaces it. No state stays longer than
-`skagent_popup::LONGEST_LINGER`: the agent waits that long and 3 s more for
-a popup to leave once it closed its input, and kills it then.
+the end of input replaces it. A state that comes meanwhile is held back,
+only the newest one. When the agent closes the input while one is held
+back, a state that ends a request (`State::ends_request`) is still shown
+for its own moment; any other is dropped, since nobody answers it any
+more, and the popup leaves after the moment of what it shows. (It used to
+show what it held back and wait to be killed: a PIN prompt for a request
+that was over, gone a few seconds later.) No state stays longer than
+`skagent_popup::LONGEST_LINGER`, so once the agent closed its input a popup
+leaves within two of them (the one on the screen, one held back): the agent
+waits that long and 3 s more, and kills it then. What it holds back and
+drops is in its debug log.
 
 ### why a request failed
 
