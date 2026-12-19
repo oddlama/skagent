@@ -619,11 +619,14 @@ fn a_state_gets_longer_to_be_shown_than_the_one_before_may_stay() {
 }
 
 #[test]
-fn a_closed_popup_gets_longer_to_leave_than_it_may_keep_a_final_state_up() {
-    // A failure stays for `LONGEST_LINGER`. A popup killed at that very
+fn a_closed_popup_gets_longer_to_leave_than_it_may_keep_final_states_up() {
+    // A failure stays for `LONGEST_LINGER`, and one held back behind it
+    // still comes after it, for as long. A popup killed at that very
     // moment would be cut off mid-sentence, and logged as stuck.
     assert!(
         skagent::popup::CLOSE_TIMEOUT
-            >= skagent_popup::LONGEST_LINGER.saturating_add(Duration::from_secs(2))
+            >= skagent_popup::LONGEST_LINGER
+                .saturating_mul(2)
+                .saturating_add(Duration::from_secs(2))
     );
 }

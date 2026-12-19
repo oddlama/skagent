@@ -47,8 +47,11 @@ use crate::prompt::{PROMPT_TIMEOUT, checked_pin, prompt_command};
 pub const START_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long a closed popup may take to exit before it is killed: as long
-/// as it may keep a final state up, and some more to get out.
-pub const CLOSE_TIMEOUT: Duration = LONGEST_LINGER.saturating_add(Duration::from_secs(3));
+/// as it may keep two final states up (one on the screen, and one held
+/// back behind it, which still comes after it), and some more to get out.
+pub const CLOSE_TIMEOUT: Duration = LONGEST_LINGER
+    .saturating_mul(2)
+    .saturating_add(Duration::from_secs(3));
 
 /// Longest wait for the popup to say that a state is on the screen. The
 /// request before may have left a final state that still has its moment,
