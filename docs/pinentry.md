@@ -161,6 +161,27 @@ protocol is the `skagent-popup` crate, shared with the popup.
   PIN; during the touch it cancels
   the assertion on the key, like a client hangup: the cached PIN stays. A
   revoked request (lock, `skagent forget`, hangup) shows no final state.
+  Where cancelling ends the request (`State::cancel_ends_request`: all but
+  `pair`, where Esc declines pairing and the request goes on), the popup
+  leaves at once, without waiting for the agent to close it (`KEEP_OPEN`
+  would keep it a second longer). The agent, which reads the `CANCEL`
+  first, never hands that popup to another request, also while it is
+  still on its way out (`Leaving`): a request in line, or ssh's next key,
+  opens a new one.
+- **Where typing goes.** The keyboard goes to the PIN wherever Tab is, and
+  only while the window has the keyboard: with layer-shell the popup takes
+  it; an ordinary window (no layer-shell, GNOME) may open without it. The
+  PIN field says which: with the keyboard its ring in the accent and a
+  caret (`caret.rs`: 530 ms blinks, shown again with every key, still after
+  10 s without one; `--steady-caret` for screenshots, previews never
+  blink); without it the ring in `border` and no caret (a wrong PIN's or a
+  warning's ring keeps its colour). The popup logs at debug level when it
+  gets and loses the keyboard.
+- **The pointer:** every button has a pointing hand and a hover (footer
+  legends a `field` pill, filled buttons 6 % darker in light, lighter in
+  dark, copy buttons a `field` square); over the PIN field a text cursor.
+  The look is ours, for the designer
+  ([`briefs/popup-after-v7.2.md`](briefs/popup-after-v7.2.md)).
 - **The popup** gets a `--preview <state> --theme light|dark` mode that renders
   fixtures, for comparing against the design and for screenshot tests. It
   reads the `[popup]` table of the configuration itself (`--config`, else

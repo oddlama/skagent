@@ -952,16 +952,15 @@ watch the test fail, restore.
   names (`touch-data`), until the first key on real hardware fixes them.
 - A socket of its own for forwarding (`ForwardAgent` pointing at it, all of
   it forwarded), for clients that never bind.
-- The popup's mark for a key of this machine in any boot: today the same
-  as the default's, Details tells them apart (for the designer).
 - A service that alone asks the TPM.
 - Telling a cleared TPM before the touch: a value of the TPM's kept with
   each per-host key would say it, as the boot state kept with `host` keys
   says a changed Secure Boot state.
-- The popup's screens and words for grants, unlocks, batches of
-  signatures, the warning, the new failures and the kinds of key, for
-  [`pinentry.md`](pinentry.md): the designer's brief is
-  [`briefs/popup.md`](briefs/popup.md).
+- The popup's words for `boot-state-changed` and the mark of a key of any
+  boot, and its `any-key` for logins: the designer's brief is
+  [`briefs/popup-after-v7.2.md`](briefs/popup-after-v7.2.md) (the one
+  before, [`briefs/popup.md`](briefs/popup.md), is answered by design
+  v7.2).
 - Checked on a real security key, which the VM tests can't do: that sshd
   refuses a login signature without the touch flag unless
   `authorized_keys` says `no-touch-required` (read in its source so far),
