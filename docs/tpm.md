@@ -26,6 +26,13 @@ Agreed in the design discussion.
   whatever boots, and "bound to this boot" means nothing. No key is created
   and the service doesn't start without it (an override exists for the
   tests' VMs only).
+- **Bound to PCR 7, and to PCR 15 where the machine measures its disk.**
+  For a key the TPM alone holds, the boot state is what keeps a stick from
+  using it: a live system signed like this one gives the same PCR 7.
+  PCR 15 holds the key of the encrypted disk where systemd measures it, so
+  only a boot that unlocked this disk reaches its value ([boot
+  state](#boot-state)). Without it, PCR 7 alone, and `skagent tpm new`
+  says what that leaves open.
 - **Two kinds of key, both supported:**
   - **In the TPM:** a P-256 key the TPM creates and never exports,
     `ecdsa-sha2-nistp256`, SSH only. TPM 2.0 knows ECDSA on P-256
@@ -73,8 +80,8 @@ who knows the secret, and both are the service alone.
   NixOS's `security.tpm2.enable` sets it). Users aren't in it; the service
   runs as a system user of its own that is.
 - **What only the service knows:** a service secret of 32 bytes, kept as a
-  systemd credential encrypted by the TPM and bound to PCR 7
-  (`systemd-creds encrypt --with-key=tpm2 --tpm2-pcrs=7`, then
+  systemd credential encrypted by the TPM and bound to PCR 7, and 15 like
+  the keys (`systemd-creds encrypt --with-key=tpm2 --tpm2-pcrs=7+15`, then
   `LoadCredentialEncrypted=`). The service gets it in this boot state;
   nobody else gets it, root of another boot neither.
 - **A key's authorization value** is derived (HKDF) from the service
@@ -118,12 +125,13 @@ who knows the secret, and both are the service alone.
 [--confirm each|lasting] [--comment …]`. The agent asks the service, which:
 
 1. Refuses without Secure Boot.
-2. Reads PCR 7 (SHA-256 bank).
+2. Reads PCR 7, and PCR 15 where the disk's key is measured into it
+   (SHA-256 bank).
 3. For an unlock: takes the user's secret from the agent, which draws it
    and encrypts it to the user's age recipients (refused if there are
    none).
 4. Derives the authorization value, and computes the policy digest:
-   `PolicyPCR(7, value read)` then `PolicyAuthValue`.
+   `PolicyPCR(7[+15], values read)` then `PolicyAuthValue`.
 5. Under the storage root key (the TCG's standard ECC P-256 template, or the
    persistent `0x81000001`), `TPM2_Create`: for a key in the TPM, an ECC
    P-256 signing key; for a sealed one, a keyed-hash object holding 32
@@ -166,6 +174,7 @@ the machine's boot state isn't the one the key was made in.
 | --- | --- | --- |
 | the private key, the seed | made in the TPM, `fixedTPM`; the seed is unsealed only in the service | the TPM is broken (fTPM side channels, a dTPM's chip) |
 | another boot | the PCR policy, on the key and on the service's credential | Secure Boot's keys or the boot chain they trust are compromised |
+| a stick signed like this system | the disk: the blobs and the service's credential are on it; PCR 15 where it is measured | the root unlocks with the TPM alone on PCR 7, and PCR 15 isn't measured (`tpm new` warns) |
 | a copy of the state files | wrapped by this TPM, and the authorization needs the service's secret | nothing known |
 | another user | the uid in the authorization value, `SO_PEERCRED` | root |
 | a process of the same user, per-use mode | it reaches neither the TPM nor the service's secret; it can only ask the service, which asks for the fingerprint itself | root; or the user puts a finger on the reader for a request they didn't make (below) |
@@ -213,6 +222,39 @@ for "only on this machine, only in this boot state".
   ([`ssh-derived.md`](ssh-derived.md), PCR 7): `skagent_tpm::Binding`,
   `boot_policy`, the Secure Boot check and the test override on PCR 16 are
   there to share.
+- **What PCR 7 tells apart.** It holds the certificates that verified the
+  boot, not only whether Secure Boot is on: the one that verified the boot
+  loader, and with shim the one shim used for what it loads (to check
+  against a real event log, below).
+  - A system signed with the user's own keys (lanzaboote and `sbctl`, or a
+    MOK of the user's signing the kernel) gives another PCR 7 than any
+    vendor-signed stick, also with Microsoft's keys enrolled.
+  - A system booted through a vendor's own chain (Fedora's shim, GRUB and
+    kernel) gives the same PCR 7 as that vendor's live stick.
+  - PCR 14 doesn't tell them apart: shim measures the MOK list into it, and
+    the list is kept in the firmware, so a stick booted on this machine
+    measures the same.
+  - Nothing in PCR 7 tells this system's generation from an older one
+    signed by the same key.
+- **The disk comes first.** A key needs its blobs and the service's
+  secret, files on the root file system. With the root encrypted and
+  unlocked by a passphrase, a FIDO2 key or the TPM with a PIN, a stick reads
+  neither, and PCR 7 is enough. With the root unlocked by the TPM alone on
+  PCR 7, a stick of the same chain gets the disk and the keys: `skagent tpm
+  new` says so, plainly, when PCR 15 isn't measured either.
+- **PCR 15, where the disk's key is measured.** systemd measures the LUKS
+  volume key into PCR 15 (`tpm2-measure-pcr=yes` in crypttab; a measured
+  UKI boot adds the machine id and the file systems). Only a boot that
+  unlocked this disk reaches that value, and kernel updates leave it
+  alone. Keys and the service's credential bind to PCR 7 and 15 where it is
+  measured. It changes when the volume is re-encrypted or the machine id
+  changes: new keys then, as after a `dbx` update. Whatever extends PCR 15
+  after boot breaks the keys until the next boot: a denial of service,
+  nothing gained. It is as strong as the disk's unlock.
+- **Signing the boot with one's own keys** is the recommendation: then PCR
+  7 alone already tells every vendor's stick apart.
+- **Per-host derived keys** stay on PCR 7 alone: they need the security
+  key, its PIN and a touch besides, which a stick doesn't have.
 - **More PCRs** (4, 9, 11: the boot loader, the kernel and initrd, the
   unified kernel image) pin the boot further, and change with every NixOS
   generation. Only usable with a policy that can follow them: `PolicyAuthorize`
@@ -260,6 +302,15 @@ for "only on this machine, only in this boot state".
 - Ed25519 in a TPM: worth checking current firmware before the first line
   of code. The sealed kind covers it either way.
 - Signed PCR policies on NixOS (above).
+- PCR 15 on NixOS with lanzaboote: whether the volume key is measured
+  there (systemd's measuring units look for a measured UKI boot, and
+  lanzaboote's stub isn't systemd's), and how the service tells that it is.
+- What shim measures into PCR 7, checked on a real machine: PCR 7 and the
+  event log after booting a Fedora live stick and after booting the
+  installed system, on the same machine, with vendor keys and with own
+  keys.
+- How `skagent tpm new` tells that the root unlocks with the TPM alone on
+  PCR 7, for its warning (crypttab, the LUKS header's tokens).
 - Whom the service answers: any process of the user, or skagent's agent
   only, and whether it shows a notification of its own (threat model).
 - The lid closed: the reader is out of reach. A YubiKey touch could count as
