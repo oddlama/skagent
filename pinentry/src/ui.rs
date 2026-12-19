@@ -104,6 +104,9 @@ struct Shown {
     paused: Duration,
     /// Since when it stands still, while it does.
     paused_since: Option<Instant>,
+    /// Whether cancelling it ends its request
+    /// ([`State::cancel_ends_request`]).
+    cancel_ends: bool,
 }
 
 impl Shown {
@@ -321,6 +324,7 @@ impl Popup {
             fitted: None,
             paused: Duration::ZERO,
             paused_since: None,
+            cancel_ends: state.cancel_ends_request(),
         });
     }
 
@@ -392,7 +396,7 @@ impl Popup {
         .detach();
     }
 
-    fn submit(&mut self, cx: &mut Context<Self>) {
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(shown) = self.shown.as_ref() else {
             return;
         };
@@ -424,7 +428,7 @@ impl Popup {
                     .send(skagent_popup::retry_line(shown.seq).as_bytes());
                 tracing::debug!(seq = shown.seq, "asked to try again");
             }
-            Slot::Close => return self.close(cx),
+            Slot::Close => return self.close(window, cx),
             Slot::None | Slot::Touch { .. } | Slot::Plug { .. } | Slot::Looking { .. } => {
                 return;
             }
@@ -432,7 +436,7 @@ impl Popup {
         cx.notify();
     }
 
-    fn close(&mut self, cx: &mut Context<Self>) {
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(shown) = self.shown.as_ref() else {
             return;
         };
@@ -441,6 +445,16 @@ impl Popup {
                 self.answers
                     .send(skagent_popup::cancel_line(shown.seq).as_bytes());
                 tracing::debug!(seq = shown.seq, "cancelled");
+                // Nothing more is shown for the request: gone at once, not
+                // once the agent closes the popup. The agent hands it to no
+                // other request.
+                if shown.cancel_ends {
+                    tracing::debug!("the request ended: leaving");
+                    // Off the screen now: quitting takes GPUI a moment.
+                    window.remove_window();
+                    cx.quit();
+                    return;
+                }
             }
             Close::Close => {
                 // A final screen: on to what's next, or gone. The agent
@@ -531,21 +545,21 @@ impl Popup {
     }
 
     /// Enter: what the keyboard is on.
-    fn activate(&mut self, cx: &mut Context<Self>) {
+    fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.focused {
-            None | Some(Focus::Slot | Focus::Submit) => self.submit(cx),
+            None | Some(Focus::Slot | Focus::Submit) => self.submit(window, cx),
             Some(Focus::Details) => self.toggle_details(cx),
-            Some(Focus::Close) => self.close(cx),
+            Some(Focus::Close) => self.close(window, cx),
         }
     }
 
-    fn key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // Another key: the one for Details wasn't pressed alone.
         self.details.held = false;
         let keystroke = &event.keystroke;
         match keystroke.key.as_str() {
-            "escape" => self.close(cx),
-            "enter" => self.activate(cx),
+            "escape" => self.close(window, cx),
+            "enter" => self.activate(window, cx),
             "tab" => self.move_focus(!keystroke.modifiers.shift, cx),
             "backspace" => {
                 if let Some(pin) = self.pin.as_mut() {
@@ -612,7 +626,7 @@ impl Render for Popup {
         let root = div()
             .id("popup")
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.key_down(event, cx)))
+            .on_key_down(cx.listener(Self::key_down))
             .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
                 this.modifiers_changed(event, cx);
             }))
@@ -1186,7 +1200,7 @@ impl Drawn<'_> {
             }
             Slot::TryAgain => focus_ring(
                 button("retry", theme.accent, theme.on_accent, theme)
-                    .on_click(cx.listener(|this, _, _, cx| this.submit(cx)))
+                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
                     .child("Try again")
                     .child(key_cap("Enter", true, theme)),
                 focused,
@@ -1194,7 +1208,7 @@ impl Drawn<'_> {
             ),
             Slot::Close => focus_ring(
                 button("quiet-close", theme.field, theme.text, theme)
-                    .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
+                    .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
                     .child("Close")
                     .child(key_cap("Esc", false, theme)),
                 focused,
@@ -1330,7 +1344,7 @@ impl Drawn<'_> {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .on_click(cx.listener(|this, _, _, cx| this.submit(cx)))
+                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
                     .child(
                         svg()
                             .path("icons/submit.svg")
@@ -1370,7 +1384,7 @@ impl Drawn<'_> {
                 self.focused == Some(Focus::Close),
                 theme,
             )
-            .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
+            .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
         });
         div()
             .absolute()
