@@ -9,7 +9,9 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
 use anyhow::{Context as _, Result, ensure};
-use skagent::bindings::{Bindings, Missing, Presence, Resolution, default_bindings_path};
+use skagent::bindings::{
+    Bindings, Missing, Presence, RAN_OUT_FOR, RanOut, Resolution, default_bindings_path,
+};
 use skagent::device::DeviceIdentity;
 use skagent::pairing::Proof;
 use skagent::pin_cache::CredentialKey;
@@ -629,4 +631,36 @@ fn a_key_is_placed_where_routing_would_send_it() {
     // Never used: no telling.
     let unknown = CredentialKey::new("ssh:new", &[3; 32]);
     assert_eq!(place(&unknown, &[device(1)]), Presence::Unknown);
+}
+
+/// A wait that ran out is remembered for the security key it waited for,
+/// while the popup says so, and no longer.
+#[test]
+fn a_wait_that_ran_out_is_remembered_for_a_moment() -> Result<()> {
+    let start = std::time::Instant::now();
+    let at = |millis: u64| {
+        start
+            .checked_add(std::time::Duration::from_millis(millis))
+            .context("a time after the start")
+    };
+    let ran_out = RanOut::default();
+    ensure!(!ran_out.any(start) && !ran_out.recently(None, start));
+    ran_out.note(Some(1), start);
+    ensure!(ran_out.any(at(10)?) && ran_out.recently(Some(1), at(10)?));
+    // Only the security key waited for.
+    ensure!(!ran_out.recently(Some(2), at(10)?) && !ran_out.recently(None, at(10)?));
+    let over = start.checked_add(RAN_OUT_FOR).context("the end")?;
+    ensure!(!ran_out.recently(Some(1), over) && !ran_out.any(over));
+    // Another one doesn't push it out; the same one again counts anew.
+    ran_out.note(None, at(1000)?);
+    ensure!(ran_out.recently(Some(1), at(1000)?) && ran_out.recently(None, at(1000)?));
+    ran_out.note(Some(1), at(4000)?);
+    let later = at(4000)?
+        .checked_add(RAN_OUT_FOR)
+        .and_then(|end| end.checked_sub(std::time::Duration::from_millis(1)))
+        .context("just before the end")?;
+    ensure!(ran_out.recently(Some(1), later) && !ran_out.recently(None, later));
+    // A time before it ran out isn't after it.
+    ensure!(!ran_out.recently(Some(1), start));
+    Ok(())
 }

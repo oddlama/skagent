@@ -19,7 +19,8 @@ use skagent_fido::{
 use tokio::sync::{Mutex, MutexGuard, OwnedMutexGuard, OwnedRwLockReadGuard, RwLock};
 
 use crate::bindings::{
-    Bindings, Missing, NotPluggedIn, Presence, Resolution, SerialClaimedTwice, Unrecognized,
+    Bindings, Missing, NotPluggedIn, Presence, RanOut, RanOutAMomentAgo, Resolution,
+    SerialClaimedTwice, Unrecognized,
 };
 use crate::cancel::{Abandoned, AbandonedFlag};
 use crate::device::DeviceIdentity;
@@ -269,6 +270,8 @@ pub(crate) struct Router {
     pub notifier: Option<Arc<Notifier>>,
     /// How long a request waits for its security key to be plugged in.
     pub plug_in_timeout: Duration,
+    /// The waits that ran out a moment ago.
+    ran_out: RanOut,
     /// Where security keys are looked for.
     pub source: DeviceSource,
 }
@@ -660,7 +663,19 @@ impl Router {
                 Resolution::Unrecognized { serial } => return Err(unrecognized(serial)),
                 Resolution::Wait(missing) => {
                     drop(read);
+                    let now = Instant::now();
+                    // Before this request waited: one that stood in line
+                    // while another's wait ran out.
+                    if waiting_for.is_none() && self.ran_out.recently(missing.serial(), now) {
+                        return Err(ran_out_a_moment_ago(missing.serial()));
+                    }
                     if started.elapsed() >= self.plug_in_timeout {
+                        self.ran_out.note(missing.serial(), now);
+                        tracing::info!(
+                            serial = missing.serial(),
+                            waited_ms = crate::logging::millis(started.elapsed()),
+                            "the wait for the security key ran out"
+                        );
                         return Err(NotPluggedIn {
                             serial: missing.serial(),
                         }
@@ -744,6 +759,23 @@ impl Router {
         })
     }
 
+    /// Refuses a request for `key` at once if its security key isn't
+    /// plugged in and a wait for it ran out a moment ago ([`RanOut`]): before
+    /// the request opens a popup or a notification of its own.
+    pub async fn ran_out_for(&self, key: &CredentialKey) -> Option<anyhow::Error> {
+        let now = Instant::now();
+        if !self.ran_out.any(now) {
+            return None;
+        }
+        let candidates = self.candidates(Some(key)).await.ok()?;
+        match self.resolve(Some(key), &candidates).await {
+            Resolution::Wait(missing) if self.ran_out.recently(missing.serial(), now) => {
+                Some(ran_out_a_moment_ago(missing.serial()))
+            }
+            _ => None,
+        }
+    }
+
     /// Opens `identity`, which resolving `key` led to: through `key`'s
     /// binding if it has one, so the binding's pairing is the device's.
     async fn open_direct(
@@ -778,6 +810,14 @@ impl Router {
         .await
         .context("opening the routed security key in the device thread")?
     }
+}
+
+/// Refuses a request whose security key a wait ran out for a moment ago:
+/// not plugged in, said already.
+fn ran_out_a_moment_ago(serial: Option<u32>) -> anyhow::Error {
+    let refused = RanOutAMomentAgo { serial };
+    tracing::info!(serial, "{refused}");
+    anyhow::Error::new(NotPluggedIn { serial }).context(refused)
 }
 
 /// Refuses a request because two devices claim to be the bound key.

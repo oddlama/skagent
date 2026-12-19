@@ -16,6 +16,8 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, ensure};
 use serde::Deserialize;
@@ -156,6 +158,82 @@ impl fmt::Display for NotPluggedIn {
 }
 
 impl std::error::Error for NotPluggedIn {}
+
+/// How long a wait for a security key that ran out keeps requests for the
+/// same one from waiting again: as long as the popup says that it wasn't
+/// plugged in.
+pub const RAN_OUT_FOR: Duration = skagent_popup::LONGEST_LINGER;
+
+/// The waits for a security key that ran out a moment ago
+/// ([`RAN_OUT_FOR`]), by the YubiKey waited for (`None`: any security key,
+/// or one whose serial isn't known). A request that would wait for the same
+/// one fails at once instead ([`RanOutAMomentAgo`]): a client tries its next
+/// key right after a refusal (ssh does), and a wait behind the screen that
+/// says it was too late would ask for the security key once the user
+/// plugged it in, for a request they took for over. Time comes in as an
+/// argument.
+#[derive(Debug, Default)]
+pub struct RanOut(Mutex<Vec<(Option<u32>, Instant)>>);
+
+impl RanOut {
+    /// A wait for `serial` ran out at `now`.
+    pub fn note(&self, serial: Option<u32>, now: Instant) {
+        let mut ran_out = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        ran_out.retain(|&(other, at)| other != serial && within(at, now));
+        ran_out.push((serial, now));
+    }
+
+    /// Whether a wait for `serial` ran out a moment before `now`.
+    #[must_use]
+    pub fn recently(&self, serial: Option<u32>, now: Instant) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|&(other, at)| other == serial && within(at, now))
+    }
+
+    /// Whether any wait ran out a moment before `now`: nothing else needs
+    /// looking at otherwise.
+    #[must_use]
+    pub fn any(&self, now: Instant) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|&(_, at)| within(at, now))
+    }
+}
+
+/// Whether `now` is within [`RAN_OUT_FOR`] after `at`.
+fn within(at: Instant, now: Instant) -> bool {
+    now.checked_duration_since(at)
+        .is_some_and(|since| since < RAN_OUT_FOR)
+}
+
+/// A request didn't wait for its security key: a wait for the same one ran
+/// out a moment ago ([`RanOut`]) and it still isn't plugged in. What the
+/// user was shown for that wait stands for this request too: it shows
+/// nothing of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RanOutAMomentAgo {
+    /// The YubiKey it would have waited for, if known.
+    pub serial: Option<u32>,
+}
+
+impl fmt::Display for RanOutAMomentAgo {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a wait for ")?;
+        match self.serial {
+            Some(serial) => write!(formatter, "the YubiKey with serial {serial}")?,
+            None => formatter.write_str("a security key")?,
+        }
+        formatter
+            .write_str(" ran out a moment ago and it still isn't plugged in: not waiting again")
+    }
+}
+
+impl std::error::Error for RanOutAMomentAgo {}
 
 /// Several security keys claimed to be the one holding a credential; the
 /// request was refused rather than guessing.

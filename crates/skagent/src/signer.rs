@@ -1650,6 +1650,11 @@ impl Signer {
         ticket: SigningTicket,
         follows: Option<LastWord>,
     ) -> Result<(J::Done, LastWord)> {
+        // What the user was told about a wait that just ran out stands:
+        // no window of its own, no second wait behind it.
+        if let Some(refused) = self.router.ran_out_for(job.credential()).await {
+            return Err(refused);
+        }
         let mut session = if let Some(session) = follows.and_then(LastWord::into_session) {
             Some(session)
         } else if self.goes_quietly(job).await {
@@ -3244,7 +3249,7 @@ fn final_state(
     security_key: Option<SecurityKey>,
     request: Option<Request>,
 ) -> Option<Shown> {
-    if ticket.check().is_err() || cancelled_in_popup(error) {
+    if ticket.check().is_err() || cancelled_in_popup(error) || said_already(error) {
         return None;
     }
     let tries_left = error
@@ -3290,6 +3295,15 @@ fn final_state(
                 .map(self::batch::Spent::shown),
         },
     })
+}
+
+/// Whether `error` refused a request for a security key whose wait ran
+/// out a moment ago: the popup said so for that wait.
+fn said_already(error: &anyhow::Error) -> bool {
+    // A context: found by its type, not in the chain of sources.
+    error
+        .downcast_ref::<crate::bindings::RanOutAMomentAgo>()
+        .is_some()
 }
 
 /// Why a request failed, as far as the popup can tell the user.
