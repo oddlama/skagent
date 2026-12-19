@@ -575,6 +575,9 @@ VARIANTS: list[tuple[str, dict, list[dict], str]] = [
     ("no-key-just-started", stuck("no-key", wait=waited(118)), [], ""),
     ("no-key-halfway", stuck("no-key", wait=waited(60)), [], ""),
     ("no-key-last-seconds", stuck("no-key", wait=waited(7)), [], ""),
+    # A login whose wait takes the security key of the key ssh offers next:
+    # the backup asked for first, the everyday key as good.
+    ("any-key-login", any_key([key("🛟", "backup"), OCTOPUS], [NANO, DESK], GITHUB, holders=[NANO, DESK], wait=waited(97)), [], ""),
     ("any-key-just-started", any_key([OCTOPUS, OCTOPUS], [DESK, NANO], GIT, holders=[DESK, NANO], wait=waited(118)), [], ""),
     ("any-key-halfway", any_key([OCTOPUS, OCTOPUS], [DESK, NANO], GIT, holders=[DESK, NANO], wait=waited(60)), [], ""),
     ("any-key-last-seconds", any_key([OCTOPUS, OCTOPUS], [DESK, NANO], GIT, holders=[DESK, NANO], wait=waited(7)), [], ""),
@@ -736,7 +739,7 @@ def in_protocol(theme: str, state: dict, waiting: list[dict]) -> str:
     """The popup as the agent runs it, shown `state`."""
     message = {"type": "show", "seq": 1, "waiting": waiting, "state": state}
     machine.succeed(f"cat > {SHOTS}/input <<'EOF'\n{json.dumps(message, ensure_ascii=False)}\nEOF")
-    return f"(cat {SHOTS}/input; sleep 600) | {PINENTRY} --theme {theme}"
+    return f"(cat {SHOTS}/input; sleep 600) | {PINENTRY} --steady-caret --theme {theme}"
 
 
 # The states that ask with a host nobody named: a card under the popup.
@@ -801,6 +804,12 @@ machine.succeed(
 machine.wait_until_succeeds(f"ls {RUNTIME} | grep -E '^wayland-[0-9]+$'", timeout=30)
 display = machine.succeed(f"ls {RUNTIME} | grep -E '^wayland-[0-9]+$' | head -1").strip()
 machine.wait_until_succeeds(f"ls {RUNTIME}/sway-ipc.*.sock", timeout=30)
+# A keyboard on the seat for the whole run (wtype, sleeping): the popup has
+# the keyboard, as on a desk, and its PIN field shows it.
+machine.succeed(
+    f"systemd-run --unit keyboard --uid alice --setenv XDG_RUNTIME_DIR={RUNTIME}"
+    f" --setenv WAYLAND_DISPLAY={display} --setenv PATH=/run/current-system/sw/bin wtype -s 86400000"
+)
 
 with subtest("the popup's outline: one still screen on black and on white"):
     # What differs between the two is what shows through: the corners.
