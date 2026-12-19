@@ -1434,6 +1434,8 @@ impl Drawn<'_> {
         };
         let text = self.typed_text(placeholder, ring);
         let submit_focused = self.focused == Some(Focus::Submit);
+        let enabled = self.typed > 0;
+        let pressed = theme.hovered(button);
         div()
             .relative()
             .left(theme.px(shake))
@@ -1442,6 +1444,7 @@ impl Drawn<'_> {
             .bg(fill)
             .border_2()
             .border_color(ring)
+            .cursor_text()
             .flex()
             .items_center()
             .gap(theme.px(8.))
@@ -1455,7 +1458,12 @@ impl Drawn<'_> {
                     .size(theme.px(40.))
                     .rounded(theme.px(11.))
                     .bg(button)
-                    .opacity(if self.typed == 0 { 0.38 } else { 1. })
+                    .opacity(if enabled { 1. } else { 0.38 })
+                    .when(enabled, |button| {
+                        button
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(pressed))
+                    })
                     .when(submit_focused, |button| {
                         button.border_2().border_color(theme.text)
                     })
@@ -1681,6 +1689,7 @@ impl Drawn<'_> {
     /// A note's command, on a chip, and the button that copies it.
     fn note_copy(&self, command: String, cx: &mut Context<Popup>) -> gpui::Div {
         let theme = self.theme;
+        let field = theme.field;
         div()
             .ml(theme.px(fit::NOTE_ICON + fit::NOTE_COLUMN_GAP))
             .mt(theme.px(fit::NOTE_COPY_TOP))
@@ -1706,6 +1715,8 @@ impl Drawn<'_> {
                     .id("copy-command")
                     .size(theme.px(fit::NOTE_COPY))
                     .rounded(theme.px(8.))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(field))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1924,6 +1935,7 @@ fn fingerprint_block(
         None => format!("Host key fingerprint ({})", fingerprint.algorithm),
     };
     let whole = format!("{}:{}", fingerprint.algorithm, fingerprint.hash);
+    let field = theme.field;
     div()
         .flex()
         .flex_col()
@@ -1944,6 +1956,8 @@ fn fingerprint_block(
                         .size(theme.px(28.))
                         .mr(theme.px(-6.))
                         .rounded(theme.px(8.))
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(field))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -2022,11 +2036,14 @@ fn dashed_slot(slot: gpui::Div, theme: &Theme) -> gpui::Div {
 
 /// A button filling the slot, `fill` with `ink`.
 fn button(id: &'static str, fill: Hsla, ink: Hsla, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+    let hovered = theme.hovered(fill);
     div()
         .id(id)
         .size_full()
         .rounded(theme.px(15.))
         .bg(fill)
+        .cursor_pointer()
+        .hover(move |style| style.bg(hovered))
         .text_color(ink)
         .flex()
         .items_center()
@@ -2053,6 +2070,7 @@ fn legend(
     focused: bool,
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
+    let (text, field) = (theme.text, theme.field);
     div()
         .id(id)
         .flex_none()
@@ -2061,6 +2079,8 @@ fn legend(
         .gap(theme.px(6.))
         .px(theme.px(2.))
         .rounded(theme.px(5.))
+        .cursor_pointer()
+        .hover(move |style| style.text_color(text).bg(field))
         .when(focused, |legend| {
             legend.border_1().border_color(theme.accent)
         })

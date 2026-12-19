@@ -169,6 +169,20 @@ fn features(configured: &std::collections::BTreeMap<String, u32>) -> FontFeature
 }
 
 impl Theme {
+    /// `fill` under the pointer: a shade darker in light mode, lighter in
+    /// dark mode.
+    #[must_use]
+    pub fn hovered(&self, fill: Hsla) -> Hsla {
+        let shift = match self.mode {
+            Mode::Light => -0.06,
+            Mode::Dark => 0.06,
+        };
+        Hsla {
+            l: (fill.l + shift).clamp(0., 1.),
+            ..fill
+        }
+    }
+
     /// The design's theme for `mode`.
     #[must_use]
     pub fn new(mode: Mode) -> Self {
