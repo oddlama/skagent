@@ -19,7 +19,7 @@ use skagent_fido::{
 use tokio::sync::{Mutex, MutexGuard, OwnedMutexGuard, OwnedRwLockReadGuard, RwLock};
 
 use crate::bindings::{
-    Bindings, Missing, NotPluggedIn, Presence, RanOut, RanOutAMomentAgo, Resolution,
+    Bindings, GaveWay, Missing, NotPluggedIn, Presence, RanOut, RanOutAMomentAgo, Resolution,
     SerialClaimedTwice, Unrecognized,
 };
 use crate::cancel::{Abandoned, AbandonedFlag};
@@ -322,15 +322,20 @@ impl Router {
     /// select it by touch. `on_select` is called with the number of
     /// candidates right before a selection starts, `on_wait` when the
     /// request waits for its security key to be plugged in.
+    ///
+    /// `instead`: the keys a login offers after `key`, any of which would do
+    /// (`Signer`'s `gives_way_to`). While the request waits, a security key
+    /// that holds one of them ends the wait with [`GaveWay`], and once the
+    /// wait runs out, theirs count as run out too ([`RanOut`]).
     pub async fn route(
         &self,
-        key: &CredentialKey,
+        (key, instead): (&CredentialKey, &[CredentialKey]),
         ticket: SigningTicket,
         label: &str,
         on_select: Option<OnSelect>,
         on_wait: Option<OnWait>,
     ) -> Result<RoutedDevice> {
-        self.route_key(Some(key), ticket, label, on_select, on_wait)
+        self.route_key((Some(key), instead), ticket, label, on_select, on_wait)
             .await
     }
 
@@ -341,7 +346,8 @@ impl Router {
         on_select: Option<OnSelect>,
         on_wait: Option<OnWait>,
     ) -> Result<RoutedDevice> {
-        self.route_key(None, ticket, "", on_select, on_wait).await
+        self.route_key((None, &[]), ticket, "", on_select, on_wait)
+            .await
     }
 
     /// The device to create or recover something on, picked like the one to
@@ -354,7 +360,8 @@ impl Router {
         on_select: Option<OnSelect>,
         on_wait: Option<OnWait>,
     ) -> Result<RoutedDevice> {
-        self.route_key(None, ticket, what, on_select, on_wait).await
+        self.route_key((None, &[]), ticket, what, on_select, on_wait)
+            .await
     }
 
     /// Whether any security key is plugged in.
@@ -425,36 +432,45 @@ impl Router {
         };
         self.serials.retain(&candidates);
         self.proofs.retain(&candidates);
+        self.presence_among(keys, &candidates).await
+    }
+
+    /// [`Router::presence`] among `candidates`, the devices plugged in.
+    async fn presence_among(
+        &self,
+        keys: &[CredentialKey],
+        candidates: &[DeviceIdentity],
+    ) -> Vec<Presence> {
         let (needs_serials, mut pairings) = {
             let bindings = self.bindings.lock().await;
             let needs_serials = keys
                 .iter()
-                .any(|key| bindings.needs_serials(Some(key), &candidates));
+                .any(|key| bindings.needs_serials(Some(key), candidates));
             let pairings: Vec<PairingCredential> = keys
                 .iter()
-                .filter_map(|key| bindings.needs_proof(Some(key), &candidates).cloned())
+                .filter_map(|key| bindings.needs_proof(Some(key), candidates).cloned())
                 .collect();
             (needs_serials, pairings)
         };
         if needs_serials {
-            self.learn_serials(&candidates).await;
+            self.learn_serials(candidates).await;
         }
         // Keys on one security key share its pairing.
         pairings.sort_by_key(|pairing| pairing.public_key);
         pairings.dedup_by(|left, right| left.public_key == right.public_key);
         for pairing in &pairings {
-            self.prove(pairing, &candidates).await;
+            self.prove(pairing, candidates).await;
         }
         let (serials, proofs) = (&self.serials, &self.proofs);
         let bindings = self.bindings.lock().await;
         keys.iter()
             .map(|key| {
                 let pairing = bindings
-                    .needs_proof(Some(key), &candidates)
+                    .needs_proof(Some(key), candidates)
                     .map(|pairing| pairing.public_key);
                 bindings.presence(
                     key,
-                    &candidates,
+                    candidates,
                     |identity| serials.cached(identity),
                     |identity| {
                         pairing.map_or(Proof::Unknown, |public_key| {
@@ -642,7 +658,7 @@ impl Router {
 
     async fn route_key(
         &self,
-        key: Option<&CredentialKey>,
+        (key, instead): (Option<&CredentialKey>, &[CredentialKey]),
         ticket: SigningTicket,
         label: &str,
         on_select: Option<OnSelect>,
@@ -663,38 +679,13 @@ impl Router {
                 Resolution::Unrecognized { serial } => return Err(unrecognized(serial)),
                 Resolution::Wait(missing) => {
                     drop(read);
-                    let now = Instant::now();
-                    // Before this request waited: one that stood in line
-                    // while another's wait ran out.
-                    if waiting_for.is_none() && self.ran_out.recently(missing.serial(), now) {
-                        return Err(ran_out_a_moment_ago(missing.serial()));
-                    }
-                    if started.elapsed() >= self.plug_in_timeout {
-                        self.ran_out.note(missing.serial(), now);
-                        tracing::info!(
-                            serial = missing.serial(),
-                            waited_ms = crate::logging::millis(started.elapsed()),
-                            "the wait for the security key ran out"
-                        );
-                        return Err(NotPluggedIn {
-                            serial: missing.serial(),
-                        }
-                        .into());
-                    }
-                    if waiting_for != Some(missing) {
-                        tracing::info!(
-                            serial = missing.serial(),
-                            timeout_secs = self.plug_in_timeout.as_secs(),
-                            "waiting for the security key to be plugged in"
-                        );
-                        if let Some(on_wait) = on_wait.as_mut() {
-                            on_wait(
-                                missing,
-                                self.plug_in_timeout.saturating_sub(started.elapsed()),
-                            );
-                        }
-                        waiting_for = Some(missing);
-                    }
+                    self.still_waiting(
+                        (missing, instead),
+                        &candidates,
+                        (started, &mut waiting_for),
+                        on_wait.as_mut(),
+                    )
+                    .await?;
                     tokio::time::sleep(PLUG_IN_POLL).await;
                 }
             }
@@ -757,6 +748,120 @@ impl Router {
             _operation: operation,
             _access: exclusive.downgrade(),
         })
+    }
+
+    /// One round of a request's wait for the security key `missing` names,
+    /// which started at `started` and waited for `waiting_for` last: ends
+    /// it if a wait for it ran out a moment ago (before it waited itself),
+    /// a key of `instead` is on one of `candidates`, or the wait ran out
+    /// (noting it for `missing`'s and `instead`'s security keys). Tells
+    /// `on_wait` when what is missing changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RanOutAMomentAgo`], [`GaveWay`] or [`NotPluggedIn`] when
+    /// the wait ends.
+    async fn still_waiting(
+        &self,
+        (missing, instead): (Missing, &[CredentialKey]),
+        candidates: &[DeviceIdentity],
+        (started, waiting_for): (Instant, &mut Option<Missing>),
+        on_wait: Option<&mut OnWait>,
+    ) -> Result<()> {
+        let now = Instant::now();
+        // Before this request waited: one that stood in line while
+        // another's wait ran out.
+        if waiting_for.is_none() && self.ran_out.recently(missing.serial(), now) {
+            return Err(ran_out_a_moment_ago(missing.serial()));
+        }
+        if let Some(gave_way) = self
+            .instead_at_hand(instead, candidates, missing.serial())
+            .await
+        {
+            return Err(gave_way);
+        }
+        if started.elapsed() >= self.plug_in_timeout {
+            self.ran_out.note(missing.serial(), now);
+            let others: Vec<Option<u32>> = {
+                let bindings = self.bindings.lock().await;
+                instead
+                    .iter()
+                    .map(|other| bindings.serial_of(other))
+                    .collect()
+            };
+            for serial in others {
+                self.ran_out.note(serial, now);
+            }
+            tracing::info!(
+                serial = missing.serial(),
+                waited_ms = crate::logging::millis(started.elapsed()),
+                "the wait for the security key ran out"
+            );
+            return Err(NotPluggedIn {
+                serial: missing.serial(),
+            }
+            .into());
+        }
+        if *waiting_for != Some(missing) {
+            tracing::info!(
+                serial = missing.serial(),
+                timeout_secs = self.plug_in_timeout.as_secs(),
+                "waiting for the security key to be plugged in"
+            );
+            if let Some(on_wait) = on_wait {
+                on_wait(
+                    missing,
+                    self.plug_in_timeout.saturating_sub(started.elapsed()),
+                );
+            }
+            *waiting_for = Some(missing);
+        }
+        Ok(())
+    }
+
+    /// Ends a request for `key` at once if its security key isn't plugged in
+    /// and one that holds a key of `instead` is ([`GaveWay`]): before the
+    /// request opens a popup or a notification of its own.
+    pub async fn gives_way(
+        &self,
+        key: &CredentialKey,
+        instead: &[CredentialKey],
+    ) -> Option<anyhow::Error> {
+        if instead.is_empty() {
+            return None;
+        }
+        let candidates = self.candidates(Some(key)).await.ok()?;
+        match self.resolve(Some(key), &candidates).await {
+            Resolution::Wait(missing) => {
+                self.instead_at_hand(instead, &candidates, missing.serial())
+                    .await
+            }
+            _ => None,
+        }
+    }
+
+    /// [`GaveWay`], for a request waiting for the YubiKey `serial`, if one of
+    /// `instead` is on one of `candidates`.
+    async fn instead_at_hand(
+        &self,
+        instead: &[CredentialKey],
+        candidates: &[DeviceIdentity],
+        serial: Option<u32>,
+    ) -> Option<anyhow::Error> {
+        if instead.is_empty() {
+            return None;
+        }
+        let presence = self.presence_among(instead, candidates).await;
+        let at = presence
+            .iter()
+            .position(|presence| *presence == Presence::Present)?;
+        let other = {
+            let bindings = self.bindings.lock().await;
+            instead.get(at).and_then(|key| bindings.serial_of(key))
+        };
+        let gave_way = GaveWay { serial, other };
+        tracing::info!(serial, other, "{gave_way}");
+        Some(anyhow::Error::new(gave_way))
     }
 
     /// Refuses a request for `key` at once if its security key isn't

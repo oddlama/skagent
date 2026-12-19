@@ -434,6 +434,13 @@ pub(crate) trait Job: Sync {
     fn popup_warning(&self) -> Option<skagent_popup::Warning> {
         None
     }
+    /// For a login: the keys ssh offers after this one on the same
+    /// connection, any of which would do. A wait for this key's security
+    /// key takes theirs too, and the request gives way to one at hand
+    /// ([`crate::bindings::GaveWay`]).
+    fn gives_way_to(&self) -> &[Candidate] {
+        &[]
+    }
 }
 
 /// A request's popup once the security key did its part, for a caller that
@@ -535,15 +542,29 @@ impl LastWord {
     }
 }
 
-/// One of several keys, any of which will do (see [`Signer::any_at_hand`]).
+/// One of several keys, any of which will do: for `skagent
+/// git-signing-key` ([`Signer::any_at_hand`]), and the keys ssh offers
+/// after the one a login asks for ([`Connection::next`]).
 #[derive(Debug, Clone)]
-pub(crate) struct Candidate {
+pub struct Candidate {
     /// Its credential.
     pub key: CredentialKey,
     /// How the popup shows it.
     pub popup: Key,
     /// How a notification names it.
     pub label: String,
+}
+
+/// What the agent knows of the connection a signature request came on,
+/// besides the request.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Connection<'a> {
+    /// The client's uid and pidfd, for batches.
+    pub peer: Option<(u32, &'a OwnedFd)>,
+    /// For a login: the keys listed to this connection after the one asked
+    /// for that ssh hasn't asked for yet, in that order. ssh offers them
+    /// next, in the agent's order.
+    pub next: &'a [Candidate],
 }
 
 /// A signature of a batch's member.
@@ -573,6 +594,8 @@ struct SignJob<'a> {
     /// For a batch's member: whether the batch granted it, or what this
     /// signature's touch starts.
     batch: Option<InBatch>,
+    /// For a login: the keys ssh offers after this one.
+    next: &'a [Candidate],
 }
 
 impl Job for SignJob<'_> {
@@ -681,6 +704,10 @@ impl Job for SignJob<'_> {
         matches!(self.batch, Some(InBatch::Granted(_)))
     }
 
+    fn gives_way_to(&self) -> &[Candidate] {
+        self.next
+    }
+
     fn done(&self, security_key: Option<SecurityKey>) -> Shown {
         Shown::Signed {
             key: self.popup_key(),
@@ -756,6 +783,15 @@ impl Signer {
     }
 
     /// `identity` as the popup shows it.
+    /// `identity` as one of several keys any of which will do.
+    pub(crate) fn candidate(&self, identity: &SkIdentity) -> Candidate {
+        Candidate {
+            key: credential_key(identity),
+            popup: self.popup_key(identity),
+            label: shown_name(identity, self.label(identity)),
+        }
+    }
+
     pub(crate) fn popup_key(&self, identity: &SkIdentity) -> Key {
         let fingerprint = identity.fingerprint();
         let configured = self.config.key(&fingerprint);
@@ -960,6 +996,105 @@ impl Signer {
                 Arc::clone(&self.config),
             )
         }))
+    }
+
+    /// What `job` does while it waits for its security key, `wanted`: tell
+    /// the user (in the popup, else in a notification), and for a login
+    /// also wait for the security keys of the keys ssh offers next, which a
+    /// wait can tell when they come, one for each other security key. Their
+    /// credentials come back with it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the popup exited.
+    async fn waiting_for_key<J: Job>(
+        &self,
+        job: &J,
+        session: Option<&PopupSession>,
+        wanted: Option<SecurityKey>,
+    ) -> Result<(Option<OnWait>, Vec<CredentialKey>)> {
+        let next = self
+            .also_waited_for(job.gives_way_to(), wanted.as_ref())
+            .await;
+        if next.is_empty() {
+            let on_wait = self.on_wait(
+                session,
+                WaitingFor::Key {
+                    key: job.popup_key(),
+                    label: job.name().to_owned(),
+                    request: job.popup_request(),
+                },
+                wanted,
+            )?;
+            return Ok((on_wait, Vec::new()));
+        }
+        let on_wait = self.on_wait_any(session, job, (wanted, &next))?;
+        let instead = next
+            .iter()
+            .map(|(candidate, _)| candidate.key.clone())
+            .collect();
+        Ok((on_wait, instead))
+    }
+
+    /// Of `next`, the keys ssh offers after a login's, those a wait for the
+    /// security key `wanted` waits for too: each on a security key its
+    /// binding knows (one a wait can tell when it comes), other than
+    /// `wanted`, and the first of each. None where `wanted` isn't known: such
+    /// a request doesn't wait.
+    async fn also_waited_for(
+        &self,
+        next: &[Candidate],
+        wanted: Option<&SecurityKey>,
+    ) -> Vec<(Candidate, SecurityKey)> {
+        let Some(wanted) = wanted.filter(|_| !next.is_empty()) else {
+            return Vec::new();
+        };
+        let keys: Vec<CredentialKey> = next.iter().map(|candidate| candidate.key.clone()).collect();
+        let holders = self.holders(&keys).await;
+        let mut kept: Vec<(Candidate, SecurityKey)> = Vec::new();
+        for (candidate, holder) in next.iter().zip(holders) {
+            let Some(holder) = holder else { continue };
+            let seen = same_security_key(&holder, wanted)
+                || kept
+                    .iter()
+                    .any(|(_, other)| same_security_key(&holder, other));
+            if !seen {
+                kept.push((candidate.clone(), holder));
+            }
+        }
+        kept
+    }
+
+    /// [`Signer::on_wait`] for a login whose wait takes the security keys of
+    /// the keys ssh offers next too (`next`, with their security keys): the
+    /// popup's `any-key`, else a notification naming them all.
+    fn on_wait_any<J: Job>(
+        &self,
+        session: Option<&PopupSession>,
+        job: &J,
+        (wanted, next): (Option<SecurityKey>, &[(Candidate, SecurityKey)]),
+    ) -> Result<Option<OnWait>> {
+        if let Some(session) = session {
+            let keys = std::iter::once(job.popup_key())
+                .chain(next.iter().map(|(candidate, _)| candidate.popup.clone()))
+                .collect();
+            let holders = std::iter::once(wanted)
+                .chain(next.iter().map(|(_, holder)| Some(holder.clone())))
+                .collect();
+            return Ok(Some(wait_any_in_popup(
+                session,
+                (keys, holders),
+                job.popup_request(),
+                self.router.plug_in_timeout,
+            )?));
+        }
+        let labels: Vec<String> = std::iter::once(job.name().to_owned())
+            .chain(next.iter().map(|(candidate, _)| candidate.label.clone()))
+            .collect();
+        Ok(self
+            .notifier
+            .as_ref()
+            .map(|notifier| wait_any_notified(Arc::clone(notifier), labels)))
     }
 
     /// Passes routing's outcome on. If routing failed over the security key
@@ -1481,18 +1616,22 @@ impl Signer {
     /// Returns an error if device selection or the PIN prompt fails,
     /// or the device refuses (wrong PIN, no touch, unknown credential).
     ///
-    /// `peer`: the client (its pid, and a pidfd of it), whose batch a key
-    /// with `touch = "batch"` signs for: the first signature with the key
-    /// takes a touch on a prompt that says it starts the batch for the key,
-    /// the following ones none.
+    /// `connection`: the client (its pid, and a pidfd of it), whose batch a
+    /// key with `touch = "batch"` signs for: the first signature with the
+    /// key takes a touch on a prompt that says it starts the batch for the
+    /// key, the following ones none. For a login, the keys ssh offers after
+    /// this one: a wait for this key's security key takes theirs too, and
+    /// one of theirs at hand ends the request so that ssh goes on to it
+    /// ([`crate::bindings::GaveWay`]).
     pub async fn sign(
         &self,
         identity: &SkIdentity,
         data: &[u8],
         ticket: SigningTicket,
         (purpose, caller, reach): (&Purpose, Option<&Caller>, Reach),
-        peer: Option<(u32, &OwnedFd)>,
+        connection: Connection<'_>,
     ) -> Result<Signature> {
+        let peer = connection.peer;
         let (touchless, batch) =
             match touchless::decide(self.touch_settings(identity), Kind::of(purpose), reach) {
                 Decision::Touch => (None, None),
@@ -1531,6 +1670,7 @@ impl Signer {
             policy: self.policy_for(identity),
             touchless,
             batch: None,
+            next: connection.next,
         };
         match batch {
             None => Ok(self.run(&job, ticket).await?.0),
@@ -1665,6 +1805,16 @@ impl Signer {
         // no window of its own, no second wait behind it.
         if let Some(refused) = self.router.ran_out_for(job.credential()).await {
             return Err(refused);
+        }
+        // A login whose security key isn't plugged in, and one of the keys
+        // ssh offers next is: on to that one, without a window.
+        let instead: Vec<CredentialKey> = job
+            .gives_way_to()
+            .iter()
+            .map(|candidate| candidate.key.clone())
+            .collect();
+        if let Some(gave_way) = self.router.gives_way(job.credential(), &instead).await {
+            return Err(gave_way);
         }
         let mut session = if let Some(session) = follows.and_then(LastWord::into_session) {
             Some(session)
@@ -1832,20 +1982,14 @@ impl Signer {
             None => None,
         };
         let wanted = self.bound(&key).await;
-        let on_wait = self.on_wait(
-            session.as_deref(),
-            WaitingFor::Key {
-                key: job.popup_key(),
-                label: job.name().to_owned(),
-                request: job.popup_request(),
-            },
-            wanted.clone(),
-        )?;
+        let (on_wait, instead) = self
+            .waiting_for_key(job, session.as_deref(), wanted.clone())
+            .await?;
         let mut routed = tokio::select! {
             biased;
             () = ticket.revoked() => bail!("device selection cancelled by PIN eviction or key removal"),
             () = popup_cancelled(session.as_deref_mut()) => return Err(anyhow::Error::new(CancelledInPopup)),
-            routed = self.router.route(&key, ticket.clone(), job.described(), on_select, on_wait) => {
+            routed = self.router.route((&key, &instead), ticket.clone(), job.described(), on_select, on_wait) => {
                 self.waited_for(routed, wanted.as_ref(), security_key)?
             }
         };
@@ -3224,6 +3368,53 @@ fn wait_in_popup(
     }))
 }
 
+/// Shows in the popup that a login waits for any of the security keys
+/// `holders` (in that order, its own first) of `keys`: once, since they
+/// don't change while it waits.
+fn wait_any_in_popup(
+    session: &PopupSession,
+    (keys, holders): (Vec<Key>, Vec<Option<SecurityKey>>),
+    request: Request,
+    timeout: Duration,
+) -> Result<OnWait> {
+    let shower = session.shower()?;
+    let mut shown = false;
+    Ok(Box::new(move |_missing, left| {
+        if std::mem::replace(&mut shown, true) {
+            return;
+        }
+        let state = Shown::AnyKey {
+            keys: keys.clone(),
+            security_keys: crate::at_hand::names_of_all(&holders, Clone::clone),
+            holders: holders.clone(),
+            request: Some(request.clone()),
+            wait: Some(Wait::of(timeout, left)),
+        };
+        if let Err(error) = shower.show(state) {
+            tracing::debug!(error = %format!("{error:#}"), "showing the wait in the popup failed");
+        }
+    }))
+}
+
+/// Shows that a login waits for a security key holding any of the keys
+/// `labels`, in a desktop notification that closes once it stops waiting.
+fn wait_any_notified(notifier: Arc<Notifier>, labels: Vec<String>) -> OnWait {
+    let mut shown: Option<Notification> = None;
+    Box::new(move |_missing, _left| {
+        if shown.is_none() {
+            shown = Some(notifier.show(
+                "Plug in a security key",
+                &format!("One holding {}", labels.join(" or ")),
+            ));
+        }
+    })
+}
+
+/// Whether `one` and `other` name the same security key.
+fn same_security_key(one: &SecurityKey, other: &SecurityKey) -> bool {
+    one.name == other.name && one.serial == other.serial
+}
+
 /// Shows which security key to plug in, in a desktop notification that
 /// closes once the request stops waiting. `label`: the SSH key's, unless
 /// loading.
@@ -3337,13 +3528,15 @@ fn final_state(
     })
 }
 
-/// Whether `error` refused a request for a security key whose wait ran
-/// out a moment ago: the popup said so for that wait.
+/// Whether `error` ended a request the popup has nothing to say about: a
+/// wait that ran out a moment ago said so for it, and a login that gave way
+/// goes on in the next request.
 fn said_already(error: &anyhow::Error) -> bool {
     // A context: found by its type, not in the chain of sources.
     error
         .downcast_ref::<crate::bindings::RanOutAMomentAgo>()
         .is_some()
+        || error.downcast_ref::<crate::bindings::GaveWay>().is_some()
 }
 
 /// Why a request failed, as far as the popup can tell the user.

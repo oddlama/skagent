@@ -24,8 +24,8 @@ use ssh_agent_lib::ssh_key::public::KeyData;
 use super::batch::SshOffer;
 use super::create::{Creating, Opened, Touches};
 use super::{
-    Asked, Caching, Job, Signer, SigningTicket, Work, final_state, log_started, popup_request,
-    show_best_effort, still_plugged_in,
+    Asked, Caching, Candidate, Connection, Job, Signer, SigningTicket, Work, final_state,
+    log_started, popup_request, show_best_effort, still_plugged_in,
 };
 use crate::age::{AnswerMismatch, confirmed_by, signed_by};
 use crate::batch::{Keeping, Member, Signed as BatchSigned};
@@ -138,6 +138,8 @@ struct DerivedJob<'a> {
     policy: CachePolicy,
     /// What the security key is asked for, and a per-host key's mix.
     inputs: Inputs,
+    /// For a login: the keys ssh offers after this one.
+    next: &'a [Candidate],
 }
 
 /// What a derivation gives: the signature it was for, if any, and the seed
@@ -267,6 +269,10 @@ impl Job for DerivedJob<'_> {
             (None, Some(batch)) => Some(batch.shown()),
             (None, None) => None,
         }
+    }
+
+    fn gives_way_to(&self) -> &[Candidate] {
+        self.next
     }
 }
 
@@ -607,6 +613,15 @@ impl Signer {
         }
     }
 
+    /// `key` as one of several keys any of which will do.
+    pub(crate) fn derived_candidate(&self, key: &DerivedKey) -> Candidate {
+        Candidate {
+            key: key.key(),
+            popup: self.derived_popup_key(key),
+            label: display::shown(&self.derived_name(key), MAX_COMMENT_CHARS),
+        }
+    }
+
     /// `key`'s name: its label, else its comment, else what it is.
     pub(super) fn derived_name(&self, key: &DerivedKey) -> String {
         self.config
@@ -842,9 +857,10 @@ impl Signer {
     /// saw that: then it is held. The PIN of its credential is cached under
     /// the strictest of its keys' policies, whatever this one's is.
     /// `may_hold`: whether this agent may hold seeds, see
-    /// [`crate::derived::DerivedKeys::owns_file`]. `peer`: the client (its
-    /// pid, and a pidfd of it), whose batch a key of the policy `touch`
-    /// signs for ([`Signer::sign`]); the batch keeps the key's seed.
+    /// [`crate::derived::DerivedKeys::owns_file`]. `connection`: the client
+    /// (its pid, and a pidfd of it), whose batch a key of the policy `touch`
+    /// signs for ([`Signer::sign`]), and the batch keeps the key's seed; for
+    /// a login, the keys ssh offers next, which a wait takes too.
     ///
     /// # Errors
     ///
@@ -857,8 +873,9 @@ impl Signer {
         data: &[u8],
         ticket: SigningTicket,
         (purpose, caller, reach): (&Purpose, Option<&Caller>, Reach),
-        (may_hold, peer): (bool, Option<(u32, &std::os::fd::OwnedFd)>),
+        (may_hold, connection): (bool, Connection<'_>),
     ) -> Result<(Signature, Option<Unlocked>)> {
+        let peer = connection.peer;
         match touchless::decide(self.derived_settings(key), Kind::of(purpose), reach) {
             Decision::Refuse => bail!(
                 "{} refuses requests through a forwarded agent (forwarded = \"refuse\" in the \
@@ -920,9 +937,10 @@ impl Signer {
             caller,
         };
         let unlock = self.unlock_offer(key, reach, may_hold).await;
-        let job = self
+        let mut job = self
             .derived_job((key, task), (unlock, None), &ticket)
             .await?;
+        job.next = connection.next;
         let (Derived { signature, kept }, last_word) =
             self.run_open(&job, ticket.clone(), None).await?;
         let signature = signature.context("a signature's derivation signed nothing")?;
@@ -1059,6 +1077,7 @@ impl Signer {
             name: display::shown(&self.derived_name(key), MAX_COMMENT_CHARS),
             policy: self.policy_for_derived(key),
             inputs,
+            next: &[],
         })
     }
 

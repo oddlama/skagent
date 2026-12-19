@@ -33,6 +33,7 @@ mod loading;
 pub mod logging;
 pub mod logind;
 pub mod notify;
+pub mod offered;
 pub mod output;
 pub mod pairing;
 pub mod peer;

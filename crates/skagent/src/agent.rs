@@ -44,6 +44,7 @@ use ssh_agent_lib::proto::{
     Response, SignRequest, Unparsed,
 };
 use ssh_agent_lib::ssh_key::Signature;
+use ssh_agent_lib::ssh_key::public::KeyData;
 use tokio::net::UnixStream;
 use tokio::sync::{Mutex, MutexGuard, OwnedMutexGuard};
 use zeroize::Zeroize as _;
@@ -65,6 +66,7 @@ use crate::identities::{
 use crate::known_hosts::{self, KnownHosts};
 use crate::listing::{self, Held, Holder};
 use crate::loading::PreparedLoad;
+use crate::offered::Offered;
 use crate::peer::{self, Client, OwnPrograms, Peer, Program};
 use crate::permits::Permits;
 use crate::pin_cache::CachePolicy;
@@ -72,7 +74,7 @@ use crate::pin_cache::CredentialKey;
 use crate::popup::cancelled_in_popup;
 use crate::prompt::declined;
 use crate::signer::{
-    self, BatchOutcome, Candidate, Create, Derived, LastWord, MadeAs, Making, NewGrant,
+    self, BatchOutcome, Candidate, Connection, Create, Derived, LastWord, MadeAs, Making, NewGrant,
     NoCredentialOn, Offer, Signer, SigningTicket, decryption_purpose,
 };
 use crate::socket::PeerCheckedListener;
@@ -407,6 +409,7 @@ impl Agent<PeerCheckedListener> for SkAgent {
             channel: Channel::Ssh,
             client: Client::of(socket.get_ref()),
             batch: None,
+            offered: Offered::default(),
         }
     }
 }
@@ -457,6 +460,7 @@ impl Agent<PeerCheckedListener> for AgeSocket {
             channel,
             client: None,
             batch: None,
+            offered: Offered::default(),
         }
     }
 }
@@ -489,6 +493,9 @@ pub struct AgentSession {
     /// The batch this connection asked for (`skagent batch`), which lasts
     /// as long as the connection at most.
     batch: Option<OpenBatch>,
+    /// What ssh was offered on this connection and asked for: which keys a
+    /// login's wait takes too.
+    offered: Offered<KeyData>,
 }
 
 /// The destination constraints of derived keys, by their fingerprints. A
@@ -748,6 +755,9 @@ impl AgentSession {
         } else {
             purpose
         };
+        self.wait_declined(&signer::credential_key(&identity))
+            .await?;
+        let next = self.offered_next(&purpose, key).await;
         // Only the device work is cut short when the client leaves; finding
         // the identity above (which reaps expired ones) always completes.
         let signature = Hangup::unless_closed(
@@ -757,7 +767,10 @@ impl AgentSession {
                 &request.data,
                 ticket,
                 (&purpose, caller.as_ref(), self.bindings.reach()),
-                self.client.as_ref().and_then(Client::pinned),
+                Connection {
+                    peer: self.client.as_ref().and_then(Client::pinned),
+                    next: &next,
+                },
             ),
         )
         .await?;
@@ -769,6 +782,58 @@ impl AgentSession {
             "signed"
         );
         Ok(signature)
+    }
+
+    /// For a login with `key`, the keys ssh offers after it on this
+    /// connection ([`Offered::after`]), each as the signer names it: a wait
+    /// for `key`'s security key takes theirs too. None for anything else
+    /// than a login: nothing else goes on to another key.
+    async fn offered_next(&self, purpose: &Purpose, key: &KeyData) -> Vec<Candidate> {
+        if !matches!(purpose, Purpose::Login { .. }) {
+            return Vec::new();
+        }
+        let after: Vec<KeyData> = self.offered.after(key).into_iter().cloned().collect();
+        if after.is_empty() {
+            return Vec::new();
+        }
+        let (mut state, now) = self.shared.state_now().await;
+        let mut next = Vec::new();
+        for listed in &after {
+            if let Some(identity) = state.identities.find(listed, now) {
+                if self.visible(identity).is_ok() {
+                    next.push(self.shared.signer.candidate(identity));
+                }
+            } else if let Some(derived) = state.derived.find(listed)
+                && self.derived_visible(derived).is_ok()
+            {
+                next.push(self.shared.signer.derived_candidate(derived));
+            }
+        }
+        next
+    }
+
+    /// Refuses a request for `credential` at once if the user ended a wait
+    /// on this connection and its security key isn't plugged in: Esc during
+    /// a login ends the login's waits, not just the first.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for such a request.
+    async fn wait_declined(&self, credential: &CredentialKey) -> Result<()> {
+        if !self.offered.declined() {
+            return Ok(());
+        }
+        let presence = self
+            .shared
+            .signer
+            .presence(std::slice::from_ref(credential))
+            .await;
+        ensure!(
+            presence.first() != Some(&Presence::Absent),
+            "a wait for a security key was ended in the popup on this connection: not waiting \
+             again for this key's"
+        );
+        Ok(())
     }
 
     /// Signs `request` with the derived key `key`, authorized by `ticket`;
@@ -801,6 +866,8 @@ impl AgentSession {
         } else {
             purpose
         };
+        self.wait_declined(&key.key()).await?;
+        let next = self.offered_next(&purpose, &key.key_data()).await;
         let signature = Hangup::unless_closed(
             self.hangup.as_ref(),
             self.shared.signer.sign_derived(
@@ -808,7 +875,13 @@ impl AgentSession {
                 &request.data,
                 ticket,
                 (&purpose, caller.as_ref(), self.bindings.reach()),
-                (may_hold, self.client.as_ref().and_then(Client::pinned)),
+                (
+                    may_hold,
+                    Connection {
+                        peer: self.client.as_ref().and_then(Client::pinned),
+                        next: &next,
+                    },
+                ),
             ),
         )
         .await;
@@ -2649,7 +2722,16 @@ impl Session for AgentSession {
             .chain(ordered)
             .collect();
         // ssh takes no listing beyond its limit, and then no key at all.
-        let (listed, left_out) = crate::frames::fitting(listed);
+        let (listed, left_out): (Vec<Identity>, usize) = crate::frames::fitting(listed);
+        self.offered.listed(
+            listed
+                .iter()
+                .filter_map(|identity| match &identity.credential {
+                    PublicCredential::Key(key) => Some(key.clone()),
+                    PublicCredential::Cert(_) => None,
+                })
+                .collect(),
+        );
         if left_out > 0 {
             tracing::warn!(
                 left_out,
@@ -2663,9 +2745,16 @@ impl Session for AgentSession {
 
     async fn sign(&mut self, request: SignRequest) -> Result<Signature, AgentError> {
         self.on_ssh_socket("signature request")?;
-        self.sign_with(&request)
-            .await
-            .map_err(|reason| refuse("signature request", &reason))
+        if let PublicCredential::Key(key) = &request.credential {
+            self.offered.asked(key);
+        }
+        let signed = Box::pin(self.sign_with(&request)).await;
+        // Esc during a login: none of its later requests waits again.
+        if signed.as_ref().is_err_and(cancelled_in_popup) && !self.offered.declined() {
+            self.offered.decline();
+            tracing::debug!("cancelled in the popup: this connection's requests wait no more");
+        }
+        signed.map_err(|reason| refuse("signature request", &reason))
     }
 
     async fn add_identity(&mut self, identity: AddIdentity) -> Result<(), AgentError> {

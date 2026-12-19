@@ -211,6 +211,36 @@ fn within(at: Instant, now: Instant) -> bool {
         .is_some_and(|since| since < RAN_OUT_FOR)
 }
 
+/// A login's request for a key whose security key isn't plugged in ended
+/// at once, or while it waited, because the security key of a key ssh
+/// offers after it on the same connection is plugged in: ssh goes on to
+/// that one. Nothing of it is shown: the next request takes the popup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GaveWay {
+    /// The YubiKey it waited for, if known.
+    pub serial: Option<u32>,
+    /// The YubiKey plugged in instead, if known.
+    pub other: Option<u32>,
+}
+
+impl fmt::Display for GaveWay {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("not waiting for ")?;
+        match self.serial {
+            Some(serial) => write!(formatter, "the YubiKey with serial {serial}")?,
+            None => formatter.write_str("its security key")?,
+        }
+        formatter.write_str(": ")?;
+        match self.other {
+            Some(other) => write!(formatter, "the YubiKey with serial {other}")?,
+            None => formatter.write_str("a security key")?,
+        }
+        formatter.write_str(" holds a key ssh offers after this one, and is plugged in")
+    }
+}
+
+impl std::error::Error for GaveWay {}
+
 /// A request didn't wait for its security key: a wait for the same one ran
 /// out a moment ago ([`RanOut`]) and it still isn't plugged in. What the
 /// user was shown for that wait stands for this request too: it shows
