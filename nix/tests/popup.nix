@@ -427,6 +427,10 @@ pkgs.testers.runNixOSTest {
         assert "the YubiKey with serial 12345678 wasn't plugged in" in journal("skagent")
 
     with subtest("the client hanging up ends the wait"):
+        # While the failure above is on the screen (RAN_OUT_FOR), a request
+        # for the same YubiKey fails at once instead of waiting again
+        # (vm-plugging): this one has to wait.
+        machine.sleep(5)
         mark = len(popup_log())
         start_sign("hung-up")
         retry(lambda _last_try: "no-key" in names(mark), timeout_seconds=10)
