@@ -50,7 +50,7 @@ while IFS= read -r line; do
       if [ -e {dir}/garbage ]; then echo "hunter2"
       elif [ -e {dir}/cancel ]; then echo "CANCEL $seq"
       else echo "PIN $seq 1234%25"; fi ;;
-    *'"name":"touch"'*)
+    *'"name":"touch"'*|*'"name":"pair"'*)
       if [ -e {dir}/cancel ]; then echo "CANCEL $seq"; fi ;;
     *'"name":"timeout"'*)
       if [ -e {dir}/cancel ]; then echo "CANCEL $seq"; else echo "RETRY $seq"; fi ;;
@@ -491,6 +491,50 @@ async fn a_kept_popup_that_left_is_started_again() -> Result<()> {
     second.show_visibly(pin_state()).await?;
     let text = log(dir.path());
     ensure!(text.matches("start").count() == 2, "{text}");
+    Ok(())
+}
+
+/// A popup leaves by itself once the user cancelled a request in it, and
+/// may still run a moment later: it isn't handed to the next request, which
+/// starts a new one. Declining pairing isn't such a cancel: the request goes
+/// on in the popup.
+#[tokio::test]
+async fn a_popup_the_user_cancelled_in_is_never_handed_on() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("cancel"), "")?;
+    let popup = popup(dir.path())?;
+    let mut first = popup.session(SOON, queued()).await?;
+    first.start().await?;
+    let cancelled = first.ask_pin(pin_state()).await;
+    ensure!(cancelled.is_err(), "the PIN wasn't cancelled");
+    drop(first);
+    // The fake goes on running, as a popup does between its CANCEL and
+    // its exit.
+    let mut second = popup.session(SOON, queued()).await?;
+    second.start().await?;
+    second.show_visibly(touch_state()).await?;
+    let text = log(dir.path());
+    ensure!(text.matches("start").count() == 2, "{text}");
+
+    // Pairing declined: the same popup goes on.
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("cancel"), "")?;
+    let popup = self::popup(dir.path())?;
+    let mut paired = popup.session(SOON, queued()).await?;
+    paired.start().await?;
+    paired
+        .show_visibly(State::Pair {
+            security_key: None,
+            timeout_ms: 15_000,
+        })
+        .await?;
+    paired.cancelled().await;
+    drop(paired);
+    let mut next = popup.session(SOON, queued()).await?;
+    next.start().await?;
+    next.show(touch_state())?;
+    let text = log(dir.path());
+    ensure!(text.matches("start").count() == 1, "{text}");
     Ok(())
 }
 

@@ -347,6 +347,7 @@ impl PopupSession {
             popup: Arc::clone(&self.popup),
             lines: running.lines.downgrade(),
             staying: Arc::clone(&running.staying),
+            goes_on: Arc::clone(&running.leaving.goes_on),
             shown: running.shown.clone(),
             no_room: running.no_room.clone(),
             broken: Arc::clone(&running.broken),
@@ -567,6 +568,8 @@ pub struct Shower {
     /// The state shown last, if it stays until the user closes it; 0 if
     /// not.
     staying: Arc<AtomicU64>,
+    /// The latest state shown whose cancel doesn't end its request.
+    goes_on: Arc<AtomicU64>,
     /// The highest state the popup said it shows.
     shown: watch::Receiver<u64>,
     /// The highest state the popup said it had no room for.
@@ -651,6 +654,9 @@ impl Shower {
     pub fn show(&self, state: State) -> Result<u64> {
         let seq = self.popup.next_seq();
         let stays = state.stays();
+        if !state.cancel_ends_request() {
+            self.goes_on.store(seq, Ordering::SeqCst);
+        }
         let failed = match &state {
             State::Failed { reason, .. } => Some(*reason),
             _ => None,
@@ -701,8 +707,32 @@ struct Running {
     /// The state shown last, if it stays until the user closes it; 0 if
     /// not.
     staying: Arc<AtomicU64>,
+    /// How the popup leaves when the user cancels.
+    leaving: Leaving,
     /// Forwards changes of the waiting count.
     queue: JoinHandle<()>,
+}
+
+/// A popup leaves by itself when the user cancels a state whose cancel ends
+/// the request (`State::cancel_ends_request`): at once, whatever follows.
+/// Once it said `CANCEL` for one, it is never handed to another request,
+/// also before it is gone.
+#[derive(Debug, Clone, Default)]
+struct Leaving {
+    /// The latest state shown whose cancel doesn't end its request
+    /// (`pair`); 0 if none.
+    goes_on: Arc<AtomicU64>,
+    /// The popup said `CANCEL` for a state whose cancel ends its request.
+    left: Arc<AtomicBool>,
+}
+
+impl Leaving {
+    /// The popup said `CANCEL` for state `seq`.
+    fn cancelled(&self, seq: u64) {
+        if self.goes_on.load(Ordering::SeqCst) != seq && !self.left.swap(true, Ordering::SeqCst) {
+            tracing::debug!(seq, "cancelled in the popup, which leaves");
+        }
+    }
 }
 
 impl Running {
@@ -725,10 +755,12 @@ impl Running {
         let (intents_sender, mut intents) = mpsc::channel(INTENT_QUEUE);
         let (shown_sender, shown) = watch::channel(0);
         let (no_room_sender, no_room) = watch::channel(0);
+        let leaving = Leaving::default();
         drop(tokio::spawn(read_intents(
             stdout,
             intents_sender,
             (shown_sender, no_room_sender),
+            leaving.clone(),
         )));
 
         let ready = tokio::time::timeout(START_TIMEOUT, intents.recv())
@@ -765,13 +797,14 @@ impl Running {
             no_room,
             broken: Arc::default(),
             staying: Arc::default(),
+            leaving,
             queue,
         })
     }
 
-    /// Whether the popup process still runs.
+    /// Whether the popup process still runs, and won't leave by itself.
     fn alive(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
+        !self.leaving.left.load(Ordering::SeqCst) && matches!(self.child.try_wait(), Ok(None))
     }
 
     /// Ends the popup at once: it showed nothing when it was told to, so
@@ -831,6 +864,7 @@ async fn read_intents(
     mut stdout: ChildStdout,
     intents: mpsc::Sender<Intent>,
     (shown, no_room): (watch::Sender<u64>, watch::Sender<u64>),
+    leaving: Leaving,
 ) {
     let mut line = match SecretBuffer::with_capacity(MAX_INTENT_LINE) {
         Ok(line) => line,
@@ -859,6 +893,10 @@ async fn read_intents(
         let said = match intent {
             Intent::Shown { seq } => Some((&shown, seq)),
             Intent::NoRoom { seq } => Some((&no_room, seq)),
+            Intent::Cancel { seq } => {
+                leaving.cancelled(seq);
+                None
+            }
             _ => None,
         };
         if let Some((latest_of, seq)) = said {

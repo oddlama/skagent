@@ -17,6 +17,9 @@ like a user would, as the files in $SKAGENT_TEST_POPUP_DIR say:
   state that doesn't end a request is dropped, and the popup exits after
   the moment of what it shows
 
+Like skagent-pinentry it leaves at once after it cancelled a state whose
+cancel ends the request (all but pair).
+
 What it does is also written to stderr, which is the agent's journal: the
 events of a test, in the order they happened.
 """
@@ -110,8 +113,18 @@ class Popup:
         # The PIN prompt whose answer waits for hold-pin to go.
         self.held_pin = None
         self.ended = False
+        self.left = False
+
+    def cancel(self, seq, name):
+        say(f"CANCEL {seq}")
+        event(f"cancelled seq={seq}")
+        if name != "pair":
+            event("the request ended: leaving")
+            self.left = True
 
     def receive(self, line):
+        if self.left:
+            return
         log(line)
         message = json.loads(line)
         if message["type"] != "show":
@@ -141,18 +154,19 @@ class Popup:
             else:
                 self.answer_pin(seq)
         elif name == "touch" and os.path.exists(path("cancel-touch")):
-            say(f"CANCEL {seq}")
+            self.cancel(seq, name)
         elif name in ("no-key", "wrong-key", "any-key"):
             if os.path.exists(path("cancel-wait")):
-                say(f"CANCEL {seq}")
+                self.cancel(seq, name)
         elif name == "timeout":
-            retry = os.path.exists(path("retry"))
-            say(f"RETRY {seq}" if retry else f"CANCEL {seq}")
+            if os.path.exists(path("retry")):
+                say(f"RETRY {seq}")
+            else:
+                self.cancel(seq, name)
 
     def answer_pin(self, seq):
         if os.path.exists(path("cancel-pin")):
-            say(f"CANCEL {seq}")
-            event(f"cancelled seq={seq}")
+            self.cancel(seq, "pin")
         else:
             say(f"PIN {seq} {escaped(next_pin())}")
             event(f"answered seq={seq}")
@@ -166,6 +180,8 @@ class Popup:
 
     def tick(self):
         """What is due now. Returns whether the popup is done."""
+        if self.left:
+            return True
         now = time.monotonic()
         if self.held_pin is not None and not os.path.exists(path("hold-pin")):
             self.answer_pin(self.held_pin)

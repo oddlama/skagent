@@ -340,6 +340,19 @@ fn the_states_that_end_a_request() -> Result<()> {
     Ok(())
 }
 
+/// Esc ends the request on every state but `pair`, where it declines
+/// pairing and the request goes on: a popup leaves at once only then.
+#[test]
+fn cancelling_ends_the_request_but_on_pair() -> Result<()> {
+    let going_on: Vec<&str> = every_state()
+        .iter()
+        .filter(|state| !state.cancel_ends_request())
+        .map(State::name)
+        .collect();
+    ensure!(going_on == ["pair"], "{going_on:?}");
+    Ok(())
+}
+
 #[test]
 fn any_key_says_what_for_unless_the_agent_doesnt() -> Result<()> {
     let line = |request: &str| {

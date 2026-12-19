@@ -372,6 +372,14 @@ impl State {
         }
     }
 
+    /// Whether the user cancelling it (Esc) ends its request: nothing more
+    /// is shown for it then, and a popup nobody else waits for can leave at
+    /// once. Esc on `pair` declines pairing, and the request goes on.
+    #[must_use]
+    pub const fn cancel_ends_request(&self) -> bool {
+        !matches!(self, Self::Pair { .. })
+    }
+
     /// The state's name on the wire (its `name` field), for logs.
     #[must_use]
     pub fn name(&self) -> &'static str {
