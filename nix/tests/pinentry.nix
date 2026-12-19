@@ -289,6 +289,45 @@ pkgs.testers.runNixOSTest {
         alice_ok("SSH_AUTH_SOCK=${socket} ssh-add ~/id_sk")
         assert screenshot("before") < 0.2, "the empty output isn't dark"
 
+    def field_blue(shot: str) -> float:
+        """How blue the left edge of the PIN field is in the screenshot `shot` (0 to 1): its ring in the accent, or not."""
+        # The field is 24 to 336 by 296 to 348 in the window, twice that in
+        # the screenshot. The ring is at its edge, the caret further in.
+        return float(machine.succeed(f"magick /tmp/shots/{shot}.png -crop 12x88+48+600 -format '%[fx:mean.b-mean.r]' info:"))
+
+    with subtest("the PIN field shows where typing goes: its ring and caret only while the popup has the keyboard, and Esc leaves at once"):
+        # No keyboard on the seat yet: sway runs without input devices, and
+        # nothing typed so far.
+        mark = len(popup_lines())
+        start_sign("keyboard")
+        wait_until_shown(mark, "pin")
+        settle()
+        assert not logged(mark, "has the keyboard"), popup_lines()[mark:]
+        screenshot("pin-without-keyboard")
+        without = field_blue("pin-without-keyboard")
+        # A virtual keyboard that stays (wtype sleeping): the overlay gets it.
+        machine.succeed(
+            f"systemd-run --unit seat-keyboard --uid alice --setenv XDG_RUNTIME_DIR=${runtime}"
+            f" --setenv WAYLAND_DISPLAY={display} ${pkgs.wtype}/bin/wtype -s 600000"
+        )
+        wait_for(lambda: logged(mark, "has the keyboard"))
+        settle()
+        screenshot("pin-with-keyboard")
+        with_keyboard = field_blue("pin-with-keyboard")
+        assert with_keyboard > without + 0.05, (without, with_keyboard)
+        # Esc: the popup is off the screen at once, not once the agent
+        # closes it a second later.
+        type_keys("-k Escape")
+        on_display("grim -g '70,50 360x400' /tmp/shots/after-escape.png")
+        left = float(machine.succeed("magick /tmp/shots/after-escape.png -colorspace Gray -format '%[fx:mean]' info:"))
+        machine.copy_from_machine("/tmp/shots/after-escape.png")
+        assert left < 0.2, (left, popup_lines()[mark:])
+        assert logged(mark, "the request ended: leaving"), popup_lines()[mark:]
+        closed()
+        finished("keyboard", success=False)
+        assert "cancelled in the popup" in journal("skagent")
+        machine.succeed("systemctl stop seat-keyboard")
+
     with subtest("a signature goes through the popup: PIN, touch, pairing declined, signed"):
         mark = len(popup_lines())
         start_sign("first")
