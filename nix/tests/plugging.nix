@@ -6,6 +6,11 @@
 # meanwhile is held back, which is where a request after a wait that ran
 # out once asked for a PIN after the user was told it was too late.
 #
+# The desk key holds two sk keys and a derived one, the other key a
+# backup sk key, all in authorized_keys: what ssh offers in the agent's
+# order, a login's wait for the first key taking the security keys of the
+# ones ssh offers next.
+#
 # What the agent, the popup and both keys logged is read back as one
 # timeline: a failed check prints it.
 {
@@ -159,6 +164,21 @@ pkgs.testers.runNixOSTest {
             f" ${pkgs.openssh}/bin/ssh-keygen -Y sign -f /home/alice/{key}.pub -n test /home/alice/{unit}"
         )
 
+    def start_login_any(unit: str) -> None:
+        """ssh offering every key the agent has, in the agent's order."""
+        machine.succeed(
+            f"systemd-run --unit {unit} --uid alice --setenv SSH_AUTH_SOCK=${socket}"
+            " ${ssh} -F /dev/null -o IdentitiesOnly=no"
+            " -o UserKnownHostsFile=/home/alice/known_hosts -o StrictHostKeyChecking=accept-new"
+            " -o BatchMode=yes localhost true"
+        )
+
+    def touching(since: Mark, name: str, count: int) -> None:
+        """Touches the key `name` `count` times, each once it asks."""
+        for touched in range(count):
+            retry(lambda _last_try: touches(since, name) > touched, timeout_seconds=30)
+            touch(name)
+
     def start_login(unit: str) -> None:
         """ssh offering both keys, as it would every key the agent has."""
         machine.succeed(
@@ -202,9 +222,24 @@ pkgs.testers.runNixOSTest {
                 f" ssh-keygen -q -t ed25519-sk -O resident -O verify-required -O application=ssh:{application}"
                 f" -N ''' -C {application} -f ~/id_{application}"
             )
-        alice_ok("install -d -m 700 ~/.ssh && cat ~/id_one.pub ~/id_two.pub > ~/.ssh/authorized_keys")
+        # The backup key on the other key, the desk key unplugged meanwhile.
+        machine.succeed("touch /run/desk-unplugged && rm ${otherUnplugged}")
+        machine.wait_until_succeeds("fido2-token -L | grep -F 'other key' >/dev/null")
+        machine.wait_until_fails("fido2-token -L | grep -F 'desk key' >/dev/null")
+        touch("other")
+        alice_ok(
+            "SSH_ASKPASS=test-askpass SSH_ASKPASS_REQUIRE=force SKAGENT_TEST_ANSWER=135790"
+            " ssh-keygen -q -t ed25519-sk -O resident -O verify-required -O application=ssh:backup"
+            " -N ''' -C backup -f ~/id_backup"
+        )
+        machine.succeed("touch ${otherUnplugged} && rm /run/desk-unplugged")
+        machine.wait_until_succeeds("fido2-token -L | grep -F 'desk key' >/dev/null")
+        machine.wait_until_fails("fido2-token -L | grep -F 'other key' >/dev/null")
+        alice_ok("install -d -m 700 ~/.ssh && cat ~/id_one.pub ~/id_two.pub ~/id_backup.pub > ~/.ssh/authorized_keys")
         machine.succeed("install -d -m 0700 -o alice -g users ${dir}")
         alice_ok("umask 077 && echo ${pin} > ${dir}/pin && touch ${dir}/linger")
+        # The other key's PIN, for when it is asked for first.
+        alice_ok("umask 077 && printf '135790\\n' > ${dir}/answers")
         alice_ok(
             "printf '[security-keys.12345678]\\nname = \"Desk 5C NFC\"\\n"
             "[security-keys.87654321]\\nname = \"Other key\"\\n' > ${dir}/config.toml"
@@ -217,9 +252,20 @@ pkgs.testers.runNixOSTest {
         )
         machine.wait_for_file("${socket}")
         retry(lambda _last_try: "machine sleeps (logind)" in journal("skagent"), timeout_seconds=10)
-        alice_ok("SSH_AUTH_SOCK=${socket} ssh-add ~/id_one ~/id_two")
-        # Each key's first signature, with the desk key alone plugged in,
-        # binds it to the desk key's serial.
+        # The backup first: of keys placed alike, the agent lists them in
+        # the order they were added.
+        alice_ok("SSH_AUTH_SOCK=${socket} ssh-add ~/id_backup ~/id_one ~/id_two")
+        # Each key's first signature, with its security key alone plugged
+        # in, binds it to that one's serial.
+        unplug("desk")
+        plug_in("other")
+        since = mark()
+        start_sign("bind-backup", "id_backup")
+        wait_shown(since, "touch")
+        touch("other")
+        finished("bind-backup", since)
+        unplug("other")
+        plug_in("desk")
         for key in ["id_one", "id_two"]:
             since = mark()
             unit = f"bind-{key}"
@@ -227,7 +273,21 @@ pkgs.testers.runNixOSTest {
             wait_shown(since, "touch")
             touch("desk")
             finished(unit, since)
-        assert alice_ok("cat ~/.local/state/skagent/bindings.toml").count("serial = 12345678") == 2
+        bound = alice_ok("cat ~/.local/state/skagent/bindings.toml")
+        assert bound.count("serial = 12345678") == 2 and bound.count("serial = 87654321") == 1, bound
+        # A derived key on the desk key: the PIN, and two touches.
+        since = mark()
+        alice_ok("rm -f ~/derived.out")
+        machine.succeed(
+            "systemd-run --unit make-derived --uid alice --setenv SKAGENT_AGE_SOCKET=${dir}/agent-age.sock"
+            " --setenv HOME=/home/alice ${pkgs.bash}/bin/bash -c"
+            " '${package}/bin/skagent ssh new --create-credential --comment derived > /home/alice/derived.out'"
+        )
+        touching(since, "desk", 2)
+        finished("make-derived", since)
+        derived = alice_ok("cat ~/derived.out").strip()
+        assert derived.startswith("ssh-ed25519 ") and derived.endswith(" derived"), derived
+        alice_ok(f"echo {shlex.quote(derived)} >> ~/.ssh/authorized_keys")
         since = mark()
         start_login("first-login")
         wait_shown(since, "touch")
@@ -383,6 +443,74 @@ pkgs.testers.runNixOSTest {
         plug_in("desk")
         finished("after", since)
         nothing_after(since, "signed")
+
+    with subtest("the keys on a plugged-in security key are listed first, a derived one too"):
+        no_popup()
+        listed = alice_ok("SSH_AUTH_SOCK=${socket} ssh-add -l").splitlines()
+        # Added first, but its security key isn't plugged in.
+        place = {name: next(n for n, line in enumerate(listed) if f" {name} (" in line) for name in ["one", "two", "derived", "backup"]}
+        assert place["one"] < place["two"] < place["derived"] < place["backup"], listed
+        since = mark()
+        start_login_any("at-hand")
+        wait_shown(since, "touch")
+        touch("desk")
+        finished("at-hand", since)
+        assert not [name for name in shown(since) if name in ("no-key", "wrong-key", "any-key")], timeline(since)
+        assert touches(since, "other") == 0, timeline(since)
+
+    with subtest("neither plugged in: the wait takes the keys ssh offers next, and goes on with the one plugged in"):
+        unplug("desk")
+        no_popup()
+        since = mark()
+        started = time.monotonic()
+        # ssh offers the backup first, listed first now that nothing is
+        # plugged in.
+        start_login_any("either")
+        wait_shown(since, "any-key")
+        any_key = [state for state in sent(since) if state["name"] == "any-key"][-1]
+        assert [key["label"] for key in any_key["keys"]] == ["backup", "one"], any_key
+        assert [security_key["name"] for security_key in any_key["security_keys"]] == ["Other key", "Desk 5C NFC"], any_key
+        plug_in("desk")
+        wait_shown(since, "touch")
+        touch("desk")
+        finished("either", since)
+        took = time.monotonic() - started
+        assert count(since, "holds a key ssh offers after this one, and is plugged in serial=87654321") == 1, timeline(since)
+        # One popup for the login, no failure in it, and no waiting for the time.
+        assert count(since, "fake-popup: started") == 1, timeline(since)
+        assert "failed" not in [state["name"] for state in sent(since)], timeline(since)
+        assert shown(since)[-1] == "signed", timeline(since)
+        assert took < 6, (took, timeline(since))
+        assert touches(since, "other") == 0, timeline(since)
+
+    with subtest("Esc in that wait ends the login: ssh's next keys don't wait"):
+        unplug("desk")
+        no_popup()
+        alice_ok("touch ${dir}/cancel-wait")
+        since = mark()
+        started = time.monotonic()
+        start_login_any("declined")
+        finished("declined", since, success=False)
+        took = time.monotonic() - started
+        alice_ok("rm ${dir}/cancel-wait")
+        assert count(since, "waiting for the security key to be plugged in") == 1, timeline(since)
+        assert count(since, "fake-popup: started") == 1, timeline(since)
+        assert count(since, "ended in the popup on this connection: not waiting again") >= 1, timeline(since)
+        assert took < 5, (took, timeline(since))
+
+    with subtest("the wait for ssh's keys runs out once, for all of them"):
+        no_popup()
+        since = mark()
+        started = time.monotonic()
+        start_login_any("none")
+        finished("none", since, success=False)
+        took = time.monotonic() - started
+        assert count(since, "waiting for the security key to be plugged in") == 1, timeline(since)
+        assert count(since, "not waiting again serial=12345678") >= 1, timeline(since)
+        assert count(since, "fake-popup: started") == 1, timeline(since)
+        # One wait (6 s), not one for each security key.
+        assert took < 11, (took, timeline(since))
+        plug_in("desk")
 
     with subtest("PINs never reach the journal"):
         for unit in ["skagent", "desk-key", "other-key"]:
