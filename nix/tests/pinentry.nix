@@ -95,6 +95,7 @@ pkgs.testers.runNixOSTest {
   };
 
   testScript = ''
+    import json
     import re
     import shlex
     import time
@@ -419,6 +420,47 @@ pkgs.testers.runNixOSTest {
         assert (states(mark)[:2], states(mark)[-1]) == (["finding", "pin"], "failed"), states(mark)
         assert "the popup didn't exit after its last request" not in journal("skagent")
         alice_ok("SSH_AUTH_SOCK=${socket} ssh-add -d ~/missing.pub")
+
+    def alone(unit: str, messages: list[tuple[float, dict]]) -> float:
+        """Runs the popup on its own, as the agent starts it, on the states in `messages`, each after its pause; then its input ends. Returns how long it ran, in seconds."""
+        lines = "".join(
+            f"sleep {pause}; printf '%s\\n' {shlex.quote(json.dumps({'type': 'show', 'seq': seq, 'waiting': [], 'state': state}))}\n"
+            for seq, (pause, state) in enumerate(messages, start=1)
+        )
+        alice_ok(f"cat > ~/{unit}.sh <<'EOF'\n{lines}sleep 1\nEOF")
+        alice_ok(
+            f"printf '%s\\n' 'start=$(date +%s%N)' '${pkgs.bash}/bin/bash ~/{unit}.sh | ${pinentry}/bin/skagent-pinentry --renderer cpu > /dev/null'"
+            f" 'echo $(( ($(date +%s%N) - start) / 1000000 )) > ~/{unit}.ms' > ~/{unit}.run"
+        )
+        machine.succeed(
+            f"systemd-run --unit {unit} --uid alice --setenv HOME=/home/alice --setenv PATH=/run/current-system/sw/bin"
+            f" --setenv XDG_RUNTIME_DIR=${runtime} --setenv WAYLAND_DISPLAY={display}"
+            f" --setenv SKAGENT_PINENTRY_LOG=skagent_pinentry=debug ${pkgs.bash}/bin/bash /home/alice/{unit}.run"
+        )
+        machine.wait_for_file(f"/home/alice/{unit}.ms", timeout=40)
+        return int(alice_ok(f"cat ~/{unit}.ms")) / 1000
+
+    with subtest("what was held back behind a failure isn't asked once the agent ended, and the popup leaves after the failure's moment"):
+        octopus = {"emoji": "🐙", "label": "github-work", "fingerprint": "SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ"}
+        github = {"kind": "login", "user": "git", "host": {"kind": "named", "name": "github.com"}, "via": None}
+        too_late = {"name": "failed", "key": octopus, "security_key": None, "reason": "not-plugged-in", "request": github}
+        prompt = {"name": "pin", "key": octopus, "request": github, "security_key": None, "mistake": None}
+        # A request that came right after the failure asked for the PIN,
+        # then ended while the failure still had its moment.
+        took = alone("held-prompt", [(0, too_late), (1.5, prompt)])
+        popup_said = journal("held-prompt")
+        assert "held back while the final screen has its moment" in popup_said, popup_said
+        assert "dropped: its request ended while it was held back" in popup_said, popup_said
+        assert "shown seq=2" not in popup_said and "shown seq=1" in popup_said, popup_said
+        # Gone after the failure's five seconds, long before the agent would
+        # kill it (eight after closing its input).
+        assert 4 < took < 7.5, (took, popup_said)
+        # A failure held back is still popup_said, for its own moment.
+        unplugged = {**too_late, "reason": "unplugged"}
+        took = alone("held-failure", [(0, too_late), (1.5, unplugged)])
+        popup_said = journal("held-failure")
+        assert "shown seq=2" in popup_said and "dropped" not in popup_said, popup_said
+        assert 9 < took < 13, (took, popup_said)
 
     with subtest("the popup takes colours, size and fonts from [popup]"):
         machine.succeed("systemctl stop skagent")
