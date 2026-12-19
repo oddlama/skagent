@@ -2619,8 +2619,9 @@ impl Session for AgentSession {
             (visible, derived)
         };
         // Unlocked ones first: of two keys a server accepts, ssh takes the
-        // first, and an unlocked key asks for nothing. The others after the
-        // sk keys.
+        // first, and an unlocked key asks for nothing. Then the keys on a
+        // plugged-in security key, derived or not; of keys placed alike, the
+        // sk keys first.
         let held = self
             .shared
             .signer
@@ -2631,7 +2632,12 @@ impl Session for AgentSession {
             .partition(|key| held.contains(&key.key_id()));
         // Not under the state lock: placing the keys may ask the devices.
         let started = Instant::now();
-        let ordered = self.shared.signer.present_first(visible).await;
+        let placed = visible
+            .iter()
+            .map(|identity| (signer::credential_key(identity), identity.identity()))
+            .chain(derived.iter().map(|key| (key.key(), key.identity())))
+            .collect();
+        let ordered = self.shared.signer.present_first(placed).await;
         tracing::debug!(
             keys = ordered.len(),
             duration_ms = crate::logging::millis(started.elapsed()),
@@ -2640,8 +2646,7 @@ impl Session for AgentSession {
         let listed = held
             .iter()
             .map(DerivedKey::identity)
-            .chain(ordered.iter().map(SkIdentity::identity))
-            .chain(derived.iter().map(DerivedKey::identity))
+            .chain(ordered)
             .collect();
         // ssh takes no listing beyond its limit, and then no key at all.
         let (listed, left_out) = crate::frames::fitting(listed);

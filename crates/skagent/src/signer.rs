@@ -2338,17 +2338,17 @@ impl Signer {
         }))
     }
 
-    /// `identities`, the ones on a plugged-in security key first, then those
-    /// skagent can't place, then those on a security key that isn't plugged
-    /// in, otherwise in their order: of two keys a server accepts, ssh then
-    /// signs with the one at hand.
-    pub async fn present_first(&self, identities: Vec<SkIdentity>) -> Vec<SkIdentity> {
-        if identities.len() < 2 {
-            return identities;
+    /// `keys` (each with its credential), the ones on a plugged-in security
+    /// key first, then those skagent can't place, then those on a security
+    /// key that isn't plugged in, otherwise in their order: of two keys a
+    /// server accepts, ssh then signs with the one at hand.
+    pub async fn present_first<T>(&self, keys: Vec<(CredentialKey, T)>) -> Vec<T> {
+        let (credentials, items): (Vec<CredentialKey>, Vec<T>) = keys.into_iter().unzip();
+        if items.len() < 2 {
+            return items;
         }
-        let keys: Vec<CredentialKey> = identities.iter().map(credential_key).collect();
-        let presence = self.router.presence(&keys).await;
-        present_first(identities, &presence)
+        let presence = self.router.presence(&credentials).await;
+        present_first(items, &presence)
     }
 
     /// Where the security key of each of `keys` is right now, see
