@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail, ensure};
 use skagent_secret::SecretBuffer;
 use skagent_tpm::Binding::{AnyBoot, Boot};
-use skagent_tpm::{BootStateChanged, HMAC_BYTES, MAX_LABEL_BYTES, Tcti, Tpm, boot_policy};
+use skagent_tpm::{BootStateChanged, HMAC_BYTES, MAX_LABEL_BYTES, Pcr, Tcti, Tpm, boot_policy};
 use tss_esapi::handles::PcrHandle;
 use tss_esapi::interface_types::algorithm::HashingAlgorithm;
 use tss_esapi::structures::{Digest, DigestValues};
@@ -37,7 +37,9 @@ const BOOT_TEMPLATE: &str = "0008000b0004043200208b5682d81b29435d08d79278150611d
 const BOOT_POLICY: &str = "8b5682d81b29435d08d79278150611dc7e5923b2fefcce684a09577b40130a8b";
 
 /// The PCR the tests bind to: resettable, unlike PCR 7.
-const TEST_PCR: u8 = 16;
+fn test_pcr() -> Result<Pcr> {
+    Pcr::new(16).context("PCR 16")
+}
 
 /// A running swtpm with a TPM of its own, ended when dropped.
 struct Swtpm {
@@ -237,7 +239,7 @@ fn reset(swtpm: &Swtpm) -> Result<()> {
 
 #[test]
 fn a_key_bound_to_the_boot_state_has_a_template_of_its_own() -> Result<()> {
-    let policy = boot_policy(7, &[0; 32]);
+    let policy = boot_policy(Pcr::SECURE_BOOT, &[0; 32]);
     ensure!(hex(&policy)? == BOOT_POLICY, "{}", hex(&policy)?);
     let template = hex(&skagent_tpm::hmac_template_bytes(Some(policy))?)?;
     ensure!(
@@ -284,7 +286,7 @@ fn a_key_bound_to_the_boot_state_has_a_template_of_its_own() -> Result<()> {
         .policy_get_digest(trial)
         .map_err(|error| anyhow::anyhow!("{error}"))?;
     ensure!(
-        digest.value() == boot_policy(TEST_PCR, &value),
+        digest.value() == boot_policy(test_pcr()?, &value),
         "another policy"
     );
     Ok(())
@@ -293,7 +295,7 @@ fn a_key_bound_to_the_boot_state_has_a_template_of_its_own() -> Result<()> {
 #[test]
 fn a_key_bound_to_the_boot_state_works_in_that_state_alone() -> Result<()> {
     let swtpm = Swtpm::start()?;
-    let tpm = swtpm.tpm().bound_to_pcr(TEST_PCR);
+    let tpm = swtpm.tpm().bound_to_pcr(test_pcr()?);
     let labels: [&[u8]; 2] = [b"salt", b"mix"];
     let made = tpm.hmacs(&labels, Boot { expected: None })?;
     let state = made.boot.context("no boot state")?;
@@ -356,7 +358,7 @@ fn a_key_bound_to_the_boot_state_works_in_that_state_alone() -> Result<()> {
 fn the_tpm_uses_a_bound_key_through_its_policy_alone() -> Result<()> {
     let swtpm = Swtpm::start()?;
     let mut context = context(&swtpm)?;
-    let template = skagent_tpm::hmac_template(Some(boot_policy(TEST_PCR, &[0; 32])))
+    let template = skagent_tpm::hmac_template(Some(boot_policy(test_pcr()?, &[0; 32])))
         .map_err(|error| anyhow::anyhow!("{error}"))?;
     let key = context
         .execute_with_nullauth_session(|context| {
@@ -377,5 +379,24 @@ fn the_tpm_uses_a_bound_key_through_its_policy_alone() -> Result<()> {
         context.hmac(key.into(), label, HashingAlgorithm::Sha256)
     });
     ensure!(used.is_err(), "used with an empty password");
+    Ok(())
+}
+
+/// A key is bound to a PCR a selection of three octets holds, PCR 0 to 23,
+/// and to no other: a policy over no PCR would be bound to nothing.
+#[test]
+fn only_a_pcr_a_selection_holds_binds_a_key() -> Result<()> {
+    ensure!(Pcr::new(0).is_some() && Pcr::new(23).is_some());
+    ensure!(Pcr::new(24).is_none() && Pcr::new(u8::MAX).is_none());
+    ensure!(Pcr::SECURE_BOOT.index() == 7);
+    // Each PCR has a policy of its own.
+    let policies: Vec<[u8; 32]> = (0..24)
+        .filter_map(Pcr::new)
+        .map(|pcr| boot_policy(pcr, &[0; 32]))
+        .collect();
+    let mut distinct = policies.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    ensure!(policies.len() == 24 && distinct.len() == 24);
     Ok(())
 }

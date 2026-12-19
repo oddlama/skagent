@@ -244,19 +244,19 @@ pub fn remembered_at(
 
 /// This machine's TPM, which binds per-host keys to PCR 7, or for tests to
 /// `test_pcr`, which the log warns about.
-fn machine_key(test_pcr: Option<u8>) -> skagent_tpm::Tpm {
+fn machine_key(test_pcr: Option<u8>) -> Result<skagent_tpm::Tpm> {
     let tpm = skagent_tpm::Tpm::device();
-    match test_pcr {
-        Some(pcr) => {
-            tracing::warn!(
-                pcr,
-                "per-host keys are bound to this PCR instead of PCR 7, without Secure Boot: for \
-                 tests only, such keys are bound to nothing"
-            );
-            tpm.bound_to_pcr(pcr)
-        }
-        None => tpm,
-    }
+    let Some(index) = test_pcr else {
+        return Ok(tpm);
+    };
+    let pcr = skagent_tpm::Pcr::new(index)
+        .with_context(|| format!("--tpm-boot-pcr-for-tests {index}: no such PCR"))?;
+    tracing::warn!(
+        pcr = index,
+        "per-host keys are bound to this PCR instead of PCR 7, without Secure Boot: for tests \
+         only, such keys are bound to nothing"
+    );
+    Ok(tpm.bound_to_pcr(pcr))
 }
 
 /// Says in the log how the agent asks and what it keeps for how long.
@@ -331,7 +331,7 @@ pub async fn run(args: ServeArgs, activated: Activated) -> Result<()> {
         .with_batch_lifetime(args.batch_lifetime)
         .with_pairing(!args.no_pairing)
         // Opened only when a per-host key is made or used.
-        .with_machine_key(Arc::new(machine_key(args.tpm_boot_pcr_for_tests)));
+        .with_machine_key(Arc::new(machine_key(args.tpm_boot_pcr_for_tests)?));
     match default_bindings_path(
         std::env::var_os("XDG_STATE_HOME").as_deref(),
         std::env::var_os("HOME").as_deref(),

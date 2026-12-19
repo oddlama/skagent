@@ -41,8 +41,8 @@ use tss_esapi::interface_types::ecc::EccCurve;
 use tss_esapi::interface_types::resource_handles::Hierarchy;
 use tss_esapi::interface_types::session_handles::{AuthSession, PolicySession};
 use tss_esapi::structures::{
-    Digest, EccPoint, KeyedHashScheme, MaxBuffer, PcrSelectionList, PcrSlot, Public, PublicBuilder,
-    PublicEccParametersBuilder, PublicKeyedHashParameters, SymmetricDefinition,
+    Digest, EccPoint, KeyedHashScheme, MaxBuffer, PcrSelectSize, PcrSelectionList, PcrSlot, Public,
+    PublicBuilder, PublicEccParametersBuilder, PublicKeyedHashParameters, SymmetricDefinition,
     SymmetricDefinitionObject,
 };
 use tss_esapi::tcti_ldr::{DeviceConfig, NetworkTPMConfig, TctiNameConf};
@@ -65,10 +65,51 @@ pub const HMAC_BYTES: usize = 32;
 /// tpm2-tss logs what it sends and receives, decrypted, while this is set.
 const DEBUG_VARIABLE: &str = "TSS2_LOG";
 
-/// The PCR that holds the Secure Boot state: whether it is on, its keys
-/// and databases (PK, KEK, `db`, `dbx`). Kernel and initrd updates leave it
-/// alone.
-pub const SECURE_BOOT_PCR: u8 = 7;
+/// How many octets a PCR selection has: what `TPM2_PolicyPCR` hashes into
+/// a key's policy, so it is set, never left to the library's default. Three
+/// select PCRs 0 to 23.
+const SELECT: PcrSelectSize = PcrSelectSize::ThreeOctets;
+
+/// A PCR of the SHA-256 bank a key can be bound to: one that a selection of
+/// [`SELECT`] octets holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pcr(u8);
+
+impl Pcr {
+    /// The PCR that holds the Secure Boot state: whether it is on, the
+    /// keys and databases (PK, KEK, `db`, `dbx`) and the authorities that
+    /// verified what booted.
+    pub const SECURE_BOOT: Self = Self(7);
+
+    /// PCR `index`, if a selection holds it.
+    #[must_use]
+    pub fn new(index: u8) -> Option<Self> {
+        let selectable = SELECT.as_usize().saturating_mul(8);
+        (usize::from(index) < selectable).then_some(Self(index))
+    }
+
+    /// Its index.
+    #[must_use]
+    pub fn index(self) -> u8 {
+        self.0
+    }
+}
+
+/// The TPM has no SHA-256 bank of PCRs (SHA-1 only firmware): a key can't
+/// be bound to its boot state.
+#[derive(Debug, Clone, Copy)]
+pub struct NoSha256Bank;
+
+impl std::fmt::Display for NoSha256Bank {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(
+            "this machine's TPM has no SHA-256 bank of PCRs, which a key bound to the boot state \
+             takes",
+        )
+    }
+}
+
+impl std::error::Error for NoSha256Bank {}
 
 /// UEFI's variable that says whether Secure Boot is on, in efivarfs.
 const SECURE_BOOT_VARIABLE: &str =
@@ -111,7 +152,7 @@ pub struct BootStateChanged {
 
 impl std::fmt::Display for BootStateChanged {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.pcr == SECURE_BOOT_PCR {
+        if self.pcr == Pcr::SECURE_BOOT.index() {
             formatter.write_str(
                 "this machine's Secure Boot state changed since the key was made (PCR 7 holds \
                  another value: a Secure Boot update, Secure Boot turned off, or keys enrolled)",
@@ -198,17 +239,17 @@ impl std::fmt::Display for Tcti {
 pub struct Tpm {
     tcti: Tcti,
     /// The PCR keys bound to the boot state are bound to.
-    boot_pcr: u8,
+    boot_pcr: Pcr,
 }
 
 impl Tpm {
     /// The TPM at `tcti`, binding keys to the boot state of
-    /// [`SECURE_BOOT_PCR`].
+    /// [`Pcr::SECURE_BOOT`].
     #[must_use]
     pub fn new(tcti: Tcti) -> Self {
         Self {
             tcti,
-            boot_pcr: SECURE_BOOT_PCR,
+            boot_pcr: Pcr::SECURE_BOOT,
         }
     }
 
@@ -216,7 +257,7 @@ impl Tpm {
     /// tests, on machines without Secure Boot (the resettable PCR 16).
     /// Secure Boot isn't asked for then.
     #[must_use]
-    pub fn bound_to_pcr(mut self, pcr: u8) -> Self {
+    pub fn bound_to_pcr(mut self, pcr: Pcr) -> Self {
         self.boot_pcr = pcr;
         self
     }
@@ -248,7 +289,7 @@ impl Tpm {
     /// before the TPM is opened.
     pub fn hmacs(&self, labels: &[&[u8]], binding: Binding) -> Result<Answers> {
         if binding == (Binding::Boot { expected: None })
-            && self.boot_pcr == SECURE_BOOT_PCR
+            && self.boot_pcr == Pcr::SECURE_BOOT
             && !secure_boot()
         {
             return Err(anyhow::Error::new(NoSecureBoot));
@@ -292,12 +333,12 @@ impl Tpm {
 fn bound_to_boot(
     context: &mut Context,
     labels: Vec<MaxBuffer>,
-    (pcr, expected): (u8, Option<[u8; 32]>),
+    (pcr, expected): (Pcr, Option<[u8; 32]>),
 ) -> Result<Answers> {
     let value = read_pcr(context, pcr)?;
     let bound_to = expected.unwrap_or(value);
     if bound_to != value {
-        return Err(anyhow::Error::new(BootStateChanged { pcr }));
+        return Err(anyhow::Error::new(BootStateChanged { pcr: pcr.index() }));
     }
     let hmacs = ask(context, labels, Some((pcr, bound_to)))?;
     Ok(Answers {
@@ -307,48 +348,53 @@ fn bound_to_boot(
 }
 
 /// PCR `pcr`'s value in the SHA-256 bank.
-fn read_pcr(context: &mut Context, pcr: u8) -> Result<[u8; 32]> {
+fn read_pcr(context: &mut Context, pcr: Pcr) -> Result<[u8; 32]> {
+    let index = pcr.index();
     let selection = pcr_selection(pcr)?;
     let (_, _, values) = context
         .pcr_read(selection)
-        .map_err(|error| anyhow!("reading PCR {pcr}: {error}"))?;
+        .map_err(|error| anyhow!("reading PCR {index}: {error}"))?;
     let value = values
         .value()
         .first()
-        .with_context(|| format!("the TPM has no SHA-256 bank with PCR {pcr}"))?;
+        .ok_or_else(|| anyhow::Error::new(NoSha256Bank))?;
     value
         .value()
         .try_into()
-        .map_err(|_| anyhow!("PCR {pcr} of the SHA-256 bank isn't 32 bytes"))
+        .map_err(|_| anyhow!("PCR {index} of the SHA-256 bank isn't 32 bytes"))
 }
 
-/// PCR `pcr` of the SHA-256 bank, as the TPM selects it.
-fn pcr_selection(pcr: u8) -> Result<PcrSelectionList> {
+/// PCR `pcr` of the SHA-256 bank, as the TPM selects it: in [`SELECT`]
+/// octets, as [`boot_policy`] hashes it.
+fn pcr_selection(pcr: Pcr) -> Result<PcrSelectionList> {
+    let index = pcr.index();
     let slot = 1_u32
-        .checked_shl(u32::from(pcr))
+        .checked_shl(u32::from(index))
         .and_then(|bit| PcrSlot::try_from(bit).ok())
-        .with_context(|| format!("there is no PCR {pcr}"))?;
+        .with_context(|| format!("there is no PCR {index}"))?;
     PcrSelectionList::builder()
+        .with_size_of_select(SELECT)
         .with_selection(HashingAlgorithm::Sha256, &[slot])
         .build()
-        .map_err(|error| anyhow!("selecting PCR {pcr}: {error}"))
+        .map_err(|error| anyhow!("selecting PCR {index}: {error}"))
 }
 
 /// The policy digest of `TPM2_PolicyPCR` on PCR `pcr` of the SHA-256 bank
 /// holding `value`, from an empty policy: what a key bound to it carries in
 /// its template, as the TPM computes it.
 #[must_use]
-pub fn boot_policy(pcr: u8, value: &[u8; 32]) -> [u8; 32] {
-    // TPML_PCR_SELECTION: one selection of the SHA-256 bank (0x000B), three
-    // bytes of PCR bits.
-    let mut select = [0_u8; 3];
-    if let Some(byte) = select.get_mut(usize::from(pcr / 8)) {
-        *byte = 1 << (pcr % 8);
+pub fn boot_policy(pcr: Pcr, value: &[u8; 32]) -> [u8; 32] {
+    // TPML_PCR_SELECTION: one selection of the SHA-256 bank (0x000B), its
+    // size, and that many octets of PCR bits, as `pcr_selection` sends it.
+    let index = pcr.index();
+    let mut select = vec![0_u8; SELECT.as_usize()];
+    if let Some(byte) = select.get_mut(usize::from(index / 8)) {
+        *byte = 1 << (index % 8);
     }
     let selection = [
         &1_u32.to_be_bytes()[..],
         &0x000B_u16.to_be_bytes(),
-        &[3],
+        &[SELECT.as_u8()],
         &select,
     ]
     .concat();
@@ -362,13 +408,13 @@ pub fn boot_policy(pcr: u8, value: &[u8; 32]) -> [u8; 32] {
         .into()
 }
 
-/// Creates the keys, asks for each HMAC, and flushes what it made. `boot`:
-/// the key is bound to PCR `.0` holding `.1`, and used through a policy
-/// session on it.
+/// Creates the keys, asks for each HMAC, and flushes what it made, also
+/// when a step fails. `boot`: the key is bound to PCR `.0` holding `.1`,
+/// and used through a policy session on it.
 fn ask(
     context: &mut Context,
     labels: Vec<MaxBuffer>,
-    boot: Option<(u8, [u8; 32])>,
+    boot: Option<(Pcr, [u8; 32])>,
 ) -> Result<Vec<SecretBuffer>> {
     let salt = context
         .execute_with_nullauth_session(|context| {
@@ -392,6 +438,7 @@ fn ask(
             })
             .map_err(|error| owner_error("creating the HMAC key", error))
             .map(|created| (session, created.key_handle))
+            .inspect_err(|_| flush(context, ObjectHandle::from(SessionHandle::from(session))))
     });
     // A key bound to the boot state is used through a policy session on its
     // PCR, salted like the other.
@@ -440,8 +487,9 @@ fn ask(
 fn satisfy_boot_policy(
     context: &mut Context,
     session: AuthSession,
-    (pcr, value): (u8, &[u8; 32]),
+    (pcr, value): (Pcr, &[u8; 32]),
 ) -> Result<()> {
+    let index = pcr.index();
     let policy = PolicySession::try_from(session)
         .map_err(|error| anyhow!("not a policy session: {error}"))?;
     context
@@ -449,11 +497,11 @@ fn satisfy_boot_policy(
         .map_err(|error| anyhow!("restarting the policy session: {error}"))?;
     let values: [u8; 32] = Sha256::digest(value).into();
     let values = Digest::try_from(values.to_vec())
-        .map_err(|error| anyhow!("PCR {pcr}'s digest: {error}"))?;
+        .map_err(|error| anyhow!("PCR {index}'s digest: {error}"))?;
     context
         .policy_pcr(policy, values, pcr_selection(pcr)?)
         .map_err(|error| {
-            anyhow!("PCR {pcr} holds another value than the key was made under: {error}")
+            anyhow!("PCR {index} holds another value than the key was made under: {error}")
         })
 }
 
@@ -617,18 +665,4 @@ fn check_access(path: &Path) -> Result<()> {
             path.display()
         )
     })
-}
-
-/// Fails unless `answer` is an HMAC's length: for the callers' checks.
-///
-/// # Errors
-///
-/// Returns an error naming the length.
-pub fn check_hmac(answer: &SecretBuffer) -> Result<()> {
-    ensure!(
-        answer.len() == HMAC_BYTES,
-        "an HMAC of the TPM has {HMAC_BYTES} bytes, not {}",
-        answer.len()
-    );
-    Ok(())
 }

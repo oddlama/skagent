@@ -1028,12 +1028,13 @@ impl Signer {
         let inputs = tokio::task::spawn_blocking(move || descriptor.inputs(Some(&*machine), boot))
             .await
             .context("asking this machine's TPM")?;
-        // The TPM answered where the boot state refuses: it is no TPM that
-        // couldn't be asked.
+        // The TPM answered where the boot state refuses, or it has no bank
+        // to bind to: it is no TPM that couldn't be asked.
         inputs.map_err(|error| {
             let boot = |cause: &(dyn std::error::Error + 'static)| {
                 cause.is::<skagent_tpm::BootStateChanged>()
                     || cause.is::<skagent_tpm::NoSecureBoot>()
+                    || cause.is::<skagent_tpm::NoSha256Bank>()
             };
             if error.chain().any(boot) {
                 error
