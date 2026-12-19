@@ -176,7 +176,15 @@ protocol is the `skagent-popup` crate, shared with the popup.
   10 s without one; `--steady-caret` for screenshots, previews never
   blink); without it the ring in `border` and no caret (a wrong PIN's or a
   warning's ring keeps its colour). The popup logs at debug level when it
-  gets and loses the keyboard.
+  gets and loses the keyboard. **GPUI 0.3 panics** when the compositor
+  sends no keymap before the keyboard's first modifiers
+  (`gpui_platform_linux`'s `wayland/client.rs`, an `unwrap` of the keymap
+  state). sway does that to a client that starts while the seat has a
+  keyboard but no active one: after the keyboard that typed last went away
+  (an external keyboard unplugged; a YubiKey's OTP keyboard too), until
+  another one types. The screenshots therefore put a keyboard on the seat
+  (a sleeping `wtype`) only once each popup is open, and remove it after;
+  to be reported upstream.
 - **The pointer:** every button has a pointing hand and a hover (footer
   legends a `field` pill, filled buttons 6 % darker in light, lighter in
   dark, copy buttons a `field` square); over the PIN field a text cursor.

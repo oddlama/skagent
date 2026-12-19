@@ -720,6 +720,18 @@ def shoot(path: str, command: str, typed: str = "", region: str = REGION) -> Non
         f" --setenv PATH=/run/current-system/sw/bin /bin/sh -c {shlex.quote(command)}"
     )
     machine.wait_until_succeeds(f"journalctl -u {unit} -o cat | grep -F 'opened a layer-shell overlay' >/dev/null", timeout=60)
+    # A keyboard on the seat once the popup is open (wtype, sleeping after
+    # a Shift): the popup has it, as on a desk, and a PIN field shows it.
+    # Not before: a keyboard there when GPUI starts makes it panic here
+    # (docs/pinentry.md, where typing goes).
+    keyboard = f"keyboard-{shot_number}"
+    machine.succeed(
+        f"systemd-run --unit {keyboard} --uid alice --setenv XDG_RUNTIME_DIR={RUNTIME}"
+        f" --setenv WAYLAND_DISPLAY={display} --setenv PATH=/run/current-system/sw/bin wtype -k Shift_L -s 120000"
+    )
+    machine.succeed(
+        f"for tenth in $(seq 1 100); do journalctl -u {unit} -o cat | grep -qF 'has the keyboard' && exit 0; sleep 0.1; done; exit 1"
+    )
     # The intro and the crossfade.
     machine.sleep(2)
     if typed:
@@ -730,7 +742,7 @@ def shoot(path: str, command: str, typed: str = "", region: str = REGION) -> Non
         on_display(f"wtype -k Shift_L -s 300 {keys}")
         machine.sleep(1)
     on_display(f"grim -g '{region}' {path}")
-    machine.succeed(f"systemctl stop {unit}")
+    machine.succeed(f"systemctl stop {unit} {keyboard}")
     said = machine.succeed(f"journalctl -u {unit} -o cat")
     assert "skipped a setting" not in said and "the agent sent something else" not in said, said
 
@@ -804,12 +816,6 @@ machine.succeed(
 machine.wait_until_succeeds(f"ls {RUNTIME} | grep -E '^wayland-[0-9]+$'", timeout=30)
 display = machine.succeed(f"ls {RUNTIME} | grep -E '^wayland-[0-9]+$' | head -1").strip()
 machine.wait_until_succeeds(f"ls {RUNTIME}/sway-ipc.*.sock", timeout=30)
-# A keyboard on the seat for the whole run (wtype, sleeping): the popup has
-# the keyboard, as on a desk, and its PIN field shows it.
-machine.succeed(
-    f"systemd-run --unit keyboard --uid alice --setenv XDG_RUNTIME_DIR={RUNTIME}"
-    f" --setenv WAYLAND_DISPLAY={display} --setenv PATH=/run/current-system/sw/bin wtype -s 86400000"
-)
 
 with subtest("the popup's outline: one still screen on black and on white"):
     # What differs between the two is what shows through: the corners.

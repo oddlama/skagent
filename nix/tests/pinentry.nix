@@ -305,10 +305,12 @@ pkgs.testers.runNixOSTest {
         assert not logged(mark, "has the keyboard"), popup_lines()[mark:]
         screenshot("pin-without-keyboard")
         without = field_blue("pin-without-keyboard")
-        # A virtual keyboard that stays (wtype sleeping): the overlay gets it.
+        # A virtual keyboard that stays (wtype sleeping after a Shift, for
+        # which it uploads a keymap: GPUI panics on a keyboard without
+        # one): the overlay gets it.
         machine.succeed(
             f"systemd-run --unit seat-keyboard --uid alice --setenv XDG_RUNTIME_DIR=${runtime}"
-            f" --setenv WAYLAND_DISPLAY={display} ${pkgs.wtype}/bin/wtype -s 600000"
+            f" --setenv WAYLAND_DISPLAY={display} ${pkgs.wtype}/bin/wtype -k Shift_L -s 600000"
         )
         wait_for(lambda: logged(mark, "has the keyboard"))
         settle()
