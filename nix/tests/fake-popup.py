@@ -11,14 +11,40 @@ like a user would, as the files in $SKAGENT_TEST_POPUP_DIR say:
 - cancel-wait: cancel while waiting for a security key to be plugged in
 - cancel-touch: cancel while the key waits for a touch
 - retry: try again after a touch timeout, else cancel
+- linger: give final screens their moment like skagent-pinentry does
+  (ui.rs): a state that comes meanwhile is held back and shown after it,
+  only the last one held; once the agent closes the input, a held-back
+  state that doesn't end a request is dropped, and the popup exits after
+  the moment of what it shows
+
+What it does is also written to stderr, which is the agent's journal: the
+events of a test, in the order they happened.
 """
 
 import json
 import os
+import select
 import sys
 import time
 
 directory = os.environ["SKAGENT_TEST_POPUP_DIR"]
+
+# skagent-pinentry's moments (screen.rs): a failure the user has to act on
+# stays, and holds nothing back.
+SIGNED_FOR = 0.9
+GRANTED_FOR = 4.0
+FAILED_FOR = 5.0
+TO_ACT_ON = {
+    "no-credential",
+    "other-security-key",
+    "answer-changed",
+    "tpm-other-key",
+    "batch-used-up",
+    "tpm-unavailable",
+    "boot-state-changed",
+}
+# What a request shows last (skagent_popup::State::ends_request).
+FINAL = {"signed", "loaded", "replug", "locked", "new-pin", "failed"}
 
 
 def path(name):
@@ -30,9 +56,18 @@ def log(line):
         file.write(line + "\n")
 
 
+def event(text):
+    sys.stderr.write(f"fake-popup: {text}\n")
+    sys.stderr.flush()
+
+
 def say(line):
-    sys.stdout.write(line + "\n")
-    sys.stdout.flush()
+    try:
+        sys.stdout.write(line + "\n")
+        sys.stdout.flush()
+    except BrokenPipeError:
+        # The agent stopped reading: an answer to a request that is over.
+        event(f"not heard: {line.split(' ', 2)[0]}")
 
 
 def escaped(pin):
@@ -53,34 +88,126 @@ def next_pin():
         return file.read().strip()
 
 
+def moment(state):
+    """How long a screen of `state` holds what follows back, in seconds."""
+    name = state["name"]
+    if name == "signed":
+        return GRANTED_FOR if state.get("grant") else SIGNED_FOR
+    if name == "loaded":
+        return SIGNED_FOR
+    if name == "failed" and state.get("reason") not in TO_ACT_ON:
+        return FAILED_FOR
+    return 0.0
+
+
+class Popup:
+    def __init__(self):
+        self.lingering = os.path.exists(path("linger"))
+        # Until when the screen shown has its moment.
+        self.until = 0.0
+        # The state held back meanwhile: (seq, state).
+        self.pending = None
+        # The PIN prompt whose answer waits for hold-pin to go.
+        self.held_pin = None
+        self.ended = False
+
+    def receive(self, line):
+        log(line)
+        message = json.loads(line)
+        if message["type"] != "show":
+            return
+        seq = message["seq"]
+        state = message["state"]
+        event(f"received seq={seq} state={state['name']}")
+        if self.lingering and time.monotonic() < self.until:
+            if self.pending is not None:
+                event(f"dropped seq={self.pending[0]}: another one came")
+            self.pending = (seq, state)
+            event(f"held back seq={seq}")
+            return
+        self.show(seq, state)
+
+    def show(self, seq, state):
+        name = state["name"]
+        if os.path.exists(path("blind")):
+            return
+        if self.lingering:
+            self.until = time.monotonic() + moment(state)
+        say(f"SHOWN {seq}")
+        event(f"shown seq={seq} state={name}")
+        if name in ("pin", "load-pin"):
+            if os.path.exists(path("hold-pin")):
+                self.held_pin = seq
+            else:
+                self.answer_pin(seq)
+        elif name == "touch" and os.path.exists(path("cancel-touch")):
+            say(f"CANCEL {seq}")
+        elif name in ("no-key", "wrong-key", "any-key"):
+            if os.path.exists(path("cancel-wait")):
+                say(f"CANCEL {seq}")
+        elif name == "timeout":
+            retry = os.path.exists(path("retry"))
+            say(f"RETRY {seq}" if retry else f"CANCEL {seq}")
+
+    def answer_pin(self, seq):
+        if os.path.exists(path("cancel-pin")):
+            say(f"CANCEL {seq}")
+            event(f"cancelled seq={seq}")
+        else:
+            say(f"PIN {seq} {escaped(next_pin())}")
+            event(f"answered seq={seq}")
+
+    def end(self):
+        self.ended = True
+        event("no more requests")
+        if self.pending is not None and self.pending[1]["name"] not in FINAL:
+            event(f"dropped seq={self.pending[0]}: its request ended")
+            self.pending = None
+
+    def tick(self):
+        """What is due now. Returns whether the popup is done."""
+        now = time.monotonic()
+        if self.held_pin is not None and not os.path.exists(path("hold-pin")):
+            self.answer_pin(self.held_pin)
+            self.held_pin = None
+        if self.pending is not None and now >= self.until:
+            seq, state = self.pending
+            self.pending = None
+            self.show(seq, state)
+            return False
+        return self.ended and self.pending is None and now >= self.until
+
+    def timeout(self):
+        """How long reading may wait before something is due, if it is."""
+        waits = []
+        if self.held_pin is not None:
+            waits.append(0.1)
+        if self.pending is not None or self.ended:
+            waits.append(max(0.0, self.until - time.monotonic()))
+        return min(waits) if waits else None
+
+
 with open(path("args"), "w") as file:
     file.write(" ".join(sys.argv[1:]) + "\n")
 log("start")
+event("started")
 say("READY 4")
-for line in sys.stdin:
-    line = line.rstrip("\n")
-    log(line)
-    message = json.loads(line)
-    if message["type"] != "show":
+popup = Popup()
+buffered = b""
+while not popup.tick():
+    if popup.ended:
+        time.sleep(popup.timeout() or 0.0)
         continue
-    seq = message["seq"]
-    name = message["state"]["name"]
-    if os.path.exists(path("blind")):
+    readable, _, _ = select.select([0], [], [], popup.timeout())
+    if not readable:
         continue
-    say(f"SHOWN {seq}")
-    if name in ("pin", "load-pin"):
-        while os.path.exists(path("hold-pin")):
-            time.sleep(0.1)
-        if os.path.exists(path("cancel-pin")):
-            say(f"CANCEL {seq}")
-        else:
-            say(f"PIN {seq} {escaped(next_pin())}")
-    elif name == "touch" and os.path.exists(path("cancel-touch")):
-        say(f"CANCEL {seq}")
-    elif name in ("no-key", "wrong-key", "any-key"):
-        if os.path.exists(path("cancel-wait")):
-            say(f"CANCEL {seq}")
-    elif name == "timeout":
-        retry = os.path.exists(path("retry"))
-        say(f"RETRY {seq}" if retry else f"CANCEL {seq}")
+    chunk = os.read(0, 65536)
+    if not chunk:
+        popup.end()
+        continue
+    buffered += chunk
+    *lines, buffered = buffered.split(b"\n")
+    for line in lines:
+        popup.receive(line.decode())
 log("exit")
+event("exited")
