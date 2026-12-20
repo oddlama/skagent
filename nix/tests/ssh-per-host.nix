@@ -38,6 +38,7 @@ let
       testkey
       common.testAskpass
       common.fakePopup
+      common.ptyKeys
       pkgs.libfido2
       pkgs.openssh
       pkgs.tpm2-tools
@@ -301,6 +302,33 @@ pkgs.testers.runNixOSTest {
         assert status != 0 and "so nothing was recovered" in out, out
         assert counts(here) == before, (before, counts(here))
         stop_agent(here, "skagent-no-override")
+
+    with subtest("skagent new without Secure Boot offers a key of any boot, warns when it is chosen, and goes back"):
+        start_agent(here, "skagent-wizard", test_pcr=False)
+        units["here"].append("skagent-wizard")
+        down = "\\x1b[B"
+        answers = [
+            ("What do you want to make?", "\\r"),
+            ("When should it ask for a touch?", "\\r"),
+            # Portable, or this one however it boots: no key bound to how
+            # it boots without Secure Boot.
+            ("Which machines can use it?", f"{down}\\r"),
+            ("Make this key?", f"{down}\\r"),
+            ("Which machines can use it?", f"{down}\\r"),
+            ("Make this key?", "\\r"),
+            ("Which kind of SSH key?", "\\r"),
+            ("A name for it, to recognize it in lists", "wizard-any-boot\\r"),
+        ]
+        keys = " ".join(shlex.quote(part) for answer in answers for part in answer)
+        status, out = touching(here, f"pty-keys {keys} -- skagent new", 1)
+        assert status == 0, out
+        assert "This machine doesn't use Secure Boot" in out and "Only this one, however it boots" in out, out
+        assert "Only this one (" not in out and "Only this one\n" not in out, out
+        # Warned each time it was chosen, the first time gone back from.
+        assert out.count("This key won't notice if this machine is booted another way") == 2, out
+        listed = alice_ok(here, "skagent ssh list")
+        assert re.search(r"skagent:v1:host-any-boot:touch:[0-9a-f]{32} wizard-any-boot", listed), listed
+        stop_agent(here, "skagent-wizard")
 
     with subtest("with TSS2_LOG set no per-host key is used, and the security key isn't asked"):
         start_agent(here, "skagent-logging", "TSS2_LOG=all+trace")

@@ -17,9 +17,16 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
 
-use crate::derived::{ANY_BOOT_WARNING, KeyType, Mode, NewKey, NotMade, Policy, check_comment};
+use crate::derived::{KeyType, Mode, NewKey, NotMade, Policy, check_comment};
 use crate::display::{MAX_COMMENT_CHARS, plain};
 use crate::listing::Listing;
+
+/// What `skagent new` says when a key for this machine in any boot is
+/// chosen, before it asks whether to make it anyway or go back: every time.
+/// `skagent ssh new --host-any-boot` says `derived::ANY_BOOT_WARNING`.
+pub const ANY_BOOT_CHOSEN: &str = "This key won't notice if this machine is booted another \
+     way. Anyone who boots it from a USB stick, and has your security key and PIN, can make the \
+     same key. Choose it only if this machine can't use Secure Boot.";
 
 /// Whether `listing` says this machine knows no derived SSH key, removed
 /// ones included: a new key is the first one here, and may create the
@@ -250,10 +257,6 @@ fn new_ssh_key(
         )?;
     }
     key.create_credential = first;
-    if key.mode == Mode::HostAnyBoot {
-        // Every time, before anything is asked.
-        cliclack::log::warning(ANY_BOOT_WARNING)?;
-    }
     let line = match make_ssh_key(runtime, socket, &key)? {
         Ok(line) => line,
         Err(NotMade::NoSecureBoot) => bail!(NO_SECURE_BOOT),
@@ -345,42 +348,53 @@ fn ask_mode() -> Result<Mode> {
         )?;
         return Ok(Mode::Portable);
     }
-    let any_boot_hint = "whoever boots it otherwise, from any USB stick, can make it with your security key \
-         and PIN";
-    if skagent_tpm::secure_boot() {
-        return ask(cliclack::select("Which machines can use it?")
-            .item(
-                Mode::Portable,
-                "Any machine you plug the security key into",
-                "",
-            )
-            .item(
-                Mode::Host,
-                "Only this one",
-                "with its TPM, booted with its Secure Boot keys and databases as now: each \
-                 machine gets its own key",
-            )
-            .item(
-                Mode::HostAnyBoot,
-                "Only this one, in any boot",
-                any_boot_hint,
-            ));
+    let secure_boot = skagent_tpm::secure_boot();
+    if !secure_boot {
+        cliclack::log::remark(
+            "This machine doesn't use Secure Boot, so a key for it alone can't depend on how it \
+             boots.",
+        )?;
     }
-    cliclack::log::remark(
-        "This machine doesn't boot with Secure Boot, so a key for it alone can't be bound to how \
-         it boots.",
-    )?;
-    ask(cliclack::select("Which machines can use it?")
-        .item(
+    loop {
+        let question = cliclack::select("Which machines can use it?").item(
             Mode::Portable,
             "Any machine you plug the security key into",
             "",
-        )
-        .item(
-            Mode::HostAnyBoot,
-            "Only this one, in any boot",
-            any_boot_hint,
-        ))
+        );
+        let question = if secure_boot {
+            question
+                .item(
+                    Mode::Host,
+                    "Only this one",
+                    "it uses this machine's TPM and how it boots: each machine gets its own key",
+                )
+                .item(
+                    Mode::HostAnyBoot,
+                    "Only this one, however it boots",
+                    "weaker: someone who boots it from a USB stick can make this key too, with \
+                     your security key and PIN",
+                )
+        } else {
+            question.item(
+                Mode::HostAnyBoot,
+                "Only this one, however it boots",
+                "someone who boots it from a USB stick can make this key too, with your security \
+                 key and PIN",
+            )
+        };
+        let mode = ask(question)?;
+        if mode != Mode::HostAnyBoot {
+            return Ok(mode);
+        }
+        // Every time it is chosen, and a way back.
+        cliclack::log::warning(ANY_BOOT_CHOSEN)?;
+        let make = ask(cliclack::select("Make this key?")
+            .item(true, "Make it anyway", "")
+            .item(false, "Go back", ""))?;
+        if make {
+            return Ok(mode);
+        }
+    }
 }
 
 /// What the SSH key is to be, asked: when it takes a touch, for which

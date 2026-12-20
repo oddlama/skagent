@@ -22,9 +22,6 @@ let
   promptLog = "${socketDir}/prompts";
   # While this exists, the first test key is unplugged.
   unpluggedFile = "/run/testkey-unplugged";
-  ptyKeys = pkgs.writers.writePython3Bin "pty-keys" {
-    libraries = [ pkgs.python3Packages.pexpect ];
-  } (builtins.readFile ./pty-keys.py);
   # What alice's commands need to find the agent.
   environment = "SKAGENT_AGE_SOCKET=${ageSocket} SSH_AUTH_SOCK=${socket}";
 in
@@ -37,7 +34,7 @@ pkgs.testers.runNixOSTest {
       package
       testkey
       common.testAskpass
-      ptyKeys
+      common.ptyKeys
       pkgs.libfido2
       pkgs.openssh
     ];

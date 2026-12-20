@@ -7,6 +7,12 @@
   # skagent's popup protocol, answered like a user would; see the script.
   fakePopup = pkgs.writers.writePython3Bin "fake-popup" { } (builtins.readFile ./fake-popup.py);
 
+  # Answers a command's questions on a terminal of its own (pexpect): for
+  # `skagent new`.
+  ptyKeys = pkgs.writers.writePython3Bin "pty-keys" {
+    libraries = [ pkgs.python3Packages.pexpect ];
+  } (builtins.readFile ./pty-keys.py);
+
   # Announces a 4 GiB agent message to the socket in $1 and prints whether
   # the agent hung up ("closed") or waited for the rest ("open").
   oversizedMessage = pkgs.writers.writePython3Bin "oversized-message" { } (
