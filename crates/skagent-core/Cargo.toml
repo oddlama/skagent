@@ -1,0 +1,32 @@
+[package]
+name = "skagent-core"
+description = "skagent's state and rules without I/O: PIN cache, batches, unlocked keys, touchless signing, ancestry proofs"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+# Nothing that does I/O: tokio for its synchronization alone.
+[dependencies]
+anyhow.workspace = true
+ed25519-dalek.workspace = true
+getrandom.workspace = true
+hkdf.workspace = true
+ml-dsa.workspace = true
+serde.workspace = true
+sha2.workspace = true
+signature.workspace = true
+skagent-age.workspace = true
+skagent-secret.workspace = true
+# Signatures on the heap, as in the agent: without alloc they are 2.5 KB inline.
+ssh-key = { workspace = true, features = ["alloc"] }
+tokio = { workspace = true, features = ["sync"] }
+tracing.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

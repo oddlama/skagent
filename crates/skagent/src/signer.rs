@@ -57,6 +57,7 @@ use crate::cancel::{DeviceInterrupt, Ended};
 use crate::config::{Config, Seen};
 use crate::destination::{Purpose, Reach};
 use crate::device::DeviceIdentity;
+use crate::device::Present as _;
 use crate::display::{self, MAX_COMMENT_CHARS};
 use crate::errors;
 use crate::identities::SkIdentity;

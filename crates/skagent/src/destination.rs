@@ -92,23 +92,7 @@ pub struct SessionBindings {
     failed: bool,
 }
 
-/// Where a connection's requests come from, as far as its session binds
-/// tell. Ordered: of two, the later one is less trusted, and a connection
-/// is the least trusted that any of its binds made it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Reach {
-    /// This machine: no bind was attempted, or every one succeeded and
-    /// bound for authentication (ssh's own connection, authenticating).
-    Local,
-    /// Another machine, through a forwarded agent: a hop bound for
-    /// forwarding.
-    Forwarded,
-    /// A bind failed: a host key skagent can't decode, a signature that
-    /// doesn't verify, a contradiction. OpenSSH forwards the agent all the
-    /// same (`clientloop.c`), so this is never taken for local, whatever
-    /// came before or after.
-    Unverified,
-}
+pub use skagent_core::reach::Reach;
 
 /// Outcome of a successful bind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1021,6 +1005,16 @@ impl Destination {
 }
 
 impl Purpose {
+    /// What kind of signature this is, as far as touching goes.
+    #[must_use]
+    pub fn kind(&self) -> crate::touchless::Kind {
+        match self {
+            Self::Login { .. } => crate::touchless::Kind::Login,
+            Self::SignData { .. } => crate::touchless::Kind::Data,
+            Self::Unknown { .. } => crate::touchless::Kind::Other,
+        }
+    }
+
     /// The same purpose, its hosts by the names `hosts` hold their keys
     /// for, see [`Destination::hops_named_by`]. A host further on is named
     /// by its key alone: what ssh was told says nothing about it.

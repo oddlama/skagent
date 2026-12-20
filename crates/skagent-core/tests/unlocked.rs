@@ -7,11 +7,11 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use signature::Verifier as _;
-use skagent::derived::{DerivedSeed, KeyType};
-use skagent::device::DeviceIdentity;
-use skagent::pin_cache::{CachePolicy, CredentialKey, KeyId};
-use skagent::touchless::Scope;
-use skagent::unlocked::{Ended, Notice, Progress, Signed, Unlocked, UnlockedKeys, Unlocking};
+use skagent_core::device::DeviceIdentity;
+use skagent_core::pin_cache::{CachePolicy, CredentialKey, KeyId};
+use skagent_core::seed::{DerivedSeed, KeyType};
+use skagent_core::touchless::Scope;
+use skagent_core::unlocked::{Ended, Notice, Progress, Signed, Unlocked, UnlockedKeys, Unlocking};
 use skagent_secret::SecretBuffer;
 
 const LOGIN: Scope = Scope {

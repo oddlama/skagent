@@ -4,7 +4,7 @@
 #![forbid(unsafe_code)]
 
 use anyhow::{Result, ensure};
-use skagent::offered::Offered;
+use skagent_core::offered::Offered;
 
 /// ssh offers the listed keys in their order and asks for those the server
 /// accepts: after a key come the ones listed after it that it didn't ask

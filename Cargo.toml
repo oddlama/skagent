@@ -56,6 +56,7 @@ signal-hook = { version = "0.4", default-features = false }
 signature = "3"
 skagent-age = { path = "crates/skagent-age" }
 skagent-age-plugin = { path = "crates/skagent-age-plugin" }
+skagent-core = { path = "crates/skagent-core" }
 skagent-fds = { path = "crates/skagent-fds" }
 skagent-fido = { path = "crates/skagent-fido" }
 skagent-popup = { path = "crates/skagent-popup" }
@@ -75,15 +76,8 @@ ssh-key = { version = "0.7", default-features = false, features = [
 ] }
 subtle = "2"
 tempfile = "3"
-tokio = { version = "1", features = [
-  "macros",
-  "io-util",
-  "net",
-  "process",
-  "rt-multi-thread",
-  "signal",
-  "time",
-] }
+# Each crate names the features it uses: skagent-core takes no I/O.
+tokio = { version = "1", default-features = false }
 toml = { version = "1.2", default-features = false, features = [
   "parse",
   "serde",

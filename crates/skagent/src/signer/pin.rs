@@ -19,6 +19,7 @@ use super::waits::still_plugged_in;
 use super::{
     Caching, Consent, Job, PinSource, Running, Signer, Touchless, millis, shown_scope, with_grant,
 };
+use crate::device::Present as _;
 
 impl Signer {
     /// The PIN to use: cached if allowed, otherwise asked for, in the popup

@@ -43,6 +43,7 @@ sha2.workspace = true
 signature.workspace = true
 skagent-age.workspace = true
 skagent-age-plugin.workspace = true
+skagent-core.workspace = true
 skagent-fds.workspace = true
 skagent-fido.workspace = true
 skagent-popup.workspace = true
@@ -52,7 +53,16 @@ ssh-agent-lib.workspace = true
 ssh-key.workspace = true
 subtle.workspace = true
 tempfile.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = [
+  "io-util",
+  "macros",
+  "net",
+  "process",
+  "rt-multi-thread",
+  "signal",
+  "sync",
+  "time",
+] }
 # Writing the state files too.
 toml = { workspace = true, features = ["display"] }
 tracing.workspace = true

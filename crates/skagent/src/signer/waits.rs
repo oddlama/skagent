@@ -24,6 +24,7 @@ use super::shown::show_best_effort;
 use super::{
     Candidate, Job, PluggedIn, Signer, SigningTicket, WaitingFor, credential_key, shown_name,
 };
+use crate::device::Present as _;
 
 impl Signer {
     /// Tells the user which security key to plug in while a request waits
@@ -566,5 +567,5 @@ pub(super) async fn unplugged(identity: &DeviceIdentity) -> anyhow::Error {
 
 /// Whether `device` is still the plug-in it was.
 pub(super) fn still_plugged_in(device: &DeviceIdentity) -> bool {
-    DeviceIdentity::of(device.path()).is_ok_and(|current| current == *device)
+    crate::device::identity_of(device.path()).is_ok_and(|current| current == *device)
 }

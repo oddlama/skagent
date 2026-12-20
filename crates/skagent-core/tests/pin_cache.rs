@@ -5,12 +5,12 @@
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail, ensure};
-use skagent::device::DeviceIdentity;
-use skagent::pin_cache::{
+use skagent_core::device::DeviceIdentity;
+use skagent_core::pin_cache::{
     CachePolicy, CredentialKey, GrantEnded, Granting, Lookup, Miss, PinCache,
 };
-use skagent::touchless::Kind;
-use skagent::touchless::Scope;
+use skagent_core::touchless::Kind;
+use skagent_core::touchless::Scope;
 use skagent_secret::SecretBuffer;
 
 const PIN: &[u8] = b"246810";
@@ -260,20 +260,6 @@ fn debug_output_shows_no_pin_or_key_handle() -> Result<()> {
 }
 
 #[test]
-fn device_identity_of_a_non_device_fails() -> Result<()> {
-    let dir = tempfile::tempdir().context("creating temp dir")?;
-    let file = dir.path().join("not-a-device");
-    std::fs::write(&file, "x").context("writing file")?;
-    let path = file.to_str().context("temp path is not UTF-8")?;
-    ensure!(
-        DeviceIdentity::of(path).is_err(),
-        "regular file accepted as device"
-    );
-    ensure!(DeviceIdentity::of("/dev/does-not-exist").is_err());
-    Ok(())
-}
-
-#[test]
 fn unplugged_devices_lose_their_pins_and_are_asked_once() -> Result<()> {
     let start = Instant::now();
     let mut cache = cache_with_work_pin(CachePolicy::default(), start)?;
@@ -311,7 +297,7 @@ fn unplugged_devices_lose_their_pins_and_are_asked_once() -> Result<()> {
 
 #[test]
 fn the_first_matching_rule_overrides_the_default() {
-    use skagent::pin_cache::{KeyPinPolicy, KeySelector, policy_for};
+    use skagent_core::pin_cache::{KeyPinPolicy, KeySelector, policy_for};
 
     let default = policy(3600, Some(600));
     let rules = [

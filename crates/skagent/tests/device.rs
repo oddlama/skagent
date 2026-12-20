@@ -2,8 +2,9 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![forbid(unsafe_code)]
 
-use anyhow::{Result, ensure};
-use skagent::device::{DeviceGone, DeviceIdentity};
+use anyhow::{Context as _, Result, ensure};
+use skagent::device::Present as _;
+use skagent::device::{DeviceGone, DeviceIdentity, identity_of};
 
 /// Whether `identity` counts as gone, with a [`DeviceGone`] in the chain.
 fn gone(identity: &DeviceIdentity) -> bool {
@@ -18,7 +19,7 @@ fn gone(identity: &DeviceIdentity) -> bool {
 #[test]
 fn a_device_still_plugged_in_is_present() -> Result<()> {
     // A character device that exists everywhere, the build sandbox included.
-    DeviceIdentity::of("/dev/null")?.ensure_present()
+    skagent::device::identity_of("/dev/null")?.ensure_present()
 }
 
 #[test]
@@ -51,5 +52,19 @@ fn a_gone_device_is_named_in_the_error() -> Result<()> {
         message.starts_with("the security key at /dev/does-not-exist was unplugged or replaced"),
         "{message}"
     );
+    Ok(())
+}
+
+#[test]
+fn device_identity_of_a_non_device_fails() -> Result<()> {
+    let dir = tempfile::tempdir().context("creating temp dir")?;
+    let file = dir.path().join("not-a-device");
+    std::fs::write(&file, "x").context("writing file")?;
+    let path = file.to_str().context("temp path is not UTF-8")?;
+    ensure!(
+        identity_of(path).is_err(),
+        "regular file accepted as device"
+    );
+    ensure!(identity_of("/dev/does-not-exist").is_err());
     Ok(())
 }

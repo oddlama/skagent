@@ -168,13 +168,13 @@ fn only_a_parsed_login_is_a_login() -> Result<()> {
         forwarded_to: None,
         further: Vec::new(),
     };
-    ensure!(Kind::of(&login) == Kind::Login);
+    ensure!(login.kind() == Kind::Login);
     let data = Purpose::SignData {
         namespace: "git".to_owned(),
         from: None,
     };
-    ensure!(Kind::of(&data) == Kind::Data);
-    ensure!(Kind::of(&Purpose::Unknown { from: None }) == Kind::Other);
+    ensure!(data.kind() == Kind::Data);
+    ensure!(Purpose::Unknown { from: None }.kind() == Kind::Other);
     Ok(())
 }
 

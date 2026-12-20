@@ -15,7 +15,7 @@ use crate::display::{self, MAX_COMMAND_CHARS};
 use crate::identities::SkIdentity;
 use crate::peer;
 use crate::pin_cache::{CachePolicy, CredentialKey, KeyId};
-use crate::touchless::{self, Decision, Kind, Scope, Settings};
+use crate::touchless::{self, Decision, Scope, Settings};
 
 use super::batch::{KeptForBatch, SshOffer};
 use super::shown::popup_request;
@@ -59,7 +59,7 @@ impl Signer {
         } = signing;
         let peer = connection.peer;
         let (touchless, batch) =
-            match touchless::decide(self.touch_settings(identity), Kind::of(purpose), reach) {
+            match touchless::decide(self.touch_settings(identity), purpose.kind(), reach) {
                 Decision::Touch => (None, None),
                 Decision::Touchless { needs, offers } => (Some(Touchless { needs, offers }), None),
                 Decision::Batch { needs, offers } => {

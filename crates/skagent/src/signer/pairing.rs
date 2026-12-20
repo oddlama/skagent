@@ -18,6 +18,7 @@ use crate::routing::RoutedDevice;
 
 use super::waits::popup_cancelled;
 use super::{Signer, SigningTicket, TOUCH_TIMEOUT_HINT};
+use crate::device::Present as _;
 
 impl Signer {
     /// Pairs with the security key `routed`, right after a PIN the user

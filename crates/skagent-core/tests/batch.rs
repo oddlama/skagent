@@ -10,16 +10,16 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use signature::Verifier as _;
-use skagent::ancestry::{Pinned, Processes};
-use skagent::batch::{
+use skagent_age::{Entry, FileKey, Identity, Recipient, RecipientHash, Seed, Stanza};
+use skagent_core::ancestry::{Pinned, Processes};
+use skagent_core::batch::{
     Batches, Command, Counted, Counts, Ended, Keeping, MAX_BATCHES, Member, Membership, Notice,
     Numbers, Opened, Progress, Served, Signed, UsedUp,
 };
-use skagent::derived::{DerivedSeed, KeyType};
-use skagent::device::DeviceIdentity;
-use skagent::pin_cache::{CredentialKey, KeyId};
-use skagent::touchless::Scope;
-use skagent_age::{Entry, FileKey, Identity, Recipient, RecipientHash, Seed, Stanza};
+use skagent_core::device::DeviceIdentity;
+use skagent_core::pin_cache::{CredentialKey, KeyId};
+use skagent_core::seed::{DerivedSeed, KeyType};
+use skagent_core::touchless::Scope;
 use skagent_secret::SecretBuffer;
 
 /// Processes by pid: which one it is (never shared), and its parent's pid.

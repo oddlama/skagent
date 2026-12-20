@@ -2150,6 +2150,7 @@ dependencies = [
  "signature",
  "skagent-age",
  "skagent-age-plugin",
+ "skagent-core",
  "skagent-fds",
  "skagent-fido",
  "skagent-popup",
@@ -2211,6 +2212,27 @@ dependencies = [
  "skagent-fido",
  "skagent-secret",
  "tempfile",
+ "zeroize",
+]
+
+[[package]]
+name = "skagent-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ed25519-dalek",
+ "getrandom",
+ "hkdf",
+ "ml-dsa",
+ "proptest",
+ "serde",
+ "sha2",
+ "signature",
+ "skagent-age",
+ "skagent-secret",
+ "ssh-key",
+ "tokio",
+ "tracing",
  "zeroize",
 ]
 

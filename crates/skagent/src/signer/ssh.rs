@@ -34,13 +34,14 @@ use crate::derived::{
 };
 use crate::destination::{Purpose, Reach};
 use crate::device::DeviceIdentity;
+use crate::device::Present as _;
 use crate::display::{self, MAX_COMMENT_CHARS};
 use crate::errors;
 use crate::peer;
 use crate::pin_cache::{CachePolicy, CredentialKey, policy_for};
 use crate::popup::PopupSession;
 use crate::routing::RoutedDevice;
-use crate::touchless::{self, Decision, Kind, Scope, Settings, Touch};
+use crate::touchless::{self, Decision, Scope, Settings, Touch};
 use crate::unlocked::{Ended as UnlockEnded, Signed, Unlocked};
 
 /// How a derived key is called where it has neither a label nor a comment.
@@ -880,7 +881,7 @@ impl Signer {
             reach,
         } = signing;
         let peer = connection.peer;
-        match touchless::decide(self.derived_settings(key), Kind::of(purpose), reach) {
+        match touchless::decide(self.derived_settings(key), purpose.kind(), reach) {
             Decision::Refuse => bail!(
                 "{} refuses requests through a forwarded agent (forwarded = \"refuse\" in the \
                  configuration)",

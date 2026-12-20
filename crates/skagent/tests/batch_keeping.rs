@@ -50,7 +50,7 @@ fn stanza() -> Result<Stanza> {
 
 /// A device node that is there, standing in for a plugged-in security key.
 fn plugged_in() -> Result<DeviceIdentity> {
-    DeviceIdentity::of("/dev/null")
+    skagent::device::identity_of("/dev/null")
 }
 
 /// The same node as it was before a replug: another plug-in.

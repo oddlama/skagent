@@ -40,10 +40,10 @@ use skagent_secret::strongest_backend;
 use tokio::sync::watch;
 
 use crate::ancestry::{NotProven, Pinned, Processes, descends};
-use crate::derived::DerivedSeed;
 use crate::device::DeviceIdentity;
 use crate::display;
 use crate::pin_cache::{CredentialKey, KeyId};
+use crate::seed::DerivedSeed;
 use crate::touchless::Scope;
 
 /// How many batches there can be at once. Each is a running `skagent batch`.
@@ -405,7 +405,7 @@ pub enum Served {
 #[derive(Debug)]
 pub enum Signed {
     /// Signed with the derived key's kept seed.
-    Signature(ssh_agent_lib::ssh_key::Signature),
+    Signature(ssh_key::Signature),
     /// The native key may sign it with `up=false`: the user granted that
     /// for the batch. Counted already.
     Granted,

@@ -56,7 +56,7 @@ fn key(byte: u8, policy: Policy) -> Result<DerivedKey> {
 
 /// A plug-in that is there: `/dev/null` stands in for the security key.
 fn plugged_in() -> Result<DeviceIdentity> {
-    DeviceIdentity::of("/dev/null")
+    skagent::device::identity_of("/dev/null")
 }
 
 /// The same node, as it was before a replug: another plug-in.

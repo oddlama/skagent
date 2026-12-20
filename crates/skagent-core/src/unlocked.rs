@@ -23,13 +23,13 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
 use skagent_secret::strongest_backend;
-use ssh_agent_lib::ssh_key::Signature;
+use ssh_key::Signature;
 use tokio::sync::watch;
 
-use crate::derived::DerivedSeed;
 use crate::device::DeviceIdentity;
 use crate::display;
 use crate::pin_cache::{CachePolicy, CredentialKey, KeyId};
+use crate::seed::DerivedSeed;
 use crate::touchless::Scope;
 
 /// Why an unlock is over.

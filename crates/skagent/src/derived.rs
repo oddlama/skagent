@@ -43,18 +43,15 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
-use hkdf::Hkdf;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use signature::RandomizedSigner as _;
-use signature::Signer as _;
+pub use skagent_core::seed::{DerivedSeed, KeyType};
 use skagent_fido::{AGE_PUBLIC_KEY_BYTES, DERIVED_SECRET_BYTES, SSH_DERIVED_RP_ID, SshCredential};
 use skagent_secret::SecretBuffer;
 use skagent_tpm::{Binding, NoSecureBoot};
 use ssh_agent_lib::proto::{Identity, PublicCredential};
-use ssh_agent_lib::ssh_key::private::{Ed25519Keypair, MlDsa44Ed25519Keypair};
 use ssh_agent_lib::ssh_key::public::KeyData;
-use ssh_agent_lib::ssh_key::{HashAlg, PublicKey, Signature};
+use ssh_agent_lib::ssh_key::{HashAlg, PublicKey};
 use zeroize::Zeroizing;
 
 use crate::pin_cache::{CredentialKey, KeyId};
@@ -89,17 +86,6 @@ pub const MAX_IDENTITY_BYTES: usize = 4 + 1371 + 4 + MAX_DESCRIPTOR_BYTES + 1 + 
 /// Bytes of a derivation id.
 pub const DERIVATION_ID_BYTES: usize = 16;
 
-/// HKDF's `info` from the security key's answer to an `ssh-ed25519` key's
-/// 32-byte seed.
-const ED25519_INFO: &[u8] = b"skagent/ssh/v1/ed25519";
-
-/// HKDF's `info` from the security key's answer to an `ssh-mldsa44-ed25519`
-/// key's 64 bytes: ML-DSA-44's key generation seed, then an Ed25519 seed.
-const MLDSA44_ED25519_INFO: &[u8] = b"skagent/ssh/v1/mldsa44-ed25519";
-
-/// The most bytes a seed has: an `ssh-mldsa44-ed25519` key's.
-const MAX_SEED_BYTES: usize = 64;
-
 /// What every salt label starts with.
 const SALT_PREFIX: &str = "skagent/ssh/v1/";
 
@@ -115,6 +101,11 @@ const HOST_ANY_BOOT_PREFIXES: (&str, &str) = (
 
 /// The bytes of a salt, and of a per-host key's mix.
 const SALT_BYTES: usize = 32;
+
+// A derived key's seed is derived from what the FIDO layer returns.
+const _: () = assert!(skagent_core::seed::DEVICE_OUTPUT_BYTES == DERIVED_SECRET_BYTES);
+// A per-host key's mix is one of the salts this module asks the TPM for.
+const _: () = assert!(skagent_core::seed::MIX_BYTES == SALT_BYTES);
 
 /// What a recovery descriptor starts with, and its version.
 const DESCRIPTOR_PREFIX: &str = "skagent:v1:";
@@ -187,17 +178,6 @@ impl FromStr for Policy {
     }
 }
 
-/// What a derived key is on the wire, which is part of the key: another type
-/// is another salt, and so another key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum KeyType {
-    /// `ssh-ed25519`, which every server takes.
-    Ed25519,
-    /// `ssh-mldsa44-ed25519`, OpenSSH's post-quantum composite of ML-DSA-44
-    /// and Ed25519.
-    MlDsa44Ed25519,
-}
-
 impl Descriptor {
     /// What kind of key it describes, as the popup shows it: its type,
     /// whether it is post-quantum, bound to this machine, and its policy.
@@ -214,72 +194,6 @@ impl Descriptor {
                 Policy::UnlockedDetached => skagent_popup::TouchPolicy::UnlockedDetached,
             }),
         }
-    }
-}
-
-impl KeyType {
-    /// Every type, in the order they are offered.
-    pub const ALL: [Self; 2] = [Self::Ed25519, Self::MlDsa44Ed25519];
-
-    /// Its name in `--type`, salts and descriptors.
-    #[must_use]
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Ed25519 => "ed25519",
-            Self::MlDsa44Ed25519 => "mldsa44-ed25519",
-        }
-    }
-
-    /// Its name on the wire and in public key lines.
-    #[must_use]
-    pub fn ssh_name(self) -> &'static str {
-        match self {
-            Self::Ed25519 => "ssh-ed25519",
-            Self::MlDsa44Ed25519 => "ssh-mldsa44-ed25519",
-        }
-    }
-
-    /// The type of `key`, if a derived key can be of it.
-    #[must_use]
-    pub fn of(key: &KeyData) -> Option<Self> {
-        match key {
-            KeyData::Ed25519(_) => Some(Self::Ed25519),
-            KeyData::MlDsa44Ed25519(_) => Some(Self::MlDsa44Ed25519),
-            _ => None,
-        }
-    }
-
-    /// HKDF's `info` for its seed.
-    fn info(self) -> &'static [u8] {
-        match self {
-            Self::Ed25519 => ED25519_INFO,
-            Self::MlDsa44Ed25519 => MLDSA44_ED25519_INFO,
-        }
-    }
-
-    /// Bytes of its seed, the private key as OpenSSH keeps it.
-    fn seed_bytes(self) -> usize {
-        match self {
-            Self::Ed25519 => 32,
-            Self::MlDsa44Ed25519 => MAX_SEED_BYTES,
-        }
-    }
-}
-
-impl fmt::Display for KeyType {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.label())
-    }
-}
-
-impl FromStr for KeyType {
-    type Err = anyhow::Error;
-
-    fn from_str(text: &str) -> Result<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|key_type| key_type.label() == text)
-            .with_context(|| format!("{text:?} is no type of a derived key"))
     }
 }
 
@@ -746,169 +660,6 @@ impl FromStr for Descriptor {
             policy: policy.parse()?,
             id: id.parse()?,
         })
-    }
-}
-
-/// The private key of a derived key, in locked memory, for as long as one
-/// signature takes, or an unlock or a batch keeps it: an `ssh-ed25519`
-/// key's 32-byte seed, or an `ssh-mldsa44-ed25519` key's 64 bytes, which
-/// are OpenSSH's private key (ML-DSA-44's key generation seed, then an
-/// Ed25519 seed).
-///
-/// Locked memory holds the seed only. Deriving it and signing with it pass
-/// it through ordinary memory. Wiped on drop for certain, where a buffer is
-/// skagent's or a type wipes itself: the HKDF output (`Zeroizing`), the key
-/// pair `ssh-key` builds for one signature (its own `Drop`, `Zeroizing` for
-/// the ML-DSA seed), the ML-DSA signing key and its expanded key (`ml-dsa`'s
-/// `zeroize` feature) and the signing key `ed25519-dalek` expands from a
-/// seed (its `zeroize` feature). The workspace turns both features on, and
-/// this crate doesn't build without them. Not wiped, so best effort: what
-/// `hkdf` keeps inside while it derives (its pseudorandom key, the
-/// expansion blocks) and what the hash functions leave on the stack. None of
-/// it is locked: it may be swapped out while it lives. No core dump has it:
-/// the agent turns them off (`skagent_secret::harden_process`).
-pub struct DerivedSeed {
-    key_type: KeyType,
-    seed: SecretBuffer,
-}
-
-// `ssh-key` signs with keys it builds from the seed for one signature, of
-// `ed25519-dalek` and `ml-dsa`, which wipe themselves only with their
-// `zeroize` features: `ssh-key` turns on `ml-dsa`'s and not
-// `ed25519-dalek`'s, the workspace both. Without them, this doesn't build.
-const _: () = {
-    const fn wiped_on_drop<T: zeroize::ZeroizeOnDrop>() {}
-    wiped_on_drop::<ed25519_dalek::SigningKey>();
-    wiped_on_drop::<ml_dsa::SigningKey<ml_dsa::MlDsa44>>();
-    wiped_on_drop::<ml_dsa::ExpandedSigningKey<ml_dsa::MlDsa44>>();
-};
-
-impl DerivedSeed {
-    /// The seed of a portable key of `key_type` derived from a security
-    /// key's answer `output`, see [`DerivedSeed::derive`].
-    ///
-    /// # Errors
-    ///
-    /// Returns an error where [`DerivedSeed::derive`] does.
-    pub fn from_device_output(key_type: KeyType, output: &SecretBuffer) -> Result<Self> {
-        Self::derive(key_type, output, None)
-    }
-
-    /// The seed of a key of `key_type` derived from a security key's answer
-    /// `output`: `HKDF-SHA-256(ikm = output, salt = mix or "", info =
-    /// "skagent/ssh/v1/<type>")`, as many bytes as the type's private key
-    /// has. `mix`: a per-host key's ([`Inputs::mix`]).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if `output` or `mix` isn't 32 bytes, or locked
-    /// memory can't be had.
-    pub fn derive(
-        key_type: KeyType,
-        output: &SecretBuffer,
-        mix: Option<&SecretBuffer>,
-    ) -> Result<Self> {
-        ensure!(
-            output.len() == DERIVED_SECRET_BYTES,
-            "a security key's answer has {DERIVED_SECRET_BYTES} bytes, not {}",
-            output.len()
-        );
-        ensure!(
-            mix.is_none_or(|mix| mix.len() == SALT_BYTES),
-            "a per-host key's mix has {SALT_BYTES} bytes"
-        );
-        let mut expanded = Zeroizing::new([0_u8; MAX_SEED_BYTES]);
-        let seed = expanded
-            .get_mut(..key_type.seed_bytes())
-            .context("a seed longer than any")?;
-        Hkdf::<Sha256>::new(mix.map(SecretBuffer::expose), output.expose())
-            .expand(key_type.info(), seed)
-            .map_err(|error| anyhow!("deriving the key: {error}"))?;
-        Ok(Self {
-            key_type,
-            seed: SecretBuffer::from_slice(seed).context("keeping the key in locked memory")?,
-        })
-    }
-
-    /// The same seed in a buffer of `backend`'s memory: for an unlock, which
-    /// keeps it ([`crate::unlocked`]).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if such memory can't be had.
-    pub fn copy_in(&self, backend: skagent_secret::Backend) -> Result<Self> {
-        SecretBuffer::from_slice_in(self.seed.expose(), backend)
-            .map(|seed| Self {
-                key_type: self.key_type,
-                seed,
-            })
-            .context("keeping the key in protected memory")
-    }
-
-    /// The type of the key it is the seed of.
-    #[must_use]
-    pub fn key_type(&self) -> KeyType {
-        self.key_type
-    }
-
-    /// The `ssh-ed25519` key pair, for as long as it is used. Its private
-    /// half is wiped when it is dropped.
-    fn ed25519(&self) -> Result<Ed25519Keypair> {
-        let seed: Zeroizing<[u8; 32]> = Zeroizing::new(
-            self.seed
-                .expose()
-                .try_into()
-                .map_err(|_short| anyhow!("an Ed25519 seed has 32 bytes"))?,
-        );
-        Ok(Ed25519Keypair::from_seed(&seed))
-    }
-
-    /// The `ssh-mldsa44-ed25519` key pair, for as long as it is used. Its
-    /// private half is wiped when it is dropped.
-    fn mldsa44_ed25519(&self) -> Result<MlDsa44Ed25519Keypair> {
-        let seed: Zeroizing<[u8; MAX_SEED_BYTES]> = Zeroizing::new(
-            self.seed
-                .expose()
-                .try_into()
-                .map_err(|_short| anyhow!("an ML-DSA-44 and Ed25519 seed has 64 bytes"))?,
-        );
-        MlDsa44Ed25519Keypair::from_seed(&seed)
-            .map_err(|error| anyhow!("making the key from its seed: {error}"))
-    }
-
-    /// The public key.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the seed isn't its type's length.
-    pub fn public_key(&self) -> Result<KeyData> {
-        Ok(match self.key_type {
-            KeyType::Ed25519 => KeyData::Ed25519(self.ed25519()?.public),
-            KeyType::MlDsa44Ed25519 => KeyData::MlDsa44Ed25519(self.mldsa44_ed25519()?.public),
-        })
-    }
-
-    /// Signs `data`, as an SSH agent does with a key of its type: an
-    /// `ssh-mldsa44-ed25519` signature hedged, like OpenSSH's, with 32 bytes
-    /// from the kernel for ML-DSA.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if signing fails, or the kernel gives no randomness.
-    pub fn sign(&self, data: &[u8]) -> Result<Signature> {
-        match self.key_type {
-            KeyType::Ed25519 => self.ed25519()?.try_sign(data),
-            KeyType::MlDsa44Ed25519 => self
-                .mldsa44_ed25519()?
-                .try_sign_with_rng(&mut getrandom::SysRng, data),
-        }
-        .map_err(|error| anyhow!("signing with a derived key: {error}"))
-    }
-}
-
-impl fmt::Debug for DerivedSeed {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "DerivedSeed({}, <redacted>)", self.key_type)
     }
 }
 

@@ -20,6 +20,7 @@ use super::{
 };
 use crate::cancel::{DeviceInterrupt, Ended};
 use crate::device::DeviceIdentity;
+use crate::device::Present as _;
 use crate::popup::{CancelledInPopup, PopupSession};
 use crate::prompt::PinRequest;
 use crate::routing::RoutedDevice;

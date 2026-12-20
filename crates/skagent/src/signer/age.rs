@@ -25,6 +25,7 @@ use super::{
 use crate::age::{AgeIdentity, check_answer};
 use crate::batch::Member;
 use crate::device::DeviceIdentity;
+use crate::device::Present as _;
 use crate::display::{self, MAX_COMMAND_CHARS, MAX_NAME_CHARS};
 use crate::pin_cache::{CachePolicy, CredentialKey, policy_for};
 use crate::popup::PopupSession;

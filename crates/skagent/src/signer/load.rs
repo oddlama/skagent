@@ -21,6 +21,7 @@ use super::pin::{TriesLeft, read_retries, with_tries_left};
 use super::shown::{final_state, show_best_effort};
 use super::waits::{popup_cancelled, select_in_popup};
 use super::{Caching, Signer, SigningTicket, WaitingFor, credential_key};
+use crate::device::Present as _;
 
 impl Signer {
     /// Authenticates and lists one selected device, without mutating

@@ -13,7 +13,7 @@ use std::fmt;
 
 use serde::Deserialize;
 
-use crate::destination::{Purpose, Reach};
+use crate::reach::Reach;
 
 /// When a key may sign without a touch: `touch-logins` and
 /// `touch-signatures` in the configuration. Ordered: each allows more than the one before.
@@ -107,18 +107,6 @@ pub enum Kind {
     Data,
     /// Anything else: always a touch.
     Other,
-}
-
-impl Kind {
-    /// The kind of a signature for `purpose`.
-    #[must_use]
-    pub fn of(purpose: &Purpose) -> Self {
-        match purpose {
-            Purpose::Login { .. } => Self::Login,
-            Purpose::SignData { .. } => Self::Data,
-            Purpose::Unknown { .. } => Self::Other,
-        }
-    }
 }
 
 /// A key's settings for touching.

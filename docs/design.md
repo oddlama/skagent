@@ -49,6 +49,7 @@ age + age-plugin-skagent, skagent's commands ── socket for age requests ─�
 Crates:
 
 - `skagent`: CLI, socket and process hardening, protocol handling via `ssh-agent-lib`, identity store, cache policy. `unsafe` is forbidden.
+- `skagent-core`: the state and rules that need no I/O (PIN cache, batches, unlocked keys, touchless signing, the ancestry proof), tested with values alone; the agent hands in time, processes and devices. No unsafe code, and no file, process or network API (`tests/no_io.rs`).
 - `skagent-fido`: safe wrapper over `libfido2-sys`, the same libfido2 OpenSSH uses. Enumerates devices, reads the PIN retry counter, selects devices by touch and asserts with up/uv/pin. Enumerates resident SSH credentials through PIN-authenticated credential management. Unsafe code is confined to `raw.rs`.
 - `skagent-secret`: guarded, locked, zeroizing memory. Unsafe code is confined to `mapping.rs`.
 - `skagent-age`, `skagent-age-plugin`: age's post-quantum recipient for a derived key, and age's plugin protocol in front of the agent; see [`age.md`](age.md). No unsafe code.

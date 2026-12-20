@@ -24,6 +24,7 @@ use crate::bindings::{
 };
 use crate::cancel::{Abandoned, AbandonedFlag};
 use crate::device::DeviceIdentity;
+use crate::device::Present as _;
 use crate::display::{self, MAX_NAME_CHARS};
 use crate::notify::Notifier;
 use crate::pairing::{self, Proof};
@@ -1043,7 +1044,7 @@ async fn connected() -> Result<Vec<(DeviceIdentity, Option<String>)>> {
             .map(|device| {
                 let make = hidraw::make(&device.manufacturer, &device.product)
                     .map(|make| display::plain(&make, MAX_NAME_CHARS));
-                Ok((DeviceIdentity::of(&device.path)?, make))
+                Ok((crate::device::identity_of(&device.path)?, make))
             })
             .collect()
     })
