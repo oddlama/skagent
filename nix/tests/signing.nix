@@ -566,7 +566,8 @@ pkgs.testers.runNixOSTest {
         stop_agent("skagent-touchless")
 
     def popup_lines() -> list[str]:
-        return machine.succeed("cat ${socketDir}/log 2>/dev/null || true").splitlines()
+        # Whole lines: the fake popup may be writing the last one.
+        return machine.succeed("cat ${socketDir}/log 2>/dev/null || true").split("\n")[:-1]
 
     def popup_left() -> None:
         """Waits for the last request's popup to leave, so that a mark after

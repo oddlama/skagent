@@ -153,7 +153,8 @@ pkgs.testers.runNixOSTest {
         return status, out, given
 
     def popup_log() -> list[str]:
-        return machine.succeed("cat ${popupLog} 2>/dev/null || true").splitlines()
+        # Whole lines: the fake popup may be writing the last one.
+        return machine.succeed("cat ${popupLog} 2>/dev/null || true").split("\n")[:-1]
 
     def shown(since: int) -> list[dict]:
         """The states the popup was shown since its log had `since` lines."""

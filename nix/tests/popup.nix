@@ -76,7 +76,8 @@ pkgs.testers.runNixOSTest {
         return machine.succeed(f"fido2-token -I {device}")
 
     def popup_log() -> list[str]:
-        return machine.succeed("cat ${popupLog} 2>/dev/null || true").splitlines()
+        # Whole lines: the fake popup may be writing the last one.
+        return machine.succeed("cat ${popupLog} 2>/dev/null || true").split("\n")[:-1]
 
     def shown(since: int) -> list[dict]:
         """The states shown since the log had `since` lines."""

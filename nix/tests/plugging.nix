@@ -76,7 +76,8 @@ pkgs.testers.runNixOSTest {
         return re.sub(r"T\d\d:\d\d:\d\d\.\d+Z", "", journal(unit))
 
     def popup_log() -> list[str]:
-        return machine.succeed("cat ${popupLog} 2>/dev/null || true").splitlines()
+        # Whole lines: the fake popup may be writing the last one.
+        return machine.succeed("cat ${popupLog} 2>/dev/null || true").split("\n")[:-1]
 
     def mark() -> Mark:
         uptime = float(machine.succeed("cut -d' ' -f1 /proc/uptime"))

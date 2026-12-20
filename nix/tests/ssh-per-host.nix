@@ -389,7 +389,8 @@ pkgs.testers.runNixOSTest {
         logged_in(here, "renewed.pub")
 
     def popup_lines(m: BaseMachine) -> list[str]:
-        return m.succeed("cat ${socketDir}/log 2>/dev/null || true").splitlines()
+        # Whole lines: the fake popup may be writing the last one.
+        return m.succeed("cat ${socketDir}/log 2>/dev/null || true").split("\n")[:-1]
 
     def popup_states(m: BaseMachine, since: int) -> list[dict]:
         """The states the fake popup was shown after its line `since`."""
