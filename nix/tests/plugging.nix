@@ -84,17 +84,27 @@ pkgs.testers.runNixOSTest {
         return (int(uptime * 1_000_000), len(popup_log()))
 
     def journal_entries() -> list[dict]:
-        """The agent's and both keys' journal entries. journalctl leaves out the
-        monotonic time of an entry it can't read whole, which journald may
-        still be writing: then it reads them again."""
+        """The agent's and both keys' journal entries. An entry journald may
+        still be writing can come out unfinished: without its monotonic time,
+        or not even whole JSON. Then they are read again."""
+        unread: list[str] = []
         for _attempt in range(20):
             out = machine.succeed("journalctl -o json --no-pager -u skagent -u desk-key -u other-key")
-            entries = [json.loads(line) for line in out.splitlines()]
-            unread = [entry for entry in entries if "__MONOTONIC_TIMESTAMP" not in entry]
+            entries: list[dict] = []
+            unread = []
+            for line in out.splitlines():
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    unread.append(line)
+                    continue
+                if "__MONOTONIC_TIMESTAMP" not in entry:
+                    unread.append(line)
+                entries.append(entry)
             if not unread:
                 return entries
             time.sleep(0.1)
-        raise AssertionError(f"journal entries without their monotonic time: {unread}")
+        raise AssertionError(f"journal entries that couldn't be read whole: {unread}")
 
     def events(since: Mark) -> list[Event]:
         """What the agent (its popup's stderr included) and both keys logged since `since`, in order."""
