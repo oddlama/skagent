@@ -52,6 +52,14 @@ TO_ACT_ON = {
 FINAL = {"signed", "loaded", "replug", "locked", "new-pin", "failed"}
 
 
+def ends_request(state):
+    """Whether `state` is the last its request shows: a replug the agent
+    waits for (with a wait) goes on."""
+    if state["name"] == "replug":
+        return state.get("wait") is None
+    return state["name"] in FINAL
+
+
 def path(name):
     return os.path.join(directory, name)
 
@@ -190,7 +198,7 @@ class Popup:
     def end(self):
         self.ended = True
         event("no more requests")
-        if self.pending is not None and self.pending[1]["name"] not in FINAL:
+        if self.pending is not None and not ends_request(self.pending[1]):
             event(f"dropped seq={self.pending[0]}: its request ended")
             self.pending = None
 

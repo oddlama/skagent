@@ -31,6 +31,15 @@ impl Callbacks {
         }
     }
 
+    /// Callbacks on the same store: for the authenticator of the next
+    /// power-up, which holds the same credentials.
+    #[must_use]
+    pub fn sharing(&self) -> Self {
+        Self {
+            credentials: Arc::clone(&self.credentials),
+        }
+    }
+
     /// A handle on the same store, for undoing credentials whose creation
     /// wasn't confirmed by a touch.
     #[must_use]

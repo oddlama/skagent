@@ -255,6 +255,34 @@ pkgs.testers.runNixOSTest {
         assert popup_log()[mark:].count("start") == 1
         assert "pin retries: 8" in tries(), "the right PIN didn't reset the counter"
 
+    with subtest("three wrong PINs in a row: the popup waits for the key to be unplugged and plugged back in, then asks again"):
+        alice_ok("skagent forget --socket ${socket}")
+        alice_ok("printf '000000\\n000000\\n000000\\n' > ${dir}/answers")
+        mark = len(popup_log())
+        touch()
+        start_sign("reinserted")
+
+        def replugs() -> list[dict]:
+            return [state for state in shown(mark) if state["name"] == "replug"]
+
+        retry(lambda _last_try: len(replugs()) == 1, timeout_seconds=20)
+        assert replugs()[0]["step"] == "unplug" and replugs()[0]["tries_left"] == 5, replugs()
+        unplug("popup key", "${unpluggedFile}")
+        retry(lambda _last_try: len(replugs()) == 2, timeout_seconds=10)
+        plug_in("popup key", "${unpluggedFile}")
+        finished("reinserted")
+        closed()
+        assert names(mark) == ["finding", "pin", "pin", "pin", "replug", "replug", "pin", "touch", "signed"], names(mark)
+        steps = [(state["step"], state["wait"]["total_ms"]) for state in replugs()]
+        assert [step for step, _ in steps] == ["unplug", "plug-in"], steps
+        # One wait across both steps.
+        assert len({total for _, total in steps}) == 1, steps
+        assert replugs()[1]["wait"]["left_ms"] < replugs()[0]["wait"]["left_ms"], replugs()
+        again = [state for state in shown(mark) if state["name"] == "pin"][-1]
+        assert again["mistake"] == {"tries_left": 5, "replugged": True}, again
+        assert popup_log()[mark:].count("start") == 1
+        assert "pin retries: 8" in tries(), "the right PIN didn't reset the counter"
+
     with subtest("cancelling the PIN prompt sends no PIN and shows no result"):
         alice_ok("skagent forget --socket ${socket}")
         alice_ok("touch ${dir}/cancel-pin")

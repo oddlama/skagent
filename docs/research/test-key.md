@@ -37,6 +37,10 @@ libfido2 1.17's `src/touch.c` implements touch-begin/status with a dummy `makeCr
 
 While a request waits for a touch, the test key keeps reading its uhid device: `CTAPHID_CANCEL` ends the wait with `KEEPALIVE_CANCEL` (`outcome=Cancelled` in the journal), and anything else is answered with `CHANNEL_BUSY`, like a busy YubiKey. The key serves one request at a time, so a cancel on any channel counts. That lets the VM tests check that revocation, hangups and dropped selection probes reach the key promptly. Whether a real YubiKey reacts the same way still needs a hardware run.
 
+### a replug is a power-up
+
+A real key that refused three wrong PINs in a row (`PIN_AUTH_BLOCKED`) takes PINs again once it was unplugged and plugged back in: the count in a row lives in RAM, the tries left (`pinRetries`) persist. soft-fido2 0.17 keeps the count in a private field of its authenticator (`pin_consecutive_failures`) and offers no way to clear it alone; `set_pin` would also refill the tries. So the test key keeps its PIN state in memory (`PinStorageCallbacks`), and when `--unplugged-file` goes it builds a new authenticator on the same credentials that loads that state: the tries left as they were, the count in a row at zero. Until the first PIN attempt nothing is saved yet, and the new authenticator takes the PIN from the command line as the first did. A restart of the process still starts with all tries.
+
 ### credential management listing workaround
 
 soft-fido2 0.17's `enumerateCredentialsBegin/GetNextCredential` responses carry user and credential id, but not `publicKey` (0x08) or `credProtect` (0x0A), although both keys are defined in `credential_management.rs`. libfido2 then reports key type 0, and OpenSSH skips the credential:

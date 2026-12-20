@@ -2002,7 +2002,7 @@ impl Signer {
         let (on_wait, instead) = self
             .waiting_for_key(job, session.as_deref(), wanted.clone())
             .await?;
-        let mut routed = tokio::select! {
+        let routed = tokio::select! {
             biased;
             () = ticket.revoked() => bail!("device selection cancelled by PIN eviction or key removal"),
             () = popup_cancelled(session.as_deref_mut()) => return Err(anyhow::Error::new(CancelledInPopup)),
@@ -2031,11 +2031,27 @@ impl Signer {
             key,
             security_key: security_key.clone(),
         };
-        let mut round = Round {
+        let round = Round {
             again: routed.selected_by_touch || job.again(),
             wrong_pin: false,
             kept: None,
+            replugged: false,
         };
+        Box::pin(self.attempts(running, session, routed, round, security_key)).await
+    }
+
+    /// Attempts of `running` on `routed`, starting with `round`, until one
+    /// is done or fails for good: a wrong PIN asked again, a touch timeout
+    /// offered to try again, a reinsertion waited for, in the popup.
+    async fn attempts<J: Job>(
+        &self,
+        mut running: Running<'_, J>,
+        mut session: Option<&mut PopupSession>,
+        mut routed: RoutedDevice,
+        mut round: Round,
+        security_key: &mut Option<SecurityKey>,
+    ) -> Result<(J::Done, Consent)> {
+        let (job, ticket) = (running.job, running.ticket);
         loop {
             round = match self
                 .attempt(&running, session.as_deref_mut(), routed, round)
@@ -2048,6 +2064,28 @@ impl Signer {
                         again: false,
                         wrong_pin: true,
                         kept: None,
+                        replugged: false,
+                    }
+                }
+                Attempt::Reinsert(back, tries_left) => {
+                    let session = session
+                        .as_deref_mut()
+                        .context("a security key wants reinserting without a popup")?;
+                    // Free for the replug: this plug-in is going.
+                    drop(back);
+                    routed = Box::pin(self.reinserted(&running, session, tries_left)).await?;
+                    *security_key = self.security_key(&routed);
+                    running = Running {
+                        device: routed.identity.clone(),
+                        serial: routed.serial,
+                        security_key: security_key.clone(),
+                        ..running
+                    };
+                    Round {
+                        again: false,
+                        wrong_pin: false,
+                        kept: None,
+                        replugged: true,
                     }
                 }
                 Attempt::TimedOut(back, source) => {
@@ -2070,10 +2108,82 @@ impl Signer {
                         again: false,
                         wrong_pin: false,
                         kept: Some(source),
+                        replugged: false,
                     }
                 }
             };
         }
+    }
+
+    /// Waits, in the popup, for the security key of `running` to be
+    /// unplugged and plugged back in after three wrong PINs in a row:
+    /// `replug`, one step at a time, both within one plug-in wait. Returns
+    /// it routed again, as at first: the same security key, as a replug is
+    /// recognized.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NotReplugged`] if the wait runs out, and an error if the
+    /// user cancels in the popup or the request is revoked.
+    async fn reinserted<J: Job>(
+        &self,
+        running: &Running<'_, J>,
+        session: &mut PopupSession,
+        tries_left: Option<u32>,
+    ) -> Result<RoutedDevice> {
+        let (job, ticket) = (running.job, running.ticket);
+        let total = self.router.plug_in_timeout;
+        let started = Instant::now();
+        let replug = |step, left| Shown::Replug {
+            key: Some(job.popup_key()),
+            security_key: running.security_key.clone(),
+            tries_left,
+            request: Some(job.popup_request()),
+            step,
+            wait: Some(Wait::of(total, left)),
+        };
+        tracing::info!(
+            key = %job.described(),
+            device = running.device.path(),
+            "three wrong PINs in a row: waiting for the security key to be unplugged and plugged \
+             back in"
+        );
+        session.show(replug(ReplugStep::Unplug, total))?;
+        let ran_out = tokio::time::sleep(total);
+        tokio::pin!(ran_out);
+        tokio::select! {
+            biased;
+            () = ticket.revoked() => bail!("waiting for a reinsertion cancelled by PIN eviction or key removal"),
+            () = popup_cancelled(Some(&mut *session)) => return Err(anyhow::Error::new(CancelledInPopup)),
+            () = &mut ran_out => return Err(anyhow::Error::new(NotReplugged)),
+            _gone = unplugged(&running.device) => {}
+        }
+        tracing::info!(
+            device = running.device.path(),
+            "unplugged: waiting for it to be plugged back in"
+        );
+        session.show(replug(
+            ReplugStep::PlugIn,
+            total.saturating_sub(started.elapsed()),
+        ))?;
+        let on_select = Some(select_in_popup(
+            session,
+            Some((job.popup_key(), job.popup_request())),
+            Arc::clone(&self.config),
+        )?);
+        let routed = tokio::select! {
+            biased;
+            () = ticket.revoked() => bail!("waiting for a reinsertion cancelled by PIN eviction or key removal"),
+            () = popup_cancelled(Some(&mut *session)) => return Err(anyhow::Error::new(CancelledInPopup)),
+            () = &mut ran_out => return Err(anyhow::Error::new(NotReplugged)),
+            routed = self.router.route((&running.key, &[]), ticket.clone(), job.described(), on_select, None) => routed?,
+        };
+        tracing::info!(
+            device = routed.identity.path(),
+            serial = routed.serial,
+            "plugged back in: asking for the PIN again"
+        );
+        Ok(routed)
     }
 
     /// One try at the job on the routed device: PIN (unless cached or kept
@@ -2090,6 +2200,7 @@ impl Signer {
             again,
             wrong_pin,
             kept,
+            replugged,
         } = round;
         let (mut routed, retries) = read_retries(routed, job.needs_pin()).await?;
         if retries.is_some() {
@@ -2101,10 +2212,18 @@ impl Signer {
         let source = match (kept, retries) {
             (Some(kept), _) => kept,
             (None, Some(retries)) => {
+                let mistake = if replugged {
+                    Some(Mistake {
+                        tries_left: retries,
+                        replugged: true,
+                    })
+                } else {
+                    wrong_pin.then_some(Mistake::wrong(retries))
+                };
                 let popup = session.as_deref_mut().map(|session| PopupPin {
                     session,
                     security_key: running.security_key.clone(),
-                    mistake: wrong_pin.then_some(Mistake::wrong(retries)),
+                    mistake,
                 });
                 tokio::select! {
                     biased;
@@ -2238,6 +2357,12 @@ impl Signer {
                 Some(ErrorKind::TouchTimeout) => {
                     tracing::info!(key = %job.described(), "nobody touched the security key in time");
                     return Ok(Attempt::TimedOut(routed, source));
+                }
+                // The popup waits for the reinsertion, then asks again.
+                Some(ErrorKind::PinAuthBlocked) if matches!(source, PinSource::User(..)) => {
+                    // A context: found by its type, not in the chain of sources.
+                    let tries_left = error.downcast_ref::<TriesLeft>().map(|tries| tries.0);
+                    return Ok(Attempt::Reinsert(routed, tries_left));
                 }
                 _ => {}
             }
@@ -3126,6 +3251,22 @@ fn still_plugged_in(device: &DeviceIdentity) -> bool {
 /// (`docs/pinentry.md`).
 const TOUCH_TIMEOUT_HINT: Duration = Duration::from_secs(28);
 
+/// A security key that wanted reinserting after three wrong PINs in a row
+/// wasn't unplugged and plugged back in while the popup waited for it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NotReplugged;
+
+impl fmt::Display for NotReplugged {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(
+            "the security key wasn't unplugged and plugged back in in time after three wrong \
+             PINs in a row",
+        )
+    }
+}
+
+impl std::error::Error for NotReplugged {}
+
 /// PIN tries the security key has left, attached to PIN errors.
 #[derive(Debug, Clone, Copy)]
 struct TriesLeft(u32);
@@ -3173,6 +3314,10 @@ enum Attempt<T> {
     /// Nobody touched the key in time: the popup offers to try again with
     /// the same PIN.
     TimedOut(RoutedDevice, PinSource),
+    /// Three wrong PINs in a row, typed in the popup: the key takes none
+    /// until it was unplugged and plugged back in, which the popup waits
+    /// for. Its tries left, if known.
+    Reinsert(RoutedDevice, Option<u32>),
 }
 
 /// What an attempt starts with.
@@ -3183,6 +3328,9 @@ struct Round {
     wrong_pin: bool,
     /// The PIN from the previous attempt, which timed out after accepting it.
     kept: Option<PinSource>,
+    /// The key was just unplugged and plugged back in after three wrong
+    /// PINs in a row: no PIN was wrong just now.
+    replugged: bool,
 }
 
 /// Reads the routed device's PIN retry counter if `needs_pin`, in the
@@ -3498,10 +3646,9 @@ fn final_state(
     if ticket.check().is_err() || cancelled_in_popup(error) || said_already(error) {
         return None;
     }
-    let tries_left = error
-        .chain()
-        .find_map(|cause| cause.downcast_ref::<TriesLeft>())
-        .map(|tries| tries.0);
+    // A context (`with_tries_left`), or the error itself: found by its
+    // type, not in the chain of sources.
+    let tries_left = error.downcast_ref::<TriesLeft>().map(|tries| tries.0);
     Some(match (error_kind(error), tries_left) {
         (Some(ErrorKind::PinBlocked), _) | (_, Some(0)) => Shown::Locked {
             key,
@@ -3558,6 +3705,12 @@ fn said_already(error: &anyhow::Error) -> bool {
 
 /// Why a request failed, as far as the popup can tell the user.
 fn failure(error: &anyhow::Error, kind: Option<ErrorKind>) -> Failure {
+    if error
+        .chain()
+        .any(<dyn std::error::Error>::is::<NotReplugged>)
+    {
+        return Failure::NotReplugged;
+    }
     let gone = error
         .chain()
         .find_map(|cause| cause.downcast_ref::<DeviceGone>());

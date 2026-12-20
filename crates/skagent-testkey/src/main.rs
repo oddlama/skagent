@@ -2,10 +2,11 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![forbid(unsafe_code)]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
@@ -21,7 +22,10 @@ use skagent_testkey::ctap::{
 use skagent_testkey::state::{self, State};
 use skagent_testkey::touch::{DEFAULT_TOUCH_TIMEOUT, Touch, TouchOutcome};
 use skagent_testkey::vendor;
-use soft_fido2::{Authenticator, AuthenticatorConfig, AuthenticatorOptions};
+use soft_fido2::{
+    Authenticator, AuthenticatorConfig, AuthenticatorOptions, PinState, PinStorageCallbacks,
+    StatusCode,
+};
 use soft_fido2_transport::ctaphid::ErrorCode;
 use soft_fido2_transport::{Cmd, CommandHandler, CtapHidHandler, Packet, UhidDevice};
 
@@ -142,28 +146,9 @@ fn run(cli: Cli) -> Result<()> {
 
     // soft-fido2 takes a preset PIN as the SHA-256 of the PIN, applied to the
     // next authenticator that gets created.
-    Authenticator::<Callbacks>::set_pin_hash(&Sha256::digest(cli.pin.as_bytes()));
-    let config = AuthenticatorConfig::builder()
-        .aaguid(*b"skagent-testkey!")
-        .options(
-            AuthenticatorOptions::new()
-                .with_resident_keys(true)
-                .with_user_presence(true)
-                .with_user_verification(None)
-                .with_client_pin(Some(true))
-                .with_pin_uv_auth_token(Some(true))
-                .with_credential_management(Some(true))
-                .with_make_cred_uv_not_required(Some(true)),
-        )
-        // soft-fido2 lists credProtect only; hmac-secret is added to its
-        // answer in `ctap::list_hmac_secret`.
-        .extensions(vec!["credProtect".to_owned()])
-        .algorithms(ALGORITHMS.to_vec())
-        .force_resident_keys(false)
-        .max_credentials(25)
-        .max_pin_retries(8)
-        .device_name(cli.name.clone())
-        .build();
+    let pin_hash = Sha256::digest(cli.pin.as_bytes());
+    Authenticator::<Callbacks>::set_pin_hash(&pin_hash);
+    let config = authenticator_config(&cli.name);
     let saved = match &cli.state_file {
         Some(file) => state::read(file)?.unwrap_or_default(),
         None => State::default(),
@@ -171,15 +156,17 @@ fn run(cli: Cli) -> Result<()> {
     let credentials = saved.credentials.len();
     let callbacks = Callbacks::with_credentials(saved.credentials);
     let undo = callbacks.undo_handle();
-    let authenticator = Authenticator::with_config(callbacks, config.clone())
-        .map_err(|error| anyhow!("creating the soft-fido2 authenticator: {error}"))?;
+    // What a key keeps without power: the PIN and its tries left. Three
+    // wrong PINs in a row are forgotten when it is plugged in again.
+    let pins = Pins::default();
+    let authenticator = Rc::new(RefCell::new(power_up(&callbacks, &config, &pins)?));
 
     let port = Rc::new(Port::default());
     if !is_unplugged(cli.unplugged_file.as_deref()) {
         port.set(Some(Rc::new(plug_in(&config)?)));
     }
     let mut handler = CtapHidHandler::new(CborHandler {
-        authenticator,
+        authenticator: Rc::clone(&authenticator),
         touch,
         undo,
         catalog: Catalog::from_entries(saved.catalog),
@@ -203,6 +190,12 @@ fn run(cli: Cli) -> Result<()> {
                 tracing::info!("unplugged");
             }
             (false, None) => {
+                // Powered up anew: as a real key, it takes PINs again after
+                // three wrong ones in a row, with the tries it had left.
+                if pins.saved().is_none() {
+                    Authenticator::<Callbacks>::set_pin_hash(&pin_hash);
+                }
+                *authenticator.borrow_mut() = power_up(&callbacks, &config, &pins)?;
                 port.set(Some(Rc::new(plug_in(&config)?)));
                 tracing::info!("plugged in");
             }
@@ -244,6 +237,66 @@ fn run(cli: Cli) -> Result<()> {
     }
 }
 
+/// What the key is: its options, algorithms and limits, named `name`.
+fn authenticator_config(name: &str) -> AuthenticatorConfig {
+    AuthenticatorConfig::builder()
+        .aaguid(*b"skagent-testkey!")
+        .options(
+            AuthenticatorOptions::new()
+                .with_resident_keys(true)
+                .with_user_presence(true)
+                .with_user_verification(None)
+                .with_client_pin(Some(true))
+                .with_pin_uv_auth_token(Some(true))
+                .with_credential_management(Some(true))
+                .with_make_cred_uv_not_required(Some(true)),
+        )
+        // soft-fido2 lists credProtect only; hmac-secret is added to its
+        // answer in `ctap::list_hmac_secret`.
+        .extensions(vec!["credProtect".to_owned()])
+        .algorithms(ALGORITHMS.to_vec())
+        .force_resident_keys(false)
+        .max_credentials(25)
+        .max_pin_retries(8)
+        .device_name(name.to_owned())
+        .build()
+}
+
+/// The PIN state the key keeps without power, shared by every power-up:
+/// its PIN and tries left, not how many were wrong in a row.
+#[derive(Debug, Clone, Default)]
+struct Pins(Arc<Mutex<Option<PinState>>>);
+
+impl Pins {
+    /// What was saved last, if anything was.
+    fn saved(&self) -> Option<PinState> {
+        self.0.lock().ok().and_then(|saved| saved.clone())
+    }
+}
+
+impl PinStorageCallbacks for Pins {
+    fn load_pin_state(&self) -> std::result::Result<PinState, StatusCode> {
+        self.saved().ok_or(StatusCode::Other)
+    }
+
+    fn save_pin_state(&self, state: &PinState) -> std::result::Result<(), StatusCode> {
+        let mut saved = self.0.lock().map_err(|_poisoned| StatusCode::Other)?;
+        *saved = Some(state.clone());
+        Ok(())
+    }
+}
+
+/// An authenticator holding the credentials of `callbacks`, with the PIN
+/// state `pins` kept: what the key is after it was plugged in.
+fn power_up(
+    callbacks: &Callbacks,
+    config: &AuthenticatorConfig,
+    pins: &Pins,
+) -> Result<Authenticator<Callbacks>> {
+    Authenticator::with_config_and_pin_storage(callbacks.sharing(), config.clone(), pins.clone())
+        .map_err(|error| anyhow!("creating the soft-fido2 authenticator: {error}"))
+}
+
 /// Whether `--unplugged-file` says the key is unplugged.
 fn is_unplugged(file: Option<&Path>) -> bool {
     file.is_some_and(Path::exists)
@@ -266,7 +319,8 @@ fn plug_in(config: &AuthenticatorConfig) -> Result<UhidDevice> {
 
 /// Hands CTAP2 (CBOR) messages to the authenticator, applying the touch policy.
 struct CborHandler {
-    authenticator: Authenticator<Callbacks>,
+    /// Replaced when the key is plugged in again.
+    authenticator: Rc<RefCell<Authenticator<Callbacks>>>,
     touch: Touch,
     undo: UndoHandle,
     catalog: Catalog,
@@ -314,6 +368,7 @@ impl CborHandler {
     fn forward(&mut self, request: &[u8]) -> soft_fido2_transport::Result<Vec<u8>> {
         let mut response = Vec::new();
         self.authenticator
+            .borrow_mut()
             .handle(request, &mut response)
             .map_err(|error| {
                 soft_fido2_transport::Error::Other(format!("CTAP2 command failed: {error}"))
