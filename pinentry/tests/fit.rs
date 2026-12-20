@@ -9,9 +9,9 @@ mod support;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use skagent_pinentry::fit::{
-    COMMAND_WIDTH, FOOTER_TOP, Fitted, HEIGHT, Kind, Laid, MESSAGE_GAP, MESSAGE_LINE, Row,
-    SLOT_TOP, WORD_JOINER, ZERO_WIDTH_SPACE, bottom, breakable, card_height, command_rows, fit,
-    middle_of_host, shortened_path, window_height,
+    COMMAND_WIDTH, FOOTER_TOP, Fitted, HEIGHT, Kind, Laid, MESSAGE_GAP, MESSAGE_LINE, PIN_DOT,
+    PIN_DOTS_ROOM, Row, SLOT_TOP, WORD_JOINER, ZERO_WIDTH_SPACE, bottom, breakable, card_height,
+    command_rows, fit, middle_of_host, pin_dots, shortened_path, window_height,
 };
 use skagent_pinentry::fixtures::{NAMES, fixture};
 use skagent_pinentry::screen::{Breaks, Command, Line, Look, Screen, Slot, Words, text_of};
@@ -410,5 +410,26 @@ fn plain_lines_keep_a_host_whole_when_it_fits() -> Result<()> {
         bail!("no plain line");
     };
     ensure!(text_of(&plain.words).contains("/\u{200b}"));
+    Ok(())
+}
+
+/// A typed PIN's dots are drawn whole: as many as fit, never one cut in
+/// half by the submit button; a short PIN's all.
+#[test]
+fn a_pins_dots_are_drawn_whole() -> Result<()> {
+    let (diameter, apart) = PIN_DOT;
+    let width = |dots: usize| -> Result<f32> {
+        let count = u16::try_from(dots).context("dots")?;
+        Ok(f32::from(count) * (diameter + apart) - apart)
+    };
+    ensure!(pin_dots(0) == 0 && pin_dots(8) == 8);
+    let most = pin_dots(usize::MAX);
+    ensure!(most >= 16, "only {most} dots fit");
+    ensure!(width(most)? <= PIN_DOTS_ROOM, "{most} dots overflow");
+    ensure!(
+        width(most.saturating_add(1))? > PIN_DOTS_ROOM,
+        "one more would fit"
+    );
+    ensure!(pin_dots(63) == most);
     Ok(())
 }

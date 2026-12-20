@@ -86,6 +86,39 @@ pub const MESSAGE_GAP: f32 = 10.;
 pub const SLOT_TOP: f32 = 296.;
 /// Its height.
 pub const SLOT_HEIGHT: f32 = 52.;
+/// The PIN field's ring (drawn 2 px at any scale, like every ring).
+pub const PIN_RING: f32 = 2.;
+/// Its padding, left and right, inside the ring.
+pub const PIN_PAD: (f32, f32) = (16., 4.);
+/// Between what was typed and the submit button.
+pub const PIN_GAP: f32 = 8.;
+/// The submit button, square.
+pub const SUBMIT: f32 = 40.;
+/// The caret: its width and height.
+pub const CARET: (f32, f32) = (2., 20.);
+/// A typed PIN's dots: their diameter, and the room between two. Circles
+/// of their own, not a font's bullets, so that no font sets them apart.
+pub const PIN_DOT: (f32, f32) = (6.5, 3.5);
+/// Between the last dot and the caret: a little more than between dots.
+pub const CARET_AFTER: f32 = PIN_DOT.1 + 1.5;
+/// The room for a typed PIN's dots: the field's inside, less its padding,
+/// the submit button and the caret after them.
+pub const PIN_DOTS_ROOM: f32 =
+    CONTENT - 2. * PIN_RING - PIN_PAD.0 - PIN_PAD.1 - PIN_GAP - SUBMIT - CARET_AFTER - CARET.0;
+
+/// How many of `typed` dots are drawn: all that fit whole, the first ones.
+/// A longer PIN's further dots would only be cut off.
+#[must_use]
+pub fn pin_dots(typed: usize) -> usize {
+    let (diameter, apart) = PIN_DOT;
+    let mut fit = 0_usize;
+    let mut width = diameter;
+    while fit < typed && width <= PIN_DOTS_ROOM {
+        fit = fit.saturating_add(1);
+        width += diameter + apart;
+    }
+    fit
+}
 /// The footer's top edge.
 pub const FOOTER_TOP: f32 = 360.;
 /// Its height.

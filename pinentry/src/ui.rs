@@ -1372,9 +1372,9 @@ impl Drawn<'_> {
         let caret = self.caret.map(|drawn| {
             div()
                 .flex_none()
-                .w(theme.px(2.))
-                .h(theme.px(20.))
-                .rounded(theme.px(1.))
+                .w(theme.px(fit::CARET.0))
+                .h(theme.px(fit::CARET.1))
+                .rounded(theme.px(fit::CARET.0 / 2.))
                 .bg(ink)
                 .opacity(if drawn { 1. } else { 0. })
         });
@@ -1389,14 +1389,21 @@ impl Drawn<'_> {
                     .child(placeholder.to_owned()),
             )
         } else {
-            row.gap(theme.px(3.))
+            let (diameter, apart) = fit::PIN_DOT;
+            let dots = (0..fit::pin_dots(self.typed)).map(|_| {
+                div()
+                    .flex_none()
+                    .size(theme.px(diameter))
+                    .rounded_full()
+                    .bg(theme.text)
+            });
+            row.gap(theme.px(fit::CARET_AFTER))
                 .child(
                     div()
-                        .min_w(theme.px(0.))
-                        .truncate()
-                        .text_size(theme.px(18.))
-                        .text_color(theme.text)
-                        .child("•".repeat(self.typed)),
+                        .flex()
+                        .items_center()
+                        .gap(theme.px(apart))
+                        .children(dots),
                 )
                 .children(caret)
         }
@@ -1447,15 +1454,15 @@ impl Drawn<'_> {
             .cursor_text()
             .flex()
             .items_center()
-            .gap(theme.px(8.))
-            .pl(theme.px(16.))
-            .pr(theme.px(4.))
+            .gap(theme.px(fit::PIN_GAP))
+            .pl(theme.px(fit::PIN_PAD.0))
+            .pr(theme.px(fit::PIN_PAD.1))
             .child(div().flex_1().min_w(theme.px(0.)).child(text))
             .child(
                 div()
                     .id("submit")
                     .flex_none()
-                    .size(theme.px(40.))
+                    .size(theme.px(fit::SUBMIT))
                     .rounded(theme.px(11.))
                     .bg(button)
                     .opacity(if enabled { 1. } else { 0.38 })

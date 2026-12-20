@@ -175,7 +175,9 @@ protocol is the `skagent-popup` crate, shared with the popup.
   caret (`caret.rs`: 530 ms blinks, shown again with every key, still after
   10 s without one; `--steady-caret` for screenshots, previews never
   blink); without it the ring in `border` and no caret (a wrong PIN's or a
-  warning's ring keeps its colour). The popup logs at debug level when it
+  warning's ring keeps its colour). A typed PIN is circles of 6.5 px, 3.5
+  apart (`fit::PIN_DOT`), not a font's bullets, which set them further
+  apart and change with the font; as many as fit whole. The popup logs at debug level when it
   gets and loses the keyboard. **GPUI 0.3 panics** when the compositor
   sends no keymap before the keyboard's first modifiers
   (`gpui_platform_linux`'s `wayland/client.rs`, an `unwrap` of the keymap
