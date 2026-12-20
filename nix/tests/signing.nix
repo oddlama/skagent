@@ -568,6 +568,11 @@ pkgs.testers.runNixOSTest {
     def popup_lines() -> list[str]:
         return machine.succeed("cat ${socketDir}/log 2>/dev/null || true").splitlines()
 
+    def popup_left() -> None:
+        """Waits for the last request's popup to leave, so that a mark after
+        it sees only what comes next."""
+        retry(lambda _last_try: popup_lines()[-1:] == ["exit"], timeout_seconds=15)
+
     def popup_states(since: int) -> list[dict]:
         """The states the fake popup was shown after its line `since`."""
         return [
@@ -598,6 +603,7 @@ pkgs.testers.runNixOSTest {
         assert states[2]["grant"]["what"] == logins_granted, states[2]
         # Its notification counts what it signs, and has a Stop button.
         retry(lambda _last_try: "1 login signed without a touch" in notifications(), timeout_seconds=10)
+        popup_left()
         mark = len(popup_lines())
         for _ in range(2):
             status, out = login("id_nt")
@@ -642,6 +648,7 @@ pkgs.testers.runNixOSTest {
         assert state_names(mark) == ["finding", "touch", "signed"], state_names(mark)
         assert "grant" in popup_states(mark)[2], popup_states(mark)
         assert touches() == touched + 2, (touched, touches())
+        popup_left()
         mark = len(popup_lines())
         status, out = login("id_nt")
         assert status == 0 and popup_lines()[mark:] == [], popup_lines()[mark:]

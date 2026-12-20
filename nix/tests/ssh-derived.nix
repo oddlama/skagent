@@ -1030,6 +1030,11 @@ pkgs.testers.runNixOSTest {
     def popup_lines() -> list[str]:
         return machine.succeed("cat ${popupLog} 2>/dev/null || true").splitlines()
 
+    def popup_left() -> None:
+        """Waits for the last request's popup to leave, so that a mark after
+        it sees only what comes next."""
+        retry(lambda _last_try: popup_lines()[-1:] == ["exit"], timeout_seconds=15)
+
     def popup_states(since: int) -> list[dict]:
         """The states the fake popup was shown after its line `since`."""
         sent = [json.loads(line) for line in popup_lines()[since:] if line.startswith("{")]
@@ -1048,6 +1053,7 @@ pkgs.testers.runNixOSTest {
             assert popup_state["grant"]["what"] == {"kind": "unlock", "scope": {"logins": True}}, popup_state
             assert 0 < popup_state["grant"]["lasts_ms"] <= 8 * 3600 * 1000, popup_state
         assert touches() == touched_before + 1
+        popup_left()
         mark = len(popup_lines())
         quietly("unlocking.pub")
         assert popup_lines()[mark:] == [], popup_lines()[mark:]
