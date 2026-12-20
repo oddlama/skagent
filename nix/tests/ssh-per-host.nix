@@ -164,12 +164,17 @@ pkgs.testers.runNixOSTest {
     def tpm(m: BaseMachine, command: str) -> str:
         return m.succeed(f"TPM2TOOLS_TCTI=device:/dev/tpmrm0 {command}")
 
+    def measured(m: BaseMachine) -> None:
+        """PCR 16 measures what PCR 7 does in a boot with Secure Boot: the state keys are made in."""
+        tpm(m, "tpm2_pcrextend 16:sha256=" + "17" * 32)
+
     def another_boot(m: BaseMachine) -> None:
         """PCR 16 holds another value: what another Secure Boot state is to PCR 7."""
         tpm(m, "tpm2_pcrextend 16:sha256=" + "42" * 32)
 
     def boot_as_before(m: BaseMachine) -> None:
         tpm(m, "tpm2_pcrreset 16")
+        measured(m)
 
     def key_bytes(line: str) -> bytes:
         return base64.b64decode(line.split()[1])
@@ -190,6 +195,17 @@ pkgs.testers.runNixOSTest {
     here.wait_for_unit("sshd.service")
     start_key(here)
     start_agent(here, "skagent")
+
+    with subtest("a boot PCR nothing was measured into binds no key, and nothing is asked"):
+        # PCR 16 at its reset value, as PCR 7 where the firmware measures
+        # nothing.
+        before = counts(here)
+        status, out = alice(here, "skagent ssh new --host --create-credential --comment unmeasured")
+        assert status != 0 and "measures nothing" in out, out
+        assert counts(here) == before, (before, counts(here))
+        assert "measured nothing into PCR 16" in journal(here, "skagent")
+        for m in [here, there]:
+            measured(m)
 
     with subtest("a per-host key takes the PIN and two touches, and its descriptor says so"):
         before = counts(here)
@@ -274,7 +290,8 @@ pkgs.testers.runNixOSTest {
         before = counts(here)
         status, out = alice(here, "skagent ssh new --host --comment nothing")
         assert status != 0, out
-        assert "doesn't boot with Secure Boot, so nothing was made" in out and "--host-in-any-boot-state" in out, out
+        assert "doesn't boot with Secure Boot" in out and "--host-in-any-boot-state" in out, out
+        assert "this machine doesn't boot with Secure Boot" in journal(here, "skagent-no-override")
         assert counts(here) == before, (before, counts(here))
         assert not [listed for listed in alice_ok(here, "skagent ssh list").splitlines() if listed.endswith(" nothing")]
         stop_agent(here, "skagent-no-override")

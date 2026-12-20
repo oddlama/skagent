@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail, ensure};
 use skagent_secret::SecretBuffer;
 use skagent_tpm::Binding::{AnyBoot, Boot};
-use skagent_tpm::{BootStateChanged, HMAC_BYTES, MAX_LABEL_BYTES, Pcr, Tcti, Tpm, boot_policy};
+use skagent_tpm::{
+    BootStateChanged, HMAC_BYTES, MAX_LABEL_BYTES, NoSecureBoot, Pcr, Tcti, Tpm, boot_policy,
+};
 use tss_esapi::handles::PcrHandle;
 use tss_esapi::interface_types::algorithm::HashingAlgorithm;
 use tss_esapi::structures::{Digest, DigestValues};
@@ -297,6 +299,20 @@ fn a_key_bound_to_the_boot_state_works_in_that_state_alone() -> Result<()> {
     let swtpm = Swtpm::start()?;
     let tpm = swtpm.tpm().bound_to_pcr(test_pcr()?);
     let labels: [&[u8]; 2] = [b"salt", b"mix"];
+    // At its reset value the PCR measured nothing: no key is bound to it.
+    let unmeasured = tpm
+        .hmacs(&labels, Boot { expected: None })
+        .err()
+        .context("bound to a PCR nothing was measured into")?;
+    ensure!(
+        unmeasured
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<NoSecureBoot>())
+            == Some(&NoSecureBoot::Unmeasured { pcr: 16 }),
+        "{unmeasured:#}"
+    );
+    // The boot state the key is made in.
+    extend(&swtpm)?;
     let made = tpm.hmacs(&labels, Boot { expected: None })?;
     let state = made.boot.context("no boot state")?;
     let bound = bytes(&made.hmacs);
@@ -338,6 +354,7 @@ fn a_key_bound_to_the_boot_state_works_in_that_state_alone() -> Result<()> {
     ensure!(bytes(&tpm.hmacs(&labels, AnyBoot)?.hmacs) != bound);
     // Back in the state it was made in: the same key.
     reset(&swtpm)?;
+    extend(&swtpm)?;
     ensure!(
         bytes(
             &tpm.hmacs(

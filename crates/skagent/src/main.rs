@@ -213,7 +213,8 @@ fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
             let line = match runtime.block_on(client::ssh_new(&age_socket(socket)?, &key))? {
                 Ok(line) => line,
                 Err(skagent::derived::NotMade::NoSecureBoot) => bail!(
-                    "This machine doesn't boot with Secure Boot, so nothing was made: a key made \
+                    "This machine doesn't boot with Secure Boot, or its firmware measures nothing \
+                     into the TPM (the agent's log says which), so nothing was made: a key made \
                      with --host is bound to the machine's Secure Boot state, which means \
                      nothing without it. Turn Secure Boot on, or make a key that any boot of \
                      this machine derives with --host-in-any-boot-state (whoever boots it \

@@ -967,6 +967,11 @@ impl AgentSession {
                     .chain()
                     .any(<dyn std::error::Error>::is::<skagent_tpm::NoSecureBoot>) =>
                 {
+                    // The client says that the log says why.
+                    tracing::info!(
+                        reason = %format!("{error:#}"),
+                        "made no key bound to the boot state"
+                    );
                     derived::no_secure_boot_reply()?
                 }
                 None => return Err(error),

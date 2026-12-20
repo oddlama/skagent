@@ -326,9 +326,10 @@ fn after_ssh_key(mode: Mode) -> &'static str {
 
 /// What the wizard says when the agent refuses a key bound to the Secure
 /// Boot state on a machine without Secure Boot.
-const NO_SECURE_BOOT: &str = "This machine doesn't boot with Secure Boot, so nothing was made: a \
-     key for this machine alone is bound to its Secure Boot state, which means nothing without \
-     it. Run skagent new again and choose another kind.";
+const NO_SECURE_BOOT: &str = "This machine doesn't boot with Secure Boot, or its firmware \
+     measures nothing into the TPM (skagent's log says which), so nothing was made: a key for \
+     this machine alone is bound to its Secure Boot state, which means nothing without it. Run \
+     skagent new again and choose another kind.";
 
 /// Which machines can use the key, asked where this machine's TPM can be
 /// opened: any; this one, booted as now (the default for a key of this

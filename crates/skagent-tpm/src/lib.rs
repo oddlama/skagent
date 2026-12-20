@@ -170,18 +170,36 @@ impl std::fmt::Display for BootStateChanged {
 
 impl std::error::Error for BootStateChanged {}
 
-/// A key bound to the Secure Boot state, on a machine that doesn't boot
-/// with Secure Boot: PCR 7 holds the same value whatever boots, and the
-/// binding would mean nothing. Nothing was asked of the TPM.
-#[derive(Debug, Clone, Copy)]
-pub struct NoSecureBoot;
+/// A key can't be bound to this machine's boot state: the binding would
+/// mean nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoSecureBoot {
+    /// The machine doesn't boot with Secure Boot: PCR 7 holds the same
+    /// value whatever boots. Nothing was asked of the TPM.
+    Off,
+    /// The boot PCR holds its reset value, 32 zeros: the firmware measured
+    /// nothing into it (measurements turned off in its setup, or broken),
+    /// in this boot and in every other.
+    Unmeasured {
+        /// The PCR.
+        pcr: u8,
+    },
+}
 
 impl std::fmt::Display for NoSecureBoot {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(
-            "this machine doesn't boot with Secure Boot, so a key can't be bound to its Secure \
-             Boot state: PCR 7 holds the same value whatever boots",
-        )
+        match self {
+            Self::Off => formatter.write_str(
+                "this machine doesn't boot with Secure Boot, so a key can't be bound to its \
+                 Secure Boot state: PCR 7 holds the same value whatever boots",
+            ),
+            Self::Unmeasured { pcr } => write!(
+                formatter,
+                "the firmware measured nothing into PCR {pcr} (it holds its reset value), so a \
+                 key can't be bound to this machine's boot state: turn the TPM's measurements on \
+                 in the firmware's setup"
+            ),
+        }
     }
 }
 
@@ -292,7 +310,7 @@ impl Tpm {
             && self.boot_pcr == Pcr::SECURE_BOOT
             && !secure_boot()
         {
-            return Err(anyhow::Error::new(NoSecureBoot));
+            return Err(anyhow::Error::new(NoSecureBoot::Off));
         }
         ensure_debug_off()?;
         ensure!(!labels.is_empty(), "no label to ask the TPM for");
@@ -326,7 +344,8 @@ impl Tpm {
 }
 
 /// [`ask`] with the key bound to PCR `pcr` holding `expected`, where that
-/// is known, else the value it holds now. Another value now is refused
+/// is known, else the value it holds now, which has to be one the firmware
+/// measured something into ([`NoSecureBoot::Unmeasured`]). Another value now is refused
 /// twice: here, saying why, and by the TPM, whose policy session can't be
 /// satisfied for the key made from `expected` (if the PCR changes after it
 /// was read).
@@ -336,6 +355,11 @@ fn bound_to_boot(
     (pcr, expected): (Pcr, Option<[u8; 32]>),
 ) -> Result<Answers> {
     let value = read_pcr(context, pcr)?;
+    if expected.is_none() && value == [0; 32] {
+        return Err(anyhow::Error::new(NoSecureBoot::Unmeasured {
+            pcr: pcr.index(),
+        }));
+    }
     let bound_to = expected.unwrap_or(value);
     if bound_to != value {
         return Err(anyhow::Error::new(BootStateChanged { pcr: pcr.index() }));
