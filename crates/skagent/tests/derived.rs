@@ -871,6 +871,8 @@ fn the_boot_state_is_remembered_with_the_key() -> Result<()> {
         text.replace(&"07".repeat(32), &"07".repeat(31)),
         text.replace("boot-pcr = 7\n", ""),
         text.replace("boot-pcr = 7", "boot-pcr = 24"),
+        // Only a load adds unverified keys, never a per-host one.
+        format!("{text}unverified = true\n"),
     ] {
         std::fs::write(&file, &wrong)?;
         // Not read at all: nothing known. (Whether keys may be added is no
@@ -1794,6 +1796,17 @@ fn a_load_adds_the_configured_keys_this_machine_doesnt_know() -> Result<()> {
             .configured_additions(&[known_public], (&credential.0, credential.1), on_desk)?
             .is_empty()
     );
+    // Never a per-host key: on every other machine it is another one.
+    for mode in [Mode::Host, Mode::HostAnyBoot] {
+        let mut per_host = configured(9, None)?;
+        per_host.descriptor.mode = mode;
+        ensure!(
+            known
+                .configured_additions(&[per_host], (&credential.0, credential.1), on_desk)?
+                .is_empty(),
+            "{mode:?} added"
+        );
+    }
     // A descriptor this credential derives another key for: the configured
     // key isn't on this security key.
     let mut other_public = configured(7, None)?;

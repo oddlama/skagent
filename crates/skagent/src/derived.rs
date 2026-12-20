@@ -1537,7 +1537,12 @@ impl DerivedKeys {
     /// The keys `configured` names that a load of a security key may add:
     /// those the file doesn't hold (also not as removed: the user removed
     /// those), each derived from `credential`, the one the security key
-    /// holds ([`listed_credential`]), unverified. Only the ones that name no
+    /// holds ([`listed_credential`]), unverified. Never a per-host key: a
+    /// configuration is shared by machines, and on every one but the
+    /// machine that made it the key is another one; this machine's comes
+    /// back with `skagent ssh recover`, which checks it against the
+    /// configured line. So no per-host key is ever unverified. Only the
+    /// ones that name no
     /// security key, or this one (`holds` says whether a name is this
     /// security key's), and none whose descriptor is known on this
     /// credential with another key: the security key derives that one, and
@@ -1561,6 +1566,7 @@ impl DerivedKeys {
         let mut listed = self.listed_bytes();
         configured
             .iter()
+            .filter(|named| !named.descriptor.mode.per_host())
             .filter(|named| named.security_key.as_deref().is_none_or(&holds))
             .filter(|named| {
                 !self.every().any(|known| {
@@ -1769,6 +1775,11 @@ fn read_remembered(file: &Path) -> Result<(Vec<DerivedKey>, Vec<DerivedKey>, Opt
             user.map(str::to_owned),
         )?;
         let key = if remembered.unverified {
+            // Only a load adds unverified keys, and never a per-host one.
+            ensure!(
+                !key.descriptor.mode.per_host(),
+                "a per-host key is never unverified"
+            );
             key.unverified()
         } else {
             key
