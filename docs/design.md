@@ -9,7 +9,7 @@ Target design; the milestones below distinguish implemented and pending pieces. 
 - The PIN is typed once and cached in the agent for a bounded time. It's evicted on lock, suspend, explicit request or errors.
 - Drop-in: speaks the ssh-agent protocol on a unix socket. Works with ssh, git, agent forwarding and `ssh-add -K`.
 
-Non-goals: OpenPGP/PIV, non-Linux, and non-sk keys. Those are **refused** (decided). The one exception planned is keys the agent derives from a security key itself, for post-quantum keys no security key can hold ([`ssh-derived.md`](ssh-derived.md)): never taken from a file, never given out. To mix agents, point ssh at skagent per host with `IdentityAgent` (e.g. only for `github.com`) and keep a normal agent for the rest.
+Non-goals: OpenPGP/PIV and non-sk keys. Those are **refused** (decided). The one exception is keys the agent derives from a security key itself, for post-quantum keys no security key can hold ([`ssh-derived.md`](ssh-derived.md), built): never taken from a file, never given out. To mix agents, point ssh at skagent per host with `IdentityAgent` (e.g. only for `github.com`) and keep a normal agent for the rest. skagent runs on Linux; macOS is planned (milestone 10, [`macos.md`](macos.md)), other systems aren't.
 
 Beside SSH, skagent decrypts [age](https://age-encryption.org) files with a key derived from a security key. That has a design document of its own, [`age.md`](age.md); what it adds to the points below is noted there and under "age" here.
 
@@ -34,11 +34,16 @@ Not protected:
 ## architecture
 
 ```
-ssh / git / ssh-add ── ssh-agent protocol (unix socket, peer-checked) ──> skagent
-                                                                          ├─ identity store   sk public keys + key handles, remembered across restarts
-                                                                          ├─ PIN cache        bounded, see rules below
-                                                                          ├─ PIN prompt       pinentry (Assuan)
-                                                                          └─ fido layer       libfido2 via FFI, blocking calls on spawn_blocking
+ssh / git / ssh-add ── ssh-agent protocol (unix socket, peer-checked) ─────┐
+age + age-plugin-skagent, skagent's commands ── socket for age requests ──>├─ skagent
+                                          (its own programs only, by exe)  │
+                                                                           ├─ identity store   sk public keys + key handles, remembered across restarts
+                                                                           ├─ derived keys     SSH keys derived from a security key, recovery data in ssh.toml
+                                                                           ├─ age identities   recipients and credentials, remembered in age.toml
+                                                                           ├─ PIN cache        bounded, see rules below; batches and unlocks live next to it
+                                                                           ├─ prompts          skagent-pinentry (the popup), pinentry (Assuan) or askpass
+                                                                           ├─ fido layer       libfido2 via FFI, blocking calls on spawn_blocking
+                                                                           └─ TPM              per-host derived keys only, through tpm2-tss
 ```
 
 Crates:
@@ -47,6 +52,11 @@ Crates:
 - `skagent-fido`: safe wrapper over `libfido2-sys`, the same libfido2 OpenSSH uses. Enumerates devices, reads the PIN retry counter, selects devices by touch and asserts with up/uv/pin. Enumerates resident SSH credentials through PIN-authenticated credential management. Unsafe code is confined to `raw.rs`.
 - `skagent-secret`: guarded, locked, zeroizing memory. Unsafe code is confined to `mapping.rs`.
 - `skagent-age`, `skagent-age-plugin`: age's post-quantum recipient for a derived key, and age's plugin protocol in front of the agent; see [`age.md`](age.md). No unsafe code.
+- `skagent-age-standalone`: `age-plugin-skagent` for systems without the agent (an initrd), which asks the security key itself; nothing of the agent's in it. No unsafe code.
+- `skagent-tpm`: a machine's part of per-host derived keys, HMAC-SHA-256 under a key of this machine's TPM, optionally bound to Secure Boot's PCR 7 ([`ssh-derived.md`](ssh-derived.md)). No unsafe code of its own.
+- `skagent-popup`: the protocol between the agent and its popup, shared by both sides. No unsafe code.
+- `skagent-testkey`: a virtual FIDO2 key on uhid for the VM tests only (AGPL-3.0 through soft-fido2; no shipped crate may reach it, `checks.license-boundary`).
+- `pinentry/` (`skagent-pinentry`): the popup, a workspace of its own so that GPUI's dependencies stay out of the agent's ([`pinentry.md`](pinentry.md)). Forbids unsafe code.
 - `skagent-fds`: descriptors crossing `exec`. Adopts the sockets systemd passes (`LISTEN_PID` must name the agent, at most two listening unix stream sockets told apart by their names, made close-on-exec, taken before the runtime opens descriptors), and gets a pidfd of a connection's peer (`SO_PEERPIDFD`). Spawned prompts get stdio only: before exec the child marks everything above stderr close-on-exec (`close_range`, `CLOSE_RANGE_CLOEXEC`), because libfido2 opens hidraw without `O_CLOEXEC` and pinentry would otherwise inherit an open security key.
 
 Why libfido2 and not a pure Rust CTAP stack: OpenSSH signs with exactly the libfido2 assertion semantics (raw client data, `ssh:` rp ids, credProtect), and libfido2 handles the HID transport and all PIN protocol versions. Finding the devices skagent does itself, from sysfs (`skagent-fido/src/hidraw.rs`): libfido2's device list also asks pcscd for `pcsc://` readers skagent never uses, and on a machine where pcscd starts on demand and exits when idle, that cost up to a second before a request. Matching OpenSSH byte for byte is the point.
