@@ -175,7 +175,7 @@ pub fn run(runtime: &tokio::runtime::Runtime, socket: &Path) -> Result<()> {
         // Why follows, as for every command. That nothing was made is only
         // said where it is known: once the agent asked a security key
         // anything, it may have created a credential before it failed.
-        if error.downcast_ref::<Stopped>().is_some() {
+        if crate::errors::has::<Stopped>(error) {
             cliclack::outro_cancel("Nothing was made.")?;
         } else {
             cliclack::outro_cancel("Stopped by the error below.")?;

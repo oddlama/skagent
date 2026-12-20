@@ -57,6 +57,7 @@ use crate::config::{Config, Seen};
 use crate::destination::{Destination, Purpose, Reach, Remote};
 use crate::device::{DeviceGone, DeviceIdentity};
 use crate::display::{self, MAX_COMMAND_CHARS, MAX_COMMENT_CHARS};
+use crate::errors;
 use crate::identities::SkIdentity;
 use crate::loading::PreparedLoad;
 use crate::notify::{Notification, Notifier};
@@ -1108,21 +1109,13 @@ impl Signer {
         security_key: &mut Option<SecurityKey>,
     ) -> Result<RoutedDevice> {
         routed.inspect_err(|error| {
-            let failed_over = error.chain().find_map(|cause| {
-                cause
-                    .downcast_ref::<NotPluggedIn>()
-                    .map(|missing| missing.serial)
-                    .or_else(|| {
-                        cause
-                            .downcast_ref::<SerialClaimedTwice>()
-                            .map(|claimed| claimed.serial)
-                    })
-                    .or_else(|| {
-                        cause
-                            .downcast_ref::<Unrecognized>()
-                            .map(|unrecognized| Some(unrecognized.serial))
-                    })
-            });
+            let failed_over = errors::find::<NotPluggedIn>(error)
+                .map(|missing| missing.serial)
+                .or_else(|| errors::find::<SerialClaimedTwice>(error).map(|claimed| claimed.serial))
+                .or_else(|| {
+                    errors::find::<Unrecognized>(error)
+                        .map(|unrecognized| Some(unrecognized.serial))
+                });
             if let Some(serial) = failed_over {
                 let named = wanted
                     .cloned()
@@ -1888,7 +1881,7 @@ impl Signer {
     /// v7.3): that key, looked for, at once. The next request goes on from
     /// the same screen.
     async fn handed_over<J: Job>(&self, job: &J, error: &anyhow::Error) -> Option<Shown> {
-        let gave_way = error.downcast_ref::<crate::bindings::GaveWay>()?;
+        let gave_way = errors::find::<crate::bindings::GaveWay>(error)?;
         let next = job
             .gives_way_to()
             .iter()
@@ -2360,8 +2353,7 @@ impl Signer {
                 }
                 // The popup waits for the reinsertion, then asks again.
                 Some(ErrorKind::PinAuthBlocked) if matches!(source, PinSource::User(..)) => {
-                    // A context: found by its type, not in the chain of sources.
-                    let tries_left = error.downcast_ref::<TriesLeft>().map(|tries| tries.0);
+                    let tries_left = errors::find::<TriesLeft>(&error).map(|tries| tries.0);
                     return Ok(Attempt::Reinsert(routed, tries_left));
                 }
                 _ => {}
@@ -3646,9 +3638,7 @@ fn final_state(
     if ticket.check().is_err() || cancelled_in_popup(error) || said_already(error) {
         return None;
     }
-    // A context (`with_tries_left`), or the error itself: found by its
-    // type, not in the chain of sources.
-    let tries_left = error.downcast_ref::<TriesLeft>().map(|tries| tries.0);
+    let tries_left = errors::find::<TriesLeft>(error).map(|tries| tries.0);
     Some(match (error_kind(error), tries_left) {
         (Some(ErrorKind::PinBlocked), _) | (_, Some(0)) => Shown::Locked {
             key,
@@ -3679,15 +3669,10 @@ fn final_state(
             reason: failure(error, kind),
             request,
             // The security key the user agreed to, where another came.
-            named: error
-                .chain()
-                .find_map(|cause| cause.downcast_ref::<self::ssh::OtherThanNamed>())
+            named: errors::find::<self::ssh::OtherThanNamed>(error)
                 .map(|other| SecurityKey::named(other.named.clone())),
             // The batch whose number was reached.
-            used_up: error
-                .chain()
-                .find_map(|cause| cause.downcast_ref::<self::batch::Spent>())
-                .map(self::batch::Spent::shown),
+            used_up: errors::find::<self::batch::Spent>(error).map(self::batch::Spent::shown),
         },
     })
 }
@@ -3696,49 +3681,29 @@ fn final_state(
 /// wait that ran out a moment ago said so for it, and a login that gave way
 /// goes on in the next request.
 fn said_already(error: &anyhow::Error) -> bool {
-    // A context: found by its type, not in the chain of sources.
-    error
-        .downcast_ref::<crate::bindings::RanOutAMomentAgo>()
-        .is_some()
-        || error.downcast_ref::<crate::bindings::GaveWay>().is_some()
+    errors::has::<crate::bindings::RanOutAMomentAgo>(error)
+        || errors::has::<crate::bindings::GaveWay>(error)
 }
 
-/// Why a request failed, as far as the popup can tell the user.
+/// Why a request failed, as far as the popup can tell the user. The first
+/// that applies, in this order.
 fn failure(error: &anyhow::Error, kind: Option<ErrorKind>) -> Failure {
-    if error
-        .chain()
-        .any(<dyn std::error::Error>::is::<NotReplugged>)
-    {
+    if errors::has::<NotReplugged>(error) {
         return Failure::NotReplugged;
     }
-    let gone = error
-        .chain()
-        .find_map(|cause| cause.downcast_ref::<DeviceGone>());
-    if gone.is_some() {
+    if errors::has::<DeviceGone>(error) {
         return Failure::Unplugged;
     }
-    let missing = error
-        .chain()
-        .find_map(|cause| cause.downcast_ref::<NotPluggedIn>());
-    if missing.is_some() {
+    if errors::has::<NotPluggedIn>(error) {
         return Failure::NotPluggedIn;
     }
-    let claimed = error
-        .chain()
-        .find_map(|cause| cause.downcast_ref::<SerialClaimedTwice>());
-    if claimed.is_some() {
+    if errors::has::<SerialClaimedTwice>(error) {
         return Failure::Duplicate;
     }
-    let unrecognized = error
-        .chain()
-        .find_map(|cause| cause.downcast_ref::<Unrecognized>());
-    if unrecognized.is_some() {
+    if errors::has::<Unrecognized>(error) {
         return Failure::Unrecognized;
     }
-    if error
-        .chain()
-        .any(<dyn std::error::Error>::is::<crate::popup::NoRoom>)
-    {
+    if errors::has::<crate::popup::NoRoom>(error) {
         return Failure::NoRoom;
     }
     if let Some(failure) = to_act_on(error) {
@@ -3755,43 +3720,38 @@ fn failure(error: &anyhow::Error, kind: Option<ErrorKind>) -> Failure {
 /// Why a request failed where the user has to do something about it:
 /// the popup says what (design v7.2), and the failure stays until closed.
 fn to_act_on(error: &anyhow::Error) -> Option<Failure> {
-    let any = |is: fn(&(dyn std::error::Error + 'static)) -> bool| error.chain().any(is);
-    // A context of a per-host key's mismatch is found by its type.
-    if error
-        .downcast_ref::<self::ssh::MachineKeyChanged>()
-        .is_some()
-    {
+    if errors::has::<self::ssh::MachineKeyChanged>(error) {
         return Some(Failure::TpmOtherKey);
     }
     // A key made with Secure Boot on and used without it is one in another
     // state.
-    if any(<dyn std::error::Error>::is::<skagent_tpm::BootStateChanged>)
-        || any(<dyn std::error::Error>::is::<skagent_tpm::NoSecureBoot>)
+    if errors::has::<skagent_tpm::BootStateChanged>(error)
+        || errors::has::<skagent_tpm::NoSecureBoot>(error)
     {
         return Some(Failure::BootStateChanged);
     }
-    if error.downcast_ref::<TpmUnavailable>().is_some() {
+    if errors::has::<TpmUnavailable>(error) {
         return Some(Failure::TpmUnavailable);
     }
-    if any(<dyn std::error::Error>::is::<self::ssh::OtherThanNamed>) {
+    if errors::has::<self::ssh::OtherThanNamed>(error) {
         return Some(Failure::OtherSecurityKey);
     }
-    if any(<dyn std::error::Error>::is::<self::ssh::NoCredentialOn>) {
+    if errors::has::<self::ssh::NoCredentialOn>(error) {
         return Some(Failure::NoCredential);
     }
-    if any(<dyn std::error::Error>::is::<self::batch::Spent>) {
+    if errors::has::<self::batch::Spent>(error) {
         return Some(Failure::BatchUsedUp);
     }
-    let changed = error
-        .chain()
-        .find_map(|cause| cause.downcast_ref::<AnswerMismatch>());
-    (changed == Some(&AnswerMismatch::Signature)).then_some(Failure::AnswerChanged)
+    (errors::find::<AnswerMismatch>(error) == Some(&AnswerMismatch::Signature))
+        .then_some(Failure::AnswerChanged)
 }
 
 /// This machine's TPM, which a per-host key is derived with, couldn't be
 /// asked: nothing was asked of the user or the security key.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TpmUnavailable;
+
+impl std::error::Error for TpmUnavailable {}
 
 impl fmt::Display for TpmUnavailable {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {

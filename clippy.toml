@@ -10,3 +10,11 @@ doc-valid-idents = [
   "YubiKeys",
   "..",
 ]
+# A typed error is found where it may be, as a context or a source:
+# skagent::errors::find, never anyhow's downcast alone (it misses sources).
+disallowed-methods = [
+  { path = "anyhow::Error::downcast", reason = "use skagent::errors::find, which also looks at the sources" },
+  { path = "anyhow::Error::downcast_mut", reason = "use skagent::errors::find, which also looks at the sources" },
+  { path = "anyhow::Error::downcast_ref", reason = "use skagent::errors::find, which also looks at the sources" },
+  { path = "anyhow::Error::is", reason = "use skagent::errors::has, which also looks at the sources" },
+]

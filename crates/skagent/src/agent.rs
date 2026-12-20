@@ -59,6 +59,7 @@ use crate::destination::{
     self, Bound, DestinationConstraint, Purpose, Remote, SESSION_BIND_EXTENSION, SessionBindings,
 };
 use crate::display::{self, MAX_COMMAND_CHARS};
+use crate::errors;
 use crate::frames::BoundedStream;
 use crate::identities::{
     AcceptedConstraints, IdentityStore, Origin, SkIdentity, evaluate_constraints,
@@ -574,7 +575,7 @@ impl Drop for OpenBatch {
 /// Tell the client why a boot-bound key couldn't be made or derived. Other
 /// errors retain their full context for the normal refusal path.
 fn boot_refusal(error: anyhow::Error) -> Result<Vec<u8>> {
-    let Some(reason) = error.downcast_ref::<skagent_tpm::NoSecureBoot>() else {
+    let Some(reason) = errors::find::<skagent_tpm::NoSecureBoot>(&error) else {
         return Err(error);
     };
     tracing::info!(reason = %format!("{error:#}"), "made no key bound to the boot state");
@@ -958,7 +959,7 @@ impl AgentSession {
         let making = Making::New { user_id, create };
         let reply = match Box::pin(self.derive_and_note(making, descriptor, comment)).await {
             Ok(line) => derived::new_reply(&line)?,
-            Err(error) => match error.downcast_ref::<NoCredentialOn>() {
+            Err(error) => match errors::find::<NoCredentialOn>(&error) {
                 Some(missing) => {
                     // Creating it later goes to this plug-in alone.
                     let permit = derived::Permit::random()?;
@@ -1136,9 +1137,7 @@ impl AgentSession {
             return;
         }
         let another_key = outcome.err().is_some_and(|error| {
-            error
-                .chain()
-                .any(|cause| cause.downcast_ref::<AnswerMismatch>() == Some(&AnswerMismatch::Key))
+            errors::find::<AnswerMismatch>(error) == Some(&AnswerMismatch::Key)
         });
         let (mut state, _now) = self.shared.state_now().await;
         // Only the agent that keeps the file notes anything in it.
@@ -1238,7 +1237,7 @@ impl AgentSession {
         let recovery = derived::decode_recover_request(details)?;
         let reply = match self.recover_key(recovery).await {
             Ok(line) => derived::new_reply(&line)?,
-            Err(error) => match error.downcast_ref::<RecoveryRefusal>() {
+            Err(error) => match errors::find::<RecoveryRefusal>(&error) {
                 Some(reason) => {
                     tracing::info!(reason = %format!("{error:#}"), "recovered no SSH key");
                     reason.reply()?
@@ -2652,13 +2651,8 @@ fn refusal_of(error: &anyhow::Error, ticket: &SigningTicket) -> Refusal {
     if cancelled_in_popup(error) || declined(error) || ticket.check().is_err() {
         return Refusal::Cancelled;
     }
-    let not_plugged_in = error
-        .chain()
-        .any(|cause| cause.downcast_ref::<NotPluggedIn>().is_some());
-    if error
-        .chain()
-        .any(|cause| cause.downcast_ref::<UsedUp>().is_some())
-    {
+    let not_plugged_in = errors::has::<NotPluggedIn>(error);
+    if errors::has::<UsedUp>(error) {
         return Refusal::UsedUp;
     }
     match error_kind(error) {

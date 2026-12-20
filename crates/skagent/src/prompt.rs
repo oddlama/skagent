@@ -219,9 +219,7 @@ impl std::error::Error for Declined {}
 /// Whether `error` says that the user didn't confirm.
 #[must_use]
 pub fn declined(error: &anyhow::Error) -> bool {
-    error
-        .chain()
-        .any(|cause| cause.downcast_ref::<Declined>().is_some())
+    crate::errors::has::<Declined>(error)
 }
 
 /// Whether an askpass program's answer to a confirmation is yes, as OpenSSH

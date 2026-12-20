@@ -35,6 +35,7 @@ use crate::derived::{
 use crate::destination::{Purpose, Reach};
 use crate::device::DeviceIdentity;
 use crate::display::{self, MAX_COMMENT_CHARS};
+use crate::errors;
 use crate::peer;
 use crate::pin_cache::{CachePolicy, CredentialKey, policy_for};
 use crate::popup::PopupSession;
@@ -468,6 +469,8 @@ pub(crate) struct MachineKeyChanged {
     /// Bound to the boot state, without knowing which.
     pub boot_unknown: bool,
 }
+
+impl std::error::Error for MachineKeyChanged {}
 
 impl std::fmt::Display for MachineKeyChanged {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1034,13 +1037,11 @@ impl Signer {
         // The TPM answered where the boot state refuses, or it has no bank
         // to bind to: it is no TPM that couldn't be asked.
         inputs.map_err(|error| {
-            let boot = |cause: &(dyn std::error::Error + 'static)| {
-                cause.is::<skagent_tpm::BootStateChanged>()
-                    || cause.is::<skagent_tpm::NoSecureBoot>()
-                    || cause.is::<skagent_tpm::NoSha256Bank>()
-                    || cause.is::<derived::OtherBootPcr>()
-            };
-            if error.chain().any(boot) {
+            let boot = errors::has::<skagent_tpm::BootStateChanged>(&error)
+                || errors::has::<skagent_tpm::NoSecureBoot>(&error)
+                || errors::has::<skagent_tpm::NoSha256Bank>(&error)
+                || errors::has::<derived::OtherBootPcr>(&error);
+            if boot {
                 error
             } else {
                 error.context(super::TpmUnavailable)

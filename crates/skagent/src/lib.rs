@@ -22,6 +22,7 @@ pub mod derived;
 pub mod destination;
 pub mod device;
 pub mod display;
+pub mod errors;
 pub mod frames;
 pub mod git_signing;
 pub mod hardening;

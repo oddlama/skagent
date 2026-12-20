@@ -87,9 +87,7 @@ impl std::error::Error for CancelledInPopup {}
 /// Whether `error` comes from the user cancelling in the popup.
 #[must_use]
 pub fn cancelled_in_popup(error: &anyhow::Error) -> bool {
-    error
-        .chain()
-        .any(<dyn std::error::Error>::is::<CancelledInPopup>)
+    crate::errors::has::<CancelledInPopup>(error)
 }
 
 /// The popup didn't say in time that it shows what it was told to.

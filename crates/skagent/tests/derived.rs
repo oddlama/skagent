@@ -1092,7 +1092,7 @@ fn a_reply_says_which_security_key_holds_no_credential() -> Result<()> {
         let error = decode_recover_reply(&refusal)
             .err()
             .context("recovered without Secure Boot")?;
-        ensure!(error.downcast_ref::<skagent_tpm::NoSecureBoot>() == Some(&reason));
+        ensure!(skagent::errors::find::<skagent_tpm::NoSecureBoot>(&error) == Some(&reason));
     }
     ensure!(decode_recover_reply(&new_reply(&line)?)? == line);
     ensure!(decode_recover_reply(&no_credential_reply(&missing)?).is_err());

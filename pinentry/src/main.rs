@@ -415,7 +415,13 @@ async fn open(
             tracing::debug!("opened a layer-shell overlay");
             window
         }
-        Err(error) if error.is::<layer_shell::LayerShellNotSupportedError>() => {
+        // The error GPUI returns, or one under it (`chain`, not anyhow's
+        // `is`, which sees no source: `clippy.toml`).
+        Err(error)
+            if error
+                .chain()
+                .any(<dyn std::error::Error>::is::<layer_shell::LayerShellNotSupportedError>) =>
+        {
             tracing::info!("no layer shell, opening an ordinary window");
             let bounds = cx.update(|cx| Bounds::centered(None, window, cx));
             let window = WindowOptions {
