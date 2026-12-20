@@ -164,7 +164,9 @@ impl CancelSlot {
         // report with write(2); concurrent read(2)/write(2) on one hidraw fd
         // are fine. Debug logging, which uses global state, is never enabled:
         // `fido_init` gets no flags, and the safe wrapper refuses to touch
-        // libfido2 while FIDO_DEBUG is set (`ensure_debug_off`).
+        // libfido2 while FIDO_DEBUG is set (`ensure_debug_off`). The flake
+        // builds against no other release until this is read again (its
+        // `libfido2`).
         check("fido_dev_cancel", unsafe {
             sys::fido_dev_cancel(raw.as_ptr())
         })

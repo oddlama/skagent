@@ -75,7 +75,25 @@
           # skagent opens `/dev/hidraw*` devices only and finds them in sysfs
           # itself: libfido2's PC/SC transport would only pull pcsclite into
           # the closure (and the standalone plugin's initrds).
-          libfido2 = pkgs.libfido2.override { withPcsclite = false; };
+          #
+          # Two things were read in libfido2's sources of one release:
+          # `CancelSlot::cancel` (skagent-fido/src/raw.rs) argues that
+          # fido_dev_cancel may run next to another call on the same handle,
+          # from what each writes; `hidraw.rs` repeats its device filter. A
+          # nixpkgs update to another release stops here until both are read
+          # again in its sources and this says that release.
+          libfido2 =
+            let
+              built = pkgs.libfido2.override { withPcsclite = false; };
+              readFor = "1.17";
+            in
+            assert lib.assertMsg (lib.versions.majorMinor built.version == readFor) ''
+              libfido2 ${built.version} isn't the release skagent was argued for (${readFor}):
+              re-read what fido_dev_cancel and the calls it runs next to touch (CancelSlot::cancel
+              in crates/skagent-fido/src/raw.rs) and fido_hid_manifest's filter (hidraw.rs) in its
+              sources, then change `readFor` in flake.nix.
+            '';
+            built;
 
           # What the -sys crates link: libfido2 for security keys, tpm2-tss
           # for the TPM (per-host derived SSH keys).
