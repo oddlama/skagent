@@ -288,13 +288,16 @@ pub enum Mode {
     /// The security key alone: the same key on every machine.
     Portable,
     /// The security key and this machine's TPM, in the Secure Boot state
-    /// the key was made in: another key on every machine, and one that
-    /// this machine alone derives, booted as it was then, until its TPM is
-    /// cleared. Made only with Secure Boot on.
+    /// the key was made in (PCR 7: Secure Boot's keys and databases, and
+    /// whose signatures let what booted boot): another key on every
+    /// machine, which this machine alone derives while it boots in that
+    /// state, until its TPM is cleared. Anything those signatures let boot
+    /// boots in the same state, a vendor's live stick too where the system
+    /// is that vendor's. Made only with Secure Boot on.
     Host,
     /// The same in any boot of the machine: whoever boots it otherwise
-    /// (from a USB stick, say) derives the key with the security key and
-    /// its PIN. Only ever made when asked for by name.
+    /// (from any USB stick) derives the key with the security key and its
+    /// PIN. Only ever made when asked for by name.
     HostAnyBoot,
 }
 
@@ -1954,7 +1957,8 @@ const NO_CREDENTIAL: &str = "no-credential";
 pub const ANY_BOOT_WARNING: &str = "This key isn't bound to this machine's Secure Boot state: any \
      boot of the machine derives it. Whoever boots it otherwise, from a USB stick, with Secure \
      Boot off or with other keys enrolled, and has your security key and its PIN, derives the key \
-     too. A key made with --host is bound to the Secure Boot state; this one only to the TPM.";
+     too. A key made with --host is derived only in the Secure Boot state it was made in; this one \
+     in any.";
 
 /// What a reply says when a key bound to the Secure Boot state was asked
 /// for on a machine without Secure Boot.

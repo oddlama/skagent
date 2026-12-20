@@ -218,7 +218,7 @@ fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
                      with --host is bound to the machine's Secure Boot state, which means \
                      nothing without it. Turn Secure Boot on, or make a key that any boot of \
                      this machine derives with --host-any-boot (whoever boots it \
-                     otherwise, from a USB stick say, derives that key with the security key and \
+                     otherwise, from any USB stick, derives that key with the security key and \
                      its PIN), or a portable key without either."
                 ),
                 Err(skagent::derived::NotMade::NoCredential(missing)) => bail!(

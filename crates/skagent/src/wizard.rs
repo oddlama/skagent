@@ -311,10 +311,11 @@ fn after_ssh_key(mode: Mode) -> &'static str {
         }
         Mode::Host => {
             "The descriptor isn't secret: with it, the security key makes the key again on this \
-             machine (skagent ssh recover), as long as its TPM isn't cleared and its Secure Boot \
-             keys and databases stay as they are: an update of them, which firmware updates \
-             bring now and then, ends the key. Make a key on a second security key too, as a \
-             backup? Add both to your servers."
+             machine (skagent ssh recover), as long as its TPM isn't cleared and it boots as now: \
+             Secure Boot's keys and databases, and a dock or another device the firmware checks \
+             plugged in or not, as when the key was made. An update of the databases, which \
+             firmware and system updates bring now and then, ends the key. Make a key on a \
+             second security key too, as a backup? Add both to your servers."
         }
         Mode::HostAnyBoot => {
             "The descriptor isn't secret: with it, the security key makes the key again on this \
@@ -344,7 +345,7 @@ fn ask_mode() -> Result<Mode> {
         )?;
         return Ok(Mode::Portable);
     }
-    let any_boot_hint = "whoever boots it otherwise, from a USB stick say, can make it with your security key \
+    let any_boot_hint = "whoever boots it otherwise, from any USB stick, can make it with your security key \
          and PIN";
     if skagent_tpm::secure_boot() {
         return ask(cliclack::select("Which machines can use it?")
@@ -356,8 +357,8 @@ fn ask_mode() -> Result<Mode> {
             .item(
                 Mode::Host,
                 "Only this one",
-                "with its TPM, booted with its Secure Boot keys as now: each machine gets its own \
-                 key",
+                "with its TPM, booted with its Secure Boot keys and databases as now: each \
+                 machine gets its own key",
             )
             .item(
                 Mode::HostAnyBoot,

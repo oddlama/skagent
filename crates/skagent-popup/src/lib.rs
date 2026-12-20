@@ -931,8 +931,9 @@ pub enum Failure {
     /// Nothing was asked of the security key.
     TpmUnavailable,
     /// The key is bound to this machine's Secure Boot state, which changed
-    /// since it was made (a Secure Boot update, Secure Boot turned off,
-    /// keys enrolled). Nothing was asked of the security key.
+    /// since it was made (an update of its databases or the firmware,
+    /// Secure Boot turned off, other keys, a dock at boot). Nothing was
+    /// asked of the security key.
     BootStateChanged,
     /// The popup had no room to show what agreeing to the request also
     /// does (its window couldn't grow for the card): nothing was asked.

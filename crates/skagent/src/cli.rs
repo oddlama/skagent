@@ -197,14 +197,15 @@ pub enum SshCommand {
 
         /// Derive it with this machine's TPM too, in its Secure Boot state:
         /// another key on every machine, which only this one derives, only
-        /// booted with the Secure Boot keys and databases it has now, and
-        /// none once its TPM is cleared. Takes Secure Boot and access to
-        /// /dev/tpmrm0.
+        /// booted with the Secure Boot keys and databases it has now into
+        /// something the same signatures let boot (a stick they let boot
+        /// too), and none once its TPM is cleared or those databases are
+        /// updated. Takes Secure Boot and access to /dev/tpmrm0.
         #[arg(long)]
         host: bool,
 
         /// Derive it with this machine's TPM too, in any boot: whoever
-        /// boots the machine otherwise, from a USB stick say, derives the
+        /// boots the machine otherwise, from any USB stick, derives the
         /// key with the security key and its PIN. For machines without
         /// Secure Boot; `--host` binds it to the Secure Boot state.
         #[arg(long, conflicts_with = "host")]

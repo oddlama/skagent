@@ -155,7 +155,9 @@ impl std::fmt::Display for BootStateChanged {
         if self.pcr == Pcr::SECURE_BOOT.index() {
             formatter.write_str(
                 "this machine's Secure Boot state changed since the key was made (PCR 7 holds \
-                 another value: a Secure Boot update, Secure Boot turned off, or keys enrolled)",
+                 another value: an update of Secure Boot's databases, SBAT or the firmware, Secure \
+                 Boot turned off, other keys enrolled, a system signed by another key, or a \
+                 device the firmware checks at boot, a dock say, plugged in or out)",
             )
         } else {
             write!(
