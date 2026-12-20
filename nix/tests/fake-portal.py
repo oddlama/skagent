@@ -11,6 +11,7 @@ Each read is printed: "read NAMESPACE KEY".
 """
 
 import asyncio
+import logging
 import sys
 
 from dbus_next import DBusError, PropertyAccess, Variant
@@ -60,6 +61,10 @@ class Settings(ServiceInterface):
 
 
 async def main():
+    # dbus-next 0.2.3 answers a DBusError a method raises, and then logs it
+    # with a traceback as unexpected (SendReply.__exit__ drops the True its
+    # _exit returns): every key that isn't set would read as a failure.
+    logging.disable(logging.ERROR)
     values = {}
     for setting in sys.argv[1:]:
         key, value = setting.split("=", 1)
