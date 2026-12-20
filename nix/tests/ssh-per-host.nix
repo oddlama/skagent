@@ -294,6 +294,10 @@ pkgs.testers.runNixOSTest {
         assert "this machine doesn't boot with Secure Boot" in journal(here, "skagent-no-override")
         assert counts(here) == before, (before, counts(here))
         assert not [listed for listed in alice_ok(here, "skagent ssh list").splitlines() if listed.endswith(" nothing")]
+        # Nor recovered from a descriptor this machine never knew.
+        status, out = alice(here, "skagent ssh recover skagent:v1:host:touch:" + "ab" * 16)
+        assert status != 0 and "so nothing was recovered" in out, out
+        assert counts(here) == before, (before, counts(here))
         stop_agent(here, "skagent-no-override")
 
     with subtest("with TSS2_LOG set no per-host key is used, and the security key isn't asked"):

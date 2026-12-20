@@ -569,6 +569,22 @@ impl Drop for OpenBatch {
 }
 
 /// Logs why a request is refused and turns it into a protocol `FAILURE`.
+/// Whether `error` is a key bound to the Secure Boot state that this
+/// machine can't make or recover (`skagent_tpm::NoSecureBoot`): the reply
+/// says so, and the client that the log says why, which this logs.
+fn no_secure_boot(error: &anyhow::Error) -> bool {
+    let refused = error
+        .chain()
+        .any(<dyn std::error::Error>::is::<skagent_tpm::NoSecureBoot>);
+    if refused {
+        tracing::info!(
+            reason = %format!("{error:#}"),
+            "made no key bound to the boot state"
+        );
+    }
+    refused
+}
+
 fn refuse(request: &str, reason: &anyhow::Error) -> AgentError {
     tracing::warn!(reason = %format!("{reason:#}"), "refused {request}");
     AgentError::Failure
@@ -963,17 +979,7 @@ impl AgentSession {
                         permit,
                     })?
                 }
-                None if error
-                    .chain()
-                    .any(<dyn std::error::Error>::is::<skagent_tpm::NoSecureBoot>) =>
-                {
-                    // The client says that the log says why.
-                    tracing::info!(
-                        reason = %format!("{error:#}"),
-                        "made no key bound to the boot state"
-                    );
-                    derived::no_secure_boot_reply()?
-                }
+                None if no_secure_boot(&error) => derived::no_secure_boot_reply()?,
                 None => return Err(error),
             },
         };
@@ -1283,15 +1289,20 @@ impl AgentSession {
             let comment = recovery
                 .comment
                 .or_else(|| configured.and_then(|named| named.comment));
-            let line = Box::pin(self.derive_and_note(
+            let derived = Box::pin(self.derive_and_note(
                 Making::Recover(expected),
                 recovery.descriptor,
                 comment,
             ))
-            .await?;
+            .await;
+            let reply = match derived {
+                Ok(line) => derived::new_reply(&line)?,
+                Err(error) if no_secure_boot(&error) => derived::no_secure_boot_reply()?,
+                Err(error) => return Err(error),
+            };
             return Ok(Extension {
                 name: derived::RECOVER_EXTENSION.to_owned(),
-                details: Unparsed::from(derived::new_reply(&line)?),
+                details: Unparsed::from(reply),
             });
         };
         let limit = self

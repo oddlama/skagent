@@ -13,9 +13,9 @@ use skagent::derived::{
     MAX_COMMENT_BYTES, MAX_DESCRIPTOR_BYTES, MAX_IDENTITY_BYTES, MAX_KEYS, MAX_LISTED_BYTES,
     MAX_RECOVERY_BYTES, MachineKey, Mode, NewKey, NoCredential, NotMade, OtherBootPcr, Permit,
     Policy, Recovery, UnlockReply, decode_new_key_reply, decode_new_reply, decode_new_request,
-    decode_recover_request, decode_unlock_reply, decode_unlock_request, listed_credential,
-    new_reply, new_request, no_credential_reply, no_secure_boot_reply, recover_request,
-    unlock_reply, unlock_request,
+    decode_recover_reply, decode_recover_request, decode_unlock_reply, decode_unlock_request,
+    listed_credential, new_reply, new_request, no_credential_reply, no_secure_boot_reply,
+    recover_request, unlock_reply, unlock_request,
 };
 use skagent::pin_cache::{CredentialKey, KeyId};
 use skagent_fido::SshCredential;
@@ -999,7 +999,7 @@ fn creating_the_credential_is_asked_for_or_not_at_all() -> Result<()> {
 #[test]
 fn a_reply_says_which_security_key_holds_no_credential() -> Result<()> {
     let line = key(1, Some("first"))?.line()?;
-    ensure!(decode_new_key_reply(&new_reply(&line)?)? == Ok(line));
+    ensure!(decode_new_key_reply(&new_reply(&line)?)? == Ok(line.clone()));
     let missing = NoCredential {
         security_key: "work key".to_owned(),
         permit: Permit::random()?,
@@ -1009,6 +1009,11 @@ fn a_reply_says_which_security_key_holds_no_credential() -> Result<()> {
             == Err(NotMade::NoCredential(missing.clone()))
     );
     ensure!(decode_new_key_reply(&no_secure_boot_reply()?)? == Err(NotMade::NoSecureBoot));
+    // A recovery's reply: the line, or no Secure Boot; never a missing
+    // credential, which only making a key meets.
+    ensure!(decode_recover_reply(&new_reply(&line)?)? == Ok(line));
+    ensure!(decode_recover_reply(&no_secure_boot_reply()?)? == Err(NotMade::NoSecureBoot));
+    ensure!(decode_recover_reply(&no_credential_reply(&missing)?).is_err());
     ensure!(
         !format!("{missing:?}").contains(&missing.permit.to_string()),
         "the permit in Debug"

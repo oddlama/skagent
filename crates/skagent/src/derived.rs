@@ -2156,6 +2156,21 @@ pub fn decode_new_key_reply(details: &[u8]) -> Result<std::result::Result<String
     }
 }
 
+/// What a request to recover a derived key came to: its line, or a key
+/// bound to the Secure Boot state on a machine where it can't be
+/// ([`NotMade::NoSecureBoot`]).
+///
+/// # Errors
+///
+/// Returns an error for anything but a reply [`new_reply`] or
+/// [`no_secure_boot_reply`] makes.
+pub fn decode_recover_reply(details: &[u8]) -> Result<std::result::Result<String, NotMade>> {
+    match decode_new_key_reply(details)? {
+        Err(NotMade::NoCredential(_)) => bail!("not a reply to a recovery"),
+        made => Ok(made),
+    }
+}
+
 /// The public key line a reply to a request for a new derived key (or a
 /// recovered one) carries: one line of a derived key's type whose comment
 /// is a descriptor of that type and a comment [`check_comment`] takes, as

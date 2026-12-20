@@ -255,7 +255,15 @@ fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
             writeln!(io::stdout(), "{said}").context("writing what was unlocked")
         }
         SshCommand::Recover { socket, key } => {
-            let line = runtime.block_on(client::ssh_recover(&age_socket(socket)?, &key))?;
+            let Ok(line) = runtime.block_on(client::ssh_recover(&age_socket(socket)?, &key))?
+            else {
+                bail!(
+                    "This machine doesn't boot with Secure Boot, or its firmware measures nothing \
+                     into the TPM (the agent's log says which), so nothing was recovered: a key \
+                     made with --host is bound to the Secure Boot state it was made in, and \
+                     derived only in it."
+                );
+            };
             writeln!(io::stdout(), "{line}").context("writing the key's public key line")?;
             writeln!(io::stderr(), "The key is back; ssh finds it in the agent.")
                 .context("writing the hints")
