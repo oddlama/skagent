@@ -188,9 +188,10 @@ pub enum SshCommand {
 
         /// What the key may do, which is part of the key: `touch` (a touch
         /// for every signature), `unlocked` (the first use unlocks it, and
-        /// it signs logins without a touch until skagent forgets the PIN or
-        /// the security key is unplugged) or `unlocked-detached` (the same,
-        /// also with the security key unplugged).
+        /// it signs logins without a touch until the unlock ends: its time,
+        /// a lock, sleep, `skagent forget`, or the security key unplugged)
+        /// or `unlocked-detached` (the same, but not ended when the
+        /// security key is unplugged).
         #[arg(long, default_value = "touch", value_parser = parse_policy)]
         policy: crate::derived::Policy,
 
@@ -246,9 +247,8 @@ pub enum SshCommand {
     /// ahead of its first use: the agent asks for the PIN (or, with the PIN
     /// cached, to confirm) on a prompt that says what the unlock grants,
     /// then the key wants a touch. It then signs logins from this machine
-    /// without a touch until skagent forgets the PIN, its lifetime is up or
-    /// (unless detached) the security key is unplugged. Not with the popup,
-    /// which can't show an unlock yet.
+    /// without a touch until the unlock ends: its time, a lock, sleep,
+    /// `skagent forget`, or (unless detached) the security key unplugged.
     Unlock {
         /// Where the agent listens for skagent's own programs.
         #[command(flatten)]

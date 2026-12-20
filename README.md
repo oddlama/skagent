@@ -701,8 +701,8 @@ $ skagent ssh unlock          # or just use it: the first login offers it
 ```
 
 The prompt says what you agree to ("and then keep the key unlocked: for up
-to 8 hours it signs logins from this machine without a touch, until skagent
-forgets the PIN"); typing the PIN agrees, and with the PIN cached skagent
+to 8 hours it signs logins from this machine without a touch, until a lock,
+sleep, skagent forget or an unplug ends it"); typing the PIN agrees, and with the PIN cached skagent
 asks you to confirm first. In the popup a card under the PIN and the touch
 says it, and the touch agrees. A standing notification shows the key while it is
 unlocked, counts what it signed, and has a Stop button. The unlock ends with

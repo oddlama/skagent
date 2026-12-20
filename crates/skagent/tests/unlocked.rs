@@ -323,7 +323,7 @@ fn the_notification_says_what_was_signed_and_why_it_ended() -> Result<()> {
     ensure!(
         running.body
             == "3 logins and 1 signature signed without a touch. Ends in 10 minutes at most, \
-                when skagent forgets the PIN, or when the security key is unplugged.",
+                at a lock, sleep or skagent forget, or when the security key is unplugged.",
         "{running:?}"
     );
     let detached = Notice::running("work laptop", Progress::default(), true, start);

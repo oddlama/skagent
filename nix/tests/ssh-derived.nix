@@ -697,7 +697,7 @@ pkgs.testers.runNixOSTest {
         assert "a destination-constrained key only signs on connections bound to an SSH session" in journal("skagent-destinations")
         stop_agent("skagent-destinations")
 
-    unlocks = "for up to 8 hours it signs logins from this machine without a touch, until skagent forgets the PIN"
+    unlocks = "for up to 8 hours it signs logins from this machine without a touch, until a lock, sleep, skagent forget or an unplug ends it"
 
     with subtest("a key of the policy unlocked is another key, and its first use unlocks it on a prompt that says so"):
         start_agent("skagent-unlock")
@@ -788,7 +788,7 @@ pkgs.testers.runNixOSTest {
         alice_ok("skagent forget --socket ${socket}")
         before = counts()
         status, out = touching(f"skagent ssh unlock {fingerprint('unlocking.pub')}", 1)
-        assert status == 0 and "Unlocked: signs without a touch for up to 8 hours" in out, out
+        assert status == 0 and "Unlocked: signs logins without a touch for up to 8 hours, until a lock, sleep or skagent forget ends it (or an unplug, unless the key is unlocked-detached)." in out, out
         assert counts() == (before[0] + 1, before[1] + 1), (before, counts())
         assert f"unlock it: {unlocks}" in latest_prompt(), latest_prompt()
         quietly("unlocking.pub")
@@ -866,7 +866,7 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_succeeds("${notifications.ready}")
         start_agent("skagent-notified", bus=True)
         logged_in("unlocking.pub")
-        unlocked = "notify {} unlocking is unlocked | {} signed without a touch. Ends in 8 hours at most, when skagent forgets the PIN, or when the security key is unplugged."
+        unlocked = "notify {} unlocking is unlocked | {} signed without a touch. Ends in 8 hours at most, at a lock, sleep or skagent forget, or when the security key is unplugged."
         retry(lambda _last_try: any(line.endswith(unlocked.format("", "Nothing")[len("notify "):]) for line in notified()), timeout_seconds=10)
         quietly("unlocking.pub")
         shown_last(" unlocking is unlocked | 1 login" + unlocked.split("| {}")[1])
@@ -928,7 +928,7 @@ pkgs.testers.runNixOSTest {
         logged_in("detached.pub")
         said = confirmations()
         assert len(said) == asked + 1, said
-        assert ", also while the security key is unplugged, until skagent forgets the PIN?" in said[-1], said[-1]
+        assert ", also while the security key is unplugged, until a lock, sleep or skagent forget ends it?" in said[-1], said[-1]
         quietly("detached.pub")
         alice_ok("skagent forget --socket ${socket}")
         ended("skagent-ends", dropped, 5)

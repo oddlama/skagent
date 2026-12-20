@@ -87,7 +87,8 @@ screen says it; the agent tells the popup in the request.
 **b. An unlocked key.** An SSH key derived from the security key, of the
 policy `unlocked`: its first use from this machine, or `skagent ssh
 unlock`, derives it with the PIN and a touch and holds it in memory. Then
-it signs logins without a touch until skagent forgets the PIN, its lifetime
+it signs logins without a touch until the screen is locked, the machine
+sleeps, `skagent forget` or anything else that drops the PIN, its lifetime
 is up, the user presses Stop in its standing notification (which exists,
 and counts what it signed), or the security key is unplugged. A key of the
 policy `unlocked-detached` stays unlocked when the security key is
@@ -95,8 +96,10 @@ unplugged: for a machine that goes on working while the user walks away
 with the key.
 
 The prompt today: "…, and then keep the key unlocked: for up to 8 hours it
-signs logins from this machine without a touch, until skagent forgets the
-PIN" (and ", also while the security key is unplugged" for a detached one).
+signs logins from this machine without a touch, until a lock, sleep,
+skagent forget or an unplug ends it" (for a detached one: "…, also while
+the security key is unplugged, until a lock, sleep or skagent forget ends
+it").
 Needed:
 
 - `pin` and `touch` for a signature that unlocks the key;
@@ -231,10 +234,10 @@ it. Its words today, the hint of the highlighted item in parentheses:
 │  ● ssh-ed25519 (every server takes it)
 │  ○ ssh-mldsa44-ed25519 (post-quantum, for servers with OpenSSH 10.6)
 │
-◆  When does it take a touch?
-│  ● For every signature
-│  ○ Once, then unlocked (logins without a touch until skagent forgets the PIN or you unplug the key)
-│  ○ Once, then unlocked, also unplugged (logins without a touch until skagent forgets the PIN)
+◆  When should it ask for a touch?
+│  ● Every time it signs
+│  ○ Once, then not until you lock the screen or unplug the key
+│  ○ Once, then not until you lock the screen, even unplugged
 │
 ◆  Which machines can use it?                       (only where the TPM can be opened)
 │  ● Any machine you plug the security key into

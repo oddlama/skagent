@@ -247,7 +247,8 @@ fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
             let lasts = skagent::display::about(reply.seconds);
             let said = if reply.now {
                 format!(
-                    "Unlocked: signs without a touch for up to {lasts}, until skagent forgets the PIN."
+                    "Unlocked: signs logins without a touch for up to {lasts}, until a lock, sleep \
+                     or skagent forget ends it (or an unplug, unless the key is unlocked-detached)."
                 )
             } else {
                 format!("Unlocked already, for up to {lasts} more.")

@@ -73,10 +73,13 @@ impl UnlockOffer {
 
     /// What an unlock grants, as the prompt that offers it says.
     fn grants(self) -> String {
-        let unplugged = if self.detached {
-            ", also while the security key is unplugged"
+        let (unplugged, ends) = if self.detached {
+            (
+                ", also while the security key is unplugged",
+                "a lock, sleep or skagent forget",
+            )
         } else {
-            ""
+            ("", "a lock, sleep, skagent forget or an unplug")
         };
         let whence = if self.covers.forwarded {
             "from this machine and from the hosts you forward your agent to"
@@ -84,8 +87,7 @@ impl UnlockOffer {
             "from this machine"
         };
         format!(
-            "for up to {} it signs {} {whence} without a touch{unplugged}, until skagent forgets \
-             the PIN",
+            "for up to {} it signs {} {whence} without a touch{unplugged}, until {ends} ends it",
             display::about(self.lifetime.as_secs()),
             Scope {
                 forwarded: false,
@@ -1180,7 +1182,7 @@ impl Signer {
                 key = %job.described,
                 covers = %offer.covers,
                 detached = offer.detached,
-                "unlocked the key: it signs without a touch until skagent forgets the PIN"
+                "unlocked the key: it signs without a touch until the unlock ends"
             );
         } else {
             tracing::info!(

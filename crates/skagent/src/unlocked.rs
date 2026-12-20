@@ -128,9 +128,9 @@ impl Notice {
             .as_secs()
             .saturating_add(u64::from(left.subsec_nanos() > 0));
         let ends = if detached {
-            "or when skagent forgets the PIN; not when the security key is unplugged"
+            "or at a lock, sleep or skagent forget; not when the security key is unplugged"
         } else {
-            "when skagent forgets the PIN, or when the security key is unplugged"
+            "at a lock, sleep or skagent forget, or when the security key is unplugged"
         };
         Self {
             summary: Self::summary(name),
