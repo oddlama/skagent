@@ -13,6 +13,7 @@ pub mod fit;
 pub mod fixtures;
 pub mod fonts;
 pub mod fuse;
+pub mod logging;
 pub mod motion;
 pub mod pin;
 pub mod rendering;

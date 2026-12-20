@@ -20,12 +20,17 @@ use gpui::{
 use skagent_pinentry::answers::Answers;
 use skagent_pinentry::assets::Assets;
 use skagent_pinentry::fit::{HEIGHT, WIDTH};
+use skagent_pinentry::logging;
 use skagent_pinentry::rendering::{self, Renderer};
 use skagent_pinentry::theme::{self, Fonts, Mode};
 use skagent_pinentry::ui::Popup;
 use skagent_pinentry::{fixtures, fonts};
 use skagent_popup::style::Style;
 use skagent_popup::{Message, decode_message, ready_line};
+use tracing_subscriber::Layer as _;
+use tracing_subscriber::filter::{FilterExt as _, filter_fn};
+use tracing_subscriber::layer::SubscriberExt as _;
+use tracing_subscriber::util::SubscriberInitExt as _;
 
 /// skagent's popup: the PIN, the touch and the result of a request in one
 /// window.
@@ -99,12 +104,16 @@ fn main() -> ExitCode {
     // usually ends in the journal.
     let colour = std::io::stderr().is_terminal()
         && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
-    let _logging = tracing_subscriber::fmt()
-        .with_ansi(colour)
-        .with_writer(std::io::stderr)
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_env("SKAGENT_PINENTRY_LOG")
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(DEFAULT_LOG)),
+    let filter = tracing_subscriber::EnvFilter::try_from_env("SKAGENT_PINENTRY_LOG")
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(DEFAULT_LOG));
+    // Others' debug and trace never, see `logging`.
+    let ceiling = filter_fn(|metadata| logging::allowed(metadata.target(), *metadata.level()));
+    let _logging = tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(colour)
+                .with_writer(std::io::stderr)
+                .with_filter(filter.and(ceiling)),
         )
         .try_init();
     match run(Cli::parse()) {
