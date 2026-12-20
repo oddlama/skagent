@@ -277,7 +277,18 @@ for "only on this machine, only in this boot state".
   list` and `skagent tpm remove` exist.
 - Destination constraints, `session-bind` and the popup work as for FIDO keys.
   The popup gets the unlock and the fingerprint states, and "this laptop"
-  where it names a YubiKey; the touch states aren't used.
+  where it names a YubiKey; the touch states aren't used. The designer drew
+  a direction for them with design v7.3 (board TpmKeys, kept with the
+  handoff): the machine is the picture where a security key would be, and
+  the footer's label; the unlock is a grant card ("Then **this laptop's
+  keys** work with your fingerprint", until a lock, suspend or shutdown);
+  the fingerprint is a touch in the same slot, "Touch the fingerprint
+  reader", the ring counting down around the machine; "for a while" is a
+  grant card ("Then no fingerprint for **logins from this terminal**", for
+  15 min); a miss is the amber "Not recognized. Try again." in the same
+  slot; failures for a reader that is busy ("Another program is using the
+  fingerprint reader", a card saying the lock screen may hold it), no
+  reader skagent can use, and a changed boot state as for per-host keys.
 - Through a forwarded agent: signing yes, like any key, per use only (a
   forwarded request never counts as the terminal session); `tpm new` no.
 

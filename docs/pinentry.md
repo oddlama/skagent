@@ -73,8 +73,10 @@ protocol is the `skagent-popup` crate, shared with the popup.
   and for a failure the security key that was named and the batch used up.
   Text is sanitized by the agent. Never a secret.
 - **Popup → agent:** `SHOWN <seq>`, `PIN <seq> <data>` (percent-escaped like
-  Assuan data), `CANCEL <seq>`, `RETRY <seq>`. `seq` names the state acted
-  on; answers to replaced states are ignored. Lines are read one byte at a
+  Assuan data), `CANCEL <seq>`, `LEAVE <seq>` (the user cancelled and the
+  popup leaves: nothing waits in line), `RETRY <seq>`, `NOROOM <seq>`.
+  `seq` names the state acted on; answers to replaced states are
+  ignored. Lines are read one byte at a
   time into locked memory.
 - **Nothing is asked for that isn't on the screen.** `SHOWN <seq>` says that
   the state is there to be read: faded in, and the display server asked for
@@ -155,30 +157,50 @@ protocol is the `skagent-popup` crate, shared with the popup.
 - **Wrong PINs** are asked for again in the same popup (`pin` with `mistake`),
   each attempt typed by the user. A typed PIN is checked without a touch
   first (credential management metadata, where the key supports it), so the
-  popup never shows the touch step for a wrong PIN. `PIN_AUTH_BLOCKED` ends in
-  `replug`, no tries left in `locked`, `forcePINChange` in `new-pin`.
+  popup never shows the touch step for a wrong PIN. `PIN_AUTH_BLOCKED` is
+  `replug`, which waits for the security key to be unplugged and plugged
+  back in (`Signer::reinserted`: the two steps on one fuse of the plug-in
+  wait, then the PIN again with the tries left, `mistake` with
+  `replugged`; `not-replugged` when the wait runs out); a load or making a
+  key, which have no such loop, still end there. No tries left is
+  `locked`, `forcePINChange` `new-pin`.
 - **Cancel** (Esc, or `[Esc] Cancel` in the footer) during the PIN sends no
   PIN; during the touch it cancels
   the assertion on the key, like a client hangup: the cached PIN stays. A
   revoked request (lock, `skagent forget`, hangup) shows no final state.
   Where cancelling ends the request (`State::cancel_ends_request`: all but
-  `pair`, where Esc declines pairing and the request goes on), the popup
-  leaves at once, without waiting for the agent to close it (`KEEP_OPEN`
-  would keep it a second longer). The agent, which reads the `CANCEL`
-  first, never hands that popup to another request, also while it is
-  still on its way out (`Leaving`): a request in line, or ssh's next key,
-  opens a new one.
+  `pair`, where Esc declines pairing and the request goes on) and nothing
+  waits in line, the popup says `LEAVE` and leaves at once, without a fade
+  and without waiting for the agent to close it (`KEEP_OPEN` would keep it
+  a second longer); the agent, which reads the `LEAVE` before it hears of
+  the cancel, never hands it to another request (`Leaving`). With requests
+  in line it says `CANCEL` and stays, as a new window might open without
+  the keyboard: the next request swaps in whole, without a crossfade, and
+  keys are ignored for 300 ms, so that a repeated Esc or Enter can't land
+  on it. Only the popup knows which line it saw, so only it says whether
+  it leaves. Closing a final screen is the same. A screen that closes by
+  itself fades out in 120 ms.
 - **Where typing goes.** The keyboard goes to the PIN wherever Tab is, and
   only while the window has the keyboard: with layer-shell the popup takes
   it; an ordinary window (no layer-shell, GNOME) may open without it. The
-  PIN field says which: with the keyboard its ring in the accent and a
-  caret (`caret.rs`: 530 ms blinks, shown again with every key, still after
-  10 s without one; `--steady-caret` for screenshots, previews never
-  blink); without it the ring in `border` and no caret (a wrong PIN's or a
-  warning's ring keeps its colour). A typed PIN is circles of 6.5 px, 3.5
-  apart (`fit::PIN_DOT`), not a font's bullets, which set them further
-  apart and change with the font; as many as fit whole. The popup logs at debug level when it
-  gets and loses the keyboard. **GPUI 0.3 panics** when the compositor
+  PIN field says which (design v7.3): with the keyboard it is white
+  (`field-active`), its ring in the accent, with a caret; without it the
+  field is in `field` with its ring in `field-border`, no caret, and the
+  message line says "Click the field to type here" (after a wrong PIN, or
+  under another message, two lines: "Wrong PIN, 6 tries left." "Click the
+  field to type again."; `Screen::messages`). The fit leaves room for the
+  two lines on every screen that asks for the PIN, so nothing moves when
+  the keyboard comes or goes. A wrong PIN's or a warning's ring keeps its
+  colour. A click anywhere in the popup gives the field the keyboard. The
+  caret (`caret.rs`) blinks as the desktop says through its portal
+  (`desktop.rs`: GNOME's `cursor-blink`, `cursor-blink-time`,
+  `cursor-blink-timeout`, and not at all with `enable-animations` off),
+  else 530 ms each way, shown again with every key, still after 10 s
+  without one; `--steady-caret` for screenshots, previews never blink. A
+  typed PIN is circles of 6.5 px, 3.5 apart (`fit::PIN_DOT`), not a
+  font's bullets, which set them further apart and change with the font;
+  as many as fit whole. The popup logs at debug level when it gets and
+  loses the keyboard. **GPUI 0.3 panics** when the compositor
   sends no keymap before the keyboard's first modifiers
   (`gpui_platform_linux`'s `wayland/client.rs`, an `unwrap` of the keymap
   state). sway does that to a client that starts while the seat has a
@@ -187,11 +209,15 @@ protocol is the `skagent-popup` crate, shared with the popup.
   another one types. The screenshots therefore put a keyboard on the seat
   (a sleeping `wtype`) only once each popup is open, and remove it after;
   to be reported upstream.
-- **The pointer:** every button has a pointing hand and a hover (footer
-  legends a `field` pill, filled buttons 6 % darker in light, lighter in
-  dark, copy buttons a `field` square); over the PIN field a text cursor.
-  The look is ours, for the designer
-  ([`briefs/popup-after-v7.2.md`](briefs/popup-after-v7.2.md)).
+- **The pointer, pressing, Tab** (design v7.3): one shape per control.
+  Hover fills it, pressing darkens it a step more, Tab rings it 2 px
+  outside in `text`, apart from the PIN field's accent ring: footer
+  legends are pills (22 high, `field`, pressed `pressed`), filled buttons
+  6 % and 12 % darker (lighter in dark, `Theme::filled`), the quiet Close a
+  step and two (`Theme::quiet`), copy buttons a square, and a check in
+  `success-text` for 1.5 s once copied. The empty PIN's submit has no
+  hover, the default pointer, and takes no Tab. Over the PIN field a text
+  cursor.
 - **The popup** gets a `--preview <state> --theme light|dark` mode that renders
   fixtures, for comparing against the design and for screenshot tests. It
   reads the `[popup]` table of the configuration itself (`--config`, else
@@ -334,8 +360,8 @@ the 360 × 400 window.
   to the end colour, dark in light mode and light in dark mode, the time
   bold. Neutral grey: blue means touch, amber means look twice at the
   request. It is the only motion on the screen, drawn anew eight times a
-  second rather than every frame. A re-plug (`replug`) has no time limit,
-  and its outline stays still.
+  second rather than every frame. A reinsertion (`replug`) burns one fuse
+  across its two steps; one nobody waits for has a still outline.
 - **The footer** (top at 360): the SSH key's emoji and label (an age
   identity has no label of its own, so none; for several SSH keys any of
   which will do, all of them: `🐙🖊️ github-work, github-sign`), and while
@@ -410,7 +436,8 @@ copy from the data.
 | `wrong-key` | `wrong-key` | key, security key, the other one, request, `wait` | the one wanted, dashed; the line above the slot names the one plugged in, neutral; the fuse goes on from `no-key` |
 | `any-key` | `any-key` | keys, security keys, `holders`, request, `wait` | a row of the security keys any of which will do, named above the slot |
 | `no-key-known`, `no-key-unknown` | `no-key` | key, security key if known, request, `wait` | the fuse on the slot |
-| `replug` | `replug` | key or none, security key, `tries_left`, request | the tries left on the line above the slot |
+| `replug`, `replug-unplug`, `replug-plug-in` | `replug` | key or none, security key, `tries_left`, request, `step`, `wait` | the tries left in amber on the line above the slot; "Unplug Desk 5C NFC" (the key's tile), then "Plug Desk 5C NFC back in" (dashed), one fuse; without a wait one step, "Reinsert", which ends the request |
+| `pin-after-replug` | `pin` with `mistake` `replugged` | as `pin` | "5 tries left" in amber, the field as before |
 | `locked` | `locked` | key or none, security key, request | final |
 | `new-pin` | `new-pin` | key or none, security key, request | final; `ykman fido access change-pin` for a YubiKey |
 | `timeout` | `timeout` | key, security key, request | answered with `RETRY` (touch again, PIN kept) or `CANCEL`. The key gave up waiting: `FIDO_ERR_OPERATION_DENIED`, which is CTAP's answer to a touch that never came and to one declined, or an `ACTION_TIMEOUT` |
@@ -447,6 +474,7 @@ be done ("Couldn't log in to **github.com**").
 | `unrecognized` | a device reports the paired YubiKey's serial but can't sign skagent's pairing challenge; it gets no PIN | `It isn't the security key skagent paired` |
 | `duplicate` | two plugged-in security keys report the serial of the YubiKey holding the key; neither gets the PIN | `Two security keys claim to be Desk 5C NFC` |
 | `not-plugged-in` | the wait for the security key (`no-key`, `wrong-key`) ran out | `Desk 5C NFC wasn't plugged in`, without a known security key `No security key was plugged in (in time)` |
+| `not-replugged` | the wait for a reinsertion (`replug`) ran out | `Desk 5C NFC wasn't plugged back in` |
 | `not-for-identity` | a decryption: the key answered, and its identity opens none of the file's stanzas | `The file isn't encrypted to this identity` |
 | `another-identity` | a decryption: the key's identities were tried, and none is the one the request names | `Desk 5C NFC holds a different identity` |
 | `no-credential` | `skagent ssh new` on a security key without the credential for SSH keys, without `--create-credential` | `Desk 5C NFC holds no credential for SSH keys`; stays, the card says how to create it |
@@ -455,7 +483,7 @@ be done ("Couldn't log in to **github.com**").
 | `tpm-other-key` | a per-host key derives another key: the TPM was cleared, or another machine | `This machine's TPM gives another key than work laptop`; stays |
 | `batch-used-up` | a batch's number reached; `used_up` | `The batch made the 3 signatures it was started for`; stays, the card has its command |
 | `tpm-unavailable` | a per-host key's TPM can't be asked; shown before any question | `This machine's TPM can't be opened`; stays |
-| `boot-state-changed` | a per-host key bound to the Secure Boot state, which changed since it was made (or is off); shown before any question | `This machine's Secure Boot state changed since work laptop was made`; stays, the card says what brings it back |
+| `boot-state-changed` | a per-host key bound to the Secure Boot state, which changed since it was made (or is off); shown before any question | `This machine's Secure Boot state changed since work laptop was made`, the machine's picture; stays, with the amber card of its causes: what the user can undo, what they can't, and what nobody chose |
 | `other` | anything else, and reasons the popup doesn't know yet | `Something went wrong. See skagent's log.` |
 
 ### headline and line per request kind
@@ -495,12 +523,12 @@ be done ("Couldn't log in to **github.com**").
    JetBrains Mono bundled by the Nix package, `services.skagent.popup`, and
    `checks.vm-pinentry` with the agent on a headless sway. CI builds it in
    its own workflow.
-5. **Bindings by serial,** persistence, the waiting states (`wrong-key`,
-   `no-key`, waiting for the re-plug in `replug`). Done but the last:
-   bindings carry the YubiKey's serial and are remembered in
+5. ~~**Bindings by serial,** persistence, the waiting states (`wrong-key`,
+   `no-key`, waiting for the re-plug in `replug`).~~ Done: bindings carry
+   the YubiKey's serial and are remembered in
    `$XDG_STATE_HOME/skagent/bindings.toml`; a request waits for its key
-   (`--plug-in-timeout`, 2 min) and fails with `not-plugged-in`. Still to
-   do: `replug` waiting for the re-plug instead of ending.
+   (`--plug-in-timeout`, 2 min) and fails with `not-plugged-in`; `replug`
+   waits for the reinsertion (design v7.3).
 6. **Host names** from `known_hosts`, the touch timeout measured on a
    YubiKey.
 
@@ -742,6 +770,20 @@ a direction for keys in the TPM.
   git's: `touch-signatures` covers every SSHSIG namespace.
 - **Colours:** `field-active`, `field-border` and `pressed` are new; the
   Tab ring is `text`.
+- **Covers is in Details where there are Details:** on the PIN's and the
+  touch's screens of a grant. A receipt (`signed`) has none, as no final
+  screen has: its card says what is in place.
+- **Only the popup says whether it leaves** after Esc (`LEAVE`), as only it
+  knows the line it saw; the agent no longer works it out.
+- **Reinserting waits in the popup only,** and for a request's attempts
+  (`Signer::run`: signatures, decryptions): pinentry and askpass have no
+  screen for the steps, loads and making keys no loop for them. The
+  virtual key forgets three wrong PINs in a row when it is plugged in
+  again, as a real one does, and keeps its tries left
+  (`research/test-key.md`).
+- **The wizard's warning** after "Only this one, however it boots" is the
+  designer's, with "Make it anyway" and "Go back"; `skagent ssh new
+  --host-any-boot` keeps `ANY_BOOT_WARNING`.
 
 ### protocol version 5
 
@@ -753,21 +795,25 @@ a direction for keys in the TPM.
 
 ### steps
 
-1. **Protocol version 5** and the new colours: the types, their tests, the
-   style's presets and mixes, home-manager's options.
-2. **The popup:** the PIN field with and without the keyboard, hover,
+1. ~~**Protocol version 5** and the new colours: the types, their tests,
+   the style's presets and mixes, home-manager's options.~~ Done.
+2. ~~**The popup:** the PIN field with and without the keyboard, hover,
    pressed and focus, the copy check, the closing fade, Covers, the boot
-   state's card, the replug screens; fixtures, previews, screenshots.
-3. **Esc with requests in line:** the popup stays and the agent hands it
-   on; keys ignored after the swap. `vm-popup`.
-4. **A login's keys:** `finding` at once. `vm-plugging`.
-5. **Reinserting:** the agent waits for the security key to go and come
+   state's card, the replug screens; fixtures, previews, screenshots.~~
+   Done (`tests/cards.rs`, `tests/screen.rs`, `tests/fit.rs`); the
+   screenshots have the new states, three without a keyboard on the seat.
+3. ~~**Esc with requests in line:** the popup stays and the agent hands it
+   on; keys ignored after the swap.~~ Done: `LEAVE`; `vm-popup`.
+4. ~~**A login's keys:** `finding` at once.~~ Done: `Signer::handed_over`;
+   `vm-plugging`.
+5. ~~**Reinserting:** the agent waits for the security key to go and come
    back, the virtual key forgets its wrong PINs when replugged, as a real
-   one does. `vm-popup`.
-6. **The caret** as the desktop says. `vm-pinentry`.
-7. **The wizard's words.** `vm-wizard`.
-8. **Docs:** this section folded into the ones above, the brief closed,
-   the TPM's screens noted.
+   one does.~~ Done: `Signer::reinserted`; `vm-popup`.
+6. ~~**The caret** as the desktop says.~~ Done: `desktop.rs`; `vm-pinentry`
+   with a fake portal.
+7. ~~**The wizard's words.**~~ Done; `vm-ssh-per-host` drives it on a
+   machine with a TPM and without Secure Boot.
+8. ~~**Docs:** the brief closed, the TPM's screens noted.~~ Done.
 
 Each step comes with its Rust and VM tests and ends with `nix flake check`
 green.

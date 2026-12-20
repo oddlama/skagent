@@ -511,9 +511,11 @@ The TPM:
     asked: whoever boots the machine otherwise, from a stick, with Secure
     Boot off or other keys enrolled, and has the security key and its PIN,
     derives the key too. `skagent new` offers it only as an item of its own
-    after the default, "Only this one, in any boot", with that as its hint,
-    and shows the warning when it is chosen. Without Secure Boot it says so
-    before the question and offers that item, not the default. The popup
+    after the default, "Only this one, however it boots", with that as its
+    hint ("weaker: …"), and when it is chosen warns and asks: "Make it
+    anyway" or "Go back" (design v7.3, `wizard::ANY_BOOT_CHOSEN`). Without
+    Secure Boot it says so before the question and offers that item, not
+    the default. The popup
     marks both kinds as this machine's; Details says "in any boot" for this
     one (`any_boot` in a key's kind).
 - **A discrete TPM's bus** can be sniffed like USB: the HMAC goes through a

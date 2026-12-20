@@ -1,5 +1,9 @@
 # brief: the popup after v7.2
 
+Answered by design v7.3 (`V73.md`, kept with the handoff); what skagent
+made of it is in [`pinentry.md`](../pinentry.md), design v7.3. Kept as it
+was handed over.
+
 For the designer of skagent's popup (design v7.2, behaviour in
 [`pinentry.md`](../pinentry.md)). Everything that came up since v7.2 that
 needs your eye: things we drew or worded ourselves to get them working,
