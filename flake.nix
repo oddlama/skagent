@@ -413,6 +413,19 @@
                     done
                     touch $out
                   '';
+              # The GitHub workflows, their shell steps through shellcheck.
+              workflows =
+                pkgs.runCommand "skagent-workflows"
+                  {
+                    nativeBuildInputs = [
+                      pkgs.actionlint
+                      pkgs.shellcheck
+                    ];
+                  }
+                  ''
+                    actionlint -no-color ${./.github/workflows}/*.yml
+                    touch $out
+                  '';
               plugin-libraries = pkgs.callPackage ./nix/plugin-libraries.nix {
                 plugin = "${config.packages.default}/bin/age-plugin-skagent";
                 standalone = lib.getExe config.packages.age-plugin-skagent-standalone;

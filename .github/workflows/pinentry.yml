@@ -1,11 +1,15 @@
 # The popup's checks (skagent-pinentry): its tests, clippy, the licenses of
 # what it links, and the VM test with the agent on a headless compositor.
-# Building GPUI takes a while on two vCPUs, so this runs only when the popup
-# or what it shares with the agent changes. The agent's side of the protocol
-# is tested with a fake popup in check.yml.
+# Building GPUI takes a while on two vCPUs, so pull requests run this only
+# when the popup or what it shares with the agent changes. The VM test also
+# depends on how the agent drives the popup (when it waits for SHOWN, what it
+# shows), anywhere in the agent: every night, everything on main runs. The
+# agent's side of the protocol is tested with a fake popup in check.yml.
 name: pinentry
 
 on:
+  schedule:
+    - cron: "17 3 * * *"
   pull_request:
     paths:
       - ".github/workflows/pinentry.yml"
@@ -21,6 +25,7 @@ on:
       - "nix/tests/common.nix"
       - "nix/tests/pinentry.nix"
       - "pinentry/**"
+      - "rust-toolchain.toml"
   workflow_dispatch:
 
 # A new push to a pull request cancels its run in progress.
