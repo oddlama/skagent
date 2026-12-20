@@ -431,6 +431,32 @@
                     done
                     touch $out
                   '';
+              # The workspace's rust-version, which it promises to build
+              # with, and which the checks above (on the pinned toolchain)
+              # don't show: clippy's incompatible_msrv knows the standard
+              # library's APIs, not the language. Compiled, not linted: a
+              # lint the older compiler doesn't know isn't a failure. The
+              # toolchain and crane come from what nci pins.
+              msrv =
+                let
+                  promised = (lib.importTOML ./Cargo.toml).workspace.package.rust-version;
+                  release = if lib.length (lib.splitVersion promised) == 2 then "${promised}.0" else promised;
+                  toolchain = (inputs.nci.inputs.rust-overlay.lib.mkRustBin { } pkgs).stable.${release}.minimal;
+                  craneLib = (import inputs.nci.inputs.crane { inherit pkgs; }).overrideToolchain (_: toolchain);
+                in
+                craneLib.mkCargoDerivation (
+                  systemLibraries
+                  // {
+                    pname = "skagent-msrv";
+                    version = release;
+                    src = cargoSource;
+                    cargoArtifacts = null;
+                    cargoVendorDir = craneLib.vendorCargoDeps { cargoLock = ./Cargo.lock; };
+                    buildPhaseCargoCommand = "cargo check --workspace --all-targets --locked --offline";
+                    installPhaseCommand = "touch $out";
+                    doInstallCargoArtifacts = false;
+                  }
+                );
               # The GitHub workflows, their shell steps through shellcheck.
               workflows =
                 pkgs.runCommand "skagent-workflows"
