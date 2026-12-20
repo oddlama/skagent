@@ -271,11 +271,16 @@ pkgs.testers.runNixOSTest {
         touch()
         sign_ok()
         closed()
-        alice_ok("touch ${dir}/cancel-touch")
+        # The cancel waits for the key to be asked: one that comes before
+        # asks the key nothing, and there is nothing to stop.
+        alice_ok("touch ${dir}/cancel-touch ${dir}/hold-touch")
         cancelled = journal("testkey").count("outcome=Cancelled")
+        asked = touches()
         mark = len(popup_log())
-        status, out = sign()
-        assert status != 0, out
+        start_sign("cancelled-touch")
+        retry(lambda _last_try: touches() == asked + 1, timeout_seconds=10)
+        alice_ok("rm ${dir}/hold-touch")
+        finished("cancelled-touch", success=False)
         closed()
         assert names(mark) == ["finding", "touch"], names(mark)
         retry(lambda _last_try: journal("testkey").count("outcome=Cancelled") == cancelled + 1, timeout_seconds=5)

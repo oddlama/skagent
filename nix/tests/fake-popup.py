@@ -10,6 +10,7 @@ like a user would, as the files in $SKAGENT_TEST_POPUP_DIR say:
 - hold-pin: wait with the answer to a PIN prompt while this exists
 - cancel-wait: cancel while waiting for a security key to be plugged in
 - cancel-touch: cancel while the key waits for a touch
+- hold-touch: with cancel-touch, wait with the cancel while this exists
 - retry: try again after a touch timeout, else cancel
 - linger: give final screens their moment like skagent-pinentry does
   (ui.rs): a state that comes meanwhile is held back and shown after it,
@@ -112,6 +113,8 @@ class Popup:
         self.pending = None
         # The PIN prompt whose answer waits for hold-pin to go.
         self.held_pin = None
+        # The touch whose cancel waits for hold-touch to go.
+        self.held_touch = None
         self.ended = False
         self.left = False
 
@@ -154,7 +157,10 @@ class Popup:
             else:
                 self.answer_pin(seq)
         elif name == "touch" and os.path.exists(path("cancel-touch")):
-            self.cancel(seq, name)
+            if os.path.exists(path("hold-touch")):
+                self.held_touch = seq
+            else:
+                self.cancel(seq, name)
         elif name in ("no-key", "wrong-key", "any-key"):
             if os.path.exists(path("cancel-wait")):
                 self.cancel(seq, name)
@@ -186,6 +192,11 @@ class Popup:
         if self.held_pin is not None and not os.path.exists(path("hold-pin")):
             self.answer_pin(self.held_pin)
             self.held_pin = None
+        held_touch = self.held_touch is not None
+        if held_touch and not os.path.exists(path("hold-touch")):
+            self.cancel(self.held_touch, "touch")
+            self.held_touch = None
+            return True
         if self.pending is not None and now >= self.until:
             seq, state = self.pending
             self.pending = None
@@ -196,7 +207,7 @@ class Popup:
     def timeout(self):
         """How long reading may wait before something is due, if it is."""
         waits = []
-        if self.held_pin is not None:
+        if self.held_pin is not None or self.held_touch is not None:
             waits.append(0.1)
         if self.pending is not None or self.ended:
             waits.append(max(0.0, self.until - time.monotonic()))
