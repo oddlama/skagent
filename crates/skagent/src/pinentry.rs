@@ -240,6 +240,20 @@ impl Session {
     }
 }
 
+/// Whether `command` with `argument` fits one Assuan line, the argument
+/// escaped ([`escape`]). A longer line is refused before it is sent.
+#[must_use]
+pub fn fits_line(command: &str, argument: &str) -> bool {
+    let escaped = argument
+        .chars()
+        .map(|character| match character {
+            '%' | '\r' | '\n' => 3,
+            other => other.len_utf8(),
+        })
+        .fold(0_usize, usize::saturating_add);
+    command.len().saturating_add(1).saturating_add(escaped) <= MAX_LINE
+}
+
 /// Assuan escaping for command arguments: `%`, CR and LF become `%25`,
 /// `%0D` and `%0A`.
 #[must_use]

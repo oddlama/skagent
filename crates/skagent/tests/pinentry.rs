@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail, ensure};
-use skagent::pinentry::{Dialog, Pinentry, decode_data, escape};
+use skagent::pinentry::{Dialog, Pinentry, decode_data, escape, fits_line};
 use skagent::prompt::{ConfirmRequest, PinPrompt, PinRequest, declined};
 use skagent_secret::SecretBuffer;
 
@@ -340,5 +340,132 @@ async fn a_confirmation_said_no_to_is_declined() -> Result<()> {
         bail!("data confirmed");
     };
     ensure!(!declined(&error), "{error:#}");
+    Ok(())
+}
+
+/// A login through a forwarded agent over 16 hops, each named with 64
+/// characters of three bytes: far longer than an Assuan line.
+fn long_purpose() -> String {
+    let name = "ホ".repeat(64);
+    let hops = vec![format!("then to {name}"); 15].join(", ");
+    format!("log in as \"git\" to {name} (through your agent forwarded to {name}, {hops})")
+}
+
+#[test]
+fn a_description_too_long_for_one_line_is_shortened_where_it_varies() -> Result<()> {
+    let purpose = long_purpose();
+    let request = PinRequest {
+        key: "work key",
+        retries: Some(2),
+        error: None,
+        then_touch: true,
+        purpose: Some(&purpose),
+    };
+    let description = request.pinentry_description();
+    ensure!(
+        fits_line("SETDESC", &description),
+        "{} bytes",
+        description.len()
+    );
+    ensure!(
+        description.starts_with(
+            "Enter the PIN of the security key holding\nwork key\n\nRequest: log in as \"git\" to ホ"
+        ),
+        "{description}"
+    );
+    ensure!(
+        description.ends_with(
+            "….\n\nThen touch the key when it blinks.\n\n2 PIN attempts left before the key locks."
+        ),
+        "{description}"
+    );
+    // As much of the purpose as fits: one more character wouldn't.
+    let kept = description
+        .split("Request: ")
+        .nth(1)
+        .and_then(|rest| rest.split('…').next())
+        .context("no shortened purpose")?;
+    let longer: String = purpose
+        .chars()
+        .take(kept.chars().count().saturating_add(1))
+        .collect();
+    let one_more = description.replacen(kept, &longer, 1);
+    ensure!(!fits_line("SETDESC", &one_more), "it could have kept more");
+
+    let confirm = ConfirmRequest {
+        key: "work key",
+        purpose: &purpose,
+    };
+    let description = confirm.pinentry_description();
+    ensure!(
+        fits_line("SETDESC", &description),
+        "{} bytes",
+        description.len()
+    );
+    ensure!(description.ends_with("….\n\nThen touch the key when it blinks."));
+    Ok(())
+}
+
+#[test]
+fn a_description_that_fits_is_left_whole() {
+    let request = PinRequest {
+        key: "work key",
+        retries: Some(8),
+        error: None,
+        then_touch: true,
+        purpose: Some("log in as \"git\" to github.com"),
+    };
+    assert_eq!(
+        request.pinentry_description(),
+        "Enter the PIN of the security key holding\nwork key\n\nRequest: log in as \"git\" to \
+         github.com.\n\nThen touch the key when it blinks."
+    );
+}
+
+#[test]
+fn a_key_name_too_long_by_itself_is_shortened_too() -> Result<()> {
+    let key = "ホ".repeat(400);
+    let request = PinRequest {
+        key: &key,
+        retries: None,
+        error: None,
+        then_touch: true,
+        purpose: Some("sign \"git\" data"),
+    };
+    let description = request.pinentry_description();
+    ensure!(
+        fits_line("SETDESC", &description),
+        "{} bytes",
+        description.len()
+    );
+    ensure!(
+        description.contains("…\n\nRequest: ….\n\nThen touch the key when it blinks."),
+        "{description}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_long_request_still_gets_its_pin() -> Result<()> {
+    let dir = tempfile::tempdir().context("creating temp dir")?;
+    let (program, log) = fake_pinentry(dir.path(), "OK", "echo 'D 123456'; echo OK")?;
+    let purpose = long_purpose();
+    let request = PinRequest {
+        key: "work key",
+        retries: Some(8),
+        error: None,
+        then_touch: true,
+        purpose: Some(&purpose),
+    };
+    let pin = PinPrompt::Pinentry(Pinentry::new(program))
+        .ask(&request)
+        .await?;
+    ensure!(pin.expose() == b"123456");
+    let commands = fs::read_to_string(&log).context("reading command log")?;
+    let description = commands
+        .lines()
+        .find(|line| line.starts_with("SETDESC "))
+        .context("no SETDESC")?;
+    ensure!(description.len() <= 1000, "{} bytes", description.len());
     Ok(())
 }

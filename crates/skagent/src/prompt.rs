@@ -76,11 +76,19 @@ impl PinRequest<'_> {
         text
     }
 
-    /// Description for the pinentry dialog.
+    /// Description for the pinentry dialog: as long as one Assuan line
+    /// takes, what the request is for shortened first, then the key's name
+    /// ([`fitting_description`]). What follows them stays whole.
     #[must_use]
     pub fn pinentry_description(&self) -> String {
-        let mut text = format!("Enter the PIN of the security key holding\n{}", self.key);
-        if let Some(purpose) = self.purpose {
+        fitting_description(self.key, self.purpose, |key, purpose| {
+            self.description(key, purpose)
+        })
+    }
+
+    fn description(&self, key: &str, purpose: Option<&str>) -> String {
+        let mut text = format!("Enter the PIN of the security key holding\n{key}");
+        if let Some(purpose) = purpose {
             text.push_str("\n\nRequest: ");
             text.push_str(purpose);
             text.push('.');
@@ -114,14 +122,85 @@ impl ConfirmRequest<'_> {
         format!("Use {} to {}? Then touch the key", self.key, self.purpose)
     }
 
-    /// Description for the pinentry dialog.
+    /// Description for the pinentry dialog, fitted to one Assuan line like
+    /// [`PinRequest::pinentry_description`].
     #[must_use]
     pub fn pinentry_description(&self) -> String {
-        format!(
-            "Use the security key holding\n{}\n\nRequest: {}.\n\nThen touch the key when it blinks.",
-            self.key, self.purpose
-        )
+        fitting_description(self.key, Some(self.purpose), |key, purpose| {
+            format!(
+                "Use the security key holding\n{key}\n\nRequest: {}.\n\nThen touch the key \
+                 when it blinks.",
+                purpose.unwrap_or_default()
+            )
+        })
     }
+}
+
+/// The longest description `compose` makes of `key` and `purpose` that fits
+/// one Assuan line (`SETDESC`): whole if it fits, else with `purpose` cut
+/// short (`…`), and only if that isn't enough, `key` too. Text from another
+/// machine can be long in bytes (names of up to 64 characters of up to 4
+/// bytes each, up to 16 hops), and a line too long would fail the request.
+/// If nothing fits, the shortest is returned, and sending it fails.
+#[must_use]
+pub fn fitting_description(
+    key: &str,
+    purpose: Option<&str>,
+    compose: impl Fn(&str, Option<&str>) -> String,
+) -> String {
+    let fits = |text: &String| crate::pinentry::fits_line("SETDESC", text);
+    let whole = compose(key, purpose);
+    if fits(&whole) {
+        return whole;
+    }
+    let shortened_purpose = |kept: usize| {
+        let purpose = purpose.map(|purpose| cut(purpose, kept));
+        compose(key, purpose.as_deref())
+    };
+    let purpose_chars = purpose.map_or(0, |purpose| purpose.chars().count());
+    if let Some(text) = longest(purpose_chars, &shortened_purpose, &fits) {
+        return text;
+    }
+    let shortened_key = |kept: usize| {
+        let purpose = purpose.map(|purpose| cut(purpose, 0));
+        compose(&cut(key, kept), purpose.as_deref())
+    };
+    let key_chars = key.chars().count();
+    longest(key_chars, &shortened_key, &fits).unwrap_or_else(|| shortened_key(0))
+}
+
+/// `make(kept)` for the largest `kept` up to `most` whose text `fits`, if
+/// any does. The texts grow with `kept`.
+fn longest(
+    most: usize,
+    make: &impl Fn(usize) -> String,
+    fits: &impl Fn(&String) -> bool,
+) -> Option<String> {
+    let (mut low, mut high) = (0_usize, most);
+    let mut best = None;
+    while low <= high {
+        let middle = low.saturating_add(high.saturating_sub(low) / 2);
+        let text = make(middle);
+        if fits(&text) {
+            best = Some(text);
+            low = middle.saturating_add(1);
+        } else if let Some(lower) = middle.checked_sub(1) {
+            high = lower;
+        } else {
+            break;
+        }
+    }
+    best
+}
+
+/// The first `kept` characters of `text`, and `…` if there were more.
+fn cut(text: &str, kept: usize) -> String {
+    let mut characters = text.chars();
+    let mut shortened: String = characters.by_ref().take(kept).collect();
+    if characters.next().is_some() {
+        shortened.push('…');
+    }
+    shortened
 }
 
 /// The user didn't agree: they said no, closed the dialog, or let it time
