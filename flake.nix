@@ -191,6 +191,9 @@
                   SKAGENT_TEST_PINENTRY_TTY = lib.getExe' pkgs.pinentry-tty "pinentry-tty";
                   # A TPM 2.0 simulator for skagent-tpm's tests.
                   SKAGENT_TEST_SWTPM = lib.getExe' pkgs.swtpm "swtpm";
+                  # The property tests' inputs, the same in every build;
+                  # outside of nix, every run draws new ones.
+                  PROPTEST_RNG_SEED = "20261220";
                 };
                 mkDerivation = systemLibraries;
                 package-func.args.src = cargoSourceForCrane;

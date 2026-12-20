@@ -61,6 +61,7 @@ zbus.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 # A pseudo-terminal for a real pinentry (tests/pinentry_tty.rs).
 rustix = { workspace = true, features = ["pty"] }
 # Paused time for the logind retry loop.

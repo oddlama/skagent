@@ -14,5 +14,8 @@ serde_json.workspace = true
 skagent-secret.workspace = true
 toml.workspace = true
 
+[dev-dependencies]
+proptest.workspace = true
+
 [lints]
 workspace = true
