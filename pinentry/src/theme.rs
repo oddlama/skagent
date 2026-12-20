@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use gpui::{FontFeatures, Hsla, Pixels, SharedString, px, rgba};
+use gpui::{FontFeatures, Hsla, Pixels, Rgba, SharedString, px, rgba};
 use skagent_popup::style::{Appearance, Color, Palette, SCALE_PERCENT, Style};
 
 /// The design's font for text, bundled with the package.
@@ -11,6 +11,15 @@ pub const DESIGN_FONT: &str = "Inter";
 
 /// The design's font for commands and fingerprints, bundled with the package.
 pub const DESIGN_MONO: &str = "JetBrains Mono";
+
+/// A control under the pointer, or held down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shade {
+    /// Under the pointer.
+    Hovered,
+    /// Pressed: a step further.
+    Pressed,
+}
 
 /// Light or dark.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,13 +184,39 @@ fn features(configured: &std::collections::BTreeMap<String, u32>) -> FontFeature
 }
 
 impl Theme {
-    /// `fill` under the pointer: a shade darker in light mode, lighter in
-    /// dark mode.
+    /// A filled control's `fill` under the pointer or pressed: 6 % darker
+    /// a step in light mode, lighter in dark, as CSS's `brightness()`
+    /// makes it (its hue stays).
     #[must_use]
-    pub fn hovered(&self, fill: Hsla) -> Hsla {
+    pub fn filled(&self, fill: Hsla, shade: Shade) -> Hsla {
+        let step = match shade {
+            Shade::Hovered => 0.06,
+            Shade::Pressed => 0.12,
+        };
+        let factor = match self.mode {
+            Mode::Light => 1. - step,
+            Mode::Dark => 1. + step,
+        };
+        let rgb = Rgba::from(fill);
+        Hsla::from(Rgba {
+            r: (rgb.r * factor).clamp(0., 1.),
+            g: (rgb.g * factor).clamp(0., 1.),
+            b: (rgb.b * factor).clamp(0., 1.),
+            a: rgb.a,
+        })
+    }
+
+    /// A quiet control's `fill` (the Close button) under the pointer or
+    /// pressed: a step darker in light mode, lighter in dark, or two.
+    #[must_use]
+    pub fn quiet(&self, fill: Hsla, shade: Shade) -> Hsla {
+        let step = match shade {
+            Shade::Hovered => 0.033,
+            Shade::Pressed => 0.066,
+        };
         let shift = match self.mode {
-            Mode::Light => -0.06,
-            Mode::Dark => 0.06,
+            Mode::Light => -step,
+            Mode::Dark => step,
         };
         Hsla {
             l: (fill.l + shift).clamp(0., 1.),

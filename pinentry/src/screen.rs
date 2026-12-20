@@ -17,7 +17,7 @@ use std::time::Duration;
 use jiff::Zoned;
 use skagent_popup::{
     Batched, Caller, CommandLine, Counted, Failure, Forwarded, Grant, Granted, Host, Key, Mistake,
-    Request, Requester, Scope, SecurityKey, State, TouchPolicy, UsedUp, Wait, Warning,
+    ReplugStep, Request, Requester, Scope, SecurityKey, State, TouchPolicy, UsedUp, Wait, Warning,
 };
 
 /// Final screens stay this long before the next request or the end.
@@ -369,13 +369,16 @@ pub enum Slot {
         /// `Touch Desk 5C NFC`.
         text: String,
     },
-    /// Plug a security key in, or plug it in again.
+    /// Plug a security key in, plug it in again, or unplug it first.
     Plug {
         /// `Plug in Desk 5C NFC`.
         text: String,
-        /// The wait's countdown on the slot's outline. None for a re-plug,
-        /// and from an agent that doesn't say: a still dashed outline.
+        /// The wait's countdown on the slot's outline. None for a re-plug
+        /// nobody waits for, and from an agent that doesn't say: a still
+        /// dashed outline.
         fuse: Option<Fuse>,
+        /// Unplug it: the struck-through plug.
+        unplug: bool,
     },
     /// The security key is looked for.
     Looking {
@@ -413,13 +416,15 @@ impl Slot {
     pub fn looks_like(&self, other: &Self) -> bool {
         match (self, other) {
             (
-                Self::Plug { text, fuse },
+                Self::Plug { text, fuse, unplug },
                 Self::Plug {
                     text: other_text,
                     fuse: other_fuse,
+                    unplug: other_unplug,
                 },
             ) => {
                 text == other_text
+                    && unplug == other_unplug
                     && fuse.map(|fuse| fuse.total) == other_fuse.map(|fuse| fuse.total)
             }
             _ => self == other,
@@ -509,13 +514,16 @@ pub enum NoteIcon {
     Link,
 }
 
-/// Text on a note's line: words, or a command set apart.
+/// Text on a note's line or row: words, bold words, or a command set
+/// apart.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Span {
     /// The text.
     pub text: String,
     /// A command, monospaced on a chip.
     pub code: bool,
+    /// Semibold: what a row is about.
+    pub strong: bool,
 }
 
 impl Span {
@@ -523,6 +531,7 @@ impl Span {
         Self {
             text: text.into(),
             code: false,
+            strong: false,
         }
     }
 
@@ -532,6 +541,16 @@ impl Span {
         Self {
             text: text.into().replace('-', "-\u{2060}"),
             code: true,
+            strong: false,
+        }
+    }
+
+    /// Semibold words.
+    fn strong(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            code: false,
+            strong: true,
         }
     }
 }
@@ -547,8 +566,9 @@ pub fn line_text(spans: &[Span]) -> String {
 pub struct NoteRow {
     /// Its icon.
     pub icon: RowIcon,
-    /// What it says.
-    pub text: String,
+    /// What it says: a row that only says what it is about is bold; one
+    /// that says more starts bold.
+    pub spans: Vec<Span>,
     /// Amber: forwarded requests.
     pub warning: bool,
 }
@@ -560,6 +580,8 @@ pub enum RowIcon {
     Warning,
     /// An unplugged plug.
     Unplugged,
+    /// `i`: a cause, and what to do about it.
+    Info,
 }
 
 /// A row of Details.
@@ -643,6 +665,9 @@ pub enum Face {
         /// Whether it is a YubiKey.
         yubikey: bool,
     },
+    /// This machine, on the device tint: where the machine, not the
+    /// security key, is what the screen is about.
+    Machine,
 }
 
 /// How the picture is framed.
@@ -1275,7 +1300,9 @@ impl Note {
             self.warning = true;
             self.rows.push(NoteRow {
                 icon: RowIcon::Warning,
-                text: "Also when a remote host asks through a forwarded agent".to_owned(),
+                spans: vec![Span::strong(
+                    "Also when a remote host asks through a forwarded agent",
+                )],
                 warning: true,
             });
         }
@@ -1558,7 +1585,10 @@ impl<'state> Context<'state> {
                 if *detached {
                     note.rows.push(NoteRow {
                         icon: RowIcon::Unplugged,
-                        text: format!("Also while {} is unplugged", self.the_key()),
+                        spans: vec![Span::strong(format!(
+                            "Also while {} is unplugged",
+                            self.the_key()
+                        ))],
                         warning: false,
                     });
                 }
@@ -1606,7 +1636,10 @@ impl<'state> Context<'state> {
                 if *detached {
                     note.rows.push(NoteRow {
                         icon: RowIcon::Unplugged,
-                        text: format!("Also while {} is unplugged", self.the_key()),
+                        spans: vec![Span::strong(format!(
+                            "Also while {} is unplugged",
+                            self.the_key()
+                        ))],
                         warning: false,
                     });
                 }
@@ -1807,6 +1840,9 @@ impl<'state> Context<'state> {
                 }
             }
         }
+        if let Some(covers) = self.covers_row() {
+            row("Covers", Value::Text(covers));
+        }
         if let Some(ends) = self.ends_row() {
             row("Ends", Value::Text(ends));
         }
@@ -1814,6 +1850,36 @@ impl<'state> Context<'state> {
             row("Security key", security_key_value(security_key));
         }
         rows
+    }
+
+    /// What a grant covers, as the agent knows it: logins, and signatures
+    /// of any namespace, from where.
+    fn covers_row(&self) -> Option<String> {
+        let what = |scope: &Scope| match (scope.logins, scope.signatures) {
+            (true, true) => "Logins and all SSH signatures (git commits, tags, files)",
+            (true, false) => "Logins",
+            (false, true) => "All SSH signatures (git commits, tags, files)",
+            (false, false) => "Nothing",
+        };
+        let whence = |scope: &Scope| {
+            if scope.forwarded {
+                "from this machine and through forwarded agents"
+            } else {
+                "from this machine"
+            }
+        };
+        Some(match &self.grant?.what {
+            Granted::NoTouch { scope } | Granted::Unlock { scope, .. } => {
+                format!("{}, {}", what(scope), whence(scope))
+            }
+            Granted::Batch {
+                of: Batched::Signatures { scope },
+                ..
+            } => format!("{}, for this command", what(scope)),
+            Granted::Batch {
+                of: Batched::Files, ..
+            } => "The files this command decrypts".to_owned(),
+        })
     }
 
     /// What ends a grant, all of it, and when at the latest.
@@ -2249,6 +2315,39 @@ fn grouped(serial: u32) -> String {
 }
 
 impl Screen {
+    /// The message line, and while the popup hasn't the keyboard on a
+    /// screen that asks for the PIN, what to do about it: a PIN typed now
+    /// would go to the window behind. Alone "Click the field to type
+    /// here"; after the screen's own message a second line, both full
+    /// sentences ("Wrong PIN, 6 tries left." "Click the field to type
+    /// again."). At most two lines.
+    #[must_use]
+    pub fn messages(&self, keyboard: bool) -> Vec<Message> {
+        let asks_pin = matches!(self.slot, Slot::Pin { .. });
+        if keyboard || !asks_pin {
+            return self.message.iter().cloned().collect();
+        }
+        let sentence = |message: &Message| Message {
+            text: if message.text.ends_with(['.', '?', '!']) {
+                message.text.clone()
+            } else {
+                format!("{}.", message.text)
+            },
+            tone: message.tone,
+        };
+        match &self.message {
+            None => vec![Message::neutral("Click the field to type here")],
+            Some(wrong) if wrong.tone == Tone::Error => vec![
+                sentence(wrong),
+                Message::neutral("Click the field to type again."),
+            ],
+            Some(message) => vec![
+                sentence(message),
+                Message::neutral("Click the field to type here."),
+            ],
+        }
+    }
+
     /// The screen for `state`, arrived just now.
     #[must_use]
     pub fn of(state: &State) -> Self {
@@ -2293,6 +2392,7 @@ impl Screen {
             Slot::Plug {
                 text,
                 fuse: Some(fuse),
+                ..
             } => said.push(format!("{text}, {} left", crate::fuse::spoken(fuse.left))),
             Slot::Touch { text, .. } | Slot::Plug { text, .. } | Slot::Looking { text } => {
                 said.push(text.clone());
@@ -2312,7 +2412,7 @@ impl Screen {
             said.push(text_of(&note.title));
             said.extend(note.lines.iter().map(|line| line_text(line)));
             said.extend(note.copy.clone());
-            said.extend(note.rows.iter().map(|row| row.text.clone()));
+            said.extend(note.rows.iter().map(|row| line_text(&row.spans)));
             said.extend(note.foot.iter().cloned());
         }
         said.into_iter()
@@ -2580,6 +2680,7 @@ fn compose(state: &State, now: (&Zoned, Hours)) -> Screen {
                     Slot::Plug {
                         text,
                         fuse: Fuse::of(wait.as_ref()),
+                        unplug: false,
                     },
                 )
             }
@@ -2612,6 +2713,7 @@ fn compose(state: &State, now: (&Zoned, Hours)) -> Screen {
                 Slot::Plug {
                     text,
                     fuse: Fuse::of(wait.as_ref()),
+                    unplug: false,
                 },
             );
             if request.is_none() && key.is_none() {
@@ -2630,7 +2732,8 @@ fn compose(state: &State, now: (&Zoned, Hours)) -> Screen {
             security_key,
             tries_left,
             request,
-            ..
+            step,
+            wait,
         } => {
             let context = Context::new(request.as_ref(), key.as_ref(), security_key.as_ref());
             let message = match tries_left {
@@ -2640,13 +2743,25 @@ fn compose(state: &State, now: (&Zoned, Hours)) -> Screen {
                 ),
                 None => "3 wrong PINs in a row".to_owned(),
             };
+            let named = context.named();
+            // One step at a time in the slot, one fuse across both; the
+            // picture is the key there, then gone. Nobody waiting: one
+            // step, as before.
+            let (frame, text, unplug) = match (wait, step) {
+                (None, _) => (Frame::Tile, format!("Reinsert {named}"), false),
+                (Some(_), ReplugStep::Unplug) => (Frame::Tile, format!("Unplug {named}"), true),
+                (Some(_), ReplugStep::PlugIn) => {
+                    (Frame::Dashed, format!("Plug {named} back in"), false)
+                }
+            };
             Screen {
                 message: Some(Message::warning(message)),
                 ..context.asking(
-                    one(security_key.as_ref(), Frame::Tile, Some(Badge::Replug)),
+                    one(security_key.as_ref(), frame, Some(Badge::Replug)),
                     Slot::Plug {
-                        text: format!("Reinsert {}", context.named()),
-                        fuse: None,
+                        text,
+                        fuse: Fuse::of(wait.as_ref()),
+                        unplug,
                     },
                 )
             }
@@ -2760,17 +2875,25 @@ fn compose(state: &State, now: (&Zoned, Hours)) -> Screen {
     }
 }
 
-/// The PIN, for a request or to load keys.
+/// The PIN, for a request or to load keys. After a reinsertion no PIN was
+/// wrong: the tries left are the message, in amber, on a field as before.
 fn pin(context: &Context<'_>, mistake: Option<Mistake>) -> Screen {
-    let tone = match (mistake, context.warning()) {
+    let wrong = mistake.filter(|mistake| !mistake.replugged);
+    let tone = match (wrong, context.warning()) {
         (Some(_), _) => Field::Error,
         (None, true) => Field::Warning,
         (None, false) => Field::Normal,
     };
     Screen {
-        message: mistake.map(|mistake| Message {
-            text: wrong_pin(mistake.tries_left),
-            tone: Tone::Error,
+        message: mistake.map(|mistake| {
+            if mistake.replugged {
+                Message::warning(counted(mistake.tries_left, "try left", "tries left"))
+            } else {
+                Message {
+                    text: wrong_pin(mistake.tries_left),
+                    tone: Tone::Error,
+                }
+            }
         }),
         ..context.asking(
             one(context.security_key, Frame::Tile, None),
@@ -2907,7 +3030,14 @@ fn any_key(
             true,
         )
     };
-    let mut screen = context.asking(picture, Slot::Plug { text, fuse });
+    let mut screen = context.asking(
+        picture,
+        Slot::Plug {
+            text,
+            fuse,
+            unplug: false,
+        },
+    );
     screen.message = message;
     // Several keys would do: all of them in the footer, `🐙🖊️ github-work,
     // github-sign`. Age identities have no labels of their own.
@@ -2945,7 +3075,19 @@ fn failed(
 ) -> Screen {
     let context = Context::new(request, key, security_key);
     if let Some((headline, line, note)) = to_act_on(&context, reason, (asked_for, used_up)) {
-        return context.stays(headline, Plain::error(line), note);
+        let screen = context.stays(headline, Plain::error(line), note);
+        if reason == Failure::BootStateChanged {
+            // The machine is the cause, not the security key.
+            return Screen {
+                picture: Picture::One(Tile {
+                    face: Face::Machine,
+                    frame: Frame::Tile,
+                    badge: Some(Badge::Failed),
+                }),
+                ..screen
+            };
+        }
+        return screen;
     }
     let named = security_key.map_or_else(|| "The security key".to_owned(), in_text);
     let label = key.map_or("the key", |key| key.label.as_str());
@@ -3088,18 +3230,7 @@ fn to_act_on(
         Failure::BootStateChanged => (
             context.doing.failed(),
             format!("This machine’s Secure Boot state changed since {label} was made"),
-            Note::info(
-                format!("{label} works only in the Secure Boot state it was made in."),
-                vec![vec![
-                    Span::text(format!(
-                        "Nothing was asked of {the_key}. Booting as when {label} was made brings \
-                         it back: Secure Boot on, the same databases, a dock in or out as then. \
-                         After an update of the databases or the firmware, make a new one with "
-                    )),
-                    Span::code("skagent ssh new --host"),
-                    Span::text(format!(" and replace {label} on your servers.")),
-                ]],
-            ),
+            boot_state_changed(label),
         ),
         Failure::Unplugged
         | Failure::Refused
@@ -3115,6 +3246,49 @@ fn to_act_on(
         | Failure::Other => return None,
     };
     Some(acted_on)
+}
+
+/// The card for a key of `label` whose machine boots in another Secure
+/// Boot state than it was made in: amber, as a boot nobody chose would
+/// leave it. What the user can undo, what they can't, and what nobody
+/// chose.
+fn boot_state_changed(label: &str) -> Note {
+    let cause = |question: &str, then: Vec<Span>| NoteRow {
+        icon: RowIcon::Info,
+        spans: std::iter::once(Span::strong(question))
+            .chain(then)
+            .collect(),
+        warning: false,
+    };
+    Note {
+        icon: NoteIcon::Shield,
+        warning: true,
+        title: vec![Words::target(
+            format!("{label} works only in the Secure Boot state it was made in."),
+            Breaks::Spaces,
+        )],
+        rows: vec![
+            cause(
+                "Turned Secure Boot off, or booted from something else?",
+                vec![Span::text(
+                    " Turn it back on and boot as before, with a dock in or out as then. The \
+                     key comes back.",
+                )],
+            ),
+            cause(
+                "A firmware update changed Secure Boot’s databases?",
+                vec![
+                    Span::text(" Then it won’t. Make a new one with "),
+                    Span::code("skagent ssh new --host"),
+                    Span::text(format!(" and replace {label} on your servers.")),
+                ],
+            ),
+        ],
+        foot: vec![
+            "Neither? Someone may have booted this machine another way. Look twice.".to_owned(),
+        ],
+        ..Note::info("", Vec::new())
+    }
 }
 
 /// The card for an answer changed on its way from `the_key`: look twice.

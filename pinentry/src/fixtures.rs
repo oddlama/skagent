@@ -20,7 +20,7 @@ pub fn preview_time() -> Zoned {
 }
 
 /// The screens, by name.
-pub const NAMES: [&str; 71] = [
+pub const NAMES: [&str; 76] = [
     "finding",
     "finding-unknown",
     "pin",
@@ -45,6 +45,11 @@ pub const NAMES: [&str; 71] = [
     "no-key-unknown",
     "no-key-ending",
     "replug",
+    "replug-unplug",
+    "replug-plug-in",
+    "pin-after-replug",
+    "failed-not-replugged",
+    "pin-grant-logins-details",
     "locked",
     "new-pin",
     "timeout",
@@ -282,11 +287,18 @@ fn signing(name: &str) -> Option<State> {
             request: github(),
             security_key: (name == "finding").then(desk),
         },
-        "pin" | "pin-details" | "wrong-pin" => State::Pin {
+        "pin" | "pin-details" | "wrong-pin" | "pin-after-replug" => State::Pin {
             key: octopus(),
             request: github(),
             security_key: Some(desk()),
-            mistake: (name == "wrong-pin").then_some(Mistake::wrong(6)),
+            mistake: match name {
+                "wrong-pin" => Some(Mistake::wrong(6)),
+                "pin-after-replug" => Some(Mistake {
+                    tries_left: 5,
+                    replugged: true,
+                }),
+                _ => None,
+            },
             grant: None,
             warning: None,
         },
@@ -394,13 +406,22 @@ fn waiting(name: &str) -> Option<State> {
                 _ => 7,
             })),
         },
-        "replug" => State::Replug {
+        "replug" | "replug-unplug" | "replug-plug-in" => State::Replug {
             key: Some(octopus()),
             security_key: Some(desk()),
             tries_left: Some(5),
             request: Some(github()),
-            step: ReplugStep::Unplug,
-            wait: None,
+            step: if name == "replug-plug-in" {
+                ReplugStep::PlugIn
+            } else {
+                ReplugStep::Unplug
+            },
+            // One wait across both steps.
+            wait: match name {
+                "replug-unplug" => Some(wait(112)),
+                "replug-plug-in" => Some(wait(91)),
+                _ => None,
+            },
         },
         "locked" => State::Locked {
             key: Some(octopus()),
@@ -665,6 +686,12 @@ fn granting(name: &str) -> Option<State> {
         "pin-grant-logins" | "pin-grant-signatures" | "pin-grant-forwarded" => {
             pin_with(octopus(), github(), (Some(no_touch(name)), None))
         }
+        // Details with what the grant covers.
+        "pin-grant-logins-details" => pin_with(
+            octopus(),
+            github(),
+            (Some(no_touch("pin-grant-logins")), None),
+        ),
         "touch-grant-logins" | "touch-grant-signatures" | "touch-grant-forwarded" => {
             touch_with(octopus(), github(), (Some(no_touch(name)), None))
         }
@@ -780,6 +807,7 @@ fn making(name: &str) -> Option<State> {
         "failed-boot-state-changed" => {
             failing(Some(this_machine), github(), Failure::BootStateChanged)
         }
+        "failed-not-replugged" => failing(Some(octopus()), github(), Failure::NotReplugged),
         "new-pin-other-make" => State::NewPin {
             key: Some(octopus()),
             security_key: Some(SecurityKey::named("Nitrokey 3")),

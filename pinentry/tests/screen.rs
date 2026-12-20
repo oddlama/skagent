@@ -1465,3 +1465,125 @@ fn final_screens_end_their_request() -> Result<()> {
     ensure!(finals > 5, "{finals} final screens");
     Ok(())
 }
+
+/// Reinserting waited for: unplug first, the key's tile there, then plug it
+/// back in, the tile dashed; one fuse across both, the tries left above.
+/// Nobody waiting: one step, as before.
+#[test]
+fn a_reinsertion_waited_for_takes_two_steps_on_one_fuse() -> Result<()> {
+    let wait = |left| Wait {
+        total_ms: 120_000,
+        left_ms: left,
+    };
+    let unplug = Screen::of(&replug(
+        ReplugStep::Unplug,
+        Some(wait(120_000)),
+        Some(github()),
+    ));
+    ensure!(slot_text(&unplug)? == "Unplug Desk 5C NFC");
+    ensure!(matches!(
+        unplug.slot,
+        Slot::Plug { fuse: Some(Fuse { total, .. }), unplug: true, .. }
+            if total == Duration::from_secs(120)
+    ));
+    let plug_in = Screen::of(&replug(
+        ReplugStep::PlugIn,
+        Some(wait(90_000)),
+        Some(github()),
+    ));
+    ensure!(slot_text(&plug_in)? == "Plug Desk 5C NFC back in");
+    ensure!(matches!(
+        plug_in.slot,
+        Slot::Plug { fuse: Some(Fuse { left, .. }), unplug: false, .. }
+            if left == Duration::from_secs(90)
+    ));
+    for (screen, frame) in [(&unplug, Frame::Tile), (&plug_in, Frame::Dashed)] {
+        let Picture::One(tile) = &screen.picture else {
+            bail!("not one picture");
+        };
+        ensure!(tile.frame == frame && tile.badge == Some(Badge::Replug));
+        let message = screen.message.as_ref().context("no message")?;
+        ensure!(message.text == "3 wrong PINs in a row, 5 tries left");
+        ensure!(message.tone == Tone::Warning && screen.close == Close::Cancel);
+    }
+    let reinsert = Screen::of(&replug(ReplugStep::Unplug, None, Some(github())));
+    ensure!(matches!(
+        reinsert.slot,
+        Slot::Plug {
+            fuse: None,
+            unplug: false,
+            ..
+        }
+    ));
+    Ok(())
+}
+
+/// The PIN after a reinsertion: the tries left in amber, a field as before,
+/// no wrong PIN. One that ran out says the key wasn't plugged back in, and
+/// closes by itself.
+#[test]
+fn the_pin_after_a_reinsertion_says_the_tries_left() -> Result<()> {
+    let mut state = pin(github());
+    if let State::Pin { mistake, .. } = &mut state {
+        *mistake = Some(Mistake {
+            tries_left: 5,
+            replugged: true,
+        });
+    }
+    let screen = Screen::of(&state);
+    let message = screen.message.as_ref().context("no message")?;
+    ensure!(message.text == "5 tries left" && message.tone == Tone::Warning);
+    ensure!(matches!(
+        screen.slot,
+        Slot::Pin {
+            tone: Field::Normal,
+            ..
+        }
+    ));
+    let failed = Screen::of(&State::Failed {
+        key: Some(octopus()),
+        security_key: Some(desk()),
+        reason: Failure::NotReplugged,
+        request: Some(github()),
+        named: None,
+        used_up: None,
+    });
+    let (said, tone) = plain(&failed)?;
+    ensure!(read(&said) == "Desk 5C NFC wasn’t plugged back in" && tone == Tone::Error);
+    ensure!(failed.lingers.is_some() && failed.note.is_none());
+    Ok(())
+}
+
+/// Without the keyboard a screen asking for the PIN says how to type there,
+/// after its own message if it has one; with the keyboard, and on other
+/// screens, the message is as it is.
+#[test]
+fn without_the_keyboard_the_pin_says_to_click_the_field() -> Result<()> {
+    let empty = Screen::of(&pin(github()));
+    let said = |screen: &Screen, keyboard| -> Vec<(String, Tone)> {
+        screen
+            .messages(keyboard)
+            .into_iter()
+            .map(|message| (message.text, message.tone))
+            .collect()
+    };
+    ensure!(said(&empty, true).is_empty());
+    ensure!(said(&empty, false) == [("Click the field to type here".to_owned(), Tone::Neutral)]);
+    let mut state = pin(github());
+    if let State::Pin { mistake, .. } = &mut state {
+        *mistake = Some(Mistake::wrong(6));
+    }
+    let wrong = Screen::of(&state);
+    ensure!(said(&wrong, true) == [("Wrong PIN, 6 tries left".to_owned(), Tone::Error)]);
+    ensure!(
+        said(&wrong, false)
+            == [
+                ("Wrong PIN, 6 tries left.".to_owned(), Tone::Error),
+                ("Click the field to type again.".to_owned(), Tone::Neutral),
+            ]
+    );
+    // A touch takes no keyboard.
+    let touch = Screen::of(&touch(github(), Some(desk())));
+    ensure!(said(&touch, false) == said(&touch, true));
+    Ok(())
+}

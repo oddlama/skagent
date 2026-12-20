@@ -18,10 +18,10 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, ClipboardItem, Context, FocusHandle, Font, FontStyle, FontWeight, Hsla,
-    IntoElement, KeyDownEvent, LineCap, LineJoin, ModifiersChangedEvent, PathBuilder, PathStyle,
-    Pixels, Render, SharedString, StrokeOptions, StyledText, Subscription, TextRun, Transformation,
-    Window, WindowAppearance, WindowTextSystem, canvas, div, linear_color_stop, linear_gradient,
-    point, prelude::*, px, radians, size, svg,
+    IntoElement, KeyDownEvent, LineCap, LineJoin, ModifiersChangedEvent, MouseButton, PathBuilder,
+    PathStyle, Pixels, Render, SharedString, StrokeOptions, StyledText, Subscription, TextRun,
+    Transformation, Window, WindowAppearance, WindowTextSystem, canvas, div, linear_color_stop,
+    linear_gradient, point, prelude::*, px, radians, size, svg,
 };
 use skagent_popup::style::{DetailsKey, Style};
 use skagent_popup::{Queued, State};
@@ -42,7 +42,7 @@ use crate::screen::{
     Line, Look, Mark, Note, NoteIcon, NoteRow, Picture, Plain, Ring, RowIcon, Screen, Slot, Span,
     Tone, Value, Words, card_hint, glyph, text_of,
 };
-use crate::theme::{Fonts, Mode, Theme};
+use crate::theme::{Fonts, Mode, Shade, Theme};
 
 /// Short motions (pops, shakes) are over by then.
 const INTRO: Duration = Duration::from_millis(1200);
@@ -51,6 +51,9 @@ const INTRO: Duration = Duration::from_millis(1200);
 /// doesn't let it grow gets the popup without the card (the fingerprint is
 /// in Details all the same), rather than a popup that never says SHOWN.
 const GROWING: Duration = Duration::from_millis(600);
+
+/// How long a screen that closes by itself fades out.
+const FADE_OUT: Duration = Duration::from_millis(120);
 
 /// Details, open: the picture and the headline beside it.
 const DETAILS_PAD: f32 = 22.;
@@ -174,6 +177,9 @@ pub struct Popup {
     hours: Hours,
     /// The keyboard and the PIN field's caret.
     caret: Caret,
+    /// When the popup began to fade out: a screen that closes by itself
+    /// does, for [`FADE_OUT`]; Esc and Close leave at once.
+    fading: Option<Instant>,
 }
 
 impl Popup {
@@ -221,6 +227,7 @@ impl Popup {
                 steady: false,
                 blinking: false,
             },
+            fading: None,
         }
     }
 
@@ -369,9 +376,19 @@ impl Popup {
                         cx.notify();
                     }
                 }
-                AfterLinger::Quit => cx.quit(),
+                AfterLinger::Quit => self.fade_out(cx),
             },
         }
+    }
+
+    /// Fades out, then quits: a screen that closes by itself.
+    fn fade_out(&mut self, cx: &mut Context<Self>) {
+        if self.fading.is_some() {
+            return;
+        }
+        self.fading = Some(Instant::now());
+        cx.notify();
+        Self::after(FADE_OUT, cx, |_, cx| cx.quit());
     }
 
     /// The pointer rests on the card under the popup (`over`), or left it:
@@ -538,8 +555,11 @@ impl Popup {
         };
         let mut order = Vec::new();
         match shown.screen.slot {
-            Slot::Pin { .. } => order.extend([Focus::Slot, Focus::Submit]),
-            Slot::TryAgain | Slot::Close => order.push(Focus::Slot),
+            // The empty PIN's submit does nothing: Tab passes it.
+            Slot::Pin { .. } if self.pin.as_ref().is_some_and(|pin| pin.chars() > 0) => {
+                order.extend([Focus::Slot, Focus::Submit]);
+            }
+            Slot::Pin { .. } | Slot::TryAgain | Slot::Close => order.push(Focus::Slot),
             Slot::None | Slot::Touch { .. } | Slot::Plug { .. } | Slot::Looking { .. } => {}
         }
         if shown.screen.has_details() {
@@ -648,20 +668,11 @@ impl Render for Popup {
         let theme = Theme::styled(&self.style, mode, &self.fonts);
         let viewport = f32::from(window.viewport_size().height) / theme.scale;
         let caret = self.caret_now(window, cx);
-        let root = div()
-            .id("popup")
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key_down))
-            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
-                this.modifiers_changed(event, cx);
-            }))
-            .w(theme.px(WIDTH))
-            .h(theme.px(viewport.max(HEIGHT)))
-            .flex()
-            .flex_col()
-            .font_family(theme.font.clone())
-            .font_features(theme.font_features.clone())
-            .text_color(theme.text);
+        let faded = self.fading.map_or(1., |since| {
+            window.request_animation_frame();
+            1. - fraction(since.elapsed(), FADE_OUT)
+        });
+        let root = self.root(&theme, (viewport, faded), cx);
         let Some(shown) = self.shown.as_mut() else {
             return root;
         };
@@ -737,6 +748,42 @@ impl Render for Popup {
         self.tell_shown_or_not(window, (grown, gave_up, agreed), cx);
         self.keep_burning(burns, cx);
         root
+    }
+}
+
+impl Popup {
+    /// The window's content: the keyboard's and the pointer's handlers,
+    /// the design's size, the theme's font, faded as far as `faded`.
+    fn root(
+        &self,
+        theme: &Theme,
+        (viewport, faded): (f32, f32),
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id("popup")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key_down))
+            // A click anywhere gives the PIN field the keyboard: what the
+            // field says to do while the window hasn't it.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.focus.focus(window, cx);
+                    cx.notify();
+                }),
+            )
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
+                this.modifiers_changed(event, cx);
+            }))
+            .w(theme.px(WIDTH))
+            .h(theme.px(viewport.max(HEIGHT)))
+            .flex()
+            .flex_col()
+            .font_family(theme.font.clone())
+            .font_features(theme.font_features.clone())
+            .text_color(theme.text)
+            .opacity(faded)
     }
 }
 
@@ -1199,31 +1246,41 @@ impl Drawn<'_> {
     }
 
     /// The line above the slot.
+    /// The message line, or two while the popup hasn't the keyboard for
+    /// the PIN ([`Screen::messages`]), just above the slot.
     fn message(&self) -> Option<gpui::Div> {
         let theme = self.theme;
         let screen = self.screen();
-        let message = screen.message.as_ref()?;
-        let color = match message.tone {
-            Tone::Error => theme.error_text,
-            Tone::Warning => theme.warning_text,
-            Tone::Neutral => theme.message_text,
-            Tone::Muted => theme.text_muted,
-        };
+        let messages = screen.messages(self.caret.is_some());
+        if messages.is_empty() {
+            return None;
+        }
+        let rows = u16::try_from(messages.len()).map_or(2., f32::from);
+        let lines = messages.into_iter().map(|message| {
+            let color = match message.tone {
+                Tone::Error => theme.error_text,
+                Tone::Warning => theme.warning_text,
+                Tone::Neutral => theme.message_text,
+                Tone::Muted => theme.text_muted,
+            };
+            div()
+                .h(theme.px(MESSAGE_LINE))
+                .text_color(color)
+                .truncate()
+                .child(message.text)
+        });
         Some(
             div()
                 .absolute()
-                .top(theme.px(SLOT_TOP - MESSAGE_GAP - MESSAGE_LINE))
+                .top(theme.px(SLOT_TOP - MESSAGE_GAP - MESSAGE_LINE * rows))
                 .left(theme.px(PAD_X))
                 .w(theme.px(CONTENT))
-                .h(theme.px(MESSAGE_LINE))
                 .text_size(theme.px(13.5))
                 .line_height(theme.px(MESSAGE_LINE))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(color)
                 .text_center()
-                .truncate()
                 .opacity(self.fade.of(|before| before.message == screen.message))
-                .child(message.text.clone()),
+                .children(lines),
         )
     }
 
@@ -1257,11 +1314,16 @@ impl Drawn<'_> {
             Slot::Plug {
                 text,
                 fuse: Some(fuse),
-            } => self.fuse_slot(text, *fuse),
+                unplug,
+            } => self.fuse_slot(text, *fuse, *unplug),
             // A re-plug, or an agent that doesn't say how long it waits:
             // still dashes.
-            Slot::Plug { text, fuse: None } => {
-                let glyph = svg().path("icons/plug.svg");
+            Slot::Plug {
+                text,
+                fuse: None,
+                unplug,
+            } => {
+                let glyph = svg().path(plug_icon(*unplug));
                 dashed_slot(
                     move_slot(theme, self.fitted.slot_small, glyph, theme.text, text),
                     theme,
@@ -1285,19 +1347,24 @@ impl Drawn<'_> {
                 .into_any_element()
             }
             Slot::TryAgain => focus_ring(
-                button("retry", theme.accent, theme.on_accent, theme)
-                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
-                    .child("Try again")
-                    .child(key_cap("Enter", true, theme)),
-                focused,
+                button(
+                    "retry",
+                    (theme.accent, theme.on_accent),
+                    Fill::Filled,
+                    theme,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
+                .child("Try again")
+                .child(key_cap("Enter", true, theme)),
+                (focused, 15.),
                 theme,
             ),
             Slot::Close => focus_ring(
-                button("quiet-close", theme.field, theme.text, theme)
+                button("quiet-close", (theme.field, theme.text), Fill::Quiet, theme)
                     .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
                     .child("Close")
                     .child(key_cap("Esc", false, theme)),
-                focused,
+                (focused, 15.),
                 theme,
             ),
         };
@@ -1307,7 +1374,7 @@ impl Drawn<'_> {
     /// The Plug slot of a wait: its dashed outline burns down like a fuse
     /// from the top centre, clockwise, the time written on it at the top
     /// right. In the last seconds fuse, end and time turn to the end colour.
-    fn fuse_slot(&self, text: &str, fuse: Fuse) -> AnyElement {
+    fn fuse_slot(&self, text: &str, fuse: Fuse, unplug: bool) -> AnyElement {
         let theme = self.theme;
         let left = fuse::left(fuse.left, self.received);
         let burnt = fuse::burnt(fuse.total, left);
@@ -1348,7 +1415,7 @@ impl Drawn<'_> {
             .text_color(time_ink)
             .whitespace_nowrap()
             .child(fuse::label(left));
-        let glyph = svg().path("icons/plug.svg");
+        let glyph = svg().path(plug_icon(unplug));
         div()
             .relative()
             .size_full()
@@ -1426,11 +1493,14 @@ impl Drawn<'_> {
             Field::Warning => theme.on_warning,
             Field::Normal | Field::Error => theme.on_accent,
         };
-        // The ring says where typing goes: only while the window has the
-        // keyboard. A wrong PIN's or a warning's ring stays, for what it
-        // says.
-        let ring = match (self.caret, tone) {
-            (None, Field::Normal) => theme.border,
+        // The field says where typing goes: white with the ring while the
+        // window has the keyboard; without it in its tone's fill with a
+        // plain ring, but a wrong PIN's or a warning's ring stays, for what
+        // it says.
+        let keyboard = self.caret.is_some();
+        let fill = if keyboard { theme.field_active } else { fill };
+        let ring = match (keyboard, tone) {
+            (false, Field::Normal) => theme.field_border,
             _ => ring,
         };
 
@@ -1440,9 +1510,12 @@ impl Drawn<'_> {
             0.
         };
         let text = self.typed_text(placeholder, ring);
-        let submit_focused = self.focused == Some(Focus::Submit);
+        let submit_focused = self.focused == Some(Focus::Submit) && self.typed > 0;
         let enabled = self.typed > 0;
-        let pressed = theme.hovered(button);
+        let (hovered, pressed) = (
+            theme.filled(button, Shade::Hovered),
+            theme.filled(button, Shade::Pressed),
+        );
         div()
             .relative()
             .left(theme.px(shake))
@@ -1466,13 +1539,15 @@ impl Drawn<'_> {
                     .rounded(theme.px(11.))
                     .bg(button)
                     .opacity(if enabled { 1. } else { 0.38 })
+                    .relative()
                     .when(enabled, |button| {
                         button
                             .cursor_pointer()
-                            .hover(move |style| style.bg(pressed))
+                            .hover(move |style| style.bg(hovered))
+                            .active(move |style| style.bg(pressed))
                     })
                     .when(submit_focused, |button| {
-                        button.border_2().border_color(theme.text)
+                        button.child(ring_outside(11., theme))
                     })
                     .flex()
                     .items_center()
@@ -1544,13 +1619,16 @@ impl Drawn<'_> {
                     .filter(|_| !self.details_open)
                     .map(|identity| identity_element(identity, theme)),
             )
+            // The legends are pills, 6 wide on each side: their row reaches 6
+            // past the content, so that the last word ends at its edge.
             .child(
                 div()
                     .ml_auto()
+                    .mr(theme.px(-6.))
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap(theme.px(18.))
+                    .gap(theme.px(6.))
                     .children(details)
                     .children(cancel),
             )
@@ -1696,7 +1774,7 @@ impl Drawn<'_> {
     /// A note's command, on a chip, and the button that copies it.
     fn note_copy(&self, command: String, cx: &mut Context<Popup>) -> gpui::Div {
         let theme = self.theme;
-        let field = theme.field;
+        let (field, pressed) = (theme.field, theme.pressed);
         div()
             .ml(theme.px(fit::NOTE_ICON + fit::NOTE_COLUMN_GAP))
             .mt(theme.px(fit::NOTE_COPY_TOP))
@@ -1724,20 +1802,12 @@ impl Drawn<'_> {
                     .rounded(theme.px(8.))
                     .cursor_pointer()
                     .hover(move |style| style.bg(field))
+                    .active(move |style| style.bg(pressed))
                     .flex()
                     .items_center()
                     .justify_center()
                     .on_click(cx.listener(move |this, _, _, cx| this.copy(&command, cx)))
-                    .child(
-                        svg()
-                            .path(if self.copied {
-                                "icons/done.svg"
-                            } else {
-                                "icons/copy.svg"
-                            })
-                            .size(theme.px(15.))
-                            .text_color(theme.text_muted),
-                    ),
+                    .child(copy_icon(self.copied, theme.text_muted, theme)),
             )
     }
 }
@@ -1787,7 +1857,9 @@ fn note_title(note: &Note, theme: &Theme) -> gpui::Div {
         )
 }
 
-/// A row across a note: its icon, and what it says in semibold.
+/// A row across a note: its icon, and what it says, bold where it says
+/// what it is about; a cause's further words in the secondary text, and
+/// commands on a chip.
 fn note_row(row: &NoteRow, theme: &Theme) -> gpui::Div {
     let color = if row.warning {
         theme.warning_text
@@ -1797,7 +1869,44 @@ fn note_row(row: &NoteRow, theme: &Theme) -> gpui::Div {
     let path = match row.icon {
         RowIcon::Warning => "icons/warning.svg",
         RowIcon::Unplugged => "icons/unplugged.svg",
+        RowIcon::Info => "icons/info.svg",
     };
+    let icon_color = if row.warning {
+        theme.warning_text
+    } else if row.icon == RowIcon::Info {
+        theme.text_secondary
+    } else {
+        theme.text
+    };
+    let text: String = row.spans.iter().map(|span| span.text.as_str()).collect();
+    let runs = row
+        .spans
+        .iter()
+        .map(|span| {
+            if span.code {
+                TextRun {
+                    background_color: Some(theme.mark),
+                    ..run(
+                        span.text.len(),
+                        font(theme, true, FontWeight::MEDIUM),
+                        theme.text,
+                    )
+                }
+            } else if span.strong {
+                run(
+                    span.text.len(),
+                    font(theme, false, FontWeight::SEMIBOLD),
+                    color,
+                )
+            } else {
+                run(
+                    span.text.len(),
+                    font(theme, false, FontWeight::NORMAL),
+                    theme.text_secondary,
+                )
+            }
+        })
+        .collect();
     div()
         .mt(theme.px(fit::NOTE_ROW_TOP))
         .flex()
@@ -1813,9 +1922,13 @@ fn note_row(row: &NoteRow, theme: &Theme) -> gpui::Div {
                 .h(theme.px(fit::NOTE_LINE))
                 .flex()
                 .items_center()
-                .child(svg().path(path).size(theme.px(18.)).text_color(color)),
+                .child(svg().path(path).size(theme.px(18.)).text_color(icon_color)),
         )
-        .child(div().w(theme.px(fit::NOTE_TEXT)).child(row.text.clone()))
+        .child(
+            div()
+                .w(theme.px(fit::NOTE_TEXT))
+                .child(StyledText::new(SharedString::from(text)).with_runs(runs)),
+        )
 }
 
 /// A note's divider and the lines under it.
@@ -1942,7 +2055,7 @@ fn fingerprint_block(
         None => format!("Host key fingerprint ({})", fingerprint.algorithm),
     };
     let whole = format!("{}:{}", fingerprint.algorithm, fingerprint.hash);
-    let field = theme.field;
+    let (field, pressed) = (theme.field, theme.pressed);
     div()
         .flex()
         .flex_col()
@@ -1965,20 +2078,12 @@ fn fingerprint_block(
                         .rounded(theme.px(8.))
                         .cursor_pointer()
                         .hover(move |style| style.bg(field))
+                        .active(move |style| style.bg(pressed))
                         .flex()
                         .items_center()
                         .justify_center()
                         .on_click(cx.listener(move |this, _, _, cx| this.copy(&whole, cx)))
-                        .child(
-                            svg()
-                                .path(if copied {
-                                    "icons/done.svg"
-                                } else {
-                                    "icons/copy.svg"
-                                })
-                                .size(theme.px(15.))
-                                .text_color(theme.warning_text),
-                        ),
+                        .child(copy_icon(copied, theme.warning_text, theme)),
                 ),
         )
         .child(
@@ -2041,16 +2146,37 @@ fn dashed_slot(slot: gpui::Div, theme: &Theme) -> gpui::Div {
         .border_color(theme.avatar_missing)
 }
 
-/// A button filling the slot, `fill` with `ink`.
-fn button(id: &'static str, fill: Hsla, ink: Hsla, theme: &Theme) -> gpui::Stateful<gpui::Div> {
-    let hovered = theme.hovered(fill);
+/// How a button's fill reacts to the pointer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fill {
+    /// The accent: 6 % and 12 % darker (lighter in dark).
+    Filled,
+    /// Close: a step and two.
+    Quiet,
+}
+
+/// A button filling the slot, `fill` with `ink`: hovered and pressed as
+/// `kind` says.
+fn button(
+    id: &'static str,
+    (fill, ink): (Hsla, Hsla),
+    kind: Fill,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let shade = |shade| match kind {
+        Fill::Filled => theme.filled(fill, shade),
+        Fill::Quiet => theme.quiet(fill, shade),
+    };
+    let (hovered, pressed) = (shade(Shade::Hovered), shade(Shade::Pressed));
     div()
         .id(id)
+        .relative()
         .size_full()
         .rounded(theme.px(15.))
         .bg(fill)
         .cursor_pointer()
         .hover(move |style| style.bg(hovered))
+        .active(move |style| style.bg(pressed))
         .text_color(ink)
         .flex()
         .items_center()
@@ -2060,13 +2186,48 @@ fn button(id: &'static str, fill: Hsla, ink: Hsla, theme: &Theme) -> gpui::State
         .font_weight(FontWeight::SEMIBOLD)
 }
 
-/// `element` with a ring when Tab put the keyboard on it.
-fn focus_ring(element: gpui::Stateful<gpui::Div>, focused: bool, theme: &Theme) -> AnyElement {
+/// `element`, whose corners are `radius`, with a ring when Tab put the
+/// keyboard on it.
+fn focus_ring(
+    element: gpui::Stateful<gpui::Div>,
+    (focused, radius): (bool, f32),
+    theme: &Theme,
+) -> AnyElement {
     element
         .when(focused, |element| {
-            element.border_2().border_color(theme.text)
+            element.child(ring_outside(radius, theme))
         })
         .into_any_element()
+}
+
+/// Tab's ring around a control whose corners are `radius`: 2 px in the
+/// text colour, 2 px outside its shape, so it reads apart from the PIN
+/// field's accent ring. Its parent is `relative`.
+fn ring_outside(radius: f32, theme: &Theme) -> gpui::Div {
+    let out = -(RING_GAP + RING_WIDTH);
+    div()
+        .absolute()
+        .top(theme.px(out))
+        .left(theme.px(out))
+        .right(theme.px(out))
+        .bottom(theme.px(out))
+        .rounded(theme.px(radius + RING_GAP + RING_WIDTH))
+        .border_2()
+        .border_color(theme.text)
+}
+
+/// Tab's ring: its width, and how far outside the control.
+const RING_WIDTH: f32 = 2.;
+const RING_GAP: f32 = 2.;
+
+/// A copy button's icon: the check in green for a moment once it copied.
+fn copy_icon(copied: bool, ink: Hsla, theme: &Theme) -> gpui::Svg {
+    let (path, ink) = if copied {
+        ("icons/done.svg", theme.success_text)
+    } else {
+        ("icons/copy.svg", ink)
+    };
+    svg().path(path).size(theme.px(15.)).text_color(ink)
 }
 
 /// A key and what it does, in the footer: the cap first, like a legend.
@@ -2077,20 +2238,21 @@ fn legend(
     focused: bool,
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
-    let (text, field) = (theme.text, theme.field);
+    let (text, field, pressed) = (theme.text, theme.field, theme.pressed);
     div()
         .id(id)
+        .relative()
         .flex_none()
         .flex()
         .items_center()
         .gap(theme.px(6.))
-        .px(theme.px(2.))
-        .rounded(theme.px(5.))
+        .h(theme.px(22.))
+        .px(theme.px(6.))
+        .rounded(theme.px(7.))
         .cursor_pointer()
         .hover(move |style| style.text_color(text).bg(field))
-        .when(focused, |legend| {
-            legend.border_1().border_color(theme.accent)
-        })
+        .active(move |style| style.text_color(text).bg(pressed))
+        .when(focused, |legend| legend.child(ring_outside(7., theme)))
         .text_color(theme.text_secondary)
         .children(cap.map(|cap| key_cap(cap, false, theme)))
         .child(words)
@@ -2268,11 +2430,20 @@ fn paint_fuse(
     }
 }
 
+/// The Plug slot's glyph: a plug, or one struck through to unplug.
+const fn plug_icon(unplug: bool) -> &'static str {
+    if unplug {
+        "icons/unplugged.svg"
+    } else {
+        "icons/plug.svg"
+    }
+}
+
 /// A tile's fill.
 fn tint(face: &Face, theme: &Theme) -> Hsla {
     match face {
         Face::Emoji(_) => theme.avatar,
-        Face::Device { .. } => theme.device,
+        Face::Device { .. } | Face::Machine => theme.device,
     }
 }
 
@@ -2287,6 +2458,11 @@ fn face_element(face: &Face, side: f32, theme: &Theme) -> AnyElement {
         Face::Device { yubikey } => {
             device(side * 0.4, side * 0.62, *yubikey, theme).into_any_element()
         }
+        Face::Machine => div()
+            .text_size(theme.px(side * 0.55))
+            .line_height(theme.px(side * 0.6))
+            .child("💻")
+            .into_any_element(),
     }
 }
 

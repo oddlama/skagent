@@ -25,11 +25,13 @@ fn fitted(state: &State) -> Fitted {
     fit(&Screen::of(state), &Fixed)
 }
 
-/// How far a fitted screen's text may reach.
+/// How far a fitted screen's text may reach: above the most message lines
+/// it shows, which it does while the popup hasn't the keyboard.
 fn room(fitted: &Fitted) -> f32 {
     let screen = &fitted.screen;
-    if screen.message.is_some() {
-        SLOT_TOP - MESSAGE_GAP - MESSAGE_LINE
+    let lines = screen.messages(false).len();
+    if lines > 0 {
+        SLOT_TOP - MESSAGE_GAP - MESSAGE_LINE * f32::from(u8::try_from(lines).unwrap_or(u8::MAX))
     } else if screen.slot == Slot::None {
         FOOTER_TOP
     } else {
@@ -431,5 +433,34 @@ fn a_pins_dots_are_drawn_whole() -> Result<()> {
         "one more would fit"
     );
     ensure!(pin_dots(63) == most);
+    Ok(())
+}
+
+/// What a PIN screen says leaves room for the two message lines it shows
+/// while the popup hasn't the keyboard, also when it says a lot: nothing
+/// moves when the keyboard comes or goes, and nothing runs into them.
+#[test]
+fn a_full_pin_screen_leaves_room_for_two_message_lines() -> Result<()> {
+    let host = "build-runner-07.eu-central-1.compute.internal.example.com";
+    let via = "bastion-north-02.eu-central-1.compute.internal.example.com";
+    let caller = Caller {
+        command: Some(support::ran(
+            "",
+            "ansible-playbook -i inventories/production/hosts.yml site.yml --limit webservers",
+        )),
+        ..support::push()
+    };
+    let mut state = login("deploy", host, Some(via), Some(caller));
+    if let State::Pin { mistake, .. } = &mut state {
+        *mistake = Some(skagent_popup::Mistake::wrong(6));
+    }
+    let fitted = fitted(&state);
+    ensure!(fitted.screen.messages(false).len() == 2);
+    let two_lines = SLOT_TOP - MESSAGE_GAP - 2. * MESSAGE_LINE;
+    ensure!(
+        bottom(&fitted) <= two_lines,
+        "{} > {two_lines}",
+        bottom(&fitted)
+    );
     Ok(())
 }

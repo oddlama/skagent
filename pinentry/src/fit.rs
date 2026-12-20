@@ -443,10 +443,12 @@ pub fn bottom(fitted: &Fitted) -> f32 {
 }
 
 /// How far what the screen says may reach: to the message, the slot, or
-/// with neither to the footer.
+/// with neither to the footer. The message with the most lines it may show,
+/// so that nothing moves when the popup gets or loses the keyboard.
 fn limit(screen: &Screen) -> f32 {
-    let above = if screen.message.is_some() {
-        SLOT_TOP - MESSAGE_GAP - MESSAGE_LINE
+    let lines = screen.messages(false).len();
+    let above = if lines > 0 {
+        SLOT_TOP - MESSAGE_GAP - MESSAGE_LINE * count(lines)
     } else if screen.slot == Slot::None {
         FOOTER_TOP
     } else {
@@ -965,6 +967,25 @@ pub fn note_runs(spans: &[Span]) -> Vec<Run<'_>> {
         .collect()
 }
 
+/// The runs of a note's row: its bold words in the row's style, others as
+/// a line's, commands set apart.
+#[must_use]
+pub fn note_row_runs(spans: &[Span]) -> Vec<Run<'_>> {
+    spans
+        .iter()
+        .map(|span| Run {
+            text: &span.text,
+            style: if span.code {
+                Style::NoteCode
+            } else if span.strong {
+                Style::NoteRow
+            } else {
+                Style::NoteLine
+            },
+        })
+        .collect()
+}
+
 /// How many lines `runs` take on a note, one at least.
 fn note_lines(runs: &[Run<'_>], measure: &impl Measure) -> f32 {
     count(measure.lines(runs, NOTE_TEXT).max(1))
@@ -993,10 +1014,7 @@ pub fn note_height(note: &Note, measure: &impl Measure) -> f32 {
         height += NOTE_ROW_GAP + NOTE_COPY_TOP + NOTE_COPY;
     }
     for row in &note.rows {
-        let runs = [Run {
-            text: &row.text,
-            style: Style::NoteRow,
-        }];
+        let runs = note_row_runs(&row.spans);
         height += NOTE_ROW_GAP + NOTE_ROW_TOP + NOTE_LINE * note_lines(&runs, measure);
     }
     if !note.foot.is_empty() {

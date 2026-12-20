@@ -288,8 +288,11 @@ def pin(
     tries: int | None = None,
     grant: dict | None = None,
     warning: str | None = None,
+    replugged: bool = False,
 ) -> dict:
     mistake = None if tries is None else {"tries_left": tries}
+    if mistake is not None and replugged:
+        mistake["replugged"] = True
     state = {"name": "pin", "key": a_key, "request": request, "security_key": security_key, "mistake": mistake}
     if grant is not None:
         state["grant"] = grant
@@ -378,6 +381,9 @@ def queued(count: int) -> list[dict]:
 
 SEVEN = [OCTOPUS, PEN, SATELLITE, NO_EMOJI, key("🦉", "night-shift"), key("🐳", "containers"), key("🧪", "lab")]
 
+# What a variant types to say it is shot without a keyboard on the seat.
+NO_KEYBOARD = "(no keyboard)"
+
 # Every variant: its name, the state, the requests waiting behind it, and
 # what to type into it. In the order of the design's screens.
 VARIANTS: list[tuple[str, dict, list[dict], str]] = [
@@ -387,6 +393,13 @@ VARIANTS: list[tuple[str, dict, list[dict], str]] = [
     ("finding-agenix", finding(IDENTITY, AGENIX), [], ""),
     ("pin", pin(), [], ""),
     ("pin-typed", pin(), [], "12345"),
+    # Without a keyboard on the seat: the popup hasn't it, and says how to
+    # type into it.
+    ("pin-no-keyboard", pin(), [], NO_KEYBOARD),
+    ("wrong-pin-no-keyboard", pin(tries=6), [], NO_KEYBOARD),
+    ("pin-remote-unlocked-no-keyboard", pin(LAPTOP, REMOTE, warning=REMOTE_WARNING), [], NO_KEYBOARD),
+    # Tab past the empty PIN's submit and Details: its ring on Cancel.
+    ("pin-tab-cancel", pin(), [], "-k Tab -s 200 -k Tab"),
     ("pin-via-jump", pin(request=login(named("github.com"), named("jump.example.com"))), [], ""),
     # Forwarded on and on: the first host and how many more, the keys of
     # those nobody named on the card, all of them in Details.
@@ -491,6 +504,7 @@ VARIANTS: list[tuple[str, dict, list[dict], str]] = [
     ("pin-remote-unlocked", pin(LAPTOP, REMOTE, warning=REMOTE_WARNING), [], ""),
     ("touch-remote-unlocked", touch(LAPTOP, REMOTE, warning=REMOTE_WARNING), [], ""),
     ("pin-grant-details", pin(grant=no_touch(signatures=True)), [], "-M alt -m alt"),
+    ("pin-grant-logins-details", pin(grant=no_touch()), [], "-M alt -m alt"),
     # Failures to act on: they stay, with a card that says what to do.
     ("failed-no-credential", failed("no-credential", LAPTOP, request=CREATING), [], ""),
     ("failed-other-key", failed("other-security-key", None, NITROKEY, request=CREATING, named={"name": "test key two", "own_name": True}), [], ""),
@@ -582,6 +596,11 @@ VARIANTS: list[tuple[str, dict, list[dict], str]] = [
     ("any-key-halfway", any_key([OCTOPUS, OCTOPUS], [DESK, NANO], GIT, holders=[DESK, NANO], wait=waited(60)), [], ""),
     ("any-key-last-seconds", any_key([OCTOPUS, OCTOPUS], [DESK, NANO], GIT, holders=[DESK, NANO], wait=waited(7)), [], ""),
     ("replug", stuck("replug", tries_left=5), [], ""),
+    # Waited for: one step at a time, one fuse across both.
+    ("replug-unplug", stuck("replug", tries_left=5, step="unplug", wait=waited(110)), [], ""),
+    ("replug-plug-in", stuck("replug", tries_left=5, step="plug-in", wait=waited(89)), [], ""),
+    ("pin-after-replug", pin(tries=5, replugged=True), [], ""),
+    ("failed-not-replugged", failed("not-replugged"), [], ""),
     ("replug-tries-unknown", stuck("replug", tries_left=None), [], ""),
     # Dead ends.
     ("locked", stuck("locked"), [], ""),
@@ -710,8 +729,11 @@ shot_number = 0
 
 
 def shoot(path: str, command: str, typed: str = "", region: str = REGION) -> None:
-    """Runs the popup with `command`, lets it settle, and saves `region` of the output: the popup's window, or more."""
+    """Runs the popup with `command`, lets it settle, and saves `region` of the output: the popup's window, or more. `typed` NO_KEYBOARD: no keyboard on the seat."""
     global shot_number
+    keyboard_on_seat = typed != NO_KEYBOARD
+    if not keyboard_on_seat:
+        typed = ""
     shot_number += 1
     unit = f"popup-{shot_number}"
     machine.succeed(
@@ -725,13 +747,14 @@ def shoot(path: str, command: str, typed: str = "", region: str = REGION) -> Non
     # Not before: a keyboard there when GPUI starts makes it panic here
     # (docs/pinentry.md, where typing goes).
     keyboard = f"keyboard-{shot_number}"
-    machine.succeed(
-        f"systemd-run --unit {keyboard} --uid alice --setenv XDG_RUNTIME_DIR={RUNTIME}"
-        f" --setenv WAYLAND_DISPLAY={display} --setenv PATH=/run/current-system/sw/bin wtype -k Shift_L -s 120000"
-    )
-    machine.succeed(
-        f"for tenth in $(seq 1 100); do journalctl -u {unit} -o cat | grep -qF 'has the keyboard' && exit 0; sleep 0.1; done; exit 1"
-    )
+    if keyboard_on_seat:
+        machine.succeed(
+            f"systemd-run --unit {keyboard} --uid alice --setenv XDG_RUNTIME_DIR={RUNTIME}"
+            f" --setenv WAYLAND_DISPLAY={display} --setenv PATH=/run/current-system/sw/bin wtype -k Shift_L -s 120000"
+        )
+        machine.succeed(
+            f"for tenth in $(seq 1 100); do journalctl -u {unit} -o cat | grep -qF 'has the keyboard' && exit 0; sleep 0.1; done; exit 1"
+        )
     # The intro and the crossfade.
     machine.sleep(2)
     if typed:
@@ -742,7 +765,7 @@ def shoot(path: str, command: str, typed: str = "", region: str = REGION) -> Non
         on_display(f"wtype -k Shift_L -s 300 {keys}")
         machine.sleep(1)
     on_display(f"grim -g '{region}' {path}")
-    machine.succeed(f"systemctl stop {unit} {keyboard}")
+    machine.succeed(f"systemctl stop {unit}" + (f" {keyboard}" if keyboard_on_seat else ""))
     said = machine.succeed(f"journalctl -u {unit} -o cat")
     assert "skipped a setting" not in said and "the agent sent something else" not in said, said
 

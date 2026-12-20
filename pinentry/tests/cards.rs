@@ -14,8 +14,8 @@ use jiff::civil::date;
 use jiff::tz::TimeZone;
 use skagent_pinentry::fit::{HEIGHT, fit, note_height, window_height};
 use skagent_pinentry::screen::{
-    Badge, Close, Field, Frame, Hours, Line, Mark, Note, NoteIcon, Picture, Ring, RowIcon, Screen,
-    Slot, Tone, Value, clock, line_text, scope_words, text_of, until,
+    Badge, Close, Face, Field, Frame, Hours, Line, Mark, Note, NoteIcon, Picture, Ring, RowIcon,
+    Screen, Slot, Tone, Value, clock, line_text, scope_words, text_of, until,
 };
 use skagent_popup::{
     Batched, CommandLine, Counted, Failure, Grant, Granted, Key, KeyKind, Request, Scope,
@@ -143,7 +143,7 @@ fn forwarded_requests_in_a_grant_are_amber_on_the_card_the_slot_and_the_ring() -
         bail!("{:?}", card.rows);
     };
     ensure!(row.warning && row.icon == RowIcon::Warning);
-    ensure!(row.text == "Also when a remote host asks through a forwarded agent");
+    ensure!(line_text(&row.spans) == "Also when a remote host asks through a forwarded agent");
     ensure!(matches!(
         pin.slot,
         Slot::Pin {
@@ -256,6 +256,61 @@ fn details_say_everything_that_ends_a_grant() -> Result<()> {
     Ok(())
 }
 
+/// Details say what a grant covers as the agent knows it: logins, and
+/// signatures of any namespace, from where; a batch's for its command.
+#[test]
+fn details_say_what_a_grant_covers() -> Result<()> {
+    let covers = |state: &State| -> Result<Value> {
+        Ok(Screen::of(state)
+            .details
+            .into_iter()
+            .find(|detail| detail.label == "Covers")
+            .context("no Covers")?
+            .value)
+    };
+    let text = |text: &str| Value::Text(text.to_owned());
+    for (grant, said) in [
+        (no_touch(false, false), "Logins, from this machine"),
+        (
+            no_touch(true, false),
+            "Logins and all SSH signatures (git commits, tags, files), from this machine",
+        ),
+        (
+            no_touch(true, true),
+            "Logins and all SSH signatures (git commits, tags, files), from this machine and \
+             through forwarded agents",
+        ),
+        (unlock(false, false), "Logins, from this machine"),
+        (
+            Grant {
+                what: Granted::Batch {
+                    of: Batched::Files,
+                    at_most: None,
+                    command: words(&["make"]),
+                },
+                lasts_ms: 600_000,
+            },
+            "The files this command decrypts",
+        ),
+    ] {
+        ensure!(
+            covers(&pin_granting(github(), grant))? == text(said),
+            "{said}"
+        );
+    }
+    // Nothing without a grant; a receipt has no Details, as no final
+    // screen does: its card says what is in place.
+    ensure!(covers(&support::pin(github())).is_err());
+    let signed = State::Signed {
+        key: octopus(),
+        request: github(),
+        security_key: Some(desk()),
+        grant: Some(no_touch(false, false)),
+    };
+    ensure!(Screen::of(&signed).details.is_empty());
+    Ok(())
+}
+
 /// One card per screen: a grant takes the place of a host key's
 /// fingerprint, which Details then has whole.
 #[test]
@@ -351,7 +406,7 @@ fn an_unlock_says_it_stays_in_memory_and_whether_unplugging_ends_it() -> Result<
         bail!("{:?}", card.rows);
     };
     ensure!(row.icon == RowIcon::Unplugged && !row.warning);
-    ensure!(row.text == "Also while Desk 5C NFC is unplugged");
+    ensure!(line_text(&row.spans) == "Also while Desk 5C NFC is unplugged");
     // Forwarded requests too: amber.
     let forwarded = Screen::at(
         &touch_granting(laptop(false), unlocking, Some(unlock(false, true))),
@@ -523,6 +578,71 @@ fn failed(key: Option<Key>, request: Request, reason: Failure) -> State {
             command: words(&["ansible-playbook", "site.yml"]),
         }),
     }
+}
+
+/// A changed Secure Boot state is amber: what the user can undo, what
+/// they can't, and what nobody chose, under the machine's picture, which is
+/// the cause, not the security key.
+#[test]
+fn a_changed_boot_state_says_its_causes_on_an_amber_card() -> Result<()> {
+    let here = Key {
+        kind: Some(KeyKind {
+            algorithm: "ssh-ed25519".to_owned(),
+            post_quantum: false,
+            this_machine: true,
+            any_boot: false,
+            touch: Some(TouchPolicy::EverySignature),
+        }),
+        ..key(Some("💼"), "work laptop")
+    };
+    let screen = Screen::of(&failed(Some(here), github(), Failure::BootStateChanged));
+    let Picture::One(tile) = &screen.picture else {
+        bail!("not one picture");
+    };
+    ensure!(tile.face == Face::Machine && tile.badge == Some(Badge::Failed));
+    let card = note(&screen)?;
+    ensure!(card.warning && card.icon == NoteIcon::Shield);
+    ensure!(
+        read(&text_of(&card.title))
+            == "work laptop works only in the Secure Boot state it was made in."
+    );
+    ensure!(
+        card.rows.len() == 2
+            && card
+                .rows
+                .iter()
+                .all(|row| row.icon == RowIcon::Info && !row.warning)
+    );
+    // Each starts with its cause in bold.
+    let causes: Vec<&str> = card
+        .rows
+        .iter()
+        .filter_map(|row| row.spans.first().filter(|span| span.strong))
+        .map(|span| span.text.as_str())
+        .collect();
+    ensure!(
+        causes
+            == [
+                "Turned Secure Boot off, or booted from something else?",
+                "A firmware update changed Secure Boot’s databases?",
+            ],
+        "{causes:?}"
+    );
+    let [undo, update] = card.rows.as_slice() else {
+        bail!("{:?}", card.rows);
+    };
+    ensure!(read(&line_text(&undo.spans)).contains("with a dock in or out as then"));
+    let commands: Vec<String> = update
+        .spans
+        .iter()
+        .filter(|span| span.code)
+        .map(|span| span.text.replace('\u{2060}', ""))
+        .collect();
+    ensure!(commands == ["skagent ssh new --host"], "{commands:?}");
+    ensure!(
+        card.foot == ["Neither? Someone may have booted this machine another way. Look twice."]
+    );
+    Ok(())
 }
 
 /// A key of this machine the TPM gives another key for is made again in
