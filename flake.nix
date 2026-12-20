@@ -93,6 +93,27 @@
           };
           inherit (pkgs.llvmPackages) libclang;
 
+          # What cargo builds from, and nothing else: a change to the docs,
+          # the VM tests or the popup doesn't rebuild and retest every crate
+          # (and with them every VM test). The crates read no file outside
+          # their own directories. The project's path stays the whole
+          # repository: nci and dream2nix read Cargo.lock from it while
+          # evaluating, which a fileset's path can't be read for then (`nix
+          # flake check --no-build`). crane's `src` is dream2nix's mkForce of
+          # that path; this has to beat it, there. nci's drvConfig
+          # (attrsOf anything) takes one layer of priority itself, so the
+          # override is wrapped twice: the inner one reaches dream2nix.
+          cargoSourceForCrane = lib.mkOverride 40 (lib.mkOverride 40 cargoSource);
+          cargoSource = lib.fileset.toSource {
+            root = ./.;
+            fileset = lib.fileset.unions [
+              ./Cargo.lock
+              ./Cargo.toml
+              ./clippy.toml
+              ./crates
+            ];
+          };
+
           # skagent-pinentry (GPUI): linked against at build time ...
           pinentryLibraries = [
             pkgs.fontconfig
@@ -154,10 +175,12 @@
                   SKAGENT_TEST_SWTPM = lib.getExe' pkgs.swtpm "swtpm";
                 };
                 mkDerivation = systemLibraries;
+                package-func.args.src = cargoSourceForCrane;
               };
               depsDrvConfig = {
                 env.RUSTFLAGS = "-D warnings";
                 mkDerivation = systemLibraries;
+                package-func.args.src = cargoSourceForCrane;
               };
             };
           };
