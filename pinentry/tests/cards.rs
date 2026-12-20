@@ -525,6 +525,37 @@ fn failed(key: Option<Key>, request: Request, reason: Failure) -> State {
     }
 }
 
+/// A key of this machine the TPM gives another key for is made again in
+/// its own mode: the card names that mode's flag.
+#[test]
+fn a_key_of_this_machine_is_made_again_in_its_own_mode() -> Result<()> {
+    for (any_boot, command) in [
+        (false, "skagent ssh new --host"),
+        (true, "skagent ssh new --host-any-boot"),
+    ] {
+        let mine = Key {
+            kind: Some(KeyKind {
+                algorithm: "ssh-ed25519".to_owned(),
+                post_quantum: false,
+                this_machine: true,
+                any_boot,
+                touch: Some(TouchPolicy::EverySignature),
+            }),
+            ..key(Some("💼"), "work laptop")
+        };
+        let other = Screen::of(&failed(Some(mine), github(), Failure::TpmOtherKey));
+        let named: Vec<String> = note(&other)?
+            .lines
+            .iter()
+            .flatten()
+            .filter(|span| span.code)
+            .map(|span| span.text.replace('\u{2060}', ""))
+            .collect();
+        ensure!(named == [command], "{named:?}");
+    }
+    Ok(())
+}
+
 /// A failure the user has to act on stays, with a card that says what to
 /// do; one a retry fixes closes by itself, as before.
 #[test]

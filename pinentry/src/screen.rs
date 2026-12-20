@@ -2991,6 +2991,20 @@ fn failed(
     )
 }
 
+/// The command that makes a new key of this machine of the same mode as
+/// `context`'s: bound to the Secure Boot state, or of any boot.
+fn new_host_key(context: &Context<'_>) -> &'static str {
+    let any_boot = context
+        .key
+        .and_then(|key| key.kind.as_ref())
+        .is_some_and(|kind| kind.any_boot);
+    if any_boot {
+        "skagent ssh new --host-any-boot"
+    } else {
+        "skagent ssh new --host"
+    }
+}
+
 /// A failure the user has to act on: its headline, the reason in red, and
 /// the card that says what to do. `None` for one a retry fixes, which
 /// closes by itself.
@@ -3049,7 +3063,7 @@ fn to_act_on(
                 "The TPM was cleared, or the key was made on another machine.",
                 vec![vec![
                     Span::text("Make a new one with "),
-                    Span::code("skagent ssh new --host"),
+                    Span::code(new_host_key(context)),
                     Span::text(format!(" and replace {label} on your servers.")),
                 ]],
             ),
@@ -3076,8 +3090,9 @@ fn to_act_on(
                 format!("{label} works only in the Secure Boot state it was made in."),
                 vec![vec![
                     Span::text(format!(
-                        "Nothing was asked of {the_key}. Turning Secure Boot back on brings the \
-                         key back. After an update of Secure Boot’s keys, make a new one with "
+                        "Nothing was asked of {the_key}. Booting as when {label} was made brings \
+                         it back: Secure Boot on, the same databases, a dock in or out as then. \
+                         After an update of the databases or the firmware, make a new one with "
                     )),
                     Span::code("skagent ssh new --host"),
                     Span::text(format!(" and replace {label} on your servers.")),
