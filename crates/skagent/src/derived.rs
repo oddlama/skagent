@@ -35,6 +35,8 @@
 //! credential's id and public key, the key's recovery descriptor, its public
 //! key and comment. Nothing secret.
 
+pub mod host_check;
+
 use std::ffi::OsStr;
 use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};

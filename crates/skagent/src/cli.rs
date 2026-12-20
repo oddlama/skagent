@@ -221,6 +221,9 @@ pub enum SshCommand {
         #[arg(long)]
         create_credential: bool,
     },
+    /// Show TPM access, Secure Boot and SHA-256 PCR 7, and compare the
+    /// per-host keys in ssh.toml. Read-only; no agent, PIN or touch.
+    CheckHost,
     /// Bring back a derived key and print its public key line: one that was
     /// removed (`ssh-add -d`, `-D`), which the agent remembers, or one this
     /// machine never knew, derived again from its security key with the

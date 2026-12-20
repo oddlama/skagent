@@ -883,7 +883,81 @@ fn the_boot_state_is_remembered_with_the_key() -> Result<()> {
     Ok(())
 }
 
-/// `skagent ssh new --host`: the type and `host` after the policy and the
+/// A read-only comparison can run next to the agent without creating any
+/// state. It distinguishes missing evidence from a changed measurement.
+#[test]
+fn host_check_reports_observations_not_authorization() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let file = directory.path().join("ssh.toml");
+    let mut check = skagent::derived::host_check::HostCheck {
+        tpm_access: false,
+        secure_boot: skagent_tpm::SecureBoot::Unknown,
+        pcr: Some([7; 32]),
+        log_readable: false,
+    };
+    ensure!(check.report(&file)?.contains("No active per-host keys"));
+    ensure!(std::fs::read_dir(directory.path())?.next().is_none());
+    let mut known = DerivedKeys::remembered_in(file.clone());
+    let mut add = |byte, mode, boot: Option<BootState>| -> Result<()> {
+        let source = key(byte, None)?;
+        let derived = DerivedKey::new(
+            (source.credential().clone(), *source.credential_key()),
+            Descriptor {
+                mode,
+                ..descriptor(byte)
+            },
+            source.public().clone(),
+            Some("work".to_owned()),
+        )?;
+        known.add(match boot {
+            Some(boot) => derived.in_boot_state(boot)?,
+            None => derived,
+        })
+    };
+    let original = BootState {
+        pcr: 7,
+        value: [7; 32],
+    };
+    add(1, Mode::Host, Some(original))?;
+    add(
+        2,
+        Mode::Host,
+        Some(BootState {
+            pcr: 16,
+            ..original
+        }),
+    )?;
+    add(3, Mode::HostAnyBoot, None)?;
+    add(4, Mode::Portable, None)?;
+    let before = std::fs::read(&file)?;
+    let report = check.report(&file)?;
+    for observation in [
+        "Secure Boot: unknown",
+        "PCR 7 matches",
+        "test PCR (not compared)",
+        "any boot",
+        "No keys tested",
+    ] {
+        ensure!(report.contains(observation), "{report}");
+    }
+    ensure!(!report.contains(&key(4, None)?.fingerprint()));
+    for (pcr, status) in [
+        (None, "PCR 7 unavailable"),
+        (Some([0; 32]), "PCR 7 unmeasured"),
+        (Some([1; 32]), "PCR 7 differs"),
+    ] {
+        check.pcr = pcr;
+        let report = check.report(&file)?;
+        ensure!(
+            report.contains(status) && !report.contains("PCR 7 matches"),
+            "{report}"
+        );
+    }
+    ensure!(std::fs::read(&file)? == before);
+    Ok(())
+}
+
+/// `skagent ssh new --host-secure-boot`: the type and `host` after the policy and the
 /// comment, which agents without per-host keys refuse as more than they
 /// read; the type is named for ssh-ed25519 too. The same for
 /// `host-any-boot`.

@@ -230,6 +230,14 @@ fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
             )
             .context("writing the hints")
         }
+        SshCommand::CheckHost => {
+            let file = skagent::derived::default_ssh_path(
+                std::env::var_os("XDG_STATE_HOME").as_deref(),
+                std::env::var_os("HOME").as_deref(),
+            )?;
+            let report = skagent::derived::host_check::HostCheck::observe().report(&file)?;
+            write!(io::stdout(), "{report}").context("writing the per-host check")
+        }
         SshCommand::List { socket, removed } => ssh_list(runtime, socket, removed),
         SshCommand::Unlock { socket, key } => {
             let reply =
