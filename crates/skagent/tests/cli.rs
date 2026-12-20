@@ -48,7 +48,12 @@ fn serve_takes_an_optional_socket() -> Result<()> {
 #[test]
 fn log_filter_is_global_and_defaults_to_info() -> Result<()> {
     let cli = Cli::try_parse_from(["skagent", "serve"]).context("parsing serve")?;
-    ensure!(cli.log == "info", "default filter is {:?}", cli.log);
+    // tss-esapi notes every TPM context it opens and closes at info.
+    ensure!(
+        cli.log == "info,tss_esapi=warn",
+        "default filter is {:?}",
+        cli.log
+    );
 
     let cli = Cli::try_parse_from(["skagent", "serve", "--log", "skagent=debug"])
         .context("parsing serve --log")?;

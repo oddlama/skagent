@@ -231,6 +231,8 @@ pkgs.testers.runNixOSTest {
         logged_in(here, "host.pub")
         assert counts(here) == (before[0], before[1] + 1), (before, counts(here))
         assert "signed with a derived key" in journal(here, "skagent")
+        # tss-esapi's notes on the TPM's context aren't in the default log.
+        assert "tss_esapi" not in journal(here, "skagent"), journal(here, "skagent")
 
     with subtest("an unlocked per-host key holds its seed, and signs logins without a touch"):
         alice_ok(here, "skagent forget --socket ${socket}")

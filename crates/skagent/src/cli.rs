@@ -16,7 +16,14 @@ pub struct Cli {
     ///
     /// Debug and trace output of the ssh-agent protocol library is always
     /// suppressed, because it contains key handles and lock passphrases.
-    #[arg(long, env = "SKAGENT_LOG", default_value = "info", global = true)]
+    /// The default leaves out tss-esapi's notes on opening and closing the
+    /// TPM, which come with every use of a per-host key.
+    #[arg(
+        long,
+        env = "SKAGENT_LOG",
+        default_value = "info,tss_esapi=warn",
+        global = true
+    )]
     pub log: String,
 
     /// What to do.

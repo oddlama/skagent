@@ -502,7 +502,13 @@ The TPM:
   no `unsafe` of its own; shared with `tpm.md`'s plan if that is built.
 - **`TSS2_LOG`** makes tpm2-tss log what it sends and gets, decrypted: the
   TPM is asked nothing while it is set (`skagent_tpm::ensure_debug_off`),
-  and per-host keys are refused, like libfido2's `FIDO_DEBUG`.
+  and per-host keys are refused, like libfido2's `FIDO_DEBUG`. Without it,
+  tpm2-tss still writes its warnings and errors to stderr, the agent's
+  journal, outside skagent's log filter (`WARNING:esys:…` for a policy the
+  TPM refused, say): nothing secret at that level, and not to be silenced
+  with `TSS2_LOG`, which would refuse every per-host key. tss-esapi's own
+  notes on opening and closing the TPM go through skagent's log at `info`,
+  which the default filter leaves out (`info,tss_esapi=warn`).
 - **A key that gives another key than the one known** on a derivation says
   that the TPM was cleared or the key is another machine's: one touch is
   spent before that shows.
