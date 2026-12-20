@@ -1,14 +1,15 @@
 //! skagent's files in `$XDG_STATE_HOME/skagent`: what it learned and keeps
 //! across restarts (which security key holds which key, the keys to offer).
 //! Nothing in them is secret. They're written privately (0600, in a 0700
-//! directory) to a new file that is then renamed over the old one, so a crash
-//! leaves either.
+//! directory) to a new file of a name of its own, which is then renamed over
+//! the old one, and the directory synced: a crash leaves the old file or the
+//! new one, and once [`write`] returned, the new one.
 
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{ErrorKind, Write as _};
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, anyhow, ensure};
@@ -37,7 +38,11 @@ pub fn state_path(
 }
 
 /// The file's text, or `None` if there is no such file.
-pub(crate) fn read(file: &Path) -> Result<Option<String>> {
+///
+/// # Errors
+///
+/// Returns an error if the file exists and can't be read as UTF-8 text.
+pub fn read(file: &Path) -> Result<Option<String>> {
     match fs::read_to_string(file) {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
@@ -84,9 +89,16 @@ pub(crate) fn lock(file: &Path) -> Result<Option<fs::File>> {
     }
 }
 
-/// Replaces `file` with `text`: written to a new, private file first, then
-/// renamed over the old one.
-pub(crate) fn write(file: &Path, text: &str) -> Result<()> {
+/// Replaces `file` with `text`: written to a new, private file of a name of
+/// its own first (so two writers never write into one file), synced, renamed
+/// over the old one, and the rename synced through the directory. When this
+/// returns, `file` holds `text` across a crash.
+///
+/// # Errors
+///
+/// Returns an error if the directory can't be made, or writing, syncing or
+/// renaming fails; `file` is then unchanged.
+pub fn write(file: &Path, text: &str) -> Result<()> {
     let directory = file
         .parent()
         .with_context(|| format!("{} has no parent directory", file.display()))?;
@@ -95,29 +107,27 @@ pub(crate) fn write(file: &Path, text: &str) -> Result<()> {
         .mode(0o700)
         .create(directory)
         .with_context(|| format!("creating {}", directory.display()))?;
-    let mut name = file
-        .file_name()
-        .with_context(|| format!("{} has no file name", file.display()))?
-        .to_owned();
-    name.push(".new");
-    let new = file.with_file_name(name);
-    match fs::remove_file(&new) {
-        Err(error) if error.kind() != ErrorKind::NotFound => {
-            return Err(error).with_context(|| format!("removing {}", new.display()));
-        }
-        _ => {}
-    }
-    let mut out = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&new)
-        .with_context(|| format!("creating {}", new.display()))?;
-    out.write_all(text.as_bytes())
-        .and_then(|()| out.sync_all())
-        .with_context(|| format!("writing {}", new.display()))?;
-    fs::rename(&new, file)
-        .with_context(|| format!("renaming {} to {}", new.display(), file.display()))
+    let mut prefix = std::ffi::OsString::from(".");
+    prefix.push(
+        file.file_name()
+            .with_context(|| format!("{} has no file name", file.display()))?,
+    );
+    prefix.push(".");
+    let mut new = tempfile::Builder::new()
+        .prefix(&prefix)
+        .suffix(".new")
+        .permissions(fs::Permissions::from_mode(0o600))
+        .tempfile_in(directory)
+        .with_context(|| format!("creating a new file next to {}", file.display()))?;
+    new.write_all(text.as_bytes())
+        .and_then(|()| new.as_file().sync_all())
+        .with_context(|| format!("writing {}", new.path().display()))?;
+    new.persist(file)
+        .map_err(|error| error.error)
+        .with_context(|| format!("renaming the new file over {}", file.display()))?;
+    fs::File::open(directory)
+        .and_then(|opened| opened.sync_all())
+        .with_context(|| format!("syncing {} after renaming into it", directory.display()))
 }
 
 /// `bytes` as lowercase hex.
