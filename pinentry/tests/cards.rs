@@ -856,7 +856,7 @@ fn a_key_of_any_boot_says_so_in_details() -> Result<()> {
     Ok(())
 }
 
-/// `touch-data` covers every SSHSIG signature, not only git's.
+/// `touch-signatures` covers every SSHSIG signature, not only git's.
 #[test]
 fn scopes_are_said_as_they_are() -> Result<()> {
     for (logins, signatures, said) in [

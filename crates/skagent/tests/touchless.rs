@@ -178,7 +178,7 @@ fn only_a_parsed_login_is_a_login() -> Result<()> {
     Ok(())
 }
 
-/// `touch = "batch"`: a batch's members, once its first request for the
+/// `touch-logins = "batch"`: a batch's members, once its first request for the
 /// key was touched for, and nobody else. Never a forwarded or unverified
 /// request, never a key without `verify-required`.
 #[test]

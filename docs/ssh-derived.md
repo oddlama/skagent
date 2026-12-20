@@ -129,7 +129,8 @@ requests or to signed data where the configuration offers that.
   data that their settings don't let through use it.
 - **Only what is recognized qualifies.** A grant for logins covers what the
   agent parsed as an SSH user authentication request; SSHSIG data follows
-  `touch-data`; anything else always takes a touch, whatever was granted.
+  `touch-signatures`; anything else always takes a touch, whatever was
+  granted.
 - **A grant belongs to one key,** and to one batch where it is a batch's,
   recorded apart from membership: membership says who may ask, the grant that
   the user agreed for this key.
@@ -194,15 +195,16 @@ plain assertions and refuses it only with hmac-secret.
   carries its flags. A resident key found by `skagent load` always requires
   presence, as with OpenSSH's `ssh-keygen -K`, since the security key doesn't
   know.
-  - `touch = "always" | "batch" | "local"`: when a login may go without a
-    touch: never; for members of a batch; for local connections. Default
+  - `touch-logins = "always" | "batch" | "local"`: when a login may go without
+    a touch: never; for members of a batch; for local connections. Default
     `"always"`, or `"local"` for a key whose flags don't require presence.
-  - `touch-data = "always" | "batch" | "local"`: the same for signed data.
-    Default `"always"`.
+  - `touch-signatures = "always" | "batch" | "local"`: the same for signatures
+    of data (SSHSIG: git, `ssh-keygen -Y sign`). Default `"always"`. The
+    values say where the touch is waived, not where it is asked for.
   - `forwarded = "touch" | "refuse" | "allow"`: forwarded requests ask for the
     touch, are refused, or follow the local rules. Default `"touch"`.
     `"allow"` makes a forwarded request a local one's equal and never more:
-    it doesn't loosen `touch` or `touch-data`.
+    it doesn't loosen `touch-logins` or `touch-signatures`.
 - **Granted** with a confirmation (consent): a PIN typed into a prompt that
   says "then logins without a touch until …"; with a cached PIN, the first
   signature asks with `up=true` on a prompt that says it, and the grant is
@@ -219,7 +221,7 @@ plain assertions and refuses it only with hmac-secret.
   check. `ssh-keygen -Y verify` doesn't check it at all, and
   `allowed_signers` has no such option (`sshsig.c` knows `cert-authority`,
   `namespaces`, `valid-after` and `valid-before`): a git signature made
-  without a touch verifies like one made with it. Hence `touch-data`'s
+  without a touch verifies like one made with it. Hence `touch-signatures`'s
   default.
 - **What shows:** with a grant and a cached PIN, nothing; every signature is
   logged as now. The popup doesn't open for it. A grant has a standing
@@ -359,11 +361,11 @@ granted, follows consent.
   without a touch, signed data and forwarded requests where offered and
   granted, other data never, until the unlock ends: its key's lifetime and idle time, what
   clears PINs, removal, and unplugging its security key.
-- **A setting the policy can't follow is refused:** `touch = "always"` or
-  `"batch"` and `touch-data = "batch"` for a key that unlocks, `"local"`
-  for one of the policy `touch`. Where the configuration names the key by
-  its line, it says the policy and the file is refused; otherwise the agent
-  logs it when it starts, and the policy is all the key gets.
+- **A setting the policy can't follow is refused:** `touch-logins = "always"`
+  or `"batch"` and `touch-signatures = "batch"` for a key that unlocks,
+  `"local"` for one of the policy `touch`. Where the configuration names the
+  key by its line, it says the policy and the file is refused; otherwise the
+  agent logs it when it starts, and the policy is all the key gets.
 - **`unlocked-detached`:** the same, but unplugging the security key doesn't
   end it. The PIN is dropped as now; the seed stays. For a machine that goes
   on working when its user walks away with the security key. Never a
@@ -600,9 +602,9 @@ already trusts, not a way to notice relays in general.
   tool (`ancestry.rs`; the peer is pinned by its pidfd already). Forwarded
   and unverified connections are never members.
 - **One grant per key per batch,** recorded apart from membership: the first
-  request of a member for a key is an ordinary one on a prompt that names
-  the batch (consent), and only its touch lets the batch keep that key's
-  seed, or let a native sk key with `touch = "batch"` sign with `up=false`.
+  request of a member for a key is an ordinary one on a prompt that names the
+  batch (consent), and only its touch lets the batch keep that key's seed, or
+  let a native sk key with `touch-logins = "batch"` sign with `up=false`.
   Opening a batch takes no interaction, so membership alone grants nothing.
 - **Counting:** `--files N` stays age's; `--signatures N` counts signatures.
   Each kind is counted apart, the first of each key included. A batch
@@ -611,11 +613,11 @@ already trusts, not a way to notice relays in general.
   batches served them. Past its number a member's request of that kind is
   refused; once every number is reached the batch is over.
 - **Which keys:** a derived key of the policy `touch` (its logins unless
-  `touch = "always"`, its signed data where `touch-data` says `"batch"` or
-  `"local"`), and a `verify-required` sk key with `touch = "batch"` or
-  `touch-data = "batch"`. Keys that unlock keep to their unlock. A key a
-  batch can't serve is an ordinary request of its members, neither counted
-  nor refused.
+  `touch-logins = "always"`, its signed data where `touch-signatures` says
+  `"batch"` or `"local"`), and a `verify-required` sk key with
+  `touch-logins = "batch"` or `touch-signatures = "batch"`. Keys that unlock
+  keep to their unlock. A key a batch can't serve is an ordinary request of its members,
+  neither counted nor refused.
 - **What is kept:** a derived key's seed, like an unlock's (only by the
   agent that keeps `ssh.toml`), which signs under the signer's state lock;
   for an sk key, a grant to sign with `up=false`, counted before the
@@ -642,7 +644,7 @@ already trusts, not a way to notice relays in general.
 `forwarded = "touch" | "refuse" | "allow"` under the key's fingerprint,
 default `"touch"`, for sk keys (above) and derived keys. Unverified
 connections take `"allow"` for `"touch"`. `"allow"` makes a forwarded request
-a local one's equal and never more: signed data keeps `touch-data`, and
+a local one's equal and never more: signed data keeps `touch-signatures`, and
 other data its touch.
 
 - **A `touch` key** always derives with a touch.
@@ -660,7 +662,7 @@ other data its touch.
   cached PIN the configured prompt asks to confirm, and a no ends the
   request before the key is asked. The popup's words are for
   [`pinentry.md`](pinentry.md).
-- **The same confirming touch** answers signed data that `touch-data`
+- **The same confirming touch** answers signed data that `touch-signatures`
   doesn't let through, from this machine, without the warning.
 
 ## the agent
@@ -787,19 +789,19 @@ watch the test fail, restore.
    failed to bind is named as coming from an unverified host. Nothing
    decides by `reach` yet: step 2 is its first user.
 2. ~~**sk keys without a touch.**~~ Done for pinentry and askpass
-   (`touchless.rs`, the grant on the cached PIN, `touch`, `touch-data` and
-   `forwarded` in the configuration and the home-manager module). With the
-   popup since design v7.2 (`pinentry.md`, step 3 there): the grant on
-   the PIN's or the touch's card, its notification; `touch = "batch"` comes
-   with step 6. The Rust tests cover the rules (`decide` for every kind and
-   connection, `"allow"` never loosening `touch-data`, unverified
-   connections) and grants on the PIN cache. `vm-signing`: a login without a
-   touch after the PIN prompt named it, the next ones asking nothing, signed
-   data and a login through a forwarded agent touched for, a cached PIN
-   confirmed first and a no ending the request, the grant gone with the PIN,
-   `forwarded = "refuse"`. The virtual key sets the present flag without a
-   touch (`research/test-key.md`), so sshd refusing a signature without it
-   is for a real key to show.
+   (`touchless.rs`, the grant on the cached PIN, `touch-logins`,
+   `touch-signatures` and `forwarded` in the configuration and the
+   home-manager module). With the popup since design v7.2 (`pinentry.md`, step
+   3 there): the grant on the PIN's or the touch's card, its notification;
+   `touch-logins = "batch"` comes with step 6. The Rust tests cover the rules
+   (`decide` for every kind and connection, `"allow"` never loosening
+   `touch-signatures`, unverified connections) and grants on the PIN cache.
+   `vm-signing`: a login without a touch after the PIN prompt named it, the
+   next ones asking nothing, signed data and a login through a forwarded agent
+   touched for, a cached PIN confirmed first and a no ending the request, the
+   grant gone with the PIN, `forwarded = "refuse"`. The virtual key sets the
+   present flag without a touch (`research/test-key.md`), so sshd refusing a
+   signature without it is for a real key to show.
 3. ~~**Checking a derivation,**~~ Done for age ([`age.md`](age.md), step
    8): the credential's public key remembered, a random client data hash,
    the signature and the recipient checked before anything is noted, a known
@@ -923,11 +925,11 @@ watch the test fail, restore.
        whose key isn't its descriptor's refused, the configured keys of one
        security key added and checked, a stranger's let go of, and a login
        kept to its destination.
-6. ~~**Batches for SSH.**~~ Done, in four parts: the state machine
-   (signatures counted apart from files, what is kept for a key, the wire's
-   number of signatures, which an agent that knows only files refuses);
-   sk keys with `touch = "batch"`; derived `touch` keys; `vm-ssh-batch`.
-   The popup's screens for a batch of signatures came with design v7.2.
+6. ~~**Batches for SSH.**~~ Done, in four parts: the state machine (signatures
+   counted apart from files, what is kept for a key, the wire's number of
+   signatures, which an agent that knows only files refuses); sk keys with
+   `touch-logins = "batch"`; derived `touch` keys; `vm-ssh-batch`. The popup's
+   screens for a batch of signatures came with design v7.2.
 7. ~~**Forwarded requests.**~~ Done: the confirming touch
    (`Device::confirm_ssh`, a plain assertion of `skagent:ssh` over a random
    challenge, checked with the credential's public key), which a held seed
@@ -981,8 +983,6 @@ watch the test fail, restore.
 
 ## open questions
 
-- The labels, `unlocked-detached` in particular, and the configuration's
-  names (`touch-data`), until the first key on real hardware fixes them.
 - A socket of its own for forwarding (`ForwardAgent` pointing at it, all of
   it forwarded), for clients that never bind.
 - A service that alone asks the TPM.

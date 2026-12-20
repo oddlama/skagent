@@ -15,8 +15,8 @@ use serde::Deserialize;
 
 use crate::destination::{Purpose, Reach};
 
-/// When a key may sign without a touch: `touch` and `touch-data` in the
-/// configuration. Ordered: each allows more than the one before.
+/// When a key may sign without a touch: `touch-logins` and
+/// `touch-signatures` in the configuration. Ordered: each allows more than the one before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Touch {
@@ -38,8 +38,8 @@ pub enum Forwarded {
     Touch,
     /// Refused.
     Refuse,
-    /// The same as a local request, and never more: what `touch` and
-    /// `touch-data` say, if granted.
+    /// The same as a local request, and never more: what `touch-logins`
+    /// and `touch-signatures` say, if granted.
     Allow,
 }
 

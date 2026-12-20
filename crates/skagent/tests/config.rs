@@ -70,18 +70,18 @@ fn when_a_key_signs_without_a_touch_is_read() -> Result<()> {
     let config = Config::parse(&format!(
         r#"
 [keys."{FINGERPRINT}"]
-touch = "local"
-touch-data = "always"
+touch-logins = "local"
+touch-signatures = "always"
 forwarded = "refuse"
 "#
     ))?;
     let key = config.key(FINGERPRINT).context("key missing")?;
-    ensure!(key.touch == Some(Touch::Local));
-    ensure!(key.touch_data == Some(Touch::Always));
+    ensure!(key.touch_logins == Some(Touch::Local));
+    ensure!(key.touch_signatures == Some(Touch::Always));
     ensure!(key.forwarded == Some(Forwarded::Refuse));
     let config = Config::parse(&format!("[keys.\"{FINGERPRINT}\"]\nforwarded = \"allow\""))?;
     let key = config.key(FINGERPRINT).context("key missing")?;
-    ensure!(key.forwarded == Some(Forwarded::Allow) && key.touch.is_none());
+    ensure!(key.forwarded == Some(Forwarded::Allow) && key.touch_logins.is_none());
     Ok(())
 }
 
@@ -118,10 +118,13 @@ fn unknown_or_malformed_settings_are_refused() {
         "[security-keys.pairing-66687AADF862BD77]\nname = \"upper case\"",
         "[security-keys.pairing-66687aadf862bdzz]\nname = \"not hex\"",
         "[security-keys.pairing-66687aadf862bd77]",
-        &format!("[keys.\"{FINGERPRINT}\"]\ntouch = \"never\""),
-        &format!("[keys.\"{FINGERPRINT}\"]\ntouch-data = true"),
+        &format!("[keys.\"{FINGERPRINT}\"]\ntouch-logins = \"never\""),
+        &format!("[keys.\"{FINGERPRINT}\"]\ntouch-signatures = true"),
         &format!("[keys.\"{FINGERPRINT}\"]\nforwarded = \"yes\""),
-        &format!("[keys.\"{FINGERPRINT}\"]\ntouch_data = \"local\""),
+        &format!("[keys.\"{FINGERPRINT}\"]\ntouch_signatures = \"local\""),
+        // The names before touch-logins and touch-signatures.
+        &format!("[keys.\"{FINGERPRINT}\"]\ntouch = \"local\""),
+        &format!("[keys.\"{FINGERPRINT}\"]\ntouch-data = \"local\""),
     ];
     for text in refused {
         assert!(Config::parse(text).is_err(), "accepted: {text}");
@@ -471,11 +474,16 @@ fn a_derived_key_names_its_destinations() -> Result<()> {
 #[test]
 fn a_key_signs_in_batches_without_a_touch_if_configured() -> Result<()> {
     let config = Config::parse(&format!(
-        "[keys.\"{FINGERPRINT}\"]\ntouch = \"batch\"\ntouch-data = \"batch\"\n"
+        "[keys.\"{FINGERPRINT}\"]\ntouch-logins = \"batch\"\ntouch-signatures = \"batch\"\n"
     ))?;
     let key = config.key(FINGERPRINT).context("key missing")?;
-    ensure!(key.touch == Some(Touch::Batch) && key.touch_data == Some(Touch::Batch));
-    ensure!(Config::parse(&format!("[keys.\"{FINGERPRINT}\"]\ntouch = \"batches\"\n")).is_err());
+    ensure!(key.touch_logins == Some(Touch::Batch) && key.touch_signatures == Some(Touch::Batch));
+    ensure!(
+        Config::parse(&format!(
+            "[keys.\"{FINGERPRINT}\"]\ntouch-logins = \"batches\"\n"
+        ))
+        .is_err()
+    );
     Ok(())
 }
 
@@ -485,16 +493,20 @@ fn a_key_signs_in_batches_without_a_touch_if_configured() -> Result<()> {
 fn a_derived_key_takes_only_the_settings_its_policy_can_follow() -> Result<()> {
     use skagent::derived::Policy;
     for (policy, setting, accepted) in [
-        (Policy::Unlocked, "touch = \"local\"", true),
-        (Policy::Unlocked, "touch-data = \"local\"", true),
-        (Policy::Unlocked, "touch = \"always\"", false),
-        (Policy::Unlocked, "touch = \"batch\"", false),
-        (Policy::UnlockedDetached, "touch-data = \"batch\"", false),
-        (Policy::Touch, "touch = \"batch\"", true),
-        (Policy::Touch, "touch = \"always\"", true),
-        (Policy::Touch, "touch-data = \"batch\"", true),
-        (Policy::Touch, "touch = \"local\"", false),
-        (Policy::Touch, "touch-data = \"local\"", false),
+        (Policy::Unlocked, "touch-logins = \"local\"", true),
+        (Policy::Unlocked, "touch-signatures = \"local\"", true),
+        (Policy::Unlocked, "touch-logins = \"always\"", false),
+        (Policy::Unlocked, "touch-logins = \"batch\"", false),
+        (
+            Policy::UnlockedDetached,
+            "touch-signatures = \"batch\"",
+            false,
+        ),
+        (Policy::Touch, "touch-logins = \"batch\"", true),
+        (Policy::Touch, "touch-logins = \"always\"", true),
+        (Policy::Touch, "touch-signatures = \"batch\"", true),
+        (Policy::Touch, "touch-logins = \"local\"", false),
+        (Policy::Touch, "touch-signatures = \"local\"", false),
     ] {
         let (fingerprint, line) = derived_line_of(4, 4, policy)?;
         let parsed = Config::parse(&format!(

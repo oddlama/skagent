@@ -1617,7 +1617,7 @@ impl Signer {
     /// or the device refuses (wrong PIN, no touch, unknown credential).
     ///
     /// `connection`: the client (its pid, and a pidfd of it), whose batch a
-    /// key with `touch = "batch"` signs for: the first signature with the
+    /// key with `touch-logins = "batch"` signs for: the first signature with the
     /// key takes a touch on a prompt that says it starts the batch for the
     /// key, the following ones none. For a login, the keys ssh offers after
     /// this one: a wait for this key's security key takes theirs too, and
@@ -1759,7 +1759,7 @@ impl Signer {
             .config
             .key(&identity.fingerprint())
             .map_or((None, None, None), |key| {
-                (key.touch, key.touch_data, key.forwarded)
+                (key.touch_logins, key.touch_signatures, key.forwarded)
             });
         Settings::of(
             identity.requires_pin(),

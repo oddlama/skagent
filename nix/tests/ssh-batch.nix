@@ -1,5 +1,5 @@
 # SSH signatures in `skagent batch`, end to end: a derived key of the
-# policy touch and an sk key with `touch = "batch"`, stock ssh against a
+# policy touch and an sk key with `touch-logins = "batch"`, stock ssh against a
 # real sshd. One touch for each key, on a prompt that names the batch;
 # members waiting for the first; --signatures; every way a batch ends;
 # signed data, the popup and forwarded logins, which a batch doesn't serve.
@@ -224,7 +224,7 @@ pkgs.testers.runNixOSTest {
     ${installScripts}
     """)
 
-    with subtest("a derived key and an sk key with touch = batch, for sshd"):
+    with subtest("a derived key and an sk key with touch-logins = batch, for sshd"):
         # The sk key: verify-required, and sshd takes its signatures
         # without the present flag.
         touch()
@@ -235,7 +235,7 @@ pkgs.testers.runNixOSTest {
         alice_ok("install -d -m 700 ~/.ssh && echo \"no-touch-required,verify-required $(cat ~/id_sk.pub)\" > ~/.ssh/authorized_keys")
         sk = alice_ok("ssh-keygen -lf ~/id_sk.pub").split()[1]
         alice_ok(
-            f"printf '[keys.\"%s\"]\\ntouch = \"batch\"\\ntouch-data = \"batch\"\\n' '{sk}'"
+            f"printf '[keys.\"%s\"]\\ntouch-logins = \"batch\"\\ntouch-signatures = \"batch\"\\n' '{sk}'"
             " > ${socketDir}/config.toml"
         )
         alice_ok("echo hello > ~/msg")
@@ -275,14 +275,14 @@ pkgs.testers.runNixOSTest {
         said = confirmations()
         assert len(said) == asked + 1 and '"./at-once derived.pub" asks for without a touch' in said[-1], said
 
-    with subtest("an sk key with touch = batch signs its batch's further logins with up=false"):
+    with subtest("an sk key with touch-logins = batch signs its batch's further logins with up=false"):
         before = counts()
         status, out = touching("skagent batch -- ./logins id_sk.pub 3", 1)
         assert status == 0 and out.count("logged-in") == 3, out
         assert counts() == (before[0] + 1, before[1] + 1), (before, counts())
         assert "signed in a batch, without a touch" in journal("skagent")
 
-    with subtest("signed data follows touch-data: a touch each for the derived key, one for the sk key"):
+    with subtest("signed data follows touch-signatures: a touch each for the derived key, one for the sk key"):
         asked = len(confirmations())
         before = counts()
         status, out = touching("skagent batch -- ./signs derived.pub 2", 2)
@@ -425,10 +425,10 @@ pkgs.testers.runNixOSTest {
         assert "the batch started for the key" not in journal("skagent-second")
         machine.succeed("systemctl stop skagent-second")
 
-    with subtest("a derived key with touch = always is never a batch's"):
+    with subtest("a derived key with touch-logins = always is never a batch's"):
         stop_agent("skagent")
         derived = alice_ok("ssh-keygen -lf ~/derived.pub").split()[1]
-        alice_ok(f"printf '[keys.\"%s\"]\\ntouch = \"always\"\\n' '{derived}' > ${socketDir}/always.toml")
+        alice_ok(f"printf '[keys.\"%s\"]\\ntouch-logins = \"always\"\\n' '{derived}' > ${socketDir}/always.toml")
         start_agent("skagent-always", config="always.toml")
         before = counts()
         status, out = touching("skagent batch -- ./logins derived.pub 2", 2)

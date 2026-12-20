@@ -149,12 +149,12 @@ let
           inherit (key)
             emoji
             label
-            touch
             forwarded
             derived
             destinations
             ;
-          touch-data = key.touchData;
+          touch-logins = key.touchLogins;
+          touch-signatures = key.touchSignatures;
           security-key = key.securityKey;
         }
       ) cfg.keys;
@@ -435,7 +435,7 @@ in
               example = "github-work";
               description = "Shown instead of the key's comment in prompts and logs.";
             };
-            touch = mkOption {
+            touchLogins = mkOption {
               type = types.nullOr (
                 types.enum [
                   "always"
@@ -446,18 +446,20 @@ in
               default = null;
               example = "local";
               description = ''
-                When logins with the key go without a touch. `always`: never.
-                `batch`: in a `skagent batch`, after the first login of its
-                command, whose prompt says so. `local`: requests from this
-                machine, once you granted it: the PIN prompt says so, or with
-                the PIN cached skagent asks you to confirm, and the grant ends
+                Where logins with the key go without a touch. `always`:
+                nowhere, every login takes a touch. `batch`: in a `skagent
+                batch`, after the first login of its command, whose prompt
+                says so. `local`: requests from this machine, once you
+                granted it: the PIN prompt or the popup says so, or with the
+                PIN cached skagent asks you to confirm, and the grant ends
                 with the PIN. Unset: what the key says (`ssh-keygen -O
-                no-touch-required` means `local`). Only for `verify-required`
-                keys, and not with the popup yet: it asks for a touch every
-                time.
+                no-touch-required` means `local`, a derived key its policy).
+                For `verify-required` sk keys, and for derived keys within
+                their policy (`touch`: `always` or `batch`; `unlocked`:
+                `local`).
               '';
             };
-            touchData = mkOption {
+            touchSignatures = mkOption {
               type = types.nullOr (
                 types.enum [
                   "always"
@@ -468,8 +470,8 @@ in
               default = null;
               example = "local";
               description = ''
-                Like `touch`, for signed data: git commits and tags,
-                `ssh-keygen -Y sign`. `ssh-keygen -Y verify` doesn't check
+                Like `touchLogins`, for signatures of data: git commits and
+                tags, `ssh-keygen -Y sign`. `ssh-keygen -Y verify` doesn't check
                 whether a signature was touched for, so unset means `always`.
               '';
             };

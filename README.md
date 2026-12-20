@@ -281,7 +281,7 @@ signature takes a touch, and no prompt offers anything else.
 `ssh-add` with the key's stub file tells skagent about `no-touch-required`.
 `skagent load` finds the key on the security key, which doesn't know the
 flag: a loaded key wants a touch unless its configuration says
-`touch = "local"`.
+`touch-logins = "local"`.
 
 Still touched for: signed data (git commits, `ssh-keygen -Y sign`, whose
 verification doesn't check for a touch), requests through a forwarded agent,
@@ -292,16 +292,18 @@ Per key, by fingerprint:
 
 ```nix
 services.skagent.keys."SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ" = {
-  touch = "local"; # logins without a touch once you agreed; "always": a touch every time
-  touchData = "local"; # signed data too
+  touchLogins = "local"; # logins without a touch once you agreed; "always": a touch every time
+  touchSignatures = "local"; # signatures of data too: git, ssh-keygen -Y sign
   forwarded = "refuse"; # "touch" (default), "refuse", or "allow": like a local request
 };
 ```
 
-In `config.toml` these are `touch`, `touch-data` and `forwarded`.
-`touch = "batch"` is in between: logins go without a touch only for the
-command of a [`skagent batch`](#many-logins-with-one-touch), after its first
-one with the key.
+In `config.toml` these are `touch-logins`, `touch-signatures` and
+`forwarded`. Their values say where the touch is waived: `"local"` means no
+touch for requests from this machine, not a touch for them. `"batch"` is in
+between: logins go without a touch only for the command of a
+[`skagent batch`](#many-logins-with-one-touch), after its first one with the
+key.
 
 ### Naming keys
 
@@ -714,17 +716,17 @@ you walk away with the key. The policy is part of the key: another policy is
 another public key, so nothing can turn a key that takes a touch into one
 that doesn't.
 
-Still touched for: signed data (unless `touch-data = "local"` for the key),
-and requests through a forwarded agent. For an unlocked key
-that touch only confirms: the key isn't derived again. Before it, for a
-request through a forwarded agent, skagent asks you to confirm that a remote
-host is using a key held in memory (or the PIN prompt says so; the popup
-says it in amber on the touch); saying no ends the request. With `forwarded = "allow"` for the key, the unlock's
-prompt offers the hosts you forward your agent to as well, and their logins
-then go without a touch, also while an `unlocked-detached` key's security
-key is unplugged. Only the agent that keeps `ssh.toml` unlocks keys. While a key
-is unlocked, its private key is in skagent's memory, and anything running as
-you can log in with it without you doing anything.
+Still touched for: signed data (unless `touch-signatures = "local"` for the
+key), and requests through a forwarded agent. For an unlocked key that touch
+only confirms: the key isn't derived again. Before it, for a request through a
+forwarded agent, skagent asks you to confirm that a remote host is using a key
+held in memory (or the PIN prompt says so; the popup says it in amber on the
+touch); saying no ends the request. With `forwarded = "allow"` for the key,
+the unlock's prompt offers the hosts you forward your agent to as well, and
+their logins then go without a touch, also while an `unlocked-detached` key's
+security key is unplugged. Only the agent that keeps `ssh.toml` unlocks keys.
+While a key is unlocked, its private key is in skagent's memory, and anything
+running as you can log in with it without you doing anything.
 
 #### A key for this machine
 
@@ -789,11 +791,11 @@ is done or the batch ends as one for [age files](#many-files-with-one-touch)
 does: Stop, the screen lock, sleep, an unplug, `skagent forget`, its time.
 
 - **Which keys:** derived keys of the policy `touch`, unless their
-  configuration says `touch = "always"`, and `verify-required` sk keys whose
-  configuration says `touch = "batch"`. Those sign with `up=false`, so their
-  `authorized_keys` line needs `no-touch-required`. Keys that unlock keep to
-  their unlock.
-- **Logins only,** unless `touch-data = "batch"`: git commits and
+  configuration says `touch-logins = "always"`, and `verify-required` sk keys
+  whose configuration says `touch-logins = "batch"`. Those sign with
+  `up=false`, so their `authorized_keys` line needs `no-touch-required`. Keys
+  that unlock keep to their unlock.
+- **Logins only,** unless `touch-signatures = "batch"`: git commits and
   `ssh-keygen -Y sign` take a touch each, since nothing that verifies them
   looks for one.
 - **Never through a forwarded agent:** there, every login takes a touch.

@@ -776,31 +776,32 @@ impl Signer {
 
     /// What `key` may do without a touch, as its policy and its
     /// configuration offer it. A key of the policy `touch`: logins in
-    /// batches unless `touch = "always"`, signed data in batches where
-    /// `touch-data` says so; its policy is the most it may do, so `"local"`
-    /// counts as `"batch"`, and its forwarded requests always take a touch
-    /// (batches are this machine's). One that unlocks: logins from this
-    /// machine and signed data where `touch-data = "local"` says so, and
+    /// batches unless `touch-logins = "always"`, signed data in batches
+    /// where `touch-signatures` says so; its policy is the most it may do,
+    /// so `"local"` counts as `"batch"`, and its forwarded requests always
+    /// take a touch (batches are this machine's). One that unlocks: logins
+    /// from this machine and signed data where `touch-signatures = "local"`
+    /// says so, and
     /// with `forwarded = "allow"` the same through forwarded agents, which
     /// its unlock then covers; batches play no part.
     fn derived_settings(&self, key: &DerivedKey) -> Settings {
         let configured = self.config.key(&key.fingerprint());
         let unlocks = key.descriptor().policy.unlocks();
-        let touch_data = configured.and_then(|configured| configured.touch_data);
+        let touch_signatures = configured.and_then(|configured| configured.touch_signatures);
         let (logins, data) = if unlocks {
             (
                 Touch::Local,
-                touch_data
+                touch_signatures
                     .filter(|data| *data == Touch::Local)
                     .unwrap_or(Touch::Always),
             )
         } else {
             let logins = configured
-                .and_then(|configured| configured.touch)
+                .and_then(|configured| configured.touch_logins)
                 .unwrap_or(Touch::Batch);
             (
                 logins.min(Touch::Batch),
-                touch_data.unwrap_or(Touch::Always).min(Touch::Batch),
+                touch_signatures.unwrap_or(Touch::Always).min(Touch::Batch),
             )
         };
         Settings {

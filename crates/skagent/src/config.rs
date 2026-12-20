@@ -6,7 +6,7 @@
 //! emoji = "🦊"
 //! label = "github-work"
 //! # Logins without a touch once the user granted it (`touchless.rs`).
-//! touch = "local"
+//! touch-logins = "local"
 //!
 //! # A YubiKey, by its serial.
 //! [security-keys.12345678]
@@ -107,9 +107,10 @@ pub struct KeyConfig {
     pub label: Option<String>,
     /// When logins may go without a touch, once granted. Unset: what the
     /// key's flags say.
-    pub touch: Option<Touch>,
-    /// When signed data may go without a touch, once granted. Unset: never.
-    pub touch_data: Option<Touch>,
+    pub touch_logins: Option<Touch>,
+    /// When signatures of data (SSHSIG: git, `ssh-keygen -Y sign`) may go
+    /// without a touch, once granted. Unset: never.
+    pub touch_signatures: Option<Touch>,
     /// What forwarded requests get. Unset: a touch.
     pub forwarded: Option<Forwarded>,
     /// For an SSH key derived from a security key: its public key line, as
@@ -160,22 +161,22 @@ pub struct ConfiguredDerived {
 #[must_use]
 pub fn inapplicable(policy: crate::derived::Policy, key: &KeyConfig) -> Option<String> {
     if policy.unlocks() {
-        if matches!(key.touch, Some(Touch::Always | Touch::Batch)) {
+        if matches!(key.touch_logins, Some(Touch::Always | Touch::Batch)) {
             return Some(format!(
                 "a key of the policy {policy} signs its logins without a touch once unlocked: \
-                 touch can only be \"local\" for it"
+                 touch-logins can only be \"local\" for it"
             ));
         }
-        if key.touch_data == Some(Touch::Batch) {
+        if key.touch_signatures == Some(Touch::Batch) {
             return Some(format!(
-                "batches play no part for a key of the policy {policy}: touch-data is \"always\" \
-                 or \"local\" for it"
+                "batches play no part for a key of the policy {policy}: touch-signatures is \
+                 \"always\" or \"local\" for it"
             ));
         }
-    } else if key.touch == Some(Touch::Local) || key.touch_data == Some(Touch::Local) {
+    } else if key.touch_logins == Some(Touch::Local) || key.touch_signatures == Some(Touch::Local) {
         return Some(format!(
-            "a key of the policy {policy} goes without a touch only in batches: touch and \
-             touch-data are \"always\" or \"batch\" for it"
+            "a key of the policy {policy} goes without a touch only in batches: touch-logins and \
+             touch-signatures are \"always\" or \"batch\" for it"
         ));
     }
     None

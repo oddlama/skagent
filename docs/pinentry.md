@@ -575,7 +575,7 @@ or has to compare.
 
 ### decisions
 
-- **What is granted is said as it is.** `touch-data` covers every SSHSIG
+- **What is granted is said as it is.** `touch-signatures` covers every SSHSIG
   signature, not only git's: the card says "logins and signatures" where
   the design says "logins and git signatures", and "signatures" for data
   alone.

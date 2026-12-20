@@ -52,8 +52,8 @@ let
   styled = {
     keys."SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ" = {
       label = "github-work";
-      touch = "local";
-      touchData = "batch";
+      touchLogins = "local";
+      touchSignatures = "batch";
       forwarded = "refuse";
     };
     keys."SHA256:m8goYKGdUIe3lhgGzUX2JuwTkqu07D4W+EUzkpaLOZk" = {
@@ -260,8 +260,8 @@ pkgs.runCommand "home-manager-options" { } (
       grep -qx 'muted-text = "#88c0d0"' ${styledConfig}
       grep -qx 'emoji = "🐢"' ${styledConfig}
       grep -qx 'name = "Desk 5C NFC"' ${styledConfig}
-      grep -qx 'touch = "local"' ${styledConfig}
-      grep -qx 'touch-data = "batch"' ${styledConfig}
+      grep -qx 'touch-logins = "local"' ${styledConfig}
+      grep -qx 'touch-signatures = "batch"' ${styledConfig}
       grep -qx 'forwarded = "refuse"' ${styledConfig}
       grep -qxF 'derived = "${derivedLine}"' ${styledConfig}
       grep -qx 'security-key = "12345678"' ${styledConfig}
