@@ -74,21 +74,24 @@ impl Signer {
     /// key's PIN is blocked, another security key than `only` was chosen
     /// (where it names one plug-in, before its PIN is asked), or the request
     /// is revoked or cancelled.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a creation's steps take what is made, the request's ticket and its popup \
+                  (key, session, security key): one struct would hold borrows of all of them"
+    )]
     pub(super) async fn open_to_create<T: Send + 'static>(
         &self,
         ticket: &SigningTicket,
         mut session: Option<&mut PopupSession>,
-        (key, creating): (&Key, &Creating<'_>),
-        (security_key, only): (&mut Option<SecurityKey>, Option<(&DeviceIdentity, &str)>),
-        (list, goes_on): (Arc<Operation<T>>, impl FnOnce(&T) -> bool + Send),
+        key: &Key,
+        creating: &Creating<'_>,
+        security_key: &mut Option<SecurityKey>,
+        only: Option<(&DeviceIdentity, &str)>,
+        list: Arc<Operation<T>>,
+        goes_on: impl FnOnce(&T) -> bool + Send,
     ) -> Result<Opened<T>> {
         let mut routed = self
-            .choose_to_create(
-                ticket,
-                session.as_deref_mut(),
-                (key, creating),
-                security_key,
-            )
+            .choose_to_create(ticket, session.as_deref_mut(), key, creating, security_key)
             .await?;
         *security_key = self.security_key(&routed);
         self.stays_on(&routed, only, creating)?;
@@ -107,9 +110,12 @@ impl Signer {
                 .pin_to_create(
                     ticket,
                     session.as_deref_mut(),
-                    (key, security_key.clone()),
-                    (creating, &label),
-                    (mistake, retries),
+                    key,
+                    security_key.clone(),
+                    creating,
+                    &label,
+                    mistake,
+                    retries,
                 )
                 .await?;
             ticket.check()?;
@@ -183,7 +189,8 @@ impl Signer {
         &self,
         ticket: &SigningTicket,
         session: Option<&mut PopupSession>,
-        (key, creating): (&Key, &Creating<'_>),
+        key: &Key,
+        creating: &Creating<'_>,
         security_key: &mut Option<SecurityKey>,
     ) -> Result<RoutedDevice> {
         let on_select = match session.as_deref() {
@@ -241,13 +248,21 @@ impl Signer {
     /// which security key): in the popup, or with the configured prompt.
     /// `mistake`: the PIN before was wrong, for the popup; `retries`: the
     /// tries left, for the prompt.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a creation's steps take what is made, the request's ticket and its popup \
+                  (key, session, security key): one struct would hold borrows of all of them"
+    )]
     pub(super) async fn pin_to_create(
         &self,
         ticket: &SigningTicket,
         session: Option<&mut PopupSession>,
-        (key, security_key): (&Key, Option<SecurityKey>),
-        (creating, label): (&Creating<'_>, &str),
-        (mistake, retries): (Option<Mistake>, u32),
+        key: &Key,
+        security_key: Option<SecurityKey>,
+        creating: &Creating<'_>,
+        label: &str,
+        mistake: Option<Mistake>,
+        retries: u32,
     ) -> Result<SecretBuffer> {
         if let Some(session) = session {
             let state = Shown::Pin {

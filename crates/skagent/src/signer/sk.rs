@@ -9,7 +9,7 @@ use skagent_popup::{Caller, Grant as PopupGrant, Key, Request, SecurityKey, Stat
 use ssh_agent_lib::ssh_key::{Algorithm, Signature};
 
 use crate::batch::{Keeping, Member, Signed};
-use crate::destination::{Purpose, Reach};
+use crate::destination::Purpose;
 use crate::device::DeviceIdentity;
 use crate::display::{self, MAX_COMMAND_CHARS};
 use crate::identities::SkIdentity;
@@ -17,10 +17,10 @@ use crate::peer;
 use crate::pin_cache::{CachePolicy, CredentialKey, KeyId};
 use crate::touchless::{self, Decision, Kind, Scope, Settings};
 
-use super::batch::SshOffer;
+use super::batch::{KeptForBatch, SshOffer};
 use super::shown::popup_request;
 use super::{
-    Asked, Candidate, Connection, Job, Signer, SigningTicket, Touchless, Work, batch,
+    Asked, Candidate, Connection, Job, Signer, Signing, SigningTicket, Touchless, Work, batch,
     credential_key, shown_name,
 };
 
@@ -47,11 +47,16 @@ impl Signer {
     pub async fn sign(
         &self,
         identity: &SkIdentity,
-        data: &[u8],
+        signing: Signing<'_>,
         ticket: SigningTicket,
-        (purpose, caller, reach): (&Purpose, Option<&Caller>, Reach),
         connection: Connection<'_>,
     ) -> Result<Signature> {
+        let Signing {
+            data,
+            purpose,
+            caller,
+            reach,
+        } = signing;
         let peer = connection.peer;
         let (touchless, batch) =
             match touchless::decide(self.touch_settings(identity), Kind::of(purpose), reach) {
@@ -60,14 +65,19 @@ impl Signer {
                 Decision::Batch { needs, offers } => {
                     let credential = credential_key(identity);
                     let member = match self
-                        .signing_batch(peer, (&credential, self.policy_for(identity)))
+                        .signing_batch(peer, &credential, self.policy_for(identity))
                         .await
                     {
                         Ok(member) => member,
                         Err(error) => {
-                            let shown = (self.popup_key(identity), popup_request(purpose, caller));
-                            self.fail_before_asking(&ticket, shown, (&credential, &error))
-                                .await;
+                            self.fail_before_asking(
+                                &ticket,
+                                self.popup_key(identity),
+                                popup_request(purpose, caller),
+                                &credential,
+                                &error,
+                            )
+                            .await;
                             return Err(error);
                         }
                     };
@@ -96,7 +106,7 @@ impl Signer {
         match batch {
             None => Ok(self.run(&job, ticket).await?.0),
             Some((member, needs, offers)) => {
-                Box::pin(self.sign_as_member(job, ticket, &member, (needs, offers))).await
+                Box::pin(self.sign_as_member(job, ticket, &member, needs, offers)).await
             }
         }
     }
@@ -116,7 +126,8 @@ impl Signer {
         mut job: SignJob<'_>,
         ticket: SigningTicket,
         member: &Member,
-        (needs, offers): (Scope, Scope),
+        needs: Scope,
+        offers: Scope,
     ) -> Result<Signature> {
         let key = KeyId::of(job.credential.clone());
         let mut turn = None;
@@ -124,9 +135,14 @@ impl Signer {
             match self.sign_in_batch(member.id, &key, needs, job.data).await? {
                 Signed::UsedUp => {
                     let error = anyhow::Error::new(self::batch::Spent::of(member));
-                    let shown = (job.popup_key(), job.popup_request());
-                    self.fail_before_asking(&ticket, shown, (&job.credential, &error))
-                        .await;
+                    self.fail_before_asking(
+                        &ticket,
+                        job.popup_key(),
+                        job.popup_request(),
+                        &job.credential,
+                        &error,
+                    )
+                    .await;
                     return Err(error);
                 }
                 Signed::Signature(_) => {
@@ -159,9 +175,15 @@ impl Signer {
         let granted = last_word.granted() && last_word.touched();
         let kept = self
             .keep_for_batch(
-                (member.id, key),
-                (Keeping::Grant, offers),
-                (device, (&job.credential, job.policy)),
+                KeptForBatch {
+                    batch: member.id,
+                    key,
+                    keeping: Keeping::Grant,
+                    covers: offers,
+                    device,
+                    credential: &job.credential,
+                    policy: job.policy,
+                },
                 &ticket,
                 granted,
             )

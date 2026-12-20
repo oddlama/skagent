@@ -377,7 +377,7 @@ pub async fn run(args: ServeArgs, activated: Activated) -> Result<()> {
             (None, None)
         }
     };
-    let agent = SkAgent::with_stores(signer, identities, (age, derived), own);
+    let agent = SkAgent::with_stores(signer, identities, age, derived, own);
     agent.watch_grants(new_grants);
     let host_files = if args.known_hosts.is_empty() {
         known_hosts::default_files(std::env::var_os("HOME").map(PathBuf::from).as_deref())

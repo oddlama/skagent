@@ -418,6 +418,7 @@ pub enum Signed {
 }
 
 /// What a batch keeps for one SSH key.
+#[derive(Clone, Copy)]
 pub enum Keeping<'a> {
     /// A derived key's seed, to sign with.
     Seed(&'a DerivedSeed),
@@ -565,11 +566,13 @@ impl<T: Processes> Batches<T> {
     /// many, the tool is gone, or a number is zero.
     pub fn open(
         &mut self,
-        (tool_pid, tool): (u32, T::Pinned),
+        tool: (u32, T::Pinned),
         command: impl Into<Command>,
-        (asked, numbers): (Duration, Numbers),
+        asked: Duration,
+        numbers: Numbers,
         now: Instant,
     ) -> Result<Opened> {
+        let (tool_pid, tool) = tool;
         let command = command.into();
         ensure!(
             !self.limit.is_zero(),
@@ -849,7 +852,8 @@ impl<T: Processes> Batches<T> {
         &mut self,
         id: BatchId,
         key: &KeyId,
-        (needs, data): (Scope, &[u8]),
+        needs: Scope,
+        data: &[u8],
         now: Instant,
         present: impl Fn(&DeviceIdentity) -> bool,
     ) -> Result<Signed> {
@@ -912,7 +916,8 @@ impl<T: Processes> Batches<T> {
         &mut self,
         id: BatchId,
         key: KeyId,
-        (seed, recipient): (&Seed, Recipient),
+        seed: &Seed,
+        recipient: Recipient,
         device: DeviceIdentity,
         now: Instant,
     ) -> Result<bool> {
@@ -954,7 +959,8 @@ impl<T: Processes> Batches<T> {
         &mut self,
         id: BatchId,
         key: KeyId,
-        (keeping, covers): (Keeping<'_>, Scope),
+        keeping: Keeping<'_>,
+        covers: Scope,
         device: DeviceIdentity,
         now: Instant,
     ) -> Result<bool> {

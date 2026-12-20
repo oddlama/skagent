@@ -732,7 +732,7 @@ impl Render for Popup {
             window.request_animation_frame();
             1. - fraction(since.elapsed(), FADE_OUT)
         });
-        let root = self.root(&theme, (viewport, faded), cx);
+        let root = self.root(&theme, viewport, faded, cx);
         let Some(shown) = self.shown.as_mut() else {
             return root;
         };
@@ -747,7 +747,7 @@ impl Render for Popup {
             return root;
         };
         let wanted = fitted.window_height();
-        grow(&mut self.height, (wanted, theme.scale), window, cx);
+        grow(&mut self.height, wanted, theme.scale, window, cx);
         let grown = viewport + 0.5 >= wanted;
         let gave_up = self.height.1.elapsed() >= GROWING;
         let elapsed = shown.since.elapsed();
@@ -806,7 +806,7 @@ impl Render for Popup {
             .child(div().flex_none().h(theme.px(above)))
             .child(popup)
             .children(card);
-        self.tell_shown_or_not(window, (grown, gave_up, agreed), cx);
+        self.tell_shown_or_not(window, grown, gave_up, agreed, cx);
         self.keep_burning(burns, cx);
         root
     }
@@ -818,7 +818,8 @@ impl Popup {
     fn root(
         &self,
         theme: &Theme,
-        (viewport, faded): (f32, f32),
+        viewport: f32,
+        faded: f32,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         div()
@@ -1418,24 +1419,21 @@ impl Drawn<'_> {
                 .into_any_element()
             }
             Slot::TryAgain => focus_ring(
-                button(
-                    "retry",
-                    (theme.accent, theme.on_accent),
-                    Fill::Filled,
-                    theme,
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
-                .child("Try again")
-                .child(key_cap("Enter", true, theme)),
-                (focused, 15.),
+                button("retry", theme.accent, theme.on_accent, Fill::Filled, theme)
+                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
+                    .child("Try again")
+                    .child(key_cap("Enter", true, theme)),
+                focused,
+                15.,
                 theme,
             ),
             Slot::Close => focus_ring(
-                button("quiet-close", (theme.field, theme.text), Fill::Quiet, theme)
+                button("quiet-close", theme.field, theme.text, Fill::Quiet, theme)
                     .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
                     .child("Close")
                     .child(key_cap("Esc", false, theme)),
-                (focused, 15.),
+                focused,
+                15.,
                 theme,
             ),
         };
@@ -1458,7 +1456,7 @@ impl Drawn<'_> {
         let outline = canvas(
             |_, _, _| (),
             move |bounds, (), window, _| {
-                paint_fuse(window, bounds.origin, scale, (burnt, ending), (track, ink));
+                paint_fuse(window, bounds.origin, scale, burnt, ending, track, ink);
             },
         )
         .absolute()
@@ -2034,7 +2032,8 @@ fn note_foot(foot: &[String], theme: &Theme) -> gpui::Div {
 /// one asked for last, and since when.
 fn grow(
     height: &mut (f32, Instant),
-    (wanted, scale): (f32, f32),
+    wanted: f32,
+    scale: f32,
     window: &mut Window,
     cx: &mut Context<Popup>,
 ) {
@@ -2230,7 +2229,8 @@ enum Fill {
 /// `kind` says.
 fn button(
     id: &'static str,
-    (fill, ink): (Hsla, Hsla),
+    fill: Hsla,
+    ink: Hsla,
     kind: Fill,
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
@@ -2261,7 +2261,8 @@ fn button(
 /// keyboard on it.
 fn focus_ring(
     element: gpui::Stateful<gpui::Div>,
-    (focused, radius): (bool, f32),
+    focused: bool,
+    radius: f32,
     theme: &Theme,
 ) -> AnyElement {
     element
@@ -2457,8 +2458,10 @@ fn paint_fuse(
     window: &mut Window,
     origin: gpui::Point<Pixels>,
     scale: f32,
-    (burnt, ending): (f32, bool),
-    (track, ink): (Hsla, Hsla),
+    burnt: f32,
+    ending: bool,
+    track: Hsla,
+    ink: Hsla,
 ) {
     let outline = Outline::default();
     let (left, top) = (f32::from(origin.x), f32::from(origin.y));
@@ -2970,7 +2973,9 @@ impl Popup {
     fn tell_shown_or_not(
         &mut self,
         window: &Window,
-        (grown, gave_up, agreed): (bool, bool, bool),
+        grown: bool,
+        gave_up: bool,
+        agreed: bool,
         cx: &mut Context<Self>,
     ) {
         if gave_up && !grown && agreed {

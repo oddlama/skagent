@@ -32,7 +32,7 @@ mod waits;
 pub use age::Plan as AgePlan;
 pub use age::purpose as decryption_purpose;
 pub(crate) use age::{Derived, Offer};
-pub use batch::BatchOutcome;
+pub use batch::{BatchOutcome, SeedForBatch};
 pub use granted::NewGrant;
 pub(crate) use ssh::{Create, MadeAs, Making, NoCredentialOn};
 
@@ -44,8 +44,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail, ensure};
 use skagent_fido::{ErrorKind, error_kind};
 use skagent_popup::{
-    Failure, Grant as PopupGrant, Granted, Key, Mistake, Queued, ReplugStep, Request, SecurityKey,
-    State as Shown, Wait,
+    Caller, Failure, Grant as PopupGrant, Granted, Key, Mistake, Queued, ReplugStep, Request,
+    SecurityKey, State as Shown, Wait,
 };
 use skagent_secret::SecretBuffer;
 use tokio::sync::{Mutex, watch};
@@ -55,6 +55,7 @@ use crate::batch::{Batches, Ended as BatchEnded};
 use crate::bindings::Bindings;
 use crate::cancel::{DeviceInterrupt, Ended};
 use crate::config::{Config, Seen};
+use crate::destination::{Purpose, Reach};
 use crate::device::DeviceIdentity;
 use crate::display::{self, MAX_COMMENT_CHARS};
 use crate::errors;
@@ -313,6 +314,21 @@ impl PinSource {
             Self::Cache(pin, _) | Self::User(pin, _) => Some(pin),
         }
     }
+}
+
+/// A signature a client asks for: the data, what it is for as the agent
+/// parsed it, who asks as far as the process list tells, and from where.
+#[derive(Debug, Clone, Copy)]
+pub struct Signing<'a> {
+    /// What is signed.
+    pub data: &'a [u8],
+    /// What it is for: a login, signed data, or something else.
+    pub purpose: &'a Purpose,
+    /// The program that asks, as the process list tells: a hint only.
+    pub caller: Option<&'a Caller>,
+    /// Where the request comes from: this machine, through a forwarded
+    /// agent, or unverified.
+    pub reach: Reach,
 }
 
 /// What a request asked the security key for.
@@ -1186,8 +1202,10 @@ impl Signer {
     pub(crate) async fn fail_before_asking(
         &self,
         ticket: &SigningTicket,
-        (key, request): (Key, Request),
-        (credential, error): (&CredentialKey, &anyhow::Error),
+        key: Key,
+        request: Request,
+        credential: &CredentialKey,
+        error: &anyhow::Error,
     ) {
         if self.popup().is_none() || to_act_on(error).is_none() {
             return;
@@ -1284,7 +1302,7 @@ impl Signer {
             biased;
             () = ticket.revoked() => bail!("device selection cancelled by PIN eviction or key removal"),
             () = popup_cancelled(session.as_deref_mut()) => return Err(anyhow::Error::new(CancelledInPopup)),
-            routed = self.router.route((&key, &instead), ticket.clone(), job.described(), on_select, on_wait) => {
+            routed = self.router.route(&key, &instead, ticket.clone(), job.described(), on_select, on_wait) => {
                 self.waited_for(routed, wanted.as_ref(), security_key)?
             }
         };
@@ -1454,7 +1472,7 @@ impl Signer {
             () = ticket.revoked() => bail!("waiting for a reinsertion cancelled by PIN eviction or key removal"),
             () = popup_cancelled(Some(&mut *session)) => return Err(anyhow::Error::new(CancelledInPopup)),
             () = &mut ran_out => return Err(anyhow::Error::new(NotReplugged)),
-            routed = self.router.route((&running.key, &[]), ticket.clone(), job.described(), on_select, None) => routed?,
+            routed = self.router.route(&running.key, &[], ticket.clone(), job.described(), on_select, None) => routed?,
         };
         tracing::info!(
             device = routed.identity.path(),
@@ -1576,18 +1594,19 @@ impl Signer {
     }
 
     /// After the security key answered an attempt of `running` with
-    /// `answer` and the retry counter after it: checks the answer, pairs
-    /// with a key a typed PIN just worked on, and remembers the PIN and what
-    /// the user granted.
+    /// `answer`, as [`work_on`] returns it (what the job got, and the retry
+    /// counter after it): checks it, pairs with a key a typed PIN just
+    /// worked on, and remembers the PIN and what the user granted.
     async fn succeeded<J: Job>(
         &self,
         running: &Running<'_, J>,
         session: Option<&mut PopupSession>,
         routed: RoutedDevice,
         source: PinSource,
-        (raw, retries_after): (J::Raw, Option<u32>),
+        answer: (J::Raw, Option<u32>),
         consent: Consent,
     ) -> Result<Attempt<J::Done>> {
+        let (raw, retries_after) = answer;
         let job = running.job;
         let asked = Asked {
             pin: source.pin().is_some(),
@@ -1607,7 +1626,7 @@ impl Signer {
             PinSource::Cache(..) | PinSource::None => None,
         };
         let receipt = self
-            .remember(running, (source, &consent), retries_after, pairing)
+            .remember(running, source, &consent, retries_after, pairing)
             .await?;
         Ok(Attempt::Done(done, Consent { receipt, ..consent }))
     }
@@ -1796,7 +1815,7 @@ impl Signer {
             tokio::select! {
                 biased;
                 () = running.ticket.revoked() => bail!("the request was cancelled by PIN eviction or key removal"),
-                shown = self.show_touch(running, session, (again, shown)) => shown?,
+                shown = self.show_touch(running, session, again, shown) => shown?,
             }
         } else {
             tracing::info!(key = %job.described(), "{} without a touch, as the user granted", job.doing());
@@ -1874,7 +1893,8 @@ impl Signer {
         &self,
         running: &Running<'_, J>,
         session: Option<&mut PopupSession>,
-        (again, grant): (bool, Option<PopupGrant>),
+        again: bool,
+        grant: Option<PopupGrant>,
     ) -> Result<Option<Notification>> {
         let job = running.job;
         if let Some(session) = session {

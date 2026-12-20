@@ -749,7 +749,8 @@ impl Running {
         drop(tokio::spawn(read_intents(
             stdout,
             intents_sender,
-            (shown_sender, no_room_sender),
+            shown_sender,
+            no_room_sender,
             leaving.clone(),
         )));
 
@@ -853,7 +854,8 @@ async fn write_lines(mut stdin: ChildStdin, mut pending: mpsc::UnboundedReceiver
 async fn read_intents(
     mut stdout: ChildStdout,
     intents: mpsc::Sender<Intent>,
-    (shown, no_room): (watch::Sender<u64>, watch::Sender<u64>),
+    shown: watch::Sender<u64>,
+    no_room: watch::Sender<u64>,
     leaving: Leaving,
 ) {
     let mut line = match SecretBuffer::with_capacity(MAX_INTENT_LINE) {

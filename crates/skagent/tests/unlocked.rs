@@ -11,7 +11,7 @@ use skagent::derived::{DerivedSeed, KeyType};
 use skagent::device::DeviceIdentity;
 use skagent::pin_cache::{CachePolicy, CredentialKey, KeyId};
 use skagent::touchless::Scope;
-use skagent::unlocked::{Ended, Notice, Progress, Signed, Unlocked, UnlockedKeys};
+use skagent::unlocked::{Ended, Notice, Progress, Signed, Unlocked, UnlockedKeys, Unlocking};
 use skagent_secret::SecretBuffer;
 
 const LOGIN: Scope = Scope {
@@ -84,9 +84,13 @@ fn unlocked_with(
 ) -> Result<Unlocked> {
     keys.hold(
         key(byte),
-        &seed(byte)?,
-        (device(), detached),
-        (policy, covers),
+        Unlocking {
+            seed: &seed(byte)?,
+            device: device(),
+            detached,
+            policy,
+            covers,
+        },
         now,
     )?
     .context("not unlocked")
@@ -281,9 +285,13 @@ fn an_unlock_needs_a_policy_that_keeps_a_pin_and_isnt_taken_twice() -> Result<()
     ensure!(
         keys.hold(
             key(1),
-            &seed(1)?,
-            (device(), false),
-            (policy(0, None), LOGIN),
+            Unlocking {
+                seed: &seed(1)?,
+                device: device(),
+                detached: false,
+                policy: policy(0, None),
+                covers: LOGIN,
+            },
             start
         )?
         .is_none(),
@@ -296,9 +304,13 @@ fn an_unlock_needs_a_policy_that_keeps_a_pin_and_isnt_taken_twice() -> Result<()
     ensure!(
         keys.hold(
             key(1),
-            &seed(1)?,
-            (device(), false),
-            (policy(7200, None), LOGIN),
+            Unlocking {
+                seed: &seed(1)?,
+                device: device(),
+                detached: false,
+                policy: policy(7200, None),
+                covers: LOGIN,
+            },
             at(start, 10)?
         )?
         .is_none()

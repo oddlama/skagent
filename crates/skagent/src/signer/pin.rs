@@ -130,7 +130,8 @@ impl Signer {
     pub(super) async fn remember<J: Job>(
         &self,
         running: &Running<'_, J>,
-        (source, consent): (PinSource, &Consent),
+        source: PinSource,
+        consent: &Consent,
         retries_after: Option<u32>,
         pairing: Option<PairingCredential>,
     ) -> Result<Option<PopupGrant>> {

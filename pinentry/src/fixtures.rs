@@ -633,11 +633,7 @@ fn remote() -> Request {
     }
 }
 
-fn pin_with(
-    key: Key,
-    request: Request,
-    (grant, warning): (Option<Grant>, Option<Warning>),
-) -> State {
+fn pin_with(key: Key, request: Request, grant: Option<Grant>, warning: Option<Warning>) -> State {
     State::Pin {
         key,
         request,
@@ -648,11 +644,7 @@ fn pin_with(
     }
 }
 
-fn touch_with(
-    key: Key,
-    request: Request,
-    (grant, warning): (Option<Grant>, Option<Warning>),
-) -> State {
+fn touch_with(key: Key, request: Request, grant: Option<Grant>, warning: Option<Warning>) -> State {
     State::Touch {
         key,
         request,
@@ -681,54 +673,62 @@ fn unlocking() -> Request {
 
 /// What agreeing also grants: design v7.2's cards.
 fn granting(name: &str) -> Option<State> {
-    let remote_warning = (None, Some(Warning::RemoteUsesUnlocked));
     Some(match name {
         "pin-grant-logins" | "pin-grant-signatures" | "pin-grant-forwarded" => {
-            pin_with(octopus(), github(), (Some(no_touch(name)), None))
+            pin_with(octopus(), github(), Some(no_touch(name)), None)
         }
         // Details with what the grant covers.
         "pin-grant-logins-details" => pin_with(
             octopus(),
             github(),
-            (Some(no_touch("pin-grant-logins")), None),
+            Some(no_touch("pin-grant-logins")),
+            None,
         ),
         "touch-grant-logins" | "touch-grant-signatures" | "touch-grant-forwarded" => {
-            touch_with(octopus(), github(), (Some(no_touch(name)), None))
+            touch_with(octopus(), github(), Some(no_touch(name)), None)
         }
         "signed-grant-logins" | "signed-grant-signatures" | "signed-grant-forwarded" => {
             signed_with(octopus(), github(), Some(no_touch(name)))
         }
-        "pin-unlock" => pin_with(laptop(), github(), (Some(unlock(false)), None)),
-        "touch-unlock" => touch_with(laptop(), github(), (Some(unlock(false)), None)),
-        "ssh-unlock" => touch_with(laptop(), unlocking(), (Some(unlock(false)), None)),
-        "ssh-unlock-detached" => touch_with(laptop(), unlocking(), (Some(unlock(true)), None)),
+        "pin-unlock" => pin_with(laptop(), github(), Some(unlock(false)), None),
+        "touch-unlock" => touch_with(laptop(), github(), Some(unlock(false)), None),
+        "ssh-unlock" => touch_with(laptop(), unlocking(), Some(unlock(false)), None),
+        "ssh-unlock-detached" => touch_with(laptop(), unlocking(), Some(unlock(true)), None),
         "signed-unlock" => signed_with(laptop(), unlocking(), Some(unlock(false))),
         "pin-batch-sign" => pin_with(
             key("🛰️", "deploy-prod"),
             deploy(),
-            (Some(sign_batch(Some(50))), None),
+            Some(sign_batch(Some(50))),
+            None,
         ),
         "touch-batch-sign" => touch_with(
             key("🛰️", "deploy-prod"),
             deploy(),
-            (Some(sign_batch(None)), None),
+            Some(sign_batch(None)),
+            None,
         ),
         "signed-batch-sign" => signed_with(
             key("🛰️", "deploy-prod"),
             deploy(),
             Some(sign_batch(Some(50))),
         ),
-        "pin-remote-unlocked" => pin_with(laptop(), remote(), remote_warning),
-        "touch-remote-unlocked" => touch_with(laptop(), remote(), remote_warning),
+        "pin-remote-unlocked" => {
+            pin_with(laptop(), remote(), None, Some(Warning::RemoteUsesUnlocked))
+        }
+        "touch-remote-unlocked" => {
+            touch_with(laptop(), remote(), None, Some(Warning::RemoteUsesUnlocked))
+        }
         "batch-pin" => pin_with(
             identity(),
             decrypting("wifi.age", "agenix rekey"),
-            (Some(file_batch(None, 10, "agenix rekey")), None),
+            Some(file_batch(None, 10, "agenix rekey")),
+            None,
         ),
         "batch-touch" => touch_with(
             identity(),
             decrypting("wifi.age", "agenix rekey"),
-            (Some(file_batch(Some(30), 10, "agenix rekey")), None),
+            Some(file_batch(Some(30), 10, "agenix rekey")),
+            None,
         ),
         "batch-long-command" => touch_with(
             identity(),
@@ -736,14 +736,12 @@ fn granting(name: &str) -> Option<State> {
                 "db-password.age",
                 "nix run .#agenix-rekey.x86_64-linux.rekey",
             ),
-            (
-                Some(file_batch(
-                    Some(300),
-                    120,
-                    "nix run .#agenix-rekey.x86_64-linux.rekey",
-                )),
-                None,
-            ),
+            Some(file_batch(
+                Some(300),
+                120,
+                "nix run .#agenix-rekey.x86_64-linux.rekey",
+            )),
+            None,
         ),
         "batch-started" => signed_with(
             identity(),
@@ -780,10 +778,10 @@ fn making(name: &str) -> Option<State> {
     };
     let this_machine = of_kind(false, true, false);
     Some(match name {
-        "create-ssh-pin" => pin_with(laptop(), creating(), (None, None)),
-        "create-ssh-touch" => touch_with(laptop(), creating(), (None, None)),
+        "create-ssh-pin" => pin_with(laptop(), creating(), None, None),
+        "create-ssh-touch" => touch_with(laptop(), creating(), None, None),
         "created-ssh" => signed_with(of_kind(true, true, false), creating(), None),
-        "finish-identity-touch" => touch_with(identity(), finishing, (None, None)),
+        "finish-identity-touch" => touch_with(identity(), finishing, None, None),
         "finished-identity" => signed_with(identity(), finishing, None),
         "failed-no-credential" => failing(Some(laptop()), creating(), Failure::NoCredential),
         "failed-other-key" => failing(None, creating(), Failure::OtherSecurityKey),
@@ -822,12 +820,13 @@ fn making(name: &str) -> Option<State> {
             security_key: Some(unnamed()),
             timeout_ms: 15_000,
         },
-        "key-post-quantum" => pin_with(of_kind(true, false, false), github(), (None, None)),
-        "key-this-machine" => touch_with(of_kind(false, true, false), github(), (None, None)),
+        "key-post-quantum" => pin_with(of_kind(true, false, false), github(), None, None),
+        "key-this-machine" => touch_with(of_kind(false, true, false), github(), None, None),
         "key-both-long" | "key-details" => pin_with(
             of_kind(true, true, name == "key-both-long"),
             github(),
-            (None, None),
+            None,
+            None,
         ),
         _ => return None,
     })

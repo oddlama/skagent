@@ -222,7 +222,8 @@ fn derive<K: SecurityKey>(
     key: &mut K,
     pin: &mut SecretBuffer,
     credential: &AgeCredential,
-    (named, file): (&[Entry], &File),
+    named: &[Entry],
+    file: &File,
 ) -> Result<Derived, Stop> {
     let seed = loop {
         // For someone at a terminal; the prompt has said it already.
@@ -262,11 +263,12 @@ fn file_key<K: SecurityKey>(
     key: &mut K,
     pin: &mut SecretBuffer,
     credentials: &[AgeCredential],
-    (named, file): (&[Entry], &File),
+    named: &[Entry],
+    file: &File,
 ) -> Result<FileKey, Stop> {
     let mut is_named = false;
     for credential in credentials {
-        match derive(input, output, key, pin, credential, (named, file))? {
+        match derive(input, output, key, pin, credential, named, file)? {
             Derived::Opens(file_key) => return Ok(file_key),
             // The key's next credential may be the one the file is for.
             Derived::Named => is_named = true,
@@ -291,7 +293,8 @@ fn unwrap_files<K: SecurityKey>(
     input: &mut impl BufRead,
     output: &mut impl Write,
     find: impl FnOnce() -> Result<Found<K>>,
-    (named, files): (&[Entry], &[File]),
+    named: &[Entry],
+    files: &[File],
 ) -> Result<(), Stop> {
     let mut key = match find().map_err(|error| told(&error))? {
         Found::One(key) => key,
@@ -320,14 +323,7 @@ fn unwrap_files<K: SecurityKey>(
         )));
     }
     for file in files {
-        let file_key = file_key(
-            input,
-            output,
-            &mut key,
-            &mut pin,
-            &credentials,
-            (named, file),
-        )?;
+        let file_key = file_key(input, output, &mut key, &mut pin, &credentials, named, file)?;
         let command = Message::with_body("file-key", &[&file.index], file_key.expose());
         ipc::tell(input, output, &command)?;
     }
@@ -389,7 +385,7 @@ pub fn run<K: SecurityKey>(
         return ipc::write(output, &done);
     }
 
-    match unwrap_files(input, output, find, (&named, &files)) {
+    match unwrap_files(input, output, find, &named, &files) {
         Ok(()) => {}
         Err(Stop::Told(reason)) => identity::error(input, output, &["internal"], &reason)?,
         Err(Stop::Broken(error)) => return Err(error),

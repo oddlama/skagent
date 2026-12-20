@@ -371,7 +371,7 @@ impl Tpm {
                 ask(&mut context, buffers, None).map(|hmacs| Answers { hmacs, boot: None })
             }
             Binding::Boot { expected } => {
-                bound_to_boot(&mut context, buffers, (self.boot_pcr, expected))
+                bound_to_boot(&mut context, buffers, self.boot_pcr, expected)
             }
         };
         drop(context);
@@ -388,7 +388,8 @@ impl Tpm {
 fn bound_to_boot(
     context: &mut Context,
     labels: Vec<MaxBuffer>,
-    (pcr, expected): (Pcr, Option<[u8; 32]>),
+    pcr: Pcr,
+    expected: Option<[u8; 32]>,
 ) -> Result<Answers> {
     let value = read_pcr(context, pcr)?;
     if expected.is_none() && value == [0; 32] {
@@ -516,7 +517,7 @@ fn ask(
             .into_iter()
             .map(|label| {
                 if let Some((pcr, value)) = boot {
-                    satisfy_boot_policy(context, session, (pcr, &value))?;
+                    satisfy_boot_policy(context, session, pcr, &value)?;
                 }
                 let digest = context
                     .execute_with_session(Some(session), |context| {
@@ -547,7 +548,8 @@ fn ask(
 fn satisfy_boot_policy(
     context: &mut Context,
     session: AuthSession,
-    (pcr, value): (Pcr, &[u8; 32]),
+    pcr: Pcr,
+    value: &[u8; 32],
 ) -> Result<()> {
     let index = pcr.index();
     let policy = PolicySession::try_from(session)

@@ -329,9 +329,9 @@ fn an_answer_is_checked_against_the_credential_and_the_recipient_known() -> Resu
     let answer = signed_answer(&credential, b"authenticator data with the answer")?;
     let derived = recipient(1)?;
 
-    ensure!(check_answer(&answer, &derived, (Some(&public_key), Some(&derived))).is_ok());
+    ensure!(check_answer(&answer, &derived, Some(&public_key), Some(&derived)).is_ok());
     // Nothing known: nothing to check against.
-    ensure!(check_answer(&answer, &derived, (None, None)).is_ok());
+    ensure!(check_answer(&answer, &derived, None, None).is_ok());
 
     // The answer changed after it was signed, as a relay that read it
     // would pass it on.
@@ -340,35 +340,29 @@ fn an_answer_is_checked_against_the_credential_and_the_recipient_known() -> Resu
         *last ^= 1;
     }
     ensure!(
-        check_answer(&changed, &derived, (Some(&public_key), None))
-            == Err(AnswerMismatch::Signature)
+        check_answer(&changed, &derived, Some(&public_key), None) == Err(AnswerMismatch::Signature)
     );
     // Signed for another request.
     let mut replayed = signed_answer(&credential, b"authenticator data with the answer")?;
     replayed.client_data_hash = [8; 32];
     ensure!(
-        check_answer(&replayed, &derived, (Some(&public_key), None))
+        check_answer(&replayed, &derived, Some(&public_key), None)
             == Err(AnswerMismatch::Signature)
     );
     // Signed by another credential.
     let other = Ed25519Keypair::from_seed(&[6; 32]).public.0;
-    ensure!(
-        check_answer(&answer, &derived, (Some(&other), None)) == Err(AnswerMismatch::Signature)
-    );
+    ensure!(check_answer(&answer, &derived, Some(&other), None) == Err(AnswerMismatch::Signature));
     // A signature that isn't one.
     let mut garbled = signed_answer(&credential, b"authenticator data with the answer")?;
     garbled.signature.truncate(10);
     ensure!(
-        check_answer(&garbled, &derived, (Some(&public_key), None))
-            == Err(AnswerMismatch::Signature)
+        check_answer(&garbled, &derived, Some(&public_key), None) == Err(AnswerMismatch::Signature)
     );
     // Another recipient than the one known, with or without a key to check.
     let known = recipient(2)?;
+    ensure!(check_answer(&answer, &derived, None, Some(&known)) == Err(AnswerMismatch::Recipient));
     ensure!(
-        check_answer(&answer, &derived, (None, Some(&known))) == Err(AnswerMismatch::Recipient)
-    );
-    ensure!(
-        check_answer(&answer, &derived, (Some(&public_key), Some(&known)))
+        check_answer(&answer, &derived, Some(&public_key), Some(&known))
             == Err(AnswerMismatch::Recipient)
     );
     Ok(())
@@ -571,25 +565,24 @@ fn a_new_identity_finishes_the_one_a_missed_touch_left() -> Result<()> {
     let finished =
         |bytes: &[u8]| -> Result<Vec<_>> { bytes.iter().map(|&byte| credential(byte)).collect() };
     for another in [false, true] {
-        ensure!(AgePlan::of(&[], (another, &[]))? == AgePlan::Create);
+        ensure!(AgePlan::of(&[], another, &[])? == AgePlan::Create);
         // One this machine has no recipient for: finished, also next to
         // others it has, and also with --another.
         ensure!(
-            AgePlan::of(&listed(&[1])?, (another, &[]))?
-                == AgePlan::Finish(credential(1)?, [1; 32])
+            AgePlan::of(&listed(&[1])?, another, &[])? == AgePlan::Finish(credential(1)?, [1; 32])
         );
         ensure!(
-            AgePlan::of(&listed(&[1, 2])?, (another, &finished(&[2])?))?
+            AgePlan::of(&listed(&[1, 2])?, another, &finished(&[2])?)?
                 == AgePlan::Finish(credential(1)?, [1; 32])
         );
     }
     // Only finished ones: refused, before any touch; another one on
     // request.
-    ensure!(AgePlan::of(&listed(&[1])?, (false, &finished(&[1])?)).is_err());
-    ensure!(AgePlan::of(&listed(&[1])?, (true, &finished(&[1])?))? == AgePlan::Create);
+    ensure!(AgePlan::of(&listed(&[1])?, false, &finished(&[1])?).is_err());
+    ensure!(AgePlan::of(&listed(&[1])?, true, &finished(&[1])?)? == AgePlan::Create);
     // Several it has no recipient for: nothing says which, so refused;
     // another one on request.
-    ensure!(AgePlan::of(&listed(&[1, 2])?, (false, &[])).is_err());
-    ensure!(AgePlan::of(&listed(&[1, 2])?, (true, &[]))? == AgePlan::Create);
+    ensure!(AgePlan::of(&listed(&[1, 2])?, false, &[]).is_err());
+    ensure!(AgePlan::of(&listed(&[1, 2])?, true, &[])? == AgePlan::Create);
     Ok(())
 }

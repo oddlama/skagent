@@ -94,7 +94,8 @@ impl Running {
         let agent = SkAgent::with_stores(
             signer,
             IdentityStore::in_memory(),
-            (known, derived::DerivedKeys::in_memory_for_tests()),
+            known,
+            derived::DerivedKeys::in_memory_for_tests(),
             Some(own),
         );
         // Caching is the test's to say, not the machine's logind's.

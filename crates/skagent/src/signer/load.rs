@@ -196,10 +196,8 @@ impl Signer {
         &self,
         loaded: &mut PreparedLoad,
         identities: &[SkIdentity],
-        (derived_key, note): (
-            Option<(CredentialKey, CachePolicy)>,
-            impl FnOnce() -> Result<()>,
-        ),
+        derived_key: Option<(CredentialKey, CachePolicy)>,
+        note: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         let mut state = self.state.lock().await;
         let mut bindings = self.router.bindings().await;

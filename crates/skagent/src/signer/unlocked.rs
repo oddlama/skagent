@@ -16,7 +16,7 @@ use crate::display::{self, MAX_COMMENT_CHARS};
 use crate::notify::Answer;
 use crate::pin_cache::KeyId;
 use crate::touchless::Scope;
-use crate::unlocked::{Ended, Needs, Notice, Progress, Signed, Unlocked};
+use crate::unlocked::{Ended, Needs, Notice, Progress, Signed, Unlocked, Unlocking};
 
 impl Showing for Progress {
     fn over(&self) -> bool {
@@ -61,8 +61,10 @@ impl Signer {
     pub async fn keep_unlocked(
         &self,
         key: &DerivedKey,
-        (seed, device): (&DerivedSeed, DeviceIdentity),
-        (covers, granted): (Scope, bool),
+        seed: &DerivedSeed,
+        device: DeviceIdentity,
+        covers: Scope,
+        granted: bool,
         ticket: &SigningTicket,
     ) -> Result<Option<Unlocked>> {
         let policy = key.descriptor().policy;
@@ -82,9 +84,13 @@ impl Signer {
         }
         state.unlocks.hold(
             key.key_id(),
-            seed,
-            (device, policy.detached()),
-            (own, covers),
+            Unlocking {
+                seed,
+                device,
+                detached: policy.detached(),
+                policy: own,
+                covers,
+            },
             Instant::now(),
         )
     }
@@ -226,7 +232,7 @@ impl Signer {
         // service that is slow to answer.
         tokio::join!(
             self.limit_unlock(progress.clone()),
-            self.show_unlock(&id, (&name, detached), progress),
+            self.show_unlock(&id, &name, detached, progress),
         );
     }
 
@@ -264,7 +270,8 @@ impl Signer {
     async fn show_unlock(
         &self,
         id: &KeyId,
-        (name, detached): (&str, bool),
+        name: &str,
+        detached: bool,
         mut progress: watch::Receiver<Progress>,
     ) {
         let mut indicator = Indicator::new(self.standing_notifier.clone());

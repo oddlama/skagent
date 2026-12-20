@@ -137,7 +137,8 @@ fn open_for(
     batches.open(
         process(tool),
         format!("command of {tool}"),
-        (Duration::ZERO, files_only(files)),
+        Duration::ZERO,
+        files_only(files),
         now,
     )
 }
@@ -174,7 +175,8 @@ fn keep(batches: &mut Batches<Table>, opened: &Opened, byte: u8, now: Instant) -
     batches.keep(
         opened.id,
         credential(byte),
-        (&seed, recipient),
+        &seed,
+        recipient,
         device(1),
         now,
     )
@@ -226,7 +228,8 @@ fn a_batch_lasts_what_was_asked_but_never_longer_than_allowed() -> Result<()> {
     let whole = batches.open(
         process(10),
         "a".to_owned(),
-        (Duration::ZERO, Numbers::default()),
+        Duration::ZERO,
+        Numbers::default(),
         now,
     )?;
     ensure!(whole.lasts == LIMIT && whole.deadline == later(now, 600)?);
@@ -234,14 +237,16 @@ fn a_batch_lasts_what_was_asked_but_never_longer_than_allowed() -> Result<()> {
     let shorter = batches.open(
         process(10),
         "b".to_owned(),
-        (Duration::from_mins(1), Numbers::default()),
+        Duration::from_mins(1),
+        Numbers::default(),
         now,
     )?;
     ensure!(shorter.lasts == Duration::from_mins(1) && shorter.deadline == later(now, 60)?);
     let longer = batches.open(
         process(10),
         "c".to_owned(),
-        (Duration::from_hours(2), Numbers::default()),
+        Duration::from_hours(2),
+        Numbers::default(),
         now,
     )?;
     ensure!(longer.lasts == LIMIT, "longer than allowed");
@@ -254,7 +259,8 @@ fn a_batch_lasts_what_was_asked_but_never_longer_than_allowed() -> Result<()> {
             .open(
                 (50, 150),
                 "gone".to_owned(),
-                (Duration::ZERO, Numbers::default()),
+                Duration::ZERO,
+                Numbers::default(),
                 now
             )
             .is_err()
@@ -344,7 +350,8 @@ fn a_batch_tells_its_members_where_its_command_runs() -> Result<()> {
             words: "agenix rekey".to_owned(),
             directory: Some("~/nixos-config".to_owned()),
         },
-        (Duration::ZERO, Numbers::default()),
+        Duration::ZERO,
+        Numbers::default(),
         now,
     )?;
     ensure!(opened.command == "agenix rekey");
@@ -864,7 +871,8 @@ fn open_with(
     batches.open(
         process(tool),
         format!("command of {tool}"),
-        (Duration::ZERO, numbers),
+        Duration::ZERO,
+        numbers,
         now,
     )
 }
@@ -918,7 +926,7 @@ fn keep_ssh(
         .count(opened.id, Counted::Signatures)
         .map_err(anyhow::Error::new)?;
     let keeping = seed.map_or(Keeping::Grant, Keeping::Seed);
-    batches.keep_key(opened.id, ssh_key(byte), (keeping, covers), device(1), now)
+    batches.keep_key(opened.id, ssh_key(byte), keeping, covers, device(1), now)
 }
 
 /// What the batch does with a request of the SSH key `byte` that needs
@@ -930,9 +938,7 @@ fn sign(
     needs: Scope,
     now: Instant,
 ) -> Result<Signed> {
-    batches.sign(opened.id, &ssh_key(byte), (needs, b"to sign"), now, |_| {
-        true
-    })
+    batches.sign(opened.id, &ssh_key(byte), needs, b"to sign", now, |_| true)
 }
 
 /// A batch serves decryptions and signatures; with numbers, only what it
@@ -982,12 +988,7 @@ fn a_batch_serves_what_it_has_a_number_for() -> Result<()> {
         files: None,
         signatures: Some(5),
     };
-    batches.open(
-        process(30),
-        "inner".to_owned(),
-        (Duration::ZERO, inner),
-        now,
-    )?;
+    batches.open(process(30), "inner".to_owned(), Duration::ZERO, inner, now)?;
     ensure!(membership(&mut batches, 50, Counted::Files, now) == Some(Ok("command of 10".into())));
     ensure!(membership(&mut batches, 50, Counted::Signatures, now) == Some(Ok("inner".into())));
     ensure!(
@@ -995,13 +996,11 @@ fn a_batch_serves_what_it_has_a_number_for() -> Result<()> {
             .open(
                 process(10),
                 "x".to_owned(),
-                (
-                    Duration::ZERO,
-                    Numbers {
-                        files: None,
-                        signatures: Some(0)
-                    }
-                ),
+                Duration::ZERO,
+                Numbers {
+                    files: None,
+                    signatures: Some(0)
+                },
                 now
             )
             .is_err(),
@@ -1113,7 +1112,7 @@ fn an_ssh_key_signs_from_what_the_batch_keeps_for_it() -> Result<()> {
 
     // Unplugged: over.
     ensure!(matches!(
-        batches.sign(opened.id, &ssh_key(2), (LOGINS, b"x"), now, |_| false)?,
+        batches.sign(opened.id, &ssh_key(2), LOGINS, b"x", now, |_| false)?,
         Signed::NotKept
     ));
     ensure!(opened.progress.borrow().ended == Some(Ended::Unplugged));
@@ -1156,7 +1155,8 @@ fn a_batch_for_a_number_of_signatures_counts_each_kind_apart() -> Result<()> {
     ensure!(!batches.keep_key(
         opened.id,
         ssh_key(3),
-        (Keeping::Grant, LOGINS),
+        Keeping::Grant,
+        LOGINS,
         device(1),
         now
     )?);

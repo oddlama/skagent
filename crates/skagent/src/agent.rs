@@ -76,7 +76,7 @@ use crate::popup::cancelled_in_popup;
 use crate::prompt::declined;
 use crate::signer::{
     self, BatchOutcome, Candidate, Connection, Create, Derived, LastWord, MadeAs, Making, NewGrant,
-    NoCredentialOn, Offer, Signer, SigningTicket, decryption_purpose,
+    NoCredentialOn, Offer, SeedForBatch, Signer, Signing, SigningTicket, decryption_purpose,
 };
 use crate::socket::PeerCheckedListener;
 use crate::unlocked::Unlocked;
@@ -141,10 +141,8 @@ impl SkAgent {
         Self::with_stores(
             signer,
             IdentityStore::in_memory(),
-            (
-                AgeIdentities::in_memory(),
-                DerivedKeys::in_memory_for_tests(),
-            ),
+            AgeIdentities::in_memory(),
+            DerivedKeys::in_memory_for_tests(),
             None,
         )
     }
@@ -156,7 +154,8 @@ impl SkAgent {
     pub fn with_stores(
         signer: Signer,
         identities: IdentityStore,
-        (age, derived): (AgeIdentities, DerivedKeys),
+        age: AgeIdentities,
+        derived: DerivedKeys,
         own: Option<OwnPrograms>,
     ) -> Self {
         // A credential the keys share keeps its PIN under the strictest of
@@ -746,8 +745,7 @@ impl AgentSession {
                 let may_hold = state.derived.owns_file();
                 let ticket = self.shared.signer.ticket_for_derived(&derived).await;
                 drop(state);
-                return Box::pin(self.sign_with_derived(&derived, request, (ticket, may_hold)))
-                    .await;
+                return Box::pin(self.sign_with_derived(&derived, request, ticket, may_hold)).await;
             };
             let ticket = self.shared.signer.ticket_for(&identity).await;
             (identity, ticket)
@@ -781,9 +779,13 @@ impl AgentSession {
             self.hangup.as_ref(),
             self.shared.signer.sign(
                 &identity,
-                &request.data,
+                Signing {
+                    data: &request.data,
+                    purpose: &purpose,
+                    caller: caller.as_ref(),
+                    reach: self.bindings.reach(),
+                },
                 ticket,
-                (&purpose, caller.as_ref(), self.bindings.reach()),
                 Connection {
                     peer: self.client.as_ref().and_then(Client::pinned),
                     next: &next,
@@ -860,7 +862,8 @@ impl AgentSession {
         &self,
         key: &DerivedKey,
         request: &SignRequest,
-        (ticket, may_hold): (SigningTicket, bool),
+        ticket: SigningTicket,
+        may_hold: bool,
     ) -> Result<Signature> {
         // Its credential isn't `ssh:`: like a FIDO key of another relying
         // party, it signs SSH logins and SSHSIG data, and nothing else. Its
@@ -889,16 +892,18 @@ impl AgentSession {
             self.hangup.as_ref(),
             self.shared.signer.sign_derived(
                 key,
-                &request.data,
+                Signing {
+                    data: &request.data,
+                    purpose: &purpose,
+                    caller: caller.as_ref(),
+                    reach: self.bindings.reach(),
+                },
                 ticket,
-                (&purpose, caller.as_ref(), self.bindings.reach()),
-                (
-                    may_hold,
-                    Connection {
-                        peer: self.client.as_ref().and_then(Client::pinned),
-                        next: &next,
-                    },
-                ),
+                may_hold,
+                Connection {
+                    peer: self.client.as_ref().and_then(Client::pinned),
+                    next: &next,
+                },
             ),
         )
         .await;
@@ -1011,7 +1016,8 @@ impl AgentSession {
         let mut created = Hangup::unless_closed(
             self.hangup.as_ref(),
             self.shared.signer.create_ssh_key(
-                (making.clone(), descriptor),
+                making.clone(),
+                descriptor,
                 &known,
                 ticket,
                 MadeAs {
@@ -1022,7 +1028,8 @@ impl AgentSession {
         )
         .await?;
         let key = DerivedKey::new(
-            (created.credential.clone(), created.credential_key),
+            created.credential.clone(),
+            created.credential_key,
             descriptor,
             created.public.clone(),
             comment,
@@ -1117,8 +1124,7 @@ impl AgentSession {
         let paired = pairing.as_ref().map(crate::config::pairing_name);
         let holds =
             |named: &str| Some(named) == serial.as_deref() || Some(named) == paired.as_deref();
-        let adding =
-            known.configured_additions(&configured, (&credential, credential_key), holds)?;
+        let adding = known.configured_additions(&configured, &credential, credential_key, holds)?;
         let key = CredentialKey::new(skagent_fido::SSH_DERIVED_RP_ID, credential.id());
         let limit = self
             .shared
@@ -1210,7 +1216,7 @@ impl AgentSession {
             self.hangup.as_ref(),
             self.shared
                 .signer
-                .unlock_derived(&key, ticket, (may_hold, self.cli_command())),
+                .unlock_derived(&key, ticket, may_hold, self.cli_command()),
         )
         .await;
         // An unlock that began is watched before anything else is awaited.
@@ -1465,11 +1471,9 @@ impl AgentSession {
         let derived = &mut state.derived;
         self.shared
             .signer
-            .prime_loaded(
-                &mut loaded,
-                &imports,
-                (derived_key, || derived.add_all(adding)),
-            )
+            .prime_loaded(&mut loaded, &imports, derived_key, || {
+                derived.add_all(adding)
+            })
             .await?;
         for fingerprint in added {
             tracing::info!(
@@ -2119,10 +2123,13 @@ impl AgentSession {
                 .shared
                 .signer
                 .keep_seed(
-                    member.id,
-                    identity.key_id(),
-                    (&seed, recipient.clone()),
-                    device,
+                    SeedForBatch {
+                        batch: member.id,
+                        key: identity.key_id(),
+                        seed: &seed,
+                        recipient: recipient.clone(),
+                        device,
+                    },
                     ticket,
                     BatchOutcome {
                         decrypted: unwrapped.is_some(),
@@ -2206,7 +2213,9 @@ impl AgentSession {
         let mut created = Hangup::unless_closed(
             self.hangup.as_ref(),
             self.shared.signer.create_age_identity(
-                (user_id, another, finished),
+                user_id,
+                another,
+                finished,
                 ticket,
                 self.cli_command(),
             ),
@@ -2285,13 +2294,11 @@ impl AgentSession {
                 .open_batch(
                     (tool_pid, tool),
                     command,
-                    (
-                        Duration::from_secs(u64::from(request.seconds)),
-                        Numbers {
-                            files: request.files.map(u64::from),
-                            signatures: request.signatures.map(u64::from),
-                        },
-                    ),
+                    Duration::from_secs(u64::from(request.seconds)),
+                    Numbers {
+                        files: request.files.map(u64::from),
+                        signatures: request.signatures.map(u64::from),
+                    },
                 )
                 .await?
         };

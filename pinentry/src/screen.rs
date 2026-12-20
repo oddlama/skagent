@@ -1520,7 +1520,8 @@ impl<'state> Context<'state> {
     /// `now`.
     fn granting(
         self,
-        (grant, warned): (Option<&'state Grant>, Option<Warning>),
+        grant: Option<&'state Grant>,
+        warned: Option<Warning>,
         now: (&'state Zoned, Hours),
     ) -> Self {
         Self {
@@ -2143,7 +2144,8 @@ pub fn short_fingerprint(fingerprint: &str) -> String {
 /// the hosts it came through, one row each under Via in the order the agent
 /// was forwarded.
 fn host_details(
-    (host, user): (&Host, Option<&str>),
+    host: &Host,
+    user: Option<&str>,
     via: Option<&Host>,
     further: &[Host],
     card: bool,
@@ -2174,7 +2176,7 @@ fn request_details(request: &Request, card: bool, row: &mut impl FnMut(&'static 
             further,
             by,
         } => {
-            host_details((host, Some(user)), via.as_ref(), further, card, row);
+            host_details(host, Some(user), via.as_ref(), further, card, row);
             if let Some(caller) = by {
                 caller_details(caller, row);
             }
@@ -2186,7 +2188,7 @@ fn request_details(request: &Request, card: bool, row: &mut impl FnMut(&'static 
         } => {
             row("Signs", Value::Text(signed_thing(namespace, by.as_ref())));
             if let Some(Forwarded { host, via, further }) = from {
-                host_details((host, None), via.as_ref(), further, card, row);
+                host_details(host, None, via.as_ref(), further, card, row);
             }
             if let Some(caller) = by {
                 caller_details(caller, row);
@@ -2198,7 +2200,7 @@ fn request_details(request: &Request, card: bool, row: &mut impl FnMut(&'static 
                 Value::Text("data of no kind skagent knows".to_owned()),
             );
             if let Some(Forwarded { host, via, further }) = from {
-                host_details((host, None), via.as_ref(), further, card, row);
+                host_details(host, None, via.as_ref(), further, card, row);
             }
         }
         Request::Decrypt {
@@ -2228,7 +2230,7 @@ fn request_details(request: &Request, card: bool, row: &mut impl FnMut(&'static 
         Request::Decrypt {
             by: Requester::Forwarded { host, via, further },
         } => {
-            host_details((host, None), via.as_ref(), further, card, row);
+            host_details(host, None, via.as_ref(), further, card, row);
         }
         Request::Create { .. }
         | Request::CreateSshKey { .. }
@@ -2457,8 +2459,11 @@ fn compose(state: &State, now: (&Zoned, Hours)) -> Screen {
             grant,
             warning,
         } => {
-            let context = Context::new(Some(request), Some(key), security_key.as_ref())
-                .granting((grant.as_ref(), *warning), now);
+            let context = Context::new(Some(request), Some(key), security_key.as_ref()).granting(
+                grant.as_ref(),
+                *warning,
+                now,
+            );
             let mut screen = pin(&context, *mistake);
             context.dress(&mut screen, true);
             screen
@@ -2482,8 +2487,11 @@ fn compose(state: &State, now: (&Zoned, Hours)) -> Screen {
             grant,
             warning,
         } => {
-            let context = Context::new(Some(request), Some(key), security_key.as_ref())
-                .granting((grant.as_ref(), *warning), now);
+            let context = Context::new(Some(request), Some(key), security_key.as_ref()).granting(
+                grant.as_ref(),
+                *warning,
+                now,
+            );
             let warning = context.warning();
             let text = if *again {
                 format!("Touch {} once more", context.named())
@@ -2565,8 +2573,11 @@ fn compose(state: &State, now: (&Zoned, Hours)) -> Screen {
             security_key,
             grant,
         } => {
-            let context = Context::new(Some(request), Some(key), security_key.as_ref())
-                .granting((grant.as_ref(), None), now);
+            let context = Context::new(Some(request), Some(key), security_key.as_ref()).granting(
+                grant.as_ref(),
+                None,
+                now,
+            );
             let note = context.receipt();
             // A receipt has a card to read.
             let lasts = if note.is_some() {
@@ -2692,7 +2703,9 @@ fn compose(state: &State, now: (&Zoned, Hours)) -> Screen {
             request,
             wait,
         } => any_key(
-            (keys, security_keys, holders),
+            keys,
+            security_keys,
+            holders,
             request.as_ref(),
             Fuse::of(wait.as_ref()),
         ),
@@ -2869,7 +2882,9 @@ fn compose(state: &State, now: (&Zoned, Hours)) -> Screen {
         } => failed(
             key.as_ref(),
             security_key.as_ref(),
-            (*reason, named.as_ref(), used_up.as_ref()),
+            *reason,
+            named.as_ref(),
+            used_up.as_ref(),
             request.as_ref(),
         ),
     }
@@ -2981,7 +2996,9 @@ pub fn either(security_keys: &[&SecurityKey]) -> String {
 
 /// Security keys any of which will do.
 fn any_key(
-    (keys, security_keys, holders): (&[Key], &[SecurityKey], &[Option<SecurityKey>]),
+    keys: &[Key],
+    security_keys: &[SecurityKey],
+    holders: &[Option<SecurityKey>],
     request: Option<&Request>,
     fuse: Option<Fuse>,
 ) -> Screen {
@@ -3070,11 +3087,13 @@ fn any_key(
 fn failed(
     key: Option<&Key>,
     security_key: Option<&SecurityKey>,
-    (reason, asked_for, used_up): (Failure, Option<&SecurityKey>, Option<&UsedUp>),
+    reason: Failure,
+    asked_for: Option<&SecurityKey>,
+    used_up: Option<&UsedUp>,
     request: Option<&Request>,
 ) -> Screen {
     let context = Context::new(request, key, security_key);
-    if let Some((headline, line, note)) = to_act_on(&context, reason, (asked_for, used_up)) {
+    if let Some((headline, line, note)) = to_act_on(&context, reason, asked_for, used_up) {
         let screen = context.stays(headline, Plain::error(line), note);
         if reason == Failure::BootStateChanged {
             // The machine is the cause, not the security key.
@@ -3155,7 +3174,8 @@ fn host_option(context: &Context<'_>) -> &'static str {
 fn to_act_on(
     context: &Context<'_>,
     reason: Failure,
-    (asked_for, used_up): (Option<&SecurityKey>, Option<&UsedUp>),
+    asked_for: Option<&SecurityKey>,
+    used_up: Option<&UsedUp>,
 ) -> Option<(Vec<Words>, String, Note)> {
     let the_key = context.the_key();
     let label = context.key.map_or("the key", |key| key.label.as_str());

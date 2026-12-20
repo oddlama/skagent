@@ -198,7 +198,8 @@ fn ed25519_signed(message: &[u8], signature: &[u8], key: &[u8; AGE_PUBLIC_KEY_BY
 pub fn check_answer(
     answer: &Derivation,
     derived: &Recipient,
-    (credential_key, known): (Option<&[u8; AGE_PUBLIC_KEY_BYTES]>, Option<&Recipient>),
+    credential_key: Option<&[u8; AGE_PUBLIC_KEY_BYTES]>,
+    known: Option<&Recipient>,
 ) -> Result<(), AnswerMismatch> {
     if credential_key.is_some_and(|credential_key| !signed_by(answer, credential_key)) {
         return Err(AnswerMismatch::Signature);

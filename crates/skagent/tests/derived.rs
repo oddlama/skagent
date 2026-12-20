@@ -207,7 +207,8 @@ fn descriptor(byte: u8) -> Descriptor {
 fn key(byte: u8, comment: Option<&str>) -> Result<DerivedKey> {
     let public = KeyData::Ed25519(Ed25519Keypair::from_seed(&[byte; 32]).public);
     DerivedKey::new(
-        (SshCredential::new(vec![9; 32])?, [8; 32]),
+        SshCredential::new(vec![9; 32])?,
+        [8; 32],
         descriptor(byte),
         public,
         comment.map(str::to_owned),
@@ -450,10 +451,8 @@ fn derived_keys_are_remembered_in_a_private_file() -> Result<()> {
         ensure!(known.add(key(1, None)?).is_err());
         let mut same_descriptor = key(3, None)?;
         same_descriptor = DerivedKey::new(
-            (
-                same_descriptor.credential().clone(),
-                *same_descriptor.credential_key(),
-            ),
+            same_descriptor.credential().clone(),
+            *same_descriptor.credential_key(),
             descriptor(2),
             same_descriptor.public().clone(),
             None,
@@ -820,7 +819,8 @@ fn the_boot_state_is_remembered_with_the_key() -> Result<()> {
     let file = directory.path().join("ssh.toml");
     let made = key(1, None)?;
     let bound = DerivedKey::new(
-        (made.credential().clone(), *made.credential_key()),
+        made.credential().clone(),
+        *made.credential_key(),
         host(KeyType::Ed25519, Policy::Touch),
         made.public().clone(),
         None,
@@ -901,7 +901,8 @@ fn host_check_reports_observations_not_authorization() -> Result<()> {
     let mut add = |byte, mode, boot: Option<BootState>| -> Result<()> {
         let source = key(byte, None)?;
         let derived = DerivedKey::new(
-            (source.credential().clone(), *source.credential_key()),
+            source.credential().clone(),
+            *source.credential_key(),
             Descriptor {
                 mode,
                 ..descriptor(byte)
@@ -1137,7 +1138,8 @@ fn encode(texts: &[&str]) -> Result<Vec<u8>> {
 /// `byte`s, with `comment`.
 fn post_quantum_key(byte: u8, policy: Policy, comment: Option<&str>) -> Result<DerivedKey> {
     DerivedKey::new(
-        (SshCredential::new(vec![9; 32])?, [8; 32]),
+        SshCredential::new(vec![9; 32])?,
+        [8; 32],
         Descriptor {
             key_type: KeyType::MlDsa44Ed25519,
             policy,
@@ -1205,10 +1207,11 @@ fn a_post_quantum_key_line_reads_back() -> Result<()> {
     }
     ensure!(
         DerivedKey::new(
-            (classic.credential().clone(), *classic.credential_key()),
+            classic.credential().clone(),
+            *classic.credential_key(),
             *pq.descriptor(),
             classic.public().clone(),
-            None,
+            None
         )
         .is_err(),
         "an ssh-ed25519 key with a post-quantum descriptor"
@@ -1316,7 +1319,8 @@ fn the_largest_key_takes_all_a_key_may_of_a_listing() -> Result<()> {
         Some(&"x".repeat(MAX_COMMENT_BYTES)),
     )?;
     let largest = DerivedKey::new(
-        (largest.credential().clone(), *largest.credential_key()),
+        largest.credential().clone(),
+        *largest.credential_key(),
         longest,
         largest.public().clone(),
         Some("x".repeat(MAX_COMMENT_BYTES)),
@@ -1385,7 +1389,8 @@ fn derived_keys_keep_to_what_a_listing_can_hold() -> Result<()> {
         .collect::<Result<Vec<_>>>()?;
     let additions = known.configured_additions(
         &configured,
-        (&SshCredential::new(vec![9; 32])?, [8; 32]),
+        &SshCredential::new(vec![9; 32])?,
+        [8; 32],
         |_| true,
     )?;
     ensure!(
@@ -1433,7 +1438,8 @@ fn derived_keys_keep_to_what_a_listing_can_hold() -> Result<()> {
 fn key_with_credential_key(byte: u8, credential_key: u8) -> Result<DerivedKey> {
     let mine = key(byte, None)?;
     DerivedKey::new(
-        (mine.credential().clone(), [credential_key; 32]),
+        mine.credential().clone(),
+        [credential_key; 32],
         descriptor(byte),
         mine.public().clone(),
         None,
@@ -1521,7 +1527,8 @@ fn a_full_store_says_so_before_a_key_is_made() -> Result<()> {
         let mut id = [0; 16];
         id[..2].copy_from_slice(&[low, high]);
         known.add(DerivedKey::new(
-            (SshCredential::new(vec![9; 32])?, [8; 32]),
+            SshCredential::new(vec![9; 32])?,
+            [8; 32],
             Descriptor {
                 id: DerivationId::from(id),
                 ..descriptor(0)
@@ -1775,7 +1782,8 @@ fn a_key_to_unlock_is_named_or_the_only_one() -> Result<()> {
     let unlocking = |byte| -> Result<DerivedKey> {
         let touch = key(byte, None)?;
         DerivedKey::new(
-            (touch.credential().clone(), *touch.credential_key()),
+            touch.credential().clone(),
+            *touch.credential_key(),
             Descriptor {
                 policy: Policy::Unlocked,
                 ..descriptor(byte)
@@ -1878,7 +1886,7 @@ fn a_load_adds_the_configured_keys_this_machine_doesnt_know() -> Result<()> {
         configured(5, Some("23456789"))?,   // on another one
         configured(6, Some("pairing-00"))?, // on another one
     ];
-    let adding = known.configured_additions(&names, (&credential.0, credential.1), on_desk)?;
+    let adding = known.configured_additions(&names, &credential.0, credential.1, on_desk)?;
     let fingerprints: Vec<String> = adding.iter().map(DerivedKey::fingerprint).collect();
     ensure!(
         fingerprints == [key(3, None)?.fingerprint(), key(4, None)?.fingerprint()],
@@ -1899,7 +1907,7 @@ fn a_load_adds_the_configured_keys_this_machine_doesnt_know() -> Result<()> {
     };
     ensure!(
         known
-            .configured_additions(&[known_public], (&credential.0, credential.1), on_desk)?
+            .configured_additions(&[known_public], &credential.0, credential.1, on_desk)?
             .is_empty()
     );
     // Never a per-host key: on every other machine it is another one.
@@ -1908,7 +1916,7 @@ fn a_load_adds_the_configured_keys_this_machine_doesnt_know() -> Result<()> {
         per_host.descriptor.mode = mode;
         ensure!(
             known
-                .configured_additions(&[per_host], (&credential.0, credential.1), on_desk)?
+                .configured_additions(&[per_host], &credential.0, credential.1, on_desk)?
                 .is_empty(),
             "{mode:?} added"
         );
@@ -1921,7 +1929,8 @@ fn a_load_adds_the_configured_keys_this_machine_doesnt_know() -> Result<()> {
         known
             .configured_additions(
                 &[other_public.clone()],
-                (&credential.0, credential.1),
+                &credential.0,
+                credential.1,
                 on_desk
             )?
             .is_empty()
@@ -1930,7 +1939,7 @@ fn a_load_adds_the_configured_keys_this_machine_doesnt_know() -> Result<()> {
     let elsewhere = (SshCredential::new(vec![10; 32])?, [11; 32]);
     ensure!(
         known
-            .configured_additions(&[other_public], (&elsewhere.0, elsewhere.1), on_desk)?
+            .configured_additions(&[other_public], &elsewhere.0, elsewhere.1, on_desk)?
             .len()
             == 1
     );
@@ -1944,7 +1953,8 @@ fn a_load_adds_the_configured_keys_this_machine_doesnt_know() -> Result<()> {
         almost_full
             .configured_additions(
                 &[configured(255, None)?, configured(254, None)?],
-                (&credential.0, credential.1),
+                &credential.0,
+                credential.1,
                 on_desk
             )?
             .len()
@@ -1955,7 +1965,7 @@ fn a_load_adds_the_configured_keys_this_machine_doesnt_know() -> Result<()> {
     let nowhere = DerivedKeys::unavailable("no state directory".to_owned());
     ensure!(
         nowhere
-            .configured_additions(&names, (&credential.0, credential.1), on_desk)?
+            .configured_additions(&names, &credential.0, credential.1, on_desk)?
             .is_empty()
     );
     almost_full.add(key_on_its_own(255)?)?;
@@ -1963,7 +1973,8 @@ fn a_load_adds_the_configured_keys_this_machine_doesnt_know() -> Result<()> {
         almost_full
             .configured_additions(
                 &[configured(254, None)?],
-                (&credential.0, credential.1),
+                &credential.0,
+                credential.1,
                 on_desk
             )?
             .is_empty()
@@ -1980,7 +1991,8 @@ fn key_on_its_own(byte: u8) -> Result<DerivedKey> {
     }
     let public = KeyData::Ed25519(Ed25519Keypair::from_seed(&seed).public);
     DerivedKey::new(
-        (SshCredential::new(vec![9; 32])?, [8; 32]),
+        SshCredential::new(vec![9; 32])?,
+        [8; 32],
         Descriptor {
             id: DerivationId::from([byte, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
             ..descriptor(byte)

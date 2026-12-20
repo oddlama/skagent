@@ -23,6 +23,37 @@ use crate::notify::{Answer, Notifier};
 use crate::pin_cache::{CachePolicy, CredentialKey, KeyId};
 use crate::touchless::Scope;
 
+/// A seed for a batch of decryptions to keep: the batch and the identity it
+/// is kept for, the seed and the recipient it gives, and the plug-in of the
+/// security key it was derived on.
+#[derive(Debug)]
+pub struct SeedForBatch<'a> {
+    /// The batch.
+    pub batch: BatchId,
+    /// The identity's key.
+    pub key: KeyId,
+    /// The identity's seed; the batch keeps a copy of it.
+    pub seed: &'a Seed,
+    /// The recipient the seed gives.
+    pub recipient: Recipient,
+    /// The plug-in it was derived on.
+    pub device: DeviceIdentity,
+}
+
+/// What a batch is to keep so that an SSH key signs for its members: the
+/// batch and the key, a derived key's seed or an sk key's grant and what it
+/// covers, the plug-in of the security key it came from, and the
+/// credential and cache policy whose PIN it lives with.
+pub(crate) struct KeptForBatch<'a> {
+    pub(crate) batch: BatchId,
+    pub(crate) key: KeyId,
+    pub(crate) keeping: Keeping<'a>,
+    pub(crate) covers: Scope,
+    pub(crate) device: DeviceIdentity,
+    pub(crate) credential: &'a CredentialKey,
+    pub(crate) policy: CachePolicy,
+}
+
 /// What became of the request whose seed a batch is to keep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BatchOutcome {
@@ -208,12 +239,13 @@ impl Signer {
         &self,
         tool: (u32, OwnedFd),
         command: impl Into<Command>,
-        (asked, numbers): (Duration, Numbers),
+        asked: Duration,
+        numbers: Numbers,
     ) -> Result<Opened> {
         let mut state = self.state.lock().await;
         state
             .batches
-            .open(tool, command, (asked, numbers), Instant::now())
+            .open(tool, command, asked, numbers, Instant::now())
     }
 
     /// Forgets the batch `id`, whose tool closed its connection. Returns
@@ -297,13 +329,17 @@ impl Signer {
     /// out then.
     pub async fn keep_seed(
         &self,
-        id: BatchId,
-        key: KeyId,
-        (seed, recipient): (&Seed, Recipient),
-        device: DeviceIdentity,
+        kept: SeedForBatch<'_>,
         ticket: &SigningTicket,
         outcome: BatchOutcome,
     ) -> Result<bool> {
+        let SeedForBatch {
+            batch: id,
+            key,
+            seed,
+            recipient,
+            device,
+        } = kept;
         let mut state = self.state.lock().await;
         // No awaits from here on: nothing evicts between the checks and the
         // keeping.
@@ -325,7 +361,7 @@ impl Signer {
         }
         state
             .batches
-            .keep(id, key, (seed, recipient), device, Instant::now())
+            .keep(id, key, seed, recipient, device, Instant::now())
     }
 
     /// The running batch the client `peer` (its pid, and a pidfd of it)
@@ -341,7 +377,8 @@ impl Signer {
     pub(crate) async fn signing_batch(
         &self,
         peer: Option<(u32, &OwnedFd)>,
-        (credential, policy): (&CredentialKey, CachePolicy),
+        credential: &CredentialKey,
+        policy: CachePolicy,
     ) -> Result<Option<Member>> {
         let Some((pid, pidfd)) = peer else {
             return Ok(None);
@@ -412,7 +449,7 @@ impl Signer {
         let mut state = self.state.lock().await;
         state
             .batches
-            .sign(id, key, (needs, data), Instant::now(), still_plugged_in)
+            .sign(id, key, needs, data, Instant::now(), still_plugged_in)
     }
 
     /// After the security key signed what the batch `id` granted without a
@@ -455,12 +492,19 @@ impl Signer {
     /// meanwhile ([`UsedUp`]): the signature isn't to be handed out then.
     pub(crate) async fn keep_for_batch(
         &self,
-        (id, key): (BatchId, KeyId),
-        (keeping, covers): (Keeping<'_>, Scope),
-        (device, kept_under): (DeviceIdentity, (&CredentialKey, CachePolicy)),
+        kept: KeptForBatch<'_>,
         ticket: &SigningTicket,
         granted: bool,
     ) -> Result<bool> {
+        let KeptForBatch {
+            batch: id,
+            key,
+            keeping,
+            covers,
+            device,
+            credential,
+            policy,
+        } = kept;
         let mut state = self.state.lock().await;
         // No awaits from here on: nothing evicts between the checks and the
         // keeping.
@@ -473,13 +517,12 @@ impl Signer {
             .batches
             .count(id, Counted::Signatures)
             .map_err(anyhow::Error::new)?;
-        let (credential, policy) = kept_under;
         if !state.keeps(credential, policy) || !still_plugged_in(&device) {
             return Ok(false);
         }
         state
             .batches
-            .keep_key(id, key, (keeping, covers), device, Instant::now())
+            .keep_key(id, key, keeping, covers, device, Instant::now())
             .context("keeping what lets a key sign for a batch")
     }
 

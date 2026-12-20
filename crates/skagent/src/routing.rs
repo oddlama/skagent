@@ -329,13 +329,14 @@ impl Router {
     /// wait runs out, theirs count as run out too ([`RanOut`]).
     pub async fn route(
         &self,
-        (key, instead): (&CredentialKey, &[CredentialKey]),
+        key: &CredentialKey,
+        instead: &[CredentialKey],
         ticket: SigningTicket,
         label: &str,
         on_select: Option<OnSelect>,
         on_wait: Option<OnWait>,
     ) -> Result<RoutedDevice> {
-        self.route_key((Some(key), instead), ticket, label, on_select, on_wait)
+        self.route_key(Some(key), instead, ticket, label, on_select, on_wait)
             .await
     }
 
@@ -346,7 +347,7 @@ impl Router {
         on_select: Option<OnSelect>,
         on_wait: Option<OnWait>,
     ) -> Result<RoutedDevice> {
-        self.route_key((None, &[]), ticket, "", on_select, on_wait)
+        self.route_key(None, &[], ticket, "", on_select, on_wait)
             .await
     }
 
@@ -360,7 +361,7 @@ impl Router {
         on_select: Option<OnSelect>,
         on_wait: Option<OnWait>,
     ) -> Result<RoutedDevice> {
-        self.route_key((None, &[]), ticket, what, on_select, on_wait)
+        self.route_key(None, &[], ticket, what, on_select, on_wait)
             .await
     }
 
@@ -658,7 +659,8 @@ impl Router {
 
     async fn route_key(
         &self,
-        (key, instead): (Option<&CredentialKey>, &[CredentialKey]),
+        key: Option<&CredentialKey>,
+        instead: &[CredentialKey],
         ticket: SigningTicket,
         label: &str,
         on_select: Option<OnSelect>,
@@ -680,9 +682,11 @@ impl Router {
                 Resolution::Wait(missing) => {
                     drop(read);
                     self.still_waiting(
-                        (missing, instead),
+                        missing,
+                        instead,
                         &candidates,
-                        (started, &mut waiting_for),
+                        started,
+                        &mut waiting_for,
                         on_wait.as_mut(),
                     )
                     .await?;
@@ -763,9 +767,11 @@ impl Router {
     /// the wait ends.
     async fn still_waiting(
         &self,
-        (missing, instead): (Missing, &[CredentialKey]),
+        missing: Missing,
+        instead: &[CredentialKey],
         candidates: &[DeviceIdentity],
-        (started, waiting_for): (Instant, &mut Option<Missing>),
+        started: Instant,
+        waiting_for: &mut Option<Missing>,
         on_wait: Option<&mut OnWait>,
     ) -> Result<()> {
         let now = Instant::now();

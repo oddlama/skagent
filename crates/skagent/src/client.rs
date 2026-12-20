@@ -307,7 +307,9 @@ impl Batch {
 /// something else, or doesn't say it keeps to `files` and `signatures`.
 pub async fn open_batch(
     socket: &Path,
-    (lasting, files, signatures): (Option<Duration>, Option<u32>, Option<u32>),
+    lasting: Option<Duration>,
+    files: Option<u32>,
+    signatures: Option<u32>,
     command: &str,
 ) -> Result<Batch> {
     let seconds = u32::try_from(lasting.unwrap_or_default().as_secs())

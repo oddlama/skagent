@@ -166,7 +166,8 @@ fn ask_agent(
     output: &mut impl Write,
     agent: &mut impl Unwrap,
     request: &UnwrapRequest,
-    (noticed, client_gone): (&mut bool, &mut impl FnMut() -> bool),
+    noticed: &mut bool,
+    client_gone: &mut impl FnMut() -> bool,
 ) -> Result<UnwrapReply> {
     let started = Instant::now();
     agent.unwrap(request, &mut || {
@@ -255,8 +256,14 @@ pub fn run(
                 identity: identity.clone(),
                 stanzas: file.stanzas.clone(),
             };
-            let waiting = (&mut noticed, &mut client_gone);
-            match ask_agent(input, output, agent, &request, waiting)? {
+            match ask_agent(
+                input,
+                output,
+                agent,
+                &request,
+                &mut noticed,
+                &mut client_gone,
+            )? {
                 UnwrapReply::FileKey(file_key) => {
                     let command = Message::with_body("file-key", &[&file.index], file_key.expose());
                     ipc::tell(input, output, &command)?;

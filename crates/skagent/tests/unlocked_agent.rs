@@ -41,7 +41,8 @@ fn seed(byte: u8) -> Result<DerivedSeed> {
 /// The derived key of `seed(byte)`, of `policy`, on one credential.
 fn key(byte: u8, policy: Policy) -> Result<DerivedKey> {
     DerivedKey::new(
-        (SshCredential::new(vec![9; 32])?, [8; 32]),
+        SshCredential::new(vec![9; 32])?,
+        [8; 32],
         Descriptor {
             mode: Mode::Portable,
             key_type: KeyType::Ed25519,
@@ -79,7 +80,7 @@ async fn unlock(
     ticket: &SigningTicket,
 ) -> Result<bool> {
     Ok(signer
-        .keep_unlocked(key, (&seed(byte)?, device), (LOGIN, true), ticket)
+        .keep_unlocked(key, &seed(byte)?, device, LOGIN, true, ticket)
         .await?
         .is_some())
 }
@@ -124,8 +125,10 @@ async fn nothing_is_kept_without_consent_caching_or_its_security_key() -> Result
         signer
             .keep_unlocked(
                 &unlocked,
-                (&seed(1)?, plugged_in()?),
-                (LOGIN, false),
+                &seed(1)?,
+                plugged_in()?,
+                LOGIN,
+                false,
                 &signer.ticket()
             )
             .await?
@@ -177,7 +180,8 @@ async fn a_removal_that_cant_be_written_still_ends_the_unlocks() -> Result<()> {
     let agent = SkAgent::with_stores(
         signer().await,
         IdentityStore::in_memory(),
-        (AgeIdentities::in_memory(), derived),
+        AgeIdentities::in_memory(),
+        derived,
         None,
     );
     let running =
@@ -235,13 +239,13 @@ async fn an_unlock_is_refused_where_it_cant_be_shown_or_kept() -> Result<()> {
     signer.set_caching_available(true).await;
     let why = refused(
         signer
-            .unlock_derived(&key(1, Policy::Touch)?, signer.ticket(), (true, None))
+            .unlock_derived(&key(1, Policy::Touch)?, signer.ticket(), true, None)
             .await,
     )?;
     ensure!(why.contains("of the policy touch"), "{why}");
     let why = refused(
         signer
-            .unlock_derived(&unlocking, signer.ticket(), (false, None))
+            .unlock_derived(&unlocking, signer.ticket(), false, None)
             .await,
     )?;
     ensure!(why.contains("doesn't keep the derived keys' file"), "{why}");
@@ -251,7 +255,7 @@ async fn an_unlock_is_refused_where_it_cant_be_shown_or_kept() -> Result<()> {
     silent.set_caching_available(true).await;
     let why = refused(
         silent
-            .unlock_derived(&unlocking, silent.ticket(), (true, None))
+            .unlock_derived(&unlocking, silent.ticket(), true, None)
             .await,
     )?;
     ensure!(why.contains("takes a prompt"), "{why}");
@@ -265,7 +269,7 @@ async fn an_unlock_is_refused_where_it_cant_be_shown_or_kept() -> Result<()> {
     popup.set_caching_available(true).await;
     let why = refused(
         popup
-            .unlock_derived(&unlocking, popup.ticket(), (true, None))
+            .unlock_derived(&unlocking, popup.ticket(), true, None)
             .await,
     )?;
     ensure!(why.contains("starting the popup"), "{why}");
@@ -274,7 +278,7 @@ async fn an_unlock_is_refused_where_it_cant_be_shown_or_kept() -> Result<()> {
     let pending = with_prompt();
     let why = refused(
         pending
-            .unlock_derived(&unlocking, pending.ticket(), (true, None))
+            .unlock_derived(&unlocking, pending.ticket(), true, None)
             .await,
     )?;
     ensure!(why.contains("can't be cached"), "{why}");
@@ -282,7 +286,7 @@ async fn an_unlock_is_refused_where_it_cant_be_shown_or_kept() -> Result<()> {
     // Unlocked already: nothing is asked, and it says until when.
     ensure!(unlock(&signer, &unlocking, 1, plugged_in()?, &signer.ticket()).await?);
     let (ends, unlocked) = signer
-        .unlock_derived(&unlocking, signer.ticket(), (true, None))
+        .unlock_derived(&unlocking, signer.ticket(), true, None)
         .await?;
     ensure!(unlocked.is_none() && ends > std::time::Instant::now());
     Ok(())
@@ -311,8 +315,10 @@ async fn an_unlock_ends_at_its_time_without_a_sweep() -> Result<()> {
     let unlocked = signer
         .keep_unlocked(
             &unlocking,
-            (&seed(1)?, plugged_in()?),
-            (LOGIN, true),
+            &seed(1)?,
+            plugged_in()?,
+            LOGIN,
+            true,
             &signer.ticket(),
         )
         .await?
@@ -423,7 +429,8 @@ async fn a_derived_key_keeps_to_the_destinations_its_configuration_names() -> Re
             .without_security_keys()
             .with_config(std::sync::Arc::new(config)),
         IdentityStore::in_memory(),
-        (AgeIdentities::in_memory(), derived),
+        AgeIdentities::in_memory(),
+        derived,
         None,
     );
     let running = RunningAgent::start_with(&dir.path().join("agent.sock"), agent.clone()).await?;
@@ -594,7 +601,7 @@ async fn no_unlock_is_offered_where_its_credential_keeps_no_pin() -> Result<()> 
     .with_derived(&derived);
     signer.set_caching_available(true).await;
     let refused = signer
-        .unlock_derived(&unlocking, signer.ticket(), (true, None))
+        .unlock_derived(&unlocking, signer.ticket(), true, None)
         .await
         .err()
         .map(|error| format!("{error:#}"))
@@ -620,7 +627,8 @@ async fn an_unlocked_key_is_listed_first_only_where_its_unlock_signs() -> Result
     let agent = SkAgent::with_stores(
         Signer::default().without_security_keys(),
         IdentityStore::in_memory(),
-        (AgeIdentities::in_memory(), derived),
+        AgeIdentities::in_memory(),
+        derived,
         None,
     );
     let running = RunningAgent::start_with(&dir.path().join("agent.sock"), agent.clone()).await?;
@@ -661,7 +669,8 @@ async fn post_quantum_agent(socket: &std::path::Path) -> Result<(RunningAgent, D
         &SecretBuffer::from_slice(&[7; 32])?,
     )?;
     let post_quantum = DerivedKey::new(
-        (SshCredential::new(vec![9; 32])?, [8; 32]),
+        SshCredential::new(vec![9; 32])?,
+        [8; 32],
         Descriptor {
             mode: Mode::Portable,
             key_type: KeyType::MlDsa44Ed25519,
@@ -676,7 +685,8 @@ async fn post_quantum_agent(socket: &std::path::Path) -> Result<(RunningAgent, D
     let agent = SkAgent::with_stores(
         Signer::default().without_security_keys(),
         IdentityStore::in_memory(),
-        (AgeIdentities::in_memory(), derived),
+        AgeIdentities::in_memory(),
+        derived,
         None,
     );
     let running = RunningAgent::start_with(socket, agent.clone()).await?;
@@ -686,8 +696,10 @@ async fn post_quantum_agent(socket: &std::path::Path) -> Result<(RunningAgent, D
         signer
             .keep_unlocked(
                 &post_quantum,
-                (&seed, plugged_in()?),
-                (LOGIN, true),
+                &seed,
+                plugged_in()?,
+                LOGIN,
+                true,
                 &signer.ticket()
             )
             .await?

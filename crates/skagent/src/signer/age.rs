@@ -281,11 +281,7 @@ impl Job for DeriveJob {
         let recipient = seed.recipient()?;
         // Before the PIN is cached, a binding made or the recipient noted.
         let (credential_key, known) = &self.known;
-        check_answer(
-            &answer,
-            &recipient,
-            (credential_key.as_ref(), known.as_ref()),
-        )?;
+        check_answer(&answer, &recipient, credential_key.as_ref(), known.as_ref())?;
         if credential_key.is_none() {
             tracing::debug!(
                 identity = %self.described,
@@ -344,7 +340,8 @@ impl Plan {
     /// several it has none for, of which nothing says which.
     pub fn of(
         listed: &[(AgeCredential, [u8; AGE_PUBLIC_KEY_BYTES])],
-        (another, finished): (bool, &[AgeCredential]),
+        another: bool,
+        finished: &[AgeCredential],
     ) -> Result<Self> {
         let mut unfinished = listed
             .iter()
@@ -499,7 +496,9 @@ impl Signer {
     /// fails, or the request is revoked or cancelled.
     pub(crate) async fn create_age_identity(
         &self,
-        (user_id, another, finished): ([u8; AGE_USER_ID_BYTES], bool, Vec<AgeCredential>),
+        user_id: [u8; AGE_USER_ID_BYTES],
+        another: bool,
+        finished: Vec<AgeCredential>,
         ticket: SigningTicket,
         command: Option<CommandLine>,
     ) -> Result<CreatedIdentity> {
@@ -527,8 +526,11 @@ impl Signer {
         let mut security_key = None;
         let created = self
             .create_on_device(
-                (user_id, another, finished),
-                (&ticket, command.as_ref()),
+                user_id,
+                another,
+                finished,
+                &ticket,
+                command.as_ref(),
                 &key,
                 session.as_mut(),
                 &mut security_key,
@@ -557,10 +559,18 @@ impl Signer {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a creation's steps take what is made, the request's ticket and its popup \
+                  (key, session, security key): one struct would hold borrows of all of them"
+    )]
     async fn create_on_device(
         &self,
-        (user_id, another, finished): ([u8; AGE_USER_ID_BYTES], bool, Vec<AgeCredential>),
-        (ticket, command): (&SigningTicket, Option<&CommandLine>),
+        user_id: [u8; AGE_USER_ID_BYTES],
+        another: bool,
+        finished: Vec<AgeCredential>,
+        ticket: &SigningTicket,
+        command: Option<&CommandLine>,
         key: &Key,
         mut session: Option<&mut PopupSession>,
         security_key: &mut Option<skagent_popup::SecurityKey>,
@@ -577,15 +587,14 @@ impl Signer {
             .open_to_create(
                 ticket,
                 session.as_deref_mut(),
-                (key, &creating),
-                (security_key, None),
-                (
-                    Arc::new(move |device, pin| {
-                        Plan::of(&device.age_credentials(pin)?, (another, &finished))
-                    }),
-                    // The listing refuses what isn't made.
-                    |_: &Plan| true,
-                ),
+                key,
+                &creating,
+                security_key,
+                None,
+                Arc::new(move |device, pin| {
+                    Plan::of(&device.age_credentials(pin)?, another, &finished)
+                }), // The listing refuses what isn't made.
+                |_: &Plan| true,
             )
             .await?;
         let device_name = self.device_name(&routed);
@@ -651,7 +660,7 @@ impl Signer {
         // Signed by the credential that was just created or listed: nothing
         // else knows its public key yet.
         let recipient = Seed::from_device_output(&answer.secret)?.recipient()?;
-        check_answer(&answer, &recipient, (Some(&credential_key), None))
+        check_answer(&answer, &recipient, Some(&credential_key), None)
             .context("deriving the new identity's secret")?;
         drop(answer);
         Ok(CreatedIdentity {

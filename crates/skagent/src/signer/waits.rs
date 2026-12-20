@@ -47,7 +47,8 @@ impl Signer {
                 session,
                 shown,
                 wanted,
-                (Arc::clone(&self.config), self.router.models()),
+                Arc::clone(&self.config),
+                self.router.models(),
                 self.router.plug_in_timeout,
             )?));
         }
@@ -91,7 +92,7 @@ impl Signer {
             )?;
             return Ok((on_wait, Vec::new()));
         }
-        let on_wait = self.on_wait_any(session, job, (wanted, &next))?;
+        let on_wait = self.on_wait_any(session, job, wanted, &next)?;
         let instead = next
             .iter()
             .map(|(candidate, _)| candidate.key.clone())
@@ -135,7 +136,8 @@ impl Signer {
         &self,
         session: Option<&PopupSession>,
         job: &J,
-        (wanted, next): (Option<SecurityKey>, &[(Candidate, SecurityKey)]),
+        wanted: Option<SecurityKey>,
+        next: &[(Candidate, SecurityKey)],
     ) -> Result<Option<OnWait>> {
         if let Some(session) = session {
             let keys = std::iter::once(job.popup_key())
@@ -146,7 +148,8 @@ impl Signer {
                 .collect();
             return Ok(Some(wait_any_in_popup(
                 session,
-                (keys, holders),
+                keys,
+                holders,
                 job.popup_request(),
                 self.router.plug_in_timeout,
             )?));
@@ -432,7 +435,8 @@ pub(super) fn wait_in_popup(
     session: &PopupSession,
     key: Option<(Key, Request)>,
     wanted: Option<SecurityKey>,
-    (config, models): (Arc<Config>, HashMap<u32, String>),
+    config: Arc<Config>,
+    models: HashMap<u32, String>,
     timeout: Duration,
 ) -> Result<OnWait> {
     let shower = session.shower()?;
@@ -468,7 +472,8 @@ pub(super) fn wait_in_popup(
 /// don't change while it waits.
 pub(super) fn wait_any_in_popup(
     session: &PopupSession,
-    (keys, holders): (Vec<Key>, Vec<Option<SecurityKey>>),
+    keys: Vec<Key>,
+    holders: Vec<Option<SecurityKey>>,
     request: Request,
     timeout: Duration,
 ) -> Result<OnWait> {

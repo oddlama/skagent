@@ -168,8 +168,8 @@ pub fn run(runtime: &tokio::runtime::Runtime, socket: &Path) -> Result<()> {
         )
         .item(What::Age, "An age identity", "to decrypt files"))?
     {
-        What::Ssh => new_ssh_key(runtime, (socket, named)),
-        What::Age => new_age_identity(runtime, (socket, named)),
+        What::Ssh => new_ssh_key(runtime, socket, named),
+        What::Age => new_age_identity(runtime, socket, named),
     };
     if let Err(error) = &made {
         // Why follows, as for every command. That nothing was made is only
@@ -236,7 +236,8 @@ pub fn named_socket<'a>(socket: &'a Path, variable: Option<&std::ffi::OsStr>) ->
 /// Asks for an SSH key, makes it, and prints its line.
 fn new_ssh_key(
     runtime: &tokio::runtime::Runtime,
-    (socket, named): (&Path, Option<&Path>),
+    socket: &Path,
+    named: Option<&Path>,
 ) -> Result<()> {
     let mut key = ssh_key_questions()?;
     let listing = runtime
@@ -416,7 +417,8 @@ const BLINKS: &str =
 /// Asks for an age identity, makes it, and prints its recipient.
 fn new_age_identity(
     runtime: &tokio::runtime::Runtime,
-    (socket, named): (&Path, Option<&Path>),
+    socket: &Path,
+    named: Option<&Path>,
 ) -> Result<()> {
     let listing = runtime
         .block_on(crate::client::list(socket))

@@ -331,7 +331,8 @@ fn derived_line(byte: u8, id: u8) -> Result<(String, String)> {
 fn derived_line_of(byte: u8, id: u8, policy: skagent::derived::Policy) -> Result<(String, String)> {
     use skagent::derived::{DerivationId, DerivedKey, Descriptor, Mode};
     let key = DerivedKey::new(
-        (skagent_fido::SshCredential::new(vec![9; 32])?, [8; 32]),
+        skagent_fido::SshCredential::new(vec![9; 32])?,
+        [8; 32],
         Descriptor {
             key_type: skagent::derived::KeyType::Ed25519,
             mode: Mode::Portable,

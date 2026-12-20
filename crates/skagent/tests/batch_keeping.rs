@@ -13,7 +13,7 @@ use skagent::ancestry::{Proc, Processes as _};
 use skagent::batch::{Counted, Ended, Membership, Numbers, Opened, Served};
 use skagent::device::DeviceIdentity;
 use skagent::pin_cache::{CachePolicy, CredentialKey, KeyId};
-use skagent::signer::{BatchOutcome, Signer};
+use skagent::signer::{BatchOutcome, SeedForBatch, Signer};
 use skagent_age::{FileKey, Seed, Stanza};
 
 /// This process, as the tool of a batch.
@@ -27,7 +27,8 @@ async fn open(signer: &Signer) -> Result<Opened> {
         .open_batch(
             myself()?,
             "a command".to_owned(),
-            (Duration::ZERO, Numbers::default()),
+            Duration::ZERO,
+            Numbers::default(),
         )
         .await
 }
@@ -81,10 +82,13 @@ async fn keep_after(
     let recipient = seed.recipient()?;
     signer
         .keep_seed(
-            opened.id,
-            credential(),
-            (&seed, recipient),
-            device,
+            SeedForBatch {
+                batch: opened.id,
+                key: credential(),
+                seed: &seed,
+                recipient,
+                device,
+            },
             &signer.ticket(),
             outcome,
         )
@@ -216,10 +220,13 @@ async fn a_request_from_before_an_eviction_leaves_no_seed() -> Result<()> {
     let seed = seed()?;
     let kept = signer
         .keep_seed(
-            opened.id,
-            credential(),
-            (&seed, seed.recipient()?),
-            plugged_in()?,
+            SeedForBatch {
+                batch: opened.id,
+                key: credential(),
+                seed: &seed,
+                recipient: seed.recipient()?,
+                device: plugged_in()?,
+            },
             &before,
             GRANTED,
         )

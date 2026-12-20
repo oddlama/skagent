@@ -81,7 +81,9 @@ pub fn exit_code(code: Option<i32>, signal: Option<i32>) -> u8 {
 /// error: the tool says so and exits like `env` does.
 pub async fn run(
     socket: &Path,
-    limits: (Option<Duration>, Option<u32>, Option<u32>),
+    lasting: Option<Duration>,
+    files: Option<u32>,
+    signatures: Option<u32>,
     command: &[OsString],
 ) -> Result<ExitCode> {
     let (program, arguments) = command.split_first().context("no command to run")?;
@@ -96,7 +98,8 @@ pub async fn run(
     let mut quit = signal(SignalKind::quit()).context("installing the SIGQUIT handler")?;
 
     // Kept until the command is done: the batch lasts as long as it.
-    let batch = client::open_batch(socket, limits, &shown_command(command)).await?;
+    let batch =
+        client::open_batch(socket, lasting, files, signatures, &shown_command(command)).await?;
     tracing::debug!(
         seconds = batch.lasts().as_secs(),
         "the agent opened a batch"

@@ -21,11 +21,11 @@ use skagent_secret::SecretBuffer;
 use ssh_agent_lib::ssh_key::Signature;
 use ssh_agent_lib::ssh_key::public::KeyData;
 
-use super::batch::SshOffer;
+use super::batch::{KeptForBatch, SshOffer};
 use super::create::{Creating, Opened, Touches};
 use super::{
-    Asked, Caching, Candidate, Connection, Job, Signer, SigningTicket, Work, final_state,
-    log_started, popup_request, show_best_effort, still_plugged_in,
+    Asked, Caching, Candidate, Connection, Job, Signer, Signing, SigningTicket, Touchless, Work,
+    final_state, log_started, popup_request, show_best_effort, still_plugged_in,
 };
 use crate::age::{AnswerMismatch, confirmed_by, signed_by};
 use crate::batch::{Keeping, Member, Signed as BatchSigned};
@@ -868,11 +868,17 @@ impl Signer {
     pub async fn sign_derived(
         &self,
         key: &DerivedKey,
-        data: &[u8],
+        signing: Signing<'_>,
         ticket: SigningTicket,
-        (purpose, caller, reach): (&Purpose, Option<&Caller>, Reach),
-        (may_hold, connection): (bool, Connection<'_>),
+        may_hold: bool,
+        connection: Connection<'_>,
     ) -> Result<(Signature, Option<Unlocked>)> {
+        let Signing {
+            data,
+            purpose,
+            caller,
+            reach,
+        } = signing;
         let peer = connection.peer;
         match touchless::decide(self.derived_settings(key), Kind::of(purpose), reach) {
             Decision::Refuse => bail!(
@@ -892,13 +898,20 @@ impl Signer {
             // A batch's seed is held like an unlock's: only by the agent
             // that writes the key's removal down.
             Decision::Batch { needs, offers } if may_hold => {
-                let kept_under = (&key.key(), self.policy_for_derived(key));
-                let member = match self.signing_batch(peer, kept_under).await {
+                let member = match self
+                    .signing_batch(peer, &key.key(), self.policy_for_derived(key))
+                    .await
+                {
                     Ok(member) => member,
                     Err(error) => {
-                        let shown = (self.derived_popup_key(key), popup_request(purpose, caller));
-                        self.fail_before_asking(&ticket, shown, (&key.key(), &error))
-                            .await;
+                        self.fail_before_asking(
+                            &ticket,
+                            self.derived_popup_key(key),
+                            popup_request(purpose, caller),
+                            &key.key(),
+                            &error,
+                        )
+                        .await;
                         return Err(error);
                     }
                 };
@@ -910,10 +923,11 @@ impl Signer {
                     };
                     let signature = Box::pin(self.sign_derived_as_member(
                         key,
-                        (task, data),
+                        task,
+                        data,
                         ticket,
                         &member,
-                        (needs, offers),
+                        Touchless { needs, offers },
                     ))
                     .await?;
                     return Ok((signature, None));
@@ -924,9 +938,7 @@ impl Signer {
         // Unlocked, and not for this: a confirming touch, and the held seed
         // signs. Never a derivation of what is held.
         if self.is_unlocked(&key.key_id()).await {
-            let signature =
-                Box::pin(self.confirm_and_sign(key, data, &ticket, (purpose, caller, reach)))
-                    .await?;
+            let signature = Box::pin(self.confirm_and_sign(key, signing, &ticket)).await?;
             return Ok((signature, None));
         }
         let task = Task::Sign {
@@ -935,9 +947,7 @@ impl Signer {
             caller,
         };
         let unlock = self.unlock_offer(key, reach, may_hold).await;
-        let mut job = self
-            .derived_job((key, task), (unlock, None), &ticket)
-            .await?;
+        let mut job = self.derived_job(key, task, unlock, None, &ticket).await?;
         job.next = connection.next;
         let (Derived { signature, kept }, last_word) =
             self.run_open(&job, ticket.clone(), None).await?;
@@ -969,10 +979,15 @@ impl Signer {
     async fn confirm_and_sign(
         &self,
         key: &DerivedKey,
-        data: &[u8],
+        signing: Signing<'_>,
         ticket: &SigningTicket,
-        (purpose, caller, reach): (&Purpose, Option<&Caller>, Reach),
     ) -> Result<Signature> {
+        let Signing {
+            data,
+            purpose,
+            caller,
+            reach,
+        } = signing;
         let job = ConfirmJob {
             key,
             purpose,
@@ -1049,17 +1064,24 @@ impl Signer {
     /// Returns an error where [`Signer::derivation_inputs`] does.
     async fn derived_job<'a>(
         &self,
-        (key, task): (&'a DerivedKey, Task<'a>),
-        (unlock, batch): (Option<UnlockOffer>, Option<SshOffer>),
+        key: &'a DerivedKey,
+        task: Task<'a>,
+        unlock: Option<UnlockOffer>,
+        batch: Option<SshOffer>,
         ticket: &SigningTicket,
     ) -> Result<DerivedJob<'a>> {
         let inputs = match self.derivation_inputs(*key.descriptor(), key.boot()).await {
             Ok(inputs) => inputs,
             Err(error) => {
                 // The popup would have opened: it says why it didn't ask.
-                let shown = (self.derived_popup_key(key), task.shown());
-                self.fail_before_asking(ticket, shown, (&key.key(), &error))
-                    .await;
+                self.fail_before_asking(
+                    ticket,
+                    self.derived_popup_key(key),
+                    task.shown(),
+                    &key.key(),
+                    &error,
+                )
+                .await;
                 return Err(error);
             }
         };
@@ -1080,10 +1102,10 @@ impl Signer {
     }
 
     /// Signs `data` with `key` for `task`, for `member` of a batch whose
-    /// kept seed has to cover `needs`: with that seed and without the
-    /// security key if it does, else as the member's first with the key,
-    /// whose seed the batch keeps to sign `offers` if the user saw that.
-    /// Members that ask meanwhile wait for it.
+    /// kept seed has to cover what `batch_grant` needs: with that seed and
+    /// without the security key if it does, else as the member's first with
+    /// the key, whose seed the batch keeps to sign what `batch_grant` offers
+    /// if the user saw that. Members that ask meanwhile wait for it.
     ///
     /// # Errors
     ///
@@ -1092,20 +1114,27 @@ impl Signer {
     async fn sign_derived_as_member(
         &self,
         key: &DerivedKey,
-        (task, data): (Task<'_>, &[u8]),
+        task: Task<'_>,
+        data: &[u8],
         ticket: SigningTicket,
         member: &Member,
-        (needs, offers): (Scope, Scope),
+        batch_grant: Touchless,
     ) -> Result<Signature> {
+        let Touchless { needs, offers } = batch_grant;
         let key_id = key.key_id();
         let mut turn = None;
         loop {
             match self.sign_in_batch(member.id, &key_id, needs, data).await? {
                 BatchSigned::UsedUp => {
                     let error = anyhow::Error::new(super::batch::Spent::of(member));
-                    let shown = (self.derived_popup_key(key), task.shown());
-                    self.fail_before_asking(&ticket, shown, (&key.key(), &error))
-                        .await;
+                    self.fail_before_asking(
+                        &ticket,
+                        self.derived_popup_key(key),
+                        task.shown(),
+                        &key.key(),
+                        &error,
+                    )
+                    .await;
                     return Err(error);
                 }
                 BatchSigned::Signature(signature) => {
@@ -1130,7 +1159,7 @@ impl Signer {
         }
         let offer = SshOffer::of(member, offers);
         let job = self
-            .derived_job((key, task), (None, Some(offer.clone())), &ticket)
+            .derived_job(key, task, None, Some(offer.clone()), &ticket)
             .await?;
         let (Derived { signature, kept }, mut last_word) =
             self.run_open(&job, ticket.clone(), None).await?;
@@ -1139,9 +1168,15 @@ impl Signer {
         let kept = match kept {
             Some((seed, device)) => {
                 self.keep_for_batch(
-                    (member.id, key_id),
-                    (Keeping::Seed(&seed), offers),
-                    (device, (&job.credential, job.policy)),
+                    KeptForBatch {
+                        batch: member.id,
+                        key: key_id,
+                        keeping: Keeping::Seed(&seed),
+                        covers: offers,
+                        device,
+                        credential: &job.credential,
+                        policy: job.policy,
+                    },
                     &ticket,
                     granted,
                 )
@@ -1169,7 +1204,7 @@ impl Signer {
             return Ok(None);
         };
         let unlocked = self
-            .keep_unlocked(job.key, (&seed, device), (offer.covers, granted), ticket)
+            .keep_unlocked(job.key, &seed, device, offer.covers, granted, ticket)
             .await?;
         if unlocked.is_some() {
             tracing::info!(
@@ -1203,7 +1238,8 @@ impl Signer {
         &self,
         key: &DerivedKey,
         ticket: SigningTicket,
-        (may_hold, command): (bool, Option<CommandLine>),
+        may_hold: bool,
+        command: Option<CommandLine>,
     ) -> Result<(Instant, Option<Unlocked>)> {
         let policy = key.descriptor().policy;
         ensure!(
@@ -1233,13 +1269,12 @@ impl Signer {
             )?;
         let job = self
             .derived_job(
-                (
-                    key,
-                    Task::Unlock {
-                        command: command.as_ref(),
-                    },
-                ),
-                (Some(offer), None),
+                key,
+                Task::Unlock {
+                    command: command.as_ref(),
+                },
+                Some(offer),
+                None,
                 &ticket,
             )
             .await?;
@@ -1280,7 +1315,8 @@ impl Signer {
     /// revoked or cancelled.
     pub(crate) async fn create_ssh_key(
         &self,
-        (making, descriptor): (Making, Descriptor),
+        making: Making,
+        descriptor: Descriptor,
         known: &[(SshCredential, [u8; AGE_PUBLIC_KEY_BYTES])],
         ticket: SigningTicket,
         made_as: MadeAs,
@@ -1324,8 +1360,11 @@ impl Signer {
         let mut security_key = None;
         let created = self
             .create_ssh_on_device(
-                (making, descriptor, inputs),
-                (known, &request),
+                making,
+                descriptor,
+                inputs,
+                known,
+                &request,
                 &ticket,
                 &key,
                 session.as_mut(),
@@ -1350,10 +1389,18 @@ impl Signer {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a creation's steps take what is made, the request's ticket and its popup \
+                  (key, session, security key): one struct would hold borrows of all of them"
+    )]
     async fn create_ssh_on_device(
         &self,
-        (making, descriptor, inputs): (Making, Descriptor, Inputs),
-        (known, request): (&[(SshCredential, [u8; AGE_PUBLIC_KEY_BYTES])], &Request),
+        making: Making,
+        descriptor: Descriptor,
+        inputs: Inputs,
+        known: &[(SshCredential, [u8; AGE_PUBLIC_KEY_BYTES])],
+        request: &Request,
         ticket: &SigningTicket,
         key: &Key,
         mut session: Option<&mut PopupSession>,
@@ -1375,17 +1422,17 @@ impl Signer {
             .open_to_create(
                 ticket,
                 session.as_deref_mut(),
-                (key, &creating),
-                (security_key, only),
-                (
-                    Arc::new(move |device, pin| {
-                        let listed = device.ssh_credentials(pin)?;
-                        derived::listed_credential(listed, &known)
-                    }),
-                    // Without the credential, and without creating it, the
-                    // request is refused next.
-                    move |listed: &Option<_>| listed.is_some() || may_create,
-                ),
+                key,
+                &creating,
+                security_key,
+                only,
+                Arc::new(move |device, pin| {
+                    let listed = device.ssh_credentials(pin)?;
+                    derived::listed_credential(listed, &known)
+                }),
+                // Without the credential, and without creating it, the
+                // request is refused next.
+                move |listed: &Option<_>| listed.is_some() || may_create,
             )
             .await?;
         let shown = Touches {
@@ -1436,7 +1483,7 @@ impl Signer {
             .identity
             .ensure_present()
             .context("after deriving an SSH key")?;
-        let public = made_key(answer, credential_key, (&making, &descriptor, &inputs))?;
+        let public = made_key(answer, credential_key, &making, &descriptor, &inputs)?;
         Ok(CreatedSshKey {
             credential,
             credential_key,
@@ -1565,7 +1612,9 @@ fn no_credential(
 fn made_key(
     answer: Derivation,
     credential_key: [u8; AGE_PUBLIC_KEY_BYTES],
-    (making, descriptor, inputs): (&Making, &Descriptor, &Inputs),
+    making: &Making,
+    descriptor: &Descriptor,
+    inputs: &Inputs,
 ) -> Result<KeyData> {
     if !signed_by(&answer, &credential_key) {
         return Err(anyhow::Error::new(AnswerMismatch::Signature)).context("deriving the SSH key");

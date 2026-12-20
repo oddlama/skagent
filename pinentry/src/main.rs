@@ -190,7 +190,7 @@ fn run(cli: Cli) -> Result<()> {
         fonts::load_bundled(cx);
         Answers::Agent.send(ready_line().as_bytes());
         let steady = cli.steady_caret;
-        cx.spawn(async move |cx| serve(receiver, (mode, renderer, steady), cx).await)
+        cx.spawn(async move |cx| serve(receiver, mode, renderer, steady, cx).await)
             .detach();
     });
     Ok(())
@@ -218,7 +218,9 @@ fn read_input(sender: &mpsc::UnboundedSender<Input>) {
 
 async fn serve(
     mut receiver: mpsc::UnboundedReceiver<Input>,
-    (mode, renderer, steady): (Option<Mode>, Renderer, bool),
+    mode: Option<Mode>,
+    renderer: Renderer,
+    steady: bool,
     cx: &mut AsyncApp,
 ) {
     let mut popup: Option<Entity<Popup>> = None;

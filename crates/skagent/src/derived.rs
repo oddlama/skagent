@@ -945,7 +945,8 @@ impl DerivedKey {
     /// descriptor's, or a comment longer than [`MAX_COMMENT_BYTES`] or with
     /// control characters.
     pub fn new(
-        (credential, credential_key): (SshCredential, [u8; AGE_PUBLIC_KEY_BYTES]),
+        credential: SshCredential,
+        credential_key: [u8; AGE_PUBLIC_KEY_BYTES],
         descriptor: Descriptor,
         public: KeyData,
         comment: Option<String>,
@@ -1599,7 +1600,8 @@ impl DerivedKeys {
     pub fn configured_additions(
         &self,
         configured: &[crate::config::ConfiguredDerived],
-        (credential, credential_key): (&SshCredential, [u8; AGE_PUBLIC_KEY_BYTES]),
+        credential: &SshCredential,
+        credential_key: [u8; AGE_PUBLIC_KEY_BYTES],
         holds: impl Fn(&str) -> bool,
     ) -> Result<Vec<DerivedKey>> {
         if self.check_room().is_err() {
@@ -1619,7 +1621,8 @@ impl DerivedKeys {
             })
             .map(|named| {
                 DerivedKey::new(
-                    (credential.clone(), credential_key),
+                    credential.clone(),
+                    credential_key,
                     named.descriptor,
                     named.public.clone(),
                     named.comment.clone(),
@@ -1816,7 +1819,8 @@ fn read_remembered(file: &Path) -> Result<(Vec<DerivedKey>, Vec<DerivedKey>, Opt
         let public = PublicKey::from_openssh(&remembered.public_key).context("public key")?;
         let (descriptor, user) = Descriptor::from_comment(&remembered.comment)?;
         let key = DerivedKey::new(
-            (credential, credential_key),
+            credential,
+            credential_key,
             descriptor,
             public.key_data().clone(),
             user.map(str::to_owned),

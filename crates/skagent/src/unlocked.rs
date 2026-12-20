@@ -179,6 +179,23 @@ pub enum Signed {
     NotCovered,
 }
 
+/// What unlocking a key takes: its seed, the plug-in of the security key it
+/// was derived on, and the policy it is held under.
+#[derive(Debug)]
+pub struct Unlocking<'a> {
+    /// The key's seed; the unlock keeps a copy of it.
+    pub seed: &'a DerivedSeed,
+    /// The plug-in it was derived on: unplugging it ends the unlock, unless
+    /// `detached`.
+    pub device: DeviceIdentity,
+    /// The key's policy is `unlocked-detached`: an unplug doesn't end it.
+    pub detached: bool,
+    /// How long it is held (lifetime, idle time), as its PIN would be.
+    pub policy: CachePolicy,
+    /// What it signs without a touch.
+    pub covers: Scope,
+}
+
 /// What the unlock of one key holds.
 struct Held {
     seed: DerivedSeed,
@@ -255,11 +272,16 @@ impl UnlockedKeys {
     pub fn hold(
         &mut self,
         key: KeyId,
-        seed: &DerivedSeed,
-        (device, detached): (DeviceIdentity, bool),
-        (policy, covers): (CachePolicy, Scope),
+        unlocking: Unlocking<'_>,
         now: Instant,
     ) -> Result<Option<Unlocked>> {
+        let Unlocking {
+            seed,
+            device,
+            detached,
+            policy,
+            covers,
+        } = unlocking;
         if !policy.caches() || self.by_key.contains_key(&key) {
             return Ok(None);
         }
