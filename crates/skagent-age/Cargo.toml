@@ -20,9 +20,5 @@ skagent-secret.workspace = true
 x25519-dalek.workspace = true
 zeroize.workspace = true
 
-[dev-dependencies]
-# Reads the native identities of the test vectors.
-bech32.workspace = true
-
 [lints]
 workspace = true

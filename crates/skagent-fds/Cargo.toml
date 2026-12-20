@@ -1,6 +1,6 @@
 [package]
 name = "skagent-fds"
-description = "File descriptors crossing exec: the socket systemd passes in"
+description = "File descriptors skagent gets from elsewhere or keeps to itself: sockets systemd passes, what spawned programs inherit, a pidfd of whoever connected"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true

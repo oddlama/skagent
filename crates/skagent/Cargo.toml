@@ -26,12 +26,15 @@ anyhow.workspace = true
 async-trait.workspace = true
 base64.workspace = true
 clap.workspace = true
-colored.workspace = true
 cliclack.workspace = true
+colored.workspace = true
 console.workspace = true
+ed25519-dalek.workspace = true
 futures-util.workspace = true
+getrandom.workspace = true
 hkdf.workspace = true
 hmac.workspace = true
+ml-dsa.workspace = true
 rustix = { workspace = true, features = ["rand"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -45,11 +48,9 @@ skagent-fido.workspace = true
 skagent-popup.workspace = true
 skagent-secret.workspace = true
 skagent-tpm.workspace = true
-subtle.workspace = true
 ssh-agent-lib.workspace = true
 ssh-key.workspace = true
-ml-dsa.workspace = true
-getrandom.workspace = true
+subtle.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 toml.workspace = true
@@ -57,14 +58,12 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 zbus.workspace = true
 zeroize.workspace = true
-ed25519-dalek.workspace = true
 
 [dev-dependencies]
-# Signs pairing challenges in tests, like a security key would.
-# Paused time for the logind retry loop.
-tokio = { workspace = true, features = ["test-util"] }
 # A pseudo-terminal for a real pinentry (tests/pinentry_tty.rs).
 rustix = { workspace = true, features = ["pty"] }
+# Paused time for the logind retry loop.
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true
