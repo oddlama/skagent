@@ -760,11 +760,11 @@ a direction for keys in the TPM.
 
 - **The PIN's dots** are the user's, closer than the boards' (22 px
   bullets 2 px apart): 6.5 px circles 3.5 apart.
-- **The boot state's card** keeps the designer's three causes with the
-  words of the review that came after the brief: what brings the key back
-  is booting as when it was made (Secure Boot on, the same databases, a
-  dock in or out as then); what doesn't is an update of the databases or
-  the firmware, not "the Secure Boot keys" alone.
+- **The boot state's card** distinguishes a changed boot setup from an
+  update. The measurements have to match; keep security updates and use
+  another login to replace a lost key. Name the boot option separately so
+  the user keeps the original type and touch policy. `no-credential` says
+  to **add** `--create-credential` to the same command, not start over.
 - **Covers** says what the grant covers as the agent knows it: logins,
   and signatures of any namespace ("all SSH signatures"), not a list of
   git's: `touch-signatures` covers every SSHSIG namespace.
@@ -781,9 +781,9 @@ a direction for keys in the TPM.
   virtual key forgets three wrong PINs in a row when it is plugged in
   again, as a real one does, and keeps its tries left
   (`research/test-key.md`).
-- **The wizard's warning** after "Only this one, however it boots" is the
-  designer's, with "Make it anyway" and "Go back"; `skagent ssh new
-  --host-any-boot` keeps `ANY_BOOT_WARNING`.
+- **The wizard's warning** now precedes both per-host creations. Each
+  choice names the boot policy, repeats the CLI warning and lets the user
+  go back. Portable remains first. See [the decision](research/boot-policy.md).
 
 ### protocol version 5
 

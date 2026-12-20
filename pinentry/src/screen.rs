@@ -3135,17 +3135,17 @@ fn failed(
     )
 }
 
-/// The command that makes a new key of this machine of the same mode as
-/// `context`'s: bound to the Secure Boot state, or of any boot.
-fn new_host_key(context: &Context<'_>) -> &'static str {
+/// Name the boot policy, not a complete command that would also reset
+/// the key's algorithm and touch policy to the defaults.
+fn host_option(context: &Context<'_>) -> &'static str {
     let any_boot = context
         .key
         .and_then(|key| key.kind.as_ref())
         .is_some_and(|kind| kind.any_boot);
     if any_boot {
-        "skagent ssh new --host-any-boot"
+        "--host-any-boot"
     } else {
-        "skagent ssh new --host"
+        "--host-secure-boot"
     }
 }
 
@@ -3166,13 +3166,10 @@ fn to_act_on(
             Note::info(
                 "Nothing was put on the key.",
                 vec![vec![
-                    Span::text("Run "),
-                    Span::code("skagent ssh new --create-credential"),
-                    Span::text(", or "),
-                    Span::code("skagent new"),
+                    Span::text("To create the credential here, repeat the same command with "),
+                    Span::code("--create-credential"),
                     Span::text(
-                        ", which asks first. Or plug in the security key your other SSH keys come \
-                         from.",
+                        " added. Or plug in the security key your other SSH keys come from.",
                     ),
                 ]],
             ),
@@ -3206,9 +3203,13 @@ fn to_act_on(
             Note::info(
                 "The TPM was cleared, or the key was made on another machine.",
                 vec![vec![
-                    Span::text("Make a new one with "),
-                    Span::code(new_host_key(context)),
-                    Span::text(format!(" and replace {label} on your servers.")),
+                    Span::text("Use "),
+                    Span::code("skagent ssh new"),
+                    Span::text(" with "),
+                    Span::code(host_option(context)),
+                    Span::text(format!(
+                        " and the same type and policy. Replace {label} on your servers."
+                    )),
                 ]],
             ),
         ),
@@ -3271,16 +3272,17 @@ fn boot_state_changed(label: &str) -> Note {
             cause(
                 "Turned Secure Boot off, or booted from something else?",
                 vec![Span::text(
-                    " Turn it back on and boot as before, with a dock in or out as then. The \
-                     key comes back.",
+                    " Boot as before, with a dock in or out as then. The measurements must match.",
                 )],
             ),
             cause(
-                "A firmware update changed Secure Boot’s databases?",
+                "A Secure Boot update?",
                 vec![
-                    Span::text(" Then it won’t. Make a new one with "),
-                    Span::code("skagent ssh new --host"),
-                    Span::text(format!(" and replace {label} on your servers.")),
+                    Span::text(" Keep the update. Use another login to replace the key. Run "),
+                    Span::code("skagent ssh new"),
+                    Span::text(" with "),
+                    Span::code("--host-secure-boot"),
+                    Span::text(" and the same type and policy."),
                 ],
             ),
         ],

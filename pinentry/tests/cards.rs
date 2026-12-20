@@ -624,7 +624,7 @@ fn a_changed_boot_state_says_its_causes_on_an_amber_card() -> Result<()> {
         causes
             == [
                 "Turned Secure Boot off, or booted from something else?",
-                "A firmware update changed Secure Boot’s databases?",
+                "A Secure Boot update?",
             ],
         "{causes:?}"
     );
@@ -638,7 +638,10 @@ fn a_changed_boot_state_says_its_causes_on_an_amber_card() -> Result<()> {
         .filter(|span| span.code)
         .map(|span| span.text.replace('\u{2060}', ""))
         .collect();
-    ensure!(commands == ["skagent ssh new --host"], "{commands:?}");
+    ensure!(
+        commands == ["skagent ssh new", "--host-secure-boot"],
+        "{commands:?}"
+    );
     ensure!(
         card.foot == ["Neither? Someone may have booted this machine another way. Look twice."]
     );
@@ -649,10 +652,7 @@ fn a_changed_boot_state_says_its_causes_on_an_amber_card() -> Result<()> {
 /// its own mode: the card names that mode's flag.
 #[test]
 fn a_key_of_this_machine_is_made_again_in_its_own_mode() -> Result<()> {
-    for (any_boot, command) in [
-        (false, "skagent ssh new --host"),
-        (true, "skagent ssh new --host-any-boot"),
-    ] {
+    for (any_boot, option) in [(false, "--host-secure-boot"), (true, "--host-any-boot")] {
         let mine = Key {
             kind: Some(KeyKind {
                 algorithm: "ssh-ed25519".to_owned(),
@@ -671,8 +671,29 @@ fn a_key_of_this_machine_is_made_again_in_its_own_mode() -> Result<()> {
             .filter(|span| span.code)
             .map(|span| span.text.replace('\u{2060}', ""))
             .collect();
-        ensure!(named == [command], "{named:?}");
+        ensure!(named == ["skagent ssh new", option], "{named:?}");
     }
+    Ok(())
+}
+
+/// Replacing the whole original command with a default would make a
+/// portable key instead of the per-host one the user asked for.
+#[test]
+fn a_missing_credential_adds_one_flag_to_the_original_command() -> Result<()> {
+    let screen = Screen::of(&failed(
+        Some(laptop(false)),
+        Request::CreateSshKey { command: None },
+        Failure::NoCredential,
+    ));
+    let spans = note(&screen)?
+        .lines
+        .first()
+        .context("missing retry instructions")?;
+    let text = line_text(spans).replace('\u{2060}', "");
+    ensure!(
+        text.contains("repeat the same command with --create-credential"),
+        "{text}"
+    );
     Ok(())
 }
 
