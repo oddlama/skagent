@@ -1865,20 +1865,39 @@ impl Signer {
                 },
             )),
             Err(error) => {
-                if let Some(session) = session.as_mut()
-                    && let Some(state) = final_state(
+                if let Some(session) = session.as_mut() {
+                    if let Some(state) = self.handed_over(job, &error).await {
+                        show_best_effort(session, state);
+                    } else if let Some(state) = final_state(
                         &error,
                         &ticket,
                         Some(job.popup_key()),
                         security_key,
                         Some(job.popup_request()),
-                    )
-                {
-                    show_best_effort(session, state);
+                    ) {
+                        show_best_effort(session, state);
+                    }
                 }
                 Err(error)
             }
         }
+    }
+
+    /// What the popup shows for a login that gave way to a key ssh offers
+    /// next, whose security key was plugged in while it waited (design
+    /// v7.3): that key, looked for, at once. The next request goes on from
+    /// the same screen.
+    async fn handed_over<J: Job>(&self, job: &J, error: &anyhow::Error) -> Option<Shown> {
+        let gave_way = error.downcast_ref::<crate::bindings::GaveWay>()?;
+        let next = job
+            .gives_way_to()
+            .iter()
+            .find(|candidate| candidate.key == gave_way.next)?;
+        Some(Shown::Finding {
+            key: next.popup.clone(),
+            request: job.popup_request(),
+            security_key: self.bound(&next.key).await,
+        })
     }
 
     /// Shows `error` in the popup, for a request of `key` for `request` on

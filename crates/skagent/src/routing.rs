@@ -855,11 +855,13 @@ impl Router {
         let at = presence
             .iter()
             .position(|presence| *presence == Presence::Present)?;
-        let other = {
-            let bindings = self.bindings.lock().await;
-            instead.get(at).and_then(|key| bindings.serial_of(key))
+        let next = instead.get(at)?.clone();
+        let other = self.bindings.lock().await.serial_of(&next);
+        let gave_way = GaveWay {
+            serial,
+            other,
+            next,
         };
-        let gave_way = GaveWay { serial, other };
         tracing::info!(serial, other, "{gave_way}");
         Some(anyhow::Error::new(gave_way))
     }

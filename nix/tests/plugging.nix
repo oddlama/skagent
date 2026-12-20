@@ -486,6 +486,14 @@ pkgs.testers.runNixOSTest {
         touch("desk")
         finished("either", since)
         took = time.monotonic() - started
+        # The moment Desk 5C NFC came, the window looked for it: the backup's
+        # request said so as it gave way, then ssh's next request went on
+        # from the same screen.
+        states = sent(since)
+        last_wait = max(n for n, state in enumerate(states) if state["name"] == "any-key")
+        found = [state for state in states[last_wait:] if state["name"] == "finding"]
+        assert len(found) == 2, timeline(since)
+        assert all(state["key"]["label"] == "one" and state["security_key"]["name"] == "Desk 5C NFC" for state in found), found
         assert count(since, "holds a key ssh offers after this one, and is plugged in serial=87654321") == 1, timeline(since)
         # One popup for the login, no failure in it, and no waiting for the time.
         assert count(since, "fake-popup: started") == 1, timeline(since)

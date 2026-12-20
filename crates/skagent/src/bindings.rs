@@ -214,13 +214,16 @@ fn within(at: Instant, now: Instant) -> bool {
 /// A login's request for a key whose security key isn't plugged in ended
 /// at once, or while it waited, because the security key of a key ssh
 /// offers after it on the same connection is plugged in: ssh goes on to
-/// that one. Nothing of it is shown: the next request takes the popup.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// that one. Nothing of it is said: a popup it waited in shows that key
+/// being looked for, and the next request takes the popup.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GaveWay {
     /// The YubiKey it waited for, if known.
     pub serial: Option<u32>,
     /// The YubiKey plugged in instead, if known.
     pub other: Option<u32>,
+    /// The key ssh offers next whose security key is plugged in.
+    pub next: CredentialKey,
 }
 
 impl fmt::Display for GaveWay {
