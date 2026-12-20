@@ -2630,6 +2630,7 @@ fn compose(state: &State, now: (&Zoned, Hours)) -> Screen {
             security_key,
             tries_left,
             request,
+            ..
         } => {
             let context = Context::new(request.as_ref(), key.as_ref(), security_key.as_ref());
             let message = match tries_left {
@@ -2969,6 +2970,7 @@ fn failed(
             }
             (None, _) => "No security key was plugged in".to_owned(),
         },
+        Failure::NotReplugged => format!("{named} wasn’t plugged back in"),
         // These stay with a card that says what to do (`to_act_on`); the
         // words are for an agent that sends them without what they need.
         Failure::NoCredential => format!("{named} holds no credential for SSH keys"),
@@ -3104,6 +3106,7 @@ fn to_act_on(
         | Failure::NotOnKey
         | Failure::NoPin
         | Failure::NotPluggedIn
+        | Failure::NotReplugged
         | Failure::Duplicate
         | Failure::Unrecognized
         | Failure::NotForIdentity

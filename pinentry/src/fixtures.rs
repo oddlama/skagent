@@ -6,7 +6,8 @@ use jiff::civil::date;
 use jiff::tz::TimeZone;
 use skagent_popup::{
     Batched, Caller, CommandLine, Counted, Failure, Grant, Granted, Host, Key, KeyKind, Mistake,
-    Queued, Request, Requester, Scope, SecurityKey, State, TouchPolicy, UsedUp, Wait, Warning,
+    Queued, ReplugStep, Request, Requester, Scope, SecurityKey, State, TouchPolicy, UsedUp, Wait,
+    Warning,
 };
 
 /// When a preview's state arrives: grants end at the design's 23:04.
@@ -285,7 +286,7 @@ fn signing(name: &str) -> Option<State> {
             key: octopus(),
             request: github(),
             security_key: Some(desk()),
-            mistake: (name == "wrong-pin").then_some(Mistake { tries_left: 6 }),
+            mistake: (name == "wrong-pin").then_some(Mistake::wrong(6)),
             grant: None,
             warning: None,
         },
@@ -398,6 +399,8 @@ fn waiting(name: &str) -> Option<State> {
             security_key: Some(desk()),
             tries_left: Some(5),
             request: Some(github()),
+            step: ReplugStep::Unplug,
+            wait: None,
         },
         "locked" => State::Locked {
             key: Some(octopus()),

@@ -7,9 +7,9 @@ use std::time::Duration;
 use anyhow::{Result, bail, ensure};
 use skagent_popup::{
     Batched, Caller, CommandLine, Counted, Failure, Grant, Granted, Host, Intent, Key, KeyKind,
-    Message, Mistake, Queued, Request, Requester, Scope, SecurityKey, State, TouchPolicy, UsedUp,
-    VERSION, Wait, Warning, cancel_line, decode_message, encode_message, parse_intent, pin_line,
-    ready_line, retry_line, shown_line,
+    Message, Mistake, Queued, ReplugStep, Request, Requester, Scope, SecurityKey, State,
+    TouchPolicy, UsedUp, VERSION, Wait, Warning, cancel_line, decode_message, encode_message,
+    parse_intent, pin_line, ready_line, retry_line, shown_line,
 };
 
 fn key() -> Key {
@@ -57,7 +57,7 @@ fn messages_are_single_json_lines_and_round_trip() -> Result<()> {
                 own_name: false,
                 emoji: None,
             }),
-            mistake: Some(Mistake { tries_left: 6 }),
+            mistake: Some(Mistake::wrong(6)),
             grant: None,
             warning: None,
         }),
@@ -277,6 +277,8 @@ fn other_states() -> Vec<State> {
             security_key: Some(desk()),
             tries_left: Some(5),
             request: None,
+            step: ReplugStep::PlugIn,
+            wait: Some(Wait::of(Duration::from_secs(60), Duration::from_secs(41))),
         },
         State::Locked {
             key: None,
@@ -333,8 +335,9 @@ fn the_states_that_end_a_request() -> Result<()> {
         .filter(|state| state.ends_request())
         .map(State::name)
         .collect();
+    // The `replug` there is waited for: it goes on (see below).
     ensure!(
-        ending == ["signed", "loaded", "replug", "locked", "new-pin", "failed"],
+        ending == ["signed", "loaded", "locked", "new-pin", "failed"],
         "{ending:?}"
     );
     Ok(())
@@ -467,6 +470,7 @@ fn failure_reasons_have_their_names_on_the_wire() -> Result<()> {
         (Failure::NotOnKey, "not-on-key"),
         (Failure::NoPin, "no-pin"),
         (Failure::NotPluggedIn, "not-plugged-in"),
+        (Failure::NotReplugged, "not-replugged"),
         (Failure::Duplicate, "duplicate"),
         (Failure::Unrecognized, "unrecognized"),
         (Failure::NotForIdentity, "not-for-identity"),
@@ -900,11 +904,61 @@ fn words(words: &[&str]) -> CommandLine {
     }
 }
 
-/// Version 4 is what a popup has to speak to be shown grants.
+/// Version 5 is what a popup has to speak to be shown grants (4) and a
+/// wait for a reinsertion, which an older one would take for the end.
 #[test]
-fn the_version_that_knows_grants_is_4() -> Result<()> {
-    ensure!(VERSION == 4, "{VERSION}");
-    ensure!(ready_line() == "READY 4\n", "{}", ready_line());
+fn the_version_that_waits_for_a_reinsertion_is_5() -> Result<()> {
+    ensure!(VERSION == 5, "{VERSION}");
+    ensure!(ready_line() == "READY 5\n", "{}", ready_line());
+    Ok(())
+}
+
+/// A reinsertion the agent waits for moves on by itself, step by step: it
+/// doesn't end the request, and Esc does. One it doesn't wait for (no
+/// `wait`) ends the request, as before; its step defaults to unplugging.
+#[test]
+fn a_reinsertion_waited_for_goes_on_and_one_not_waited_for_ends() -> Result<()> {
+    let replug = |step, wait| State::Replug {
+        key: None,
+        security_key: None,
+        tries_left: Some(5),
+        request: None,
+        step,
+        wait,
+    };
+    let wait = Some(Wait::of(Duration::from_secs(60), Duration::from_secs(60)));
+    for step in [ReplugStep::Unplug, ReplugStep::PlugIn] {
+        let state = replug(step, wait);
+        ensure!(!state.ends_request() && state.cancel_ends_request() && !state.stays());
+    }
+    ensure!(replug(ReplugStep::Unplug, None).ends_request());
+    let line = r#"{"type":"show","seq":3,"waiting":[],"state":{"name":"replug","key":null,"security_key":null,"tries_left":5,"step":"plug-in","wait":{"total_ms":60000,"left_ms":60000}}}"#;
+    let message = Message::Show {
+        seq: 3,
+        waiting: Vec::new(),
+        state: Box::new(replug(ReplugStep::PlugIn, wait)),
+    };
+    ensure!(String::from_utf8(encode_message(&message)?)?.trim_end() == line);
+    // An agent before version 5 sent neither.
+    let old = r#"{"type":"show","seq":3,"waiting":[],"state":{"name":"replug","key":null,"security_key":null,"tries_left":5}}"#;
+    let Message::Show { state, .. } = decode_message(old)? else {
+        bail!("not a show message");
+    };
+    ensure!(*state == replug(ReplugStep::Unplug, None));
+    Ok(())
+}
+
+/// The PIN asked again after a reinsertion says the tries left without a
+/// wrong PIN; a wrong PIN's mistake says nothing of it on the wire.
+#[test]
+fn a_pin_after_a_reinsertion_is_no_wrong_pin() -> Result<()> {
+    ensure!(serde_json::to_string(&Mistake::wrong(6))? == r#"{"tries_left":6}"#);
+    let replugged = Mistake {
+        tries_left: 5,
+        replugged: true,
+    };
+    ensure!(serde_json::to_string(&replugged)? == r#"{"tries_left":5,"replugged":true}"#);
+    ensure!(serde_json::from_str::<Mistake>(r#"{"tries_left":6}"#)? == Mistake::wrong(6));
     Ok(())
 }
 
@@ -1249,6 +1303,7 @@ fn what_the_user_has_to_act_on_stays() -> Result<()> {
         Failure::NotOnKey,
         Failure::NoPin,
         Failure::NotPluggedIn,
+        Failure::NotReplugged,
         Failure::Duplicate,
         Failure::Unrecognized,
         Failure::NotForIdentity,

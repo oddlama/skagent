@@ -218,7 +218,7 @@ with open(path("args"), "w") as file:
     file.write(" ".join(sys.argv[1:]) + "\n")
 log("start")
 event("started")
-say("READY 4")
+say("READY 5")
 popup = Popup()
 buffered = b""
 while not popup.tick():

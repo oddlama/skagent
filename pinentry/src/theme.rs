@@ -87,6 +87,12 @@ pub struct Theme {
     pub field_error: Hsla,
     /// `field-warning`.
     pub field_warning: Hsla,
+    /// `field-active`.
+    pub field_active: Hsla,
+    /// `field-border`.
+    pub field_border: Hsla,
+    /// `pressed`.
+    pub pressed: Hsla,
     /// `on-accent`.
     pub on_accent: Hsla,
     /// `on-success`.
@@ -213,6 +219,9 @@ impl Theme {
             field: hsla(palette.field),
             field_error: hsla(palette.field_error),
             field_warning: hsla(palette.field_warning),
+            field_active: hsla(palette.field_active),
+            field_border: hsla(palette.field_border),
+            pressed: hsla(palette.pressed),
             on_accent: hsla(palette.on_accent),
             on_success: hsla(palette.on_success),
             on_warning: hsla(palette.on_warning),

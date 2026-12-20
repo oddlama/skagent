@@ -14,7 +14,9 @@ use skagent_pinentry::screen::{
     Slot, Tone, Value, about, article, card_hint, grouped_digits, line_text, no_widow, shell_word,
     text_of, wrong_pin,
 };
-use skagent_popup::{Caller, Failure, Forwarded, Host, Mistake, Request, Requester, State, Wait};
+use skagent_popup::{
+    Caller, Failure, Forwarded, Host, Mistake, ReplugStep, Request, Requester, State, Wait,
+};
 use support::{
     agenix, commit, desk, git_commit, github, host_key, identity, key, login_to, named, nano,
     nitrokey, octopus, own, pin, push, ran, touch, unnamed,
@@ -705,7 +707,7 @@ fn a_wrong_pin_is_red_above_the_field() -> Result<()> {
             key: octopus(),
             request: github(),
             security_key: Some(desk()),
-            mistake: Some(Mistake { tries_left }),
+            mistake: Some(Mistake::wrong(tries_left)),
             grant: None,
             warning: None,
         })
@@ -749,12 +751,7 @@ fn every_state_keeps_the_request_on_screen() -> Result<()> {
             request: request.clone(),
             wait: None,
         },
-        State::Replug {
-            key: Some(octopus()),
-            security_key: Some(desk()),
-            tries_left: Some(5),
-            request: request.clone(),
-        },
+        replug(ReplugStep::Unplug, None, request.clone()),
         State::Timeout {
             key: Some(octopus()),
             security_key: Some(desk()),
@@ -781,6 +778,18 @@ fn every_state_keeps_the_request_on_screen() -> Result<()> {
         ensure!(screen.close == Close::Cancel, "{}", state.name());
     }
     Ok(())
+}
+
+/// `replug` for github-work on Desk 5C NFC with five tries left.
+fn replug(step: ReplugStep, wait: Option<Wait>, request: Option<Request>) -> State {
+    State::Replug {
+        key: Some(octopus()),
+        security_key: Some(desk()),
+        tries_left: Some(5),
+        request,
+        step,
+        wait,
+    }
 }
 
 #[test]
@@ -850,12 +859,7 @@ fn the_security_key_needing_something_changes_the_slot_and_one_line() -> Result<
         said.as_deref() == Some("YubiKey 12 345 678 doesn’t have github-work"),
         "{said:?}"
     );
-    let replug = Screen::of(&State::Replug {
-        key: Some(octopus()),
-        security_key: Some(desk()),
-        tries_left: Some(5),
-        request: Some(github()),
-    });
+    let replug = Screen::of(&replug(ReplugStep::Unplug, None, Some(github())));
     ensure!(slot_text(&replug)? == "Reinsert Desk 5C NFC");
     // A re-plug has no time limit: still dashes.
     ensure!(matches!(replug.slot, Slot::Plug { fuse: None, .. }));

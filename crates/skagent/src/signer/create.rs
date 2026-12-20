@@ -101,9 +101,7 @@ impl Signer {
                 return Err(anyhow::Error::new(TriesLeft(0))
                     .context("the selected security key's PIN is blocked"));
             }
-            let mistake = wrong_pin.then_some(Mistake {
-                tries_left: retries,
-            });
+            let mistake = wrong_pin.then_some(Mistake::wrong(retries));
             let label = format!("{} on {}", creating.what, self.device_name(&routed));
             let pin = self
                 .pin_to_create(

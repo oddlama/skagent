@@ -39,8 +39,8 @@ use skagent_fido::{
     error_kind,
 };
 use skagent_popup::{
-    Caller, Failure, Forwarded, Grant as PopupGrant, Granted, Host, Key, Mistake, Queued, Request,
-    SecurityKey, State as Shown, Wait,
+    Caller, Failure, Forwarded, Grant as PopupGrant, Granted, Host, Key, Mistake, Queued,
+    ReplugStep, Request, SecurityKey, State as Shown, Wait,
 };
 use skagent_secret::SecretBuffer;
 use ssh_agent_lib::ssh_key::{Algorithm, Signature};
@@ -1393,9 +1393,7 @@ impl Signer {
                 return Err(anyhow::Error::new(TriesLeft(0))
                     .context("the selected security key's PIN is blocked"));
             }
-            let mistake = wrong_pin.then_some(Mistake {
-                tries_left: retries,
-            });
+            let mistake = wrong_pin.then_some(Mistake::wrong(retries));
             let device_name = self.device_name(&routed);
             let pin = self
                 .load_pin(
@@ -2087,9 +2085,7 @@ impl Signer {
                 let popup = session.as_deref_mut().map(|session| PopupPin {
                     session,
                     security_key: running.security_key.clone(),
-                    mistake: wrong_pin.then_some(Mistake {
-                        tries_left: retries,
-                    }),
+                    mistake: wrong_pin.then_some(Mistake::wrong(retries)),
                 });
                 tokio::select! {
                     biased;
@@ -3498,6 +3494,8 @@ fn final_state(
             security_key,
             tries_left,
             request,
+            step: ReplugStep::Unplug,
+            wait: None,
         },
         (Some(ErrorKind::PinPolicyViolation), _) => Shown::NewPin {
             key,

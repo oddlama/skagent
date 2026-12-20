@@ -205,6 +205,12 @@ pub struct Palette {
     pub field_error: Color,
     /// The PIN field when the request deserves a second look.
     pub field_warning: Color,
+    /// The PIN field while the popup has the keyboard: typing goes there.
+    pub field_active: Color,
+    /// The PIN field's ring while the popup hasn't the keyboard.
+    pub field_border: Color,
+    /// A footer legend's pill and a copy button's square while pressed.
+    pub pressed: Color,
     /// Text and icons on accent and error.
     pub on_accent: Color,
     /// The icon on success.
@@ -277,6 +283,9 @@ impl Palette {
         field: Color::rgb(0x00f5_f7fa),
         field_error: Color::rgb(0x00fd_f3f2),
         field_warning: Color::rgb(0x00ff_fbf2),
+        field_active: Color::rgb(0x00ff_ffff),
+        field_border: Color::rgb(0x00d3_d6db),
+        pressed: Color::rgb(0x00e4_e6ea),
         on_accent: Color::rgb(0x00ff_ffff),
         on_success: Color::rgb(0x00ff_ffff),
         on_warning: Color::rgb(0x00ff_ffff),
@@ -320,6 +329,9 @@ impl Palette {
         field: Color::rgb(0x0025_272d),
         field_error: Color::rgb(0x002f_2427),
         field_warning: Color::rgb(0x0025_272d),
+        field_active: Color::rgb(0x002b_2e35),
+        field_border: Color::rgb(0x003a_3d44),
+        pressed: Color::rgb(0x0034_373e),
         on_accent: Color::rgb(0x00ff_ffff),
         on_success: Color::rgb(0x001d_1f24),
         on_warning: Color::rgb(0x001d_1f24),
@@ -365,6 +377,9 @@ impl Palette {
             Token::Field => self.field,
             Token::FieldError => self.field_error,
             Token::FieldWarning => self.field_warning,
+            Token::FieldActive => self.field_active,
+            Token::FieldBorder => self.field_border,
+            Token::Pressed => self.pressed,
             Token::OnAccent => self.on_accent,
             Token::OnSuccess => self.on_success,
             Token::OnWarning => self.on_warning,
@@ -409,6 +424,9 @@ impl Palette {
             Token::Field => &mut self.field,
             Token::FieldError => &mut self.field_error,
             Token::FieldWarning => &mut self.field_warning,
+            Token::FieldActive => &mut self.field_active,
+            Token::FieldBorder => &mut self.field_border,
+            Token::Pressed => &mut self.pressed,
             Token::OnAccent => &mut self.on_accent,
             Token::OnSuccess => &mut self.on_success,
             Token::OnWarning => &mut self.on_warning,
@@ -496,6 +514,12 @@ pub enum Token {
     FieldError,
     /// `field-warning`
     FieldWarning,
+    /// `field-active`
+    FieldActive,
+    /// `field-border`
+    FieldBorder,
+    /// `pressed`
+    Pressed,
     /// `on-accent`
     OnAccent,
     /// `on-success`
@@ -565,6 +589,12 @@ pub enum Rule {
     /// lightened on a dark one, until it reaches [`READABLE_CONTRAST`]. Its
     /// hue stays, as the design's dark warning text keeps the warning's.
     Readable(Token),
+    /// Brighter than the fields in both themes: the surface itself on a
+    /// light surface, `percent` of the way towards the text on a dark one.
+    Raised {
+        /// How far towards the text on a dark surface.
+        percent: u8,
+    },
 }
 
 impl Rule {
@@ -575,6 +605,7 @@ impl Rule {
             Self::Base => Vec::new(),
             Self::Tint { towards, .. } => vec![Token::Surface, towards],
             Self::On(token) | Self::Readable(token) => vec![token, Token::Surface, Token::Text],
+            Self::Raised { .. } => vec![Token::Surface, Token::Text],
         }
     }
 
@@ -610,13 +641,20 @@ impl Rule {
                     .find(|mixed| mixed.contrast(palette.surface) >= READABLE_CONTRAST)
                     .unwrap_or(palette.text)
             }
+            Self::Raised { percent } => {
+                if palette.surface.luminance() > palette.text.luminance() {
+                    palette.surface
+                } else {
+                    palette.surface.mix(palette.text, percent)
+                }
+            }
         }
     }
 }
 
 impl Token {
     /// Every colour, each after the ones it's made from.
-    pub const ALL: [Self; 39] = [
+    pub const ALL: [Self; 42] = [
         Self::Surface,
         Self::Text,
         Self::Accent,
@@ -632,6 +670,9 @@ impl Token {
         Self::Field,
         Self::FieldError,
         Self::FieldWarning,
+        Self::FieldActive,
+        Self::FieldBorder,
+        Self::Pressed,
         Self::OnAccent,
         Self::OnSuccess,
         Self::OnWarning,
@@ -677,6 +718,9 @@ impl Token {
             Self::Field => "field",
             Self::FieldError => "field-error",
             Self::FieldWarning => "field-warning",
+            Self::FieldActive => "field-active",
+            Self::FieldBorder => "field-border",
+            Self::Pressed => "pressed",
             Self::OnAccent => "on-accent",
             Self::OnSuccess => "on-success",
             Self::OnWarning => "on-warning",
@@ -728,7 +772,9 @@ impl Token {
             Self::FaintText => tint(Self::Text, 57),
             Self::MessageText | Self::MarkText => tint(Self::Text, 81),
             Self::Placeholder => tint(Self::Text, 55),
-            Self::Border | Self::CardLine => tint(Self::Text, 11),
+            Self::Border | Self::CardLine | Self::Pressed => tint(Self::Text, 11),
+            Self::FieldBorder => tint(Self::Text, 16),
+            Self::FieldActive => Rule::Raised { percent: 7 },
             Self::Field => tint(Self::Text, 4),
             Self::FieldError => tint(Self::Error, 6),
             Self::FieldWarning => tint(Self::Warning, 5),

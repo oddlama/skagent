@@ -448,7 +448,8 @@ changing `surface` alone still looks right.
 
 Each mixed colour can be set too: `secondary-text`, `muted-text`,
 `faint-text`, `message-text`, `placeholder`, `border`, `field`,
-`field-error`, `field-warning`, `on-accent`, `on-success`, `on-warning`,
+`field-error`, `field-warning`, `field-active`, `field-border`, `pressed`,
+`on-accent`, `on-success`, `on-warning`,
 `avatar`, `avatar-missing`, `device`, `ring-track`, `ring-close`,
 `ring-close-track`, `fuse`, `fuse-track`, `fuse-end`, `chip`,
 `chip-warning`, `card`, `card-border`, `card-line`, `card-line-soft`,

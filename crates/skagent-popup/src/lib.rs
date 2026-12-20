@@ -43,7 +43,7 @@ pub mod style;
 /// show wherever the agent sends it, and design v7.2's other data. The
 /// agent refuses a popup of another version: one that doesn't know
 /// grants would take a PIN or a touch for more than it says.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// The longest a popup keeps a final state up after the agent closed its
 /// input: a failure stays that long, to be read. The agent waits this long
@@ -263,7 +263,9 @@ pub enum State {
         wait: Option<Wait>,
     },
     /// Too many wrong PINs in a row: the key accepts no PIN until it was
-    /// unplugged and plugged back in. Final.
+    /// unplugged and plugged back in. While the agent waits for that, it
+    /// moves on by itself (`wait`), first to the step `plug-in`, then to the
+    /// PIN; without a wait it ends the request.
     Replug {
         /// The SSH key, unless loading.
         key: Option<Key>,
@@ -275,6 +277,13 @@ pub enum State {
         /// doesn't say, and when loading.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request: Option<Request>,
+        /// What the user does now: unplug the key, or plug it back in.
+        #[serde(default)]
+        step: ReplugStep,
+        /// How long the agent waits for both steps, if it does: one wait
+        /// across them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wait: Option<Wait>,
     },
     /// No PIN tries left: only a reset, which wipes the key, helps. Final.
     Locked {
@@ -353,9 +362,9 @@ impl State {
     #[must_use]
     pub const fn ends_request(&self) -> bool {
         match self {
+            Self::Replug { wait, .. } => wait.is_none(),
             Self::Signed { .. }
             | Self::Loaded { .. }
-            | Self::Replug { .. }
             | Self::Locked { .. }
             | Self::NewPin { .. }
             | Self::Failed { .. } => true,
@@ -638,11 +647,39 @@ impl SecurityKey {
     }
 }
 
-/// A wrong PIN was entered.
+/// A wrong PIN was entered, or the key was reinserted after too many in a
+/// row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mistake {
     /// PIN tries the key has left.
     pub tries_left: u32,
+    /// The PIN is asked again after the key was unplugged and plugged back
+    /// in: no PIN was wrong just now, and the popup says the tries left
+    /// alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replugged: bool,
+}
+
+impl Mistake {
+    /// A wrong PIN, with `tries_left`.
+    #[must_use]
+    pub const fn wrong(tries_left: u32) -> Self {
+        Self {
+            tries_left,
+            replugged: false,
+        }
+    }
+}
+
+/// What the user does while a security key wants to be reinserted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReplugStep {
+    /// Unplug it: it is still plugged in.
+    #[default]
+    Unplug,
+    /// Plug it back in: it went.
+    PlugIn,
 }
 
 /// What a request is for: a signature, or a decryption.
@@ -898,6 +935,9 @@ pub enum Failure {
     NoPin,
     /// The security key wasn't plugged in while the request waited for it.
     NotPluggedIn,
+    /// The security key wasn't unplugged and plugged back in while the
+    /// request waited for it after too many wrong PINs in a row.
+    NotReplugged,
     /// Two plugged-in security keys report the serial of the YubiKey holding
     /// the SSH key: one of them pretends to be it. Neither got the PIN.
     Duplicate,

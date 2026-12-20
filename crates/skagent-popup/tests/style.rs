@@ -134,9 +134,39 @@ fn the_designs_ink_and_text_read_as_the_rules_ask() -> Result<()> {
                     "{mode} {}: {designed} and {made}",
                     token.name()
                 ),
-                Rule::Base | Rule::Tint { .. } => {}
+                Rule::Base | Rule::Tint { .. } | Rule::Raised { .. } => {}
             }
         }
+    }
+    Ok(())
+}
+
+/// The PIN field with the keyboard stands out brighter than the field
+/// without it, in both presets and on a surface of the user's: the design's
+/// white on light, and a step lighter on dark.
+#[test]
+fn the_field_with_the_keyboard_is_brighter_than_without() -> Result<()> {
+    for (mode, preset) in [("light", Palette::LIGHT), ("dark", Palette::DARK)] {
+        let made = Token::FieldActive.rule().apply(&preset);
+        ensure!(
+            channel_distance(made, preset.field_active) <= 4,
+            "{mode}: designed {}, made {made}",
+            preset.field_active
+        );
+        ensure!(made.luminance() > preset.field.luminance(), "{mode}");
+    }
+    for (preset, surface) in [
+        (Palette::LIGHT, Color::rgb(0x00fd_f6e3)),
+        (Palette::DARK, Color::rgb(0x002e_3440)),
+    ] {
+        let palette = Palette::resolve(&preset, &BTreeMap::from([(Token::Surface, surface)]));
+        ensure!(
+            palette.field_active.luminance() > palette.field.luminance(),
+            "{surface}: {} isn't brighter than {}",
+            palette.field_active,
+            palette.field
+        );
+        ensure!(palette.field_border != palette.field && palette.pressed != palette.field);
     }
     Ok(())
 }
