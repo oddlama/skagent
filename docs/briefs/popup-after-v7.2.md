@@ -174,7 +174,7 @@ warning ([`wizard.rs`](../../crates/skagent/src/wizard.rs),
 
 ## 6. later: keys in the TPM
 
-Not built; planned in [`tpm.md`](../tpm.md), for when you have time. Keys
+Not built; planned in [`tpm.md`](../plans/tpm.md), for when you have time. Keys
 that live in this machine's TPM, confirmed with a fingerprint instead of a
 touch, optionally unlocked by a YubiKey after every boot, lock and suspend.
 The popup would need:

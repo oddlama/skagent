@@ -219,14 +219,14 @@ for "only on this machine, only in this boot state".
   be read either; the agent says why. New keys are `skagent tpm new` and
   handing out their public keys; the service makes itself a new secret.
   Per-host SSH keys made with `--host-secure-boot` bind to PCR 7 already
-  ([`ssh-derived.md`](ssh-derived.md), PCR 7): `skagent_tpm::Binding`,
+  ([`ssh-derived.md`](../ssh-derived.md), PCR 7): `skagent_tpm::Binding`,
   `boot_policy`, the Secure Boot check and the test override on PCR 16 are
   there to share.
 - **What PCR 7 tells apart.** Secure Boot policy and measured verification
   authorities, not which installation booted or who logged in. Owner-signed
   images may differ from vendor ones. A vendor's live stick or an older
   generation can match; neither outcome is guaranteed by the signer's name.
-  See [boot policy and hardware checks](research/boot-policy.md).
+  See [boot policy and hardware checks](../research/boot-policy.md).
 - **The disk comes first.** A key needs its blobs and the service's
   secret, files on the root file system. With the root encrypted and
   unlocked by a passphrase, a FIDO2 key or the TPM with a PIN, a stick reads
@@ -251,7 +251,7 @@ for "only on this machine, only in this boot state".
   with a key that signs the expected values of each new generation, as
   `systemd-measure` does for unified kernel images. Whether lanzaboote's
   images carry such signatures is open. Lanzaboote already supports
-  `systemd-pcrlock`; [policy lifecycle questions](research/boot-policy.md#managed-policies)
+  `systemd-pcrlock`; [policy lifecycle questions](../research/boot-policy.md#managed-policies)
   remain before relying on it.
 - **On NixOS** Secure Boot means lanzaboote and enrolled keys; elsewhere
   shim or `sbctl`. The TPM needs `security.tpm2.enable`; the service, a NixOS

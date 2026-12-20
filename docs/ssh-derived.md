@@ -439,7 +439,7 @@ The TPM:
   NixOS `security.tpm2.enable` and the `tss` group). It opens the TPM for a
   request and closes it after, and asks it before anything is asked of the
   user or the security key: no TPM, no access to it, refuses with nothing
-  asked. A service that alone may ask (like [`tpm.md`](tpm.md)'s
+  asked. A service that alone may ask (like [`tpm.md`](plans/tpm.md)'s
   `skagent-tpmd`) narrows who can ask, not what they keep: not built.
 - **PCR 7 (`--host-secure-boot`).** The TPM enforces `TPM2_PolicyPCR` on
   the exact SHA-256 PCR 7 value from creation. This gates computation of

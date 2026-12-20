@@ -912,7 +912,7 @@ What it showed on a YubiKey 5.8 is in
   the hardware too. It would cover cached PINs as well.
 - **`hmac-secret-mc`,** which saves the second touch of `skagent age new` on
   keys that have it (a YubiKey 5.8 does, one from before 5.7 doesn't).
-- **macOS,** with [`macos.md`](macos.md): no `memfd_secret`, and peer and
+- **macOS,** with [`macos.md`](plans/macos.md): no `memfd_secret`, and peer and
   ancestry come from other interfaces.
 - **Not planned:** forwarded batches (a remote host's processes can't be told
   apart), other plugins' formats, classic recipients.

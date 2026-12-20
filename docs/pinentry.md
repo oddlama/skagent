@@ -754,7 +754,7 @@ a direction for keys in the TPM.
   question after "Only this one, however it boots": "Make it anyway" or
   "Go back".
 - **Keys in the TPM:** a direction, not a spec; noted in
-  [`tpm.md`](tpm.md).
+  [`tpm.md`](plans/tpm.md).
 
 ### decisions
 
