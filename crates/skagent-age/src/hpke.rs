@@ -74,7 +74,10 @@ impl Context {
     }
 
     fn cipher(&self) -> ChaCha20Poly1305 {
-        ChaCha20Poly1305::new(Key::from_slice(&*self.key))
+        // Borrowed as the cipher's key type, not copied: no second copy of
+        // the key that nothing wipes.
+        let key: &Key = (&*self.key).into();
+        ChaCha20Poly1305::new(key)
     }
 }
 
@@ -89,7 +92,7 @@ pub(crate) fn seal(
     context
         .cipher()
         .encrypt(
-            Nonce::from_slice(&context.nonce),
+            &Nonce::from(context.nonce),
             Payload {
                 msg: plaintext,
                 aad: &[],
@@ -110,7 +113,7 @@ pub(crate) fn open(
     Ok(context
         .cipher()
         .decrypt(
-            Nonce::from_slice(&context.nonce),
+            &Nonce::from(context.nonce),
             Payload {
                 msg: ciphertext,
                 aad: &[],

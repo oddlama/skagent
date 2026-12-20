@@ -12,9 +12,9 @@ version = "0.1.0"
 [workspace.dependencies]
 anyhow = "1"
 async-trait = "0.1"
-base64 = "0.22"
+base64 = "0.23"
 bech32 = "0.11"
-chacha20poly1305 = "0.10"
+chacha20poly1305 = "0.11"
 ciborium = "0.2"
 clap = { version = "4", features = ["derive", "env"] }
 # skagent new: questions one at a time, in vertical lists.
@@ -32,8 +32,8 @@ futures-util = { version = "0.3", default-features = false }
 getrandom = { version = "0.4", default-features = false, features = [
   "sys_rng",
 ] }
-hkdf = "0.12"
-hmac = "0.12"
+hkdf = "0.13"
+hmac = "0.13"
 libc = "0.2"
 # ML-KEM-768 only, and only with randomness we pass in.
 libcrux-ml-kem = { version = "0.0.11", default-features = false, features = [
@@ -47,8 +47,8 @@ ml-dsa = { version = "0.1.3", default-features = false, features = ["zeroize"] }
 rustix = { version = "1", features = ["fs", "mm", "param", "process"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha1 = "0.10"
-sha2 = "0.10"
+sha1 = "0.11"
+sha2 = "0.11"
 # Flags and the default action only: no iterator, no channel.
 signal-hook = { version = "0.4", default-features = false }
 signature = "3"
@@ -96,7 +96,7 @@ tracing-subscriber = { version = "0.3", features = [
 ] }
 # The TPM, through tpm2-tss: for per-host derived SSH keys.
 tss-esapi = "7.7"
-x25519-dalek = { version = "2", default-features = false, features = [
+x25519-dalek = { version = "3", default-features = false, features = [
   "zeroize",
 ] }
 zbus = { version = "6", default-features = false, features = [

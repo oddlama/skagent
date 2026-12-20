@@ -80,7 +80,7 @@ struct StandIn;
 
 impl MachineKey for StandIn {
     fn hmacs(&self, labels: &[&[u8]], binding: Binding) -> Result<Answers> {
-        use hmac::Mac as _;
+        use hmac::{KeyInit as _, Mac as _};
         let (key, boot) = match binding {
             Binding::AnyBoot => (0x24, None),
             Binding::Boot { expected } => {
