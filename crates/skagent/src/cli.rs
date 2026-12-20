@@ -207,7 +207,7 @@ pub enum SshCommand {
         /// key with the security key and its PIN. For machines without
         /// Secure Boot; `--host` binds it to the Secure Boot state.
         #[arg(long, conflicts_with = "host")]
-        host_in_any_boot_state: bool,
+        host_any_boot: bool,
 
         /// Create the credential SSH keys are derived from if the security
         /// key holds none: the first key on each security key, one more

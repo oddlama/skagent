@@ -64,7 +64,7 @@ Agreed in the design discussion and its review.
 - **A per-host key is bound to the machine's Secure Boot state (PCR 7) by
   default** (`--host`, the mode `host`). One that any boot of the machine
   derives is an explicit choice, named so that nobody makes one by mistake
-  (`--host-in-any-boot-state`, the mode `host-any-boot`), and says what it
+  (`--host-any-boot`, the mode `host-any-boot`), and says what it
   gives up every time it is made ([per-host keys](#per-host-keys), PCR 7).
 - **Accepted:** a recording of the USB traffic broken later by a quantum
   computer, and a relay on the USB path, for keys that aren't per host.
@@ -392,7 +392,7 @@ but `ssh-ed25519`. `<mode>` is the descriptor's: `host`, under the TPM's
 key bound to the Secure Boot state
 (`skagent:v1:host:<policy>[:<type>]:<id>`, made by `skagent ssh new
 --host`), or `host-any-boot`, under its key for any boot
-(`skagent:v1:host-any-boot:…`, `--host-in-any-boot-state`). Each mode has
+(`skagent:v1:host-any-boot:…`, `--host-any-boot`). Each mode has
 its labels and its TPM key: neither alone would let one key stand for the
 other.
 
@@ -483,7 +483,7 @@ The TPM:
     an empty password.
   - **The explicit choice:** a per-host key that any boot of the machine
     derives: the mode `host-any-boot` in the descriptor (another key), the
-    flag `--host-in-any-boot-state` (not a modifier of `--host`, which it
+    flag `--host-any-boot` (not a modifier of `--host`, which it
     conflicts with), and a warning on every creation, before anything is
     asked: whoever boots the machine otherwise, from a stick, with Secure
     Boot off or other keys enrolled, and has the security key and its PIN,
@@ -659,7 +659,7 @@ other data its touch.
   pairing, PIN cache, retry guard, tickets, cancellation, `SHOWN` before the
   touch. The rules hold because the code is shared, as for decryptions.
 - **Commands:** `skagent ssh new [--policy touch|unlocked|unlocked-detached]
-  [--type ed25519|mldsa44-ed25519] [--host | --host-in-any-boot-state]
+  [--type ed25519|mldsa44-ed25519] [--host | --host-any-boot]
   [--create-credential] [--comment …]` makes a key and prints its public key. It derives from the credential
   the security key holds; only with `--create-credential` does it create one
   on a security key that holds none, which changes the security key, takes
@@ -945,7 +945,7 @@ watch the test fail, restore.
 10. ~~**PCR 7 for per-host keys, by default.**~~ Done: the policy in the
     HMAC key's template, its value kept in `ssh.toml`, Secure Boot required
     (`--tpm-boot-pcr-for-tests` for VM tests, on PCR 16), the mode
-    `host-any-boot` with `--host-in-any-boot-state` and its warning,
+    `host-any-boot` with `--host-any-boot` and its warning,
     `skagent new`'s items, `boot-state-changed` before any PIN or touch.
     `vm-ssh-per-host`: a key made, PCR 16 extended, the key refused with
     nothing asked and saying why, in the log and the popup; a key of any

@@ -61,7 +61,7 @@ pub fn ssh_command(key: &NewKey, named: Option<&Path>) -> String {
     match key.mode {
         Mode::Portable => {}
         Mode::Host => command.push_str(" --host"),
-        Mode::HostAnyBoot => command.push_str(" --host-in-any-boot-state"),
+        Mode::HostAnyBoot => command.push_str(" --host-any-boot"),
     }
     if key.create_credential {
         command.push_str(" --create-credential");

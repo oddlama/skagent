@@ -10,7 +10,7 @@
 # The VMs have no Secure Boot: the agents bind `--host` keys to the
 # resettable PCR 16 instead of PCR 7 (`--tpm-boot-pcr-for-tests`), which the
 # test extends to stand for another boot. Then such a key is refused before
-# anything is asked, and a key of `--host-in-any-boot-state` goes on. An
+# anything is asked, and a key of `--host-any-boot` goes on. An
 # agent without the override makes no `--host` key without Secure Boot.
 {
   pkgs,
@@ -253,7 +253,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a key of any boot is asked for by name, and warned about every time"):
         before = counts(here)
-        status, out = touching(here, "skagent ssh new --host-in-any-boot-state --comment anyboot", 1)
+        status, out = touching(here, "skagent ssh new --host-any-boot --comment anyboot", 1)
         assert status == 0, out
         assert "warning: This key isn't bound to this machine's Secure Boot state" in out, out
         any_boot = [printed for printed in out.splitlines() if re.fullmatch(rf"{any_boot_touch} anyboot", printed)]
@@ -292,7 +292,7 @@ pkgs.testers.runNixOSTest {
         before = counts(here)
         status, out = alice(here, "skagent ssh new --host --comment nothing")
         assert status != 0, out
-        assert "doesn't boot with Secure Boot" in out and "--host-in-any-boot-state" in out, out
+        assert "doesn't boot with Secure Boot" in out and "--host-any-boot" in out, out
         assert "this machine doesn't boot with Secure Boot" in journal(here, "skagent-no-override")
         assert counts(here) == before, (before, counts(here))
         assert not [listed for listed in alice_ok(here, "skagent ssh list").splitlines() if listed.endswith(" nothing")]

@@ -755,7 +755,7 @@ Secure Boot; without it nothing is made. An update of the Secure Boot keys
 or databases (a new `dbx` from a firmware update, say) ends the key like a
 cleared TPM; turning Secure Boot back on after it was off brings it back.
 
-`--host-in-any-boot-state` makes a key that any boot of the machine
+`--host-any-boot` makes a key that any boot of the machine
 derives, for machines without Secure Boot. skagent warns every time: whoever
 boots the machine otherwise and has your security key and its PIN derives
 that key too.

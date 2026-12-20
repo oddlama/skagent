@@ -96,7 +96,7 @@ fn the_command_without_questions_makes_the_same_key() -> Result<()> {
                 key_type,
                 policy,
                 host,
-                host_in_any_boot_state,
+                host_any_boot,
                 create_credential,
             } = args.command
             else {
@@ -105,7 +105,7 @@ fn the_command_without_questions_makes_the_same_key() -> Result<()> {
             ensure!(given.age_socket.as_deref() == named, "{command}");
             ensure!(
                 NewKey {
-                    mode: match (host, host_in_any_boot_state) {
+                    mode: match (host, host_any_boot) {
                         (true, false) => Mode::Host,
                         (false, true) => Mode::HostAnyBoot,
                         (false, false) => Mode::Portable,

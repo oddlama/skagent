@@ -184,10 +184,10 @@ fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
             key_type,
             policy,
             host,
-            host_in_any_boot_state,
+            host_any_boot,
             create_credential,
         } => {
-            let mode = match (host, host_in_any_boot_state) {
+            let mode = match (host, host_any_boot) {
                 (true, _) => skagent::derived::Mode::Host,
                 (false, true) => skagent::derived::Mode::HostAnyBoot,
                 (false, false) => skagent::derived::Mode::Portable,
@@ -217,7 +217,7 @@ fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
                      into the TPM (the agent's log says which), so nothing was made: a key made \
                      with --host is bound to the machine's Secure Boot state, which means \
                      nothing without it. Turn Secure Boot on, or make a key that any boot of \
-                     this machine derives with --host-in-any-boot-state (whoever boots it \
+                     this machine derives with --host-any-boot (whoever boots it \
                      otherwise, from a USB stick say, derives that key with the security key and \
                      its PIN), or a portable key without either."
                 ),
