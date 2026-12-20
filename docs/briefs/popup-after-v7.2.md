@@ -114,18 +114,20 @@ Questions:
 ## 3. a changed Secure Boot state, and keys of any boot
 
 A key "for this machine only" is now bound to the machine's Secure Boot
-state as well (PCR 7): booted otherwise, from a stick, with Secure Boot off
-or other keys enrolled, the machine derives no such key. Two things came
-with it, worded and drawn by us:
+state as well (PCR 7): booted with Secure Boot off, other keys enrolled, or
+into something they didn't sign, the machine derives no such key (a stick
+the same keys signed boots in the same state). Two things came with it,
+worded and drawn by us:
 
 - **The failure `boot-state-changed`** (`failed-boot-state-changed`):
   "This machine's Secure Boot state changed since work laptop was made",
   with a card: "work laptop works only in the Secure Boot state it was made
   in." and what to do. It stays until closed, like the other failures to
-  act on. It comes before any PIN or touch. The card says that turning
-  Secure Boot back on brings the key back; after an update of the Secure
-  Boot keys (a `dbx` update from a firmware update) it doesn't, and a new
-  key is made. The card has to hold both.
+  act on. It comes before any PIN or touch. The card says that booting as
+  when the key was made brings it back (Secure Boot on, the same
+  databases, a dock in or out as then); after an update of the databases
+  or the firmware (a `dbx`, Microsoft's 2023 certificates) it doesn't, and
+  a new key is made. The card has to hold both.
 - **A key of this machine in any boot** (`key-any-boot-details`): made only
   when asked for by name, for machines without Secure Boot. It has the same
   computer mark as the default; Details says "This one only, with its TPM,
@@ -155,9 +157,9 @@ Optional, as before. `skagent new` asks "Which machines can use it?":
 
 - "Any machine you plug the security key into"
 - "Only this one", hint: "with its TPM, booted with its Secure Boot keys
-  as now: each machine gets its own key"
-- "Only this one, in any boot", hint: "whoever boots it otherwise, from a
-  USB stick say, can make it with your security key and PIN"
+  and databases as now: each machine gets its own key"
+- "Only this one, in any boot", hint: "whoever boots it otherwise, from
+  any USB stick, can make it with your security key and PIN"
 
 Choosing the last shows a warning before anything is asked. Without Secure
 Boot the wizard first says "This machine doesn't boot with Secure Boot, so

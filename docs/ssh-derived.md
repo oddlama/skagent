@@ -1,6 +1,6 @@
 # derived SSH keys: plan
 
-Built: steps 1 to 9; what is open is under open questions. SSH keys derived from a security key's hmac-secret, the way age
+Built: steps 1 to 10; what is open is under open questions. SSH keys derived from a security key's hmac-secret, the way age
 identities are ([`age.md`](age.md)): `ssh-ed25519`, and OpenSSH's
 post-quantum `ssh-mldsa44-ed25519`. Depending on the key, the agent holds one
 for a single signature, for a batch, or while it is unlocked; a key can also
@@ -404,9 +404,11 @@ other.
   later quantum computer gets `out`, not the key.
 - **Derived from the machine, not bound to it.** The TPM computes `s` and `m`
   only on this machine, but they are values. Whatever asks the TPM for them
-  once (a program of the user, if the user may ask it; root; anyone who reads
-  the agent's memory) can keep them, and then one derivation of `s` by the
-  security key, with the PIN and a touch, gives the key anywhere. What the
+  once (a program of the user, if the user may ask it; any other user who
+  may open the TPM, the whole `tss` group on NixOS, since the labels name
+  no user; root; anyone who reads the agent's memory) can keep them, and
+  then one derivation of `s` by the security key, with the PIN and a
+  touch, gives the key anywhere. What the
   TPM gives is an identity derived from hardware, not a key that can't leave
   it. A service that alone may ask, with PCR 7, narrows who can ask and in
   which boot, not what they keep.
@@ -441,27 +443,46 @@ The TPM:
   carries a policy on PCR 7 of the SHA-256 bank (`TPM2_PolicyPCR`), the
   value it had when the key was made: the TPM computes `s` and `m` only
   while the machine is in that Secure Boot state, its keys (PK, KEK) and
-  databases (`db`, `dbx`) included. Booted with Secure Boot off, with other
-  keys enrolled, or into something the enrolled keys don't trust, the
-  machine derives no such key: whoever boots it from a stick gets nothing
-  from its TPM. It doesn't help against what runs in the trusted boot as
-  the user (the same `s` and `m`).
+  databases (`db`, `dbx`, and where shim boots, its SBAT level and MOK
+  lists) included, and the authorities that verified what booted. Booted
+  with Secure Boot off, with other keys enrolled, or into something those
+  authorities didn't sign, the machine derives no such key. It tells apart
+  who signed the boot, not which system booted ([`tpm.md`](tpm.md), what
+  PCR 7 tells apart): a stick signed through the same chain as the
+  installed system (that vendor's live image, or an older release of it
+  that isn't revoked) boots in the same state and gets the same `s` and
+  `m`; a system signed with the user's own keys (lanzaboote, `sbctl`) tells
+  every vendor's stick apart. It doesn't help against what runs in the
+  trusted boot as the user (the same `s` and `m`).
   - **The value is kept:** the PCR's value when the key was made (or
     recovered) is in `ssh.toml` with the key (`boot-state`, not secret; it
     ties the keys made in one boot state together there, as the
     credential's id ties the keys of one security key). The TPM key is
     made from it, not from what the PCR holds now: the agent reads the PCR
     first and refuses another value, and the TPM refuses its policy too, if
-    the PCR changed after it was read. A key the configuration names, which
-    this machine never made or recovered, has no value kept: it is derived
-    in the state the machine is in, and a changed one shows after the
-    touch, as another key (`tpm-other-key`). Recovering from the descriptor
-    alone does the same, and recovering from a key line checks it.
-  - **What changes it:** an update of the Secure Boot databases (a new
-    `dbx`, which fwupd installs), turning Secure Boot off, enrolling keys
-    (`sbctl`, lanzaboote). Kernel and initrd updates don't. After a change
-    every per-host key is gone like after a cleared TPM, and new ones are
-    made and handed out; turning Secure Boot back on brings the keys back.
+    the PCR changed after it was read, and the value is kept with the PCR
+    it is of (`boot-pcr`). A load adds no per-host key the configuration
+    names: on every other machine it is another key. `skagent ssh recover`
+    brings this machine's back, derived in the state the machine is in and
+    checked against the configured line or the one given; from a
+    descriptor alone, with no line known, it takes the key the machine
+    derives now.
+  - **What changes it,** and ends every `host` key like a cleared TPM, for
+    good, since nothing brings an older database back: an update of the
+    Secure Boot databases (a new `dbx`; Microsoft's 2023 certificates,
+    which replace the 2011 ones expiring in 2026, in `KEK` and `db` of
+    every machine that kept Microsoft's keys, through fwupd, a firmware
+    update or Windows), shim's SBAT level, a firmware update that resets
+    Secure Boot's variables or ships new defaults, enrolling other keys
+    (`sbctl`, lanzaboote), and where shim boots the system a kernel signed
+    by another key than before (a distribution rotating its key). These
+    change it only until the machine boots as before: Secure Boot turned
+    off, and a device whose option ROM the firmware verifies at boot (a
+    dock's network card, an eGPU) plugged in or not, which adds its
+    authority: docked and undocked are two states, and the key works in the
+    one it was made in. Kernel and initrd updates signed by the same key
+    don't change it (lanzaboote signs every UKI with the user's key). After
+    a change for good, new keys are made and handed out.
     Before anything is asked the agent says "this machine's Secure Boot
     state changed since the key was made", with no PIN and no touch spent,
     and the popup `boot-state-changed` ([`tpm.md`](tpm.md), boot state, has
@@ -495,9 +516,12 @@ The TPM:
     one (`any_boot` in a key's kind).
 - **A discrete TPM's bus** can be sniffed like USB: the HMAC goes through a
   session salted with a P-256 primary key, with parameter encryption both
-  ways. The salt key isn't checked against an endorsement: that keeps a
-  listener on the bus out, not a device that answers in the TPM's place. A
-  firmware TPM has no external bus.
+  ways. A recording of it broken later, once P-256 falls, gives `m` as one
+  of USB gives `out`: a per-host key then takes recordings of both, and the
+  TPM's bus needs a probe on the board, not a hub or a cable. The salt key
+  isn't checked against an endorsement: that keeps a listener on the bus
+  out, not a device that answers in the TPM's place. A firmware TPM has no
+  external bus.
 - **`tss-esapi`** 7.7 (tpm2-tss underneath), in `skagent-tpm`, which needs
   no `unsafe` of its own; shared with `tpm.md`'s plan if that is built.
 - **`TSS2_LOG`** makes tpm2-tss log what it sends and gets, decrypted: the
@@ -528,7 +552,9 @@ post-quantum protection ([`briefs/mldsa-derivation.md`](briefs/mldsa-derivation.
 
 - **Recorded traffic** is safe until P-256 falls. Accepted: a security key
   with a post-quantum PIN protocol is what would change it. Per-host keys
-  don't depend on it (`m`).
+  depend on it less: `m` never crosses USB. On a discrete TPM it crosses
+  the TPM's bus in a session salted with P-256 as well, so a recording of
+  both buses has the key once P-256 falls; a firmware TPM has no bus.
 - **A fake security key** gets no PIN and so no salt: the salt only goes
   where the PIN goes, a cached PIN only to the plug-in it was verified on, a
   typed one only to a key that proved its pairing. Not on a key's first use,
@@ -881,8 +907,9 @@ watch the test fail, restore.
        has `recover-ssh-key`.
      - A fresh machine: `derived` and `security-key` in a key's
        configuration, added by `skagent load` unverified and checked by
-       their first use; the load caches the credential's PIN, also for keys
-       already known. A recovery by descriptor alone is checked against the
+       their first use (never a per-host key, which is another key on every
+       other machine: `skagent ssh recover` with its line); the load caches
+       the credential's PIN, also for keys already known. A recovery by descriptor alone is checked against the
        configured line.
      - `destinations` in a derived key's configuration, as `ssh-add -h`
        takes them, with the host keys of the `known_hosts` files read at the
@@ -970,7 +997,12 @@ watch the test fail, restore.
 - Checked on a real security key, which the VM tests can't do: that sshd
   refuses a login signature without the touch flag unless
   `authorized_keys` says `no-touch-required` (read in its source so far),
-  and everything else of steps 1 to 9 once.
-- A review of the per-host labels and the TPM key's template
-  (`skagent_tpm::hmac_template`) before the first per-host key exists on
-  real hardware, like the one `ssh-mldsa44-ed25519`'s derivation had.
+  and everything else of steps 1 to 10 once: PCR 7 against a real event
+  log, a `dbx` update, a dock.
+- Whether PCR 7 stays the default for per-host keys, with what changes it
+  in 2026 (Microsoft's certificates, docks): the alternative is to make
+  `host-any-boot` the default, not to change either mode. Decided before
+  the first per-host key on real hardware.
+- Reviewed: the per-host labels, both TPM templates and the policy are
+  sound and stay as they are
+  ([`briefs/per-host-derivation.md`](briefs/per-host-derivation.md)).

@@ -743,17 +743,31 @@ to get the key. skagent asks the TPM itself, at `/dev/tpmrm0`: on NixOS
 that takes `security.tpm2.enable = true` and you in the `tss` group.
 
 The key comes from the machine; it isn't bound to it. Whatever could ask
-the TPM as you, or read skagent's memory, can keep what the TPM gave and,
+the TPM as you or as any other user who may open it (on NixOS the whole
+`tss` group), or read skagent's memory, can keep what the TPM gave and,
 with your security key, the PIN and a touch, derive the key anywhere.
 Clearing the TPM (a firmware reset, some firmware updates) changes the key
 for good: make a new one then.
 
-The key is also bound to the machine's Secure Boot state: booted otherwise,
-from a stick, with Secure Boot off or with other keys enrolled, the machine
-derives none, and skagent says so before it asks for anything. That takes
-Secure Boot; without it nothing is made. An update of the Secure Boot keys
-or databases (a new `dbx` from a firmware update, say) ends the key like a
-cleared TPM; turning Secure Boot back on after it was off brings it back.
+The key is also bound to the machine's Secure Boot state (PCR 7): Secure
+Boot's keys and databases, and whose signatures let the system boot.
+Booted with Secure Boot off, with other keys enrolled, or into something
+those keys didn't sign, the machine derives none, and skagent says so
+before it asks for anything. That takes Secure Boot; without it nothing is
+made. It tells apart who signed the boot, not which system booted: a stick
+signed through the same chain as your system (your distribution's live
+image, say) boots in the same state. A system signed with your own keys
+(lanzaboote, `sbctl`) tells every vendor's stick apart.
+
+These change the state for good, and end the key like a cleared TPM: an
+update of Secure Boot's databases or SBAT (a new `dbx`, or Microsoft's 2023
+certificates, which fwupd, firmware updates and Windows install), a
+firmware update that resets Secure Boot's variables, and, where shim boots
+the system, a kernel signed by another key than before. Make a new key
+then. Until the machine boots as before: Secure Boot turned off, and a
+device whose firmware the machine checks at boot (a dock, an eGPU) plugged
+in when it wasn't, or the other way round: docked and undocked are two
+states.
 
 `--host-any-boot` makes a key that any boot of the machine
 derives, for machines without Secure Boot. skagent warns every time: whoever

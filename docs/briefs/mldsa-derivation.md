@@ -181,9 +181,10 @@ verified hedged signatures of both keys):
     recording of that traffic, broken later with a quantum computer, gives
     `out` and with it the private key, and the PIN hash, from which a short
     PIN follows. skagent accepts this for keys not bound to a machine
-    ([`../ssh-derived.md`](../ssh-derived.md), USB); planned per-host keys
-    mix a value from the machine's TPM into the HKDF salt that never
-    crosses USB.
+    ([`../ssh-derived.md`](../ssh-derived.md), USB); per-host keys mix a
+    value from the machine's TPM into the HKDF salt that never crosses USB
+    (on a discrete TPM it crosses the TPM's bus, in a session salted with
+    P-256 too: a recording of both buses then has the key).
   - **The checks of the answer are classical:** the credential's own
     assertions are Ed25519.
 - **A relay on USB that reads `out` has the key.** The checks above may
