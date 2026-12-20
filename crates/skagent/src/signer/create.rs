@@ -264,7 +264,7 @@ impl Signer {
                 pin = session.ask_pin(state) => pin,
             };
         }
-        let prompt = self.prompt.as_ref().with_context(|| {
+        let prompt = self.prompt().with_context(|| {
             format!(
                 "{} {} needs a PIN prompt (--pinentry, --askpass or --popup)",
                 creating.doing, creating.what

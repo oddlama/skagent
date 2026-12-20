@@ -83,12 +83,12 @@ pub const DEFAULT_BATCH_LIFETIME: Duration = Duration::from_mins(10);
 /// Signs, asking for PINs and caching them.
 #[derive(Debug)]
 pub struct Signer {
-    prompt: Option<PinPrompt>,
+    /// How the user is asked and told: the popup, or a prompt program and
+    /// notifications.
+    asking: Asking,
     state: Mutex<State>,
     router: Router,
     invalidation: watch::Sender<()>,
-    /// Shows "touch your security key" while an assertion waits.
-    notifier: Option<Arc<Notifier>>,
     /// Shows the batches that decrypt without a touch, with a button to
     /// stop them.
     standing_notifier: Option<Arc<Notifier>>,
@@ -101,9 +101,6 @@ pub struct Signer {
     pin_policies: Vec<KeyPinPolicy>,
     /// Labels and names the user gave keys (`--config`).
     config: Arc<Config>,
-    /// skagent's own popup (`--popup`), which replaces the prompt and the
-    /// notifications.
-    popup: Option<Arc<Popup>>,
     /// Whether to pair with security keys on first use (`--no-pairing`).
     pairing: bool,
     /// Plug-ins pairing failed on or the user declined it for: not asked
@@ -112,6 +109,22 @@ pub struct Signer {
     /// This machine's TPM, which per-host derived keys take; none unless
     /// given, and they are refused then.
     machine: Option<Arc<dyn crate::derived::MachineKey>>,
+}
+
+/// How the user is asked for PINs and told to touch: skagent's popup, which
+/// shows every step of a request itself, or a prompt program with desktop
+/// notifications for the touch. Never both.
+#[derive(Debug)]
+enum Asking {
+    /// skagent's own popup (`--popup`).
+    Popup(Arc<Popup>),
+    /// pinentry or askpass, if one is configured, and the notification
+    /// that says "touch your security key" while an assertion waits, unless
+    /// switched off.
+    Prompt {
+        prompt: Option<PinPrompt>,
+        notifier: Option<Arc<Notifier>>,
+    },
 }
 
 /// A plugged-in security key, as the log names it.
@@ -716,7 +729,10 @@ impl Signer {
     #[must_use]
     pub fn new(prompt: Option<PinPrompt>, policy: CachePolicy) -> Self {
         Self {
-            prompt,
+            asking: Asking::Prompt {
+                prompt,
+                notifier: None,
+            },
             state: Mutex::new(State {
                 cache: PinCache::new(policy),
                 last_failure: HashMap::new(),
@@ -727,13 +743,11 @@ impl Signer {
             }),
             router: Router::default(),
             invalidation: watch::channel(()).0,
-            notifier: None,
             standing_notifier: None,
             grants: None,
             default_policy: policy,
             pin_policies: Vec::new(),
             config: Arc::default(),
-            popup: None,
             pairing: true,
             pairing_skipped: std::sync::Mutex::default(),
             machine: None,
@@ -757,11 +771,37 @@ impl Signer {
     }
 
     /// The same signer, showing every request in `popup`: one request at a
-    /// time, the others wait for it.
+    /// time, the others wait for it. The popup asks for the PIN and shows
+    /// the touch itself: a prompt program and notifications are dropped.
     #[must_use]
     pub fn with_popup(mut self, popup: Arc<Popup>) -> Self {
-        self.popup = Some(popup);
+        self.asking = Asking::Popup(popup);
+        self.router.notifier = None;
         self
+    }
+
+    /// The popup, if the user is asked through it.
+    fn popup(&self) -> Option<&Arc<Popup>> {
+        match &self.asking {
+            Asking::Popup(popup) => Some(popup),
+            Asking::Prompt { .. } => None,
+        }
+    }
+
+    /// The prompt program, if the user is asked through one.
+    fn prompt(&self) -> Option<&PinPrompt> {
+        match &self.asking {
+            Asking::Prompt { prompt, .. } => prompt.as_ref(),
+            Asking::Popup(_) => None,
+        }
+    }
+
+    /// What tells the user to touch, without the popup.
+    fn notifier(&self) -> Option<&Arc<Notifier>> {
+        match &self.asking {
+            Asking::Prompt { notifier, .. } => notifier.as_ref(),
+            Asking::Popup(_) => None,
+        }
     }
 
     /// `identity` as the popup shows it.
@@ -970,7 +1010,7 @@ impl Signer {
                 self.router.plug_in_timeout,
             )?));
         }
-        Ok(self.notifier.as_ref().map(|notifier| {
+        Ok(self.notifier().map(|notifier| {
             wait_notified(
                 Arc::clone(notifier),
                 waiting,
@@ -1074,8 +1114,7 @@ impl Signer {
             .chain(next.iter().map(|(candidate, _)| candidate.label.clone()))
             .collect();
         Ok(self
-            .notifier
-            .as_ref()
+            .notifier()
             .map(|notifier| wait_any_notified(Arc::clone(notifier), labels)))
     }
 
@@ -1157,11 +1196,16 @@ impl Signer {
     }
 
     /// The same signer, showing desktop notifications while a key waits for
-    /// a touch, or to be plugged in.
+    /// a touch, or to be plugged in. Not with the popup, which shows both.
     #[must_use]
     pub fn with_notifier(mut self, notifier: Arc<Notifier>) -> Self {
-        self.router.notifier = Some(Arc::clone(&notifier));
-        self.notifier = Some(notifier);
+        if let Asking::Prompt {
+            notifier: shown, ..
+        } = &mut self.asking
+        {
+            self.router.notifier = Some(Arc::clone(&notifier));
+            *shown = Some(notifier);
+        }
         self
     }
 
@@ -1457,8 +1501,7 @@ impl Signer {
             };
         }
         let prompt = self
-            .prompt
-            .as_ref()
+            .prompt()
             .context("resident loading needs a PIN prompt (--pinentry, --askpass or --popup)")?;
         let label = format!("resident SSH credentials on {device_name}");
         let request = PinRequest {
@@ -1885,7 +1928,7 @@ impl Signer {
         (key, request): (Key, Request),
         (credential, error): (&CredentialKey, &anyhow::Error),
     ) {
-        if self.popup.is_none() || to_act_on(error).is_none() {
+        if self.popup().is_none() || to_act_on(error).is_none() {
             return;
         }
         let queued = Queued {
@@ -1929,7 +1972,7 @@ impl Signer {
         ticket: &SigningTicket,
         queued: Queued,
     ) -> Result<Option<PopupSession>> {
-        let Some(popup) = &self.popup else {
+        let Some(popup) = self.popup() else {
             return Ok(None);
         };
         let mut session = tokio::select! {
@@ -2374,7 +2417,7 @@ impl Signer {
         if matches!(source, PinSource::User(..)) {
             return Ok(true);
         }
-        let Some(prompt) = &self.prompt else {
+        let Some(prompt) = self.prompt() else {
             tracing::info!(
                 key = %job.described(),
                 "no prompt can show what this touch is for: it is an ordinary one"
@@ -2406,7 +2449,7 @@ impl Signer {
         if in_popup || matches!(source, PinSource::User(..)) {
             return Ok(());
         }
-        let Some(prompt) = &self.prompt else {
+        let Some(prompt) = self.prompt() else {
             tracing::info!(
                 key = %job.described(),
                 "no prompt can show the warning: only the touch notification says it"
@@ -2553,7 +2596,7 @@ impl Signer {
                 if in_popup {
                     return Ok((true, Some(offers)));
                 }
-                let Some(prompt) = &self.prompt else {
+                let Some(prompt) = self.prompt() else {
                     return Ok((true, None));
                 };
                 let purpose = with_grant(&job.purpose(), offers);
@@ -2587,7 +2630,7 @@ impl Signer {
                 .await?;
             return Ok(None);
         }
-        Ok(self.notifier.as_ref().map(|notifier| {
+        Ok(self.notifier().map(|notifier| {
             notifier.show(
                 "Touch your security key",
                 &format!("{}: {}", job.name(), job.purpose()),
@@ -2745,7 +2788,7 @@ impl Signer {
                             )),
                         },
                     );
-                } else if let Some(notifier) = &self.notifier {
+                } else if let Some(notifier) = self.notifier() {
                     let labels: Vec<&str> = candidates
                         .iter()
                         .map(|candidate| candidate.label.as_str())
@@ -2960,7 +3003,7 @@ impl Signer {
                 .await?;
             return Ok(None);
         }
-        Ok(self.notifier.as_ref().map(|notifier| {
+        Ok(self.notifier().map(|notifier| {
             notifier.show(
                 "Touch your security key once more",
                 &format!("To pair {name} with skagent. Only this once."),
@@ -3048,7 +3091,7 @@ impl Signer {
                 .await?;
             return Ok(PinSource::User(pin, offers));
         }
-        let prompt = self.prompt.as_ref().ok_or_else(|| {
+        let prompt = self.prompt().ok_or_else(|| {
             anyhow!(
                 "{} needs a PIN, but no PIN prompt is configured (--pinentry, --askpass or --popup)",
                 job.described()

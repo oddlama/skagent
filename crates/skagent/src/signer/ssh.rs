@@ -825,7 +825,7 @@ impl Signer {
         if !policy.unlocks()
             || reach != Reach::Local
             || !may_hold
-            || (self.popup.is_none() && self.prompt.is_none())
+            || (self.popup().is_none() && self.prompt().is_none())
         {
             return None;
         }
@@ -1218,7 +1218,7 @@ impl Signer {
              place for it), so it unlocks none"
         );
         ensure!(
-            self.popup.is_some() || self.prompt.is_some(),
+            self.popup().is_some() || self.prompt().is_some(),
             "unlocking a key takes a prompt that says so (--popup, --pinentry or --askpass)"
         );
         if let Some(ends) = self.unlock_ends(&key.key_id()).await {
