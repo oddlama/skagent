@@ -22,13 +22,13 @@ Secure Boot, a TPM 2.0 and a fingerprint reader.
 
 Agreed in the design discussion.
 
-- **Secure Boot is required.** Without it, PCR 7 holds the same value
-  whatever boots, and "bound to this boot" means nothing. No key is created
+- **Secure Boot is required.** A nonzero PCR 7 doesn't establish that
+  Secure Boot is enforcing a policy. No key is created
   and the service doesn't start without it (an override exists for the
   tests' VMs only).
 - **Bound to PCR 7, and to PCR 15 where the machine measures its disk.**
   For a key the TPM alone holds, the boot state is what keeps a stick from
-  using it: a live system signed like this one gives the same PCR 7.
+  using it: a live system signed like this one can give the same PCR 7.
   PCR 15 holds the key of the encrypted disk where systemd measures it, so
   only a boot that unlocked this disk reaches its value ([boot
   state](#boot-state)). Without it, PCR 7 alone, and `skagent tpm new`
@@ -212,30 +212,21 @@ for "only on this machine, only in this boot state".
 
 ## boot state
 
-- **PCR 7** survives kernel and initrd updates: it measures Secure Boot's
+- **PCR 7** can survive kernel and initrd updates: it measures Secure Boot's
   state and keys, not what they verified. It changes when the Secure Boot
   databases do, among them the revocation list (`dbx`) that fwupd updates.
   Then the keys can't be used any more, and the service's credential can't
   be read either; the agent says why. New keys are `skagent tpm new` and
   handing out their public keys; the service makes itself a new secret.
-  The per-host derived SSH keys bind to PCR 7 like this already
+  Per-host SSH keys made with `--host-secure-boot` bind to PCR 7 already
   ([`ssh-derived.md`](ssh-derived.md), PCR 7): `skagent_tpm::Binding`,
   `boot_policy`, the Secure Boot check and the test override on PCR 16 are
   there to share.
-- **What PCR 7 tells apart.** It holds the certificates that verified the
-  boot, not only whether Secure Boot is on: the one that verified the boot
-  loader, and with shim the one shim used for what it loads (to check
-  against a real event log, below).
-  - A system signed with the user's own keys (lanzaboote and `sbctl`, or a
-    MOK of the user's signing the kernel) gives another PCR 7 than any
-    vendor-signed stick, also with Microsoft's keys enrolled.
-  - A system booted through a vendor's own chain (Fedora's shim, GRUB and
-    kernel) gives the same PCR 7 as that vendor's live stick.
-  - PCR 14 doesn't tell them apart: shim measures the MOK list into it, and
-    the list is kept in the firmware, so a stick booted on this machine
-    measures the same.
-  - Nothing in PCR 7 tells this system's generation from an older one
-    signed by the same key.
+- **What PCR 7 tells apart.** Secure Boot policy and measured verification
+  authorities, not which installation booted or who logged in. Owner-signed
+  images may differ from vendor ones. A vendor's live stick or an older
+  generation can match; neither outcome is guaranteed by the signer's name.
+  See [boot policy and hardware checks](research/boot-policy.md).
 - **The disk comes first.** A key needs its blobs and the service's
   secret, files on the root file system. With the root encrypted and
   unlocked by a passphrase, a FIDO2 key or the TPM with a PIN, a stick reads
@@ -251,18 +242,17 @@ for "only on this machine, only in this boot state".
   changes: new keys then, as after a `dbx` update. Whatever extends PCR 15
   after boot breaks the keys until the next boot: a denial of service,
   nothing gained. It is as strong as the disk's unlock.
-- **Signing the boot with one's own keys** is the recommendation: then PCR
-  7 alone already tells every vendor's stick apart.
-- **Per-host derived keys** stay on PCR 7 alone: they need the security
-  key, its PIN and a touch besides, which a stick doesn't have.
+- **Per-host derived SSH keys** are a separate feature: two explicit
+  choices, PCR 7 or any boot, both requiring the authenticator for a fresh
+  derivation.
 - **More PCRs** (4, 9, 11: the boot loader, the kernel and initrd, the
   unified kernel image) pin the boot further, and change with every NixOS
   generation. Only usable with a policy that can follow them: `PolicyAuthorize`
   with a key that signs the expected values of each new generation, as
   `systemd-measure` does for unified kernel images. Whether lanzaboote's
-  images carry such signatures, and how NixOS would predict PCR values
-  (`systemd-pcrlock`), is open; until then PCR 7 is the default and the only
-  recommendation.
+  images carry such signatures is open. Lanzaboote already supports
+  `systemd-pcrlock`; [policy lifecycle questions](research/boot-policy.md#managed-policies)
+  remain before relying on it.
 - **On NixOS** Secure Boot means lanzaboote and enrolled keys; elsewhere
   shim or `sbctl`. The TPM needs `security.tpm2.enable`; the service, a NixOS
   module of its own (the home-manager module can't install a system

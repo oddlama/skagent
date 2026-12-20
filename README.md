@@ -613,7 +613,9 @@ $ skagent ssh new --create-credential --comment "work laptop"
 ssh-ed25519 AAAAC3Nz… skagent:v1:portable:touch:3f9c… work laptop
 ```
 
-The comment starts with the key's recovery descriptor: keep it with the line.
+Keep the **complete public key line** somewhere safe off this machine. Its
+comment starts with a recovery descriptor. Neither is secret, but you need
+a trustworthy copy to check that you recovered the original key.
 All such keys come from one credential on the security key. The first key on
 a security key creates it, with one more touch, and only when asked to:
 `--create-credential`. Without it, a security key without the credential
@@ -651,15 +653,19 @@ brings one back:
 $ skagent ssh recover "$(cat work-laptop.pub)"
 ```
 
-On a machine that never knew the key, the same command derives it again
-from its security key (the PIN and a touch), and with a line, it has to be
-that line's key. `skagent ssh list` prints the lines of the keys skagent
-knows, for `authorized_keys`; `skagent list` shows them under their
-security key.
+If `ssh.toml` still holds the key, recovery restores its listing without
+testing it. Otherwise skagent derives it again (PIN and touch) and checks
+it against the line. A portable key can also be derived from its descriptor
+alone, but without a public key to compare skagent can't tell if you used
+the right security key. For **either per-host mode**, the original public
+key must be in `ssh.toml`, in the configuration, or supplied with the
+request. A different key is never a replacement for the one your servers
+trust. `skagent ssh list` prints the lines; `skagent list` shows them under
+their security key.
 
 #### On a new machine
 
-Name a key in the configuration by its line, and `skagent load` adds it
+Name a portable key in the configuration by its line, and `skagent load` adds it
 from the security key that holds it, with the PIN and no touch:
 
 ```nix
@@ -731,51 +737,56 @@ running as you can log in with it without you doing anything.
 
 #### A key for this machine
 
-`--host` makes a key with this machine's TPM too: the same security key
-gives every machine another key, and only this one derives it.
+By default `skagent ssh new` makes a portable key. To give each machine
+its own identity, use its TPM too. Choose **one** boot policy:
 
-```sh
-$ skagent ssh new --host --policy unlocked --comment "build server"
+| Option | When the TPM helps derive the key | Tradeoff |
+| --- | --- | --- |
+| `--host-secure-boot` | Only with the same Secure Boot measurements (SHA-256 PCR 7) | A Secure Boot update can cost you access permanently. |
+| `--host-any-boot` | In any boot of this machine | Survives Secure Boot changes. Someone booting another OS with your security key and PIN can derive this key too. |
+
+```console
+$ skagent ssh new --host-secure-boot --policy unlocked --comment "build server"
 ssh-ed25519 AAAAC3Nz… skagent:v1:host:unlocked:3f9c… build server
 ```
 
-One machine can then keep its key unlocked and another take a touch for
-every login, with one security key. A part of the key never leaves the
-machine, so a recording of the USB traffic, or a relay on it, isn't enough
-to get the key. skagent asks the TPM itself, at `/dev/tpmrm0`: on NixOS
-that takes `security.tpm2.enable = true` and you in the `tss` group.
+The old `--host` option is now `--host-secure-boot`. The `host` descriptor
+and existing keys haven't changed. If the security key has no SSH credential
+yet, add `--create-credential` to the **same command**.
 
-The key comes from the machine; it isn't bound to it. Whatever could ask
-the TPM as you or as any other user who may open it (on NixOS the whole
-`tss` group), or read skagent's memory, can keep what the TPM gave and,
-with your security key, the PIN and a touch, derive the key anywhere.
-Clearing the TPM (a firmware reset, some firmware updates) changes the key
-for good: make a new one then.
+Both options let servers authorize and revoke machines independently. One
+machine might keep its key unlocked and another take a touch for every
+login. Both need access to `/dev/tpmrm0` (on NixOS, `security.tpm2.enable =
+true` and membership in `tss`). Clearing or replacing the TPM loses both
+kinds of key. Changing modes makes a different key.
 
-The key is also bound to the machine's Secure Boot state (PCR 7): Secure
-Boot's keys and databases, and whose signatures let the system boot.
-Booted with Secure Boot off, with other keys enrolled, or into something
-those keys didn't sign, the machine derives none, and skagent says so
-before it asks for anything. That takes Secure Boot; without it nothing is
-made. It tells apart who signed the boot, not which system booted: a stick
-signed through the same chain as your system (your distribution's live
-image, say) boots in the same state. A system signed with your own keys
-(lanzaboote, `sbctl`) tells every vendor's stick apart.
+**Before relying on either**, enroll and test another way in that needs
+neither this TPM nor this security key. For example, use a portable key on
+a second security key stored separately. If only authorized machines may
+log in, use another authorized machine with its own security key or your
+administrator's recovery process. A second security key using the same TPM
+isn't enough. The saved public line can't replace a lost TPM.
 
-These change the state for good, and end the key like a cleared TPM: an
-update of Secure Boot's databases or SBAT (a new `dbx`, or Microsoft's 2023
-certificates, which fwupd, firmware updates and Windows install), a
-firmware update that resets Secure Boot's variables, and, where shim boots
-the system, a kernel signed by another key than before. Make a new key
-then. Until the machine boots as before: Secure Boot turned off, and a
-device whose firmware the machine checks at boot (a dock, an eGPU) plugged
-in when it wasn't, or the other way round: docked and undocked are two
-states.
+**What Secure Boot adds.** Creation requires verifiable Secure Boot and a
+measured PCR 7. That measurement covers policy, databases and authorities,
+not the installed OS or your login. Another system, including a live image,
+may match. A firmware or revocation database update, a signing authority
+change, or even a dock present at boot can change the measurement. When a
+saved measurement differs, skagent refuses before asking for a PIN or touch.
+If the usual boot setup restores the measurement, the key works again.
+Don't undo a security update: use your other login, enroll and test a new
+key, then remove the old one from the servers.
 
-`--host-any-boot` makes a key that any boot of the machine
-derives, for machines without Secure Boot. skagent warns every time: whoever
-boots the machine otherwise and has your security key and its PIN derives
-that key too.
+`skagent ssh check-host` shows local TPM permissions, Secure Boot, PCR 7 and
+whether the saved measurements in `ssh.toml` match. It doesn't need the agent
+or ask either device to derive anything. A match doesn't detect a cleared TPM.
+See [checking real boots](docs/research/boot-policy.md#checking-real-boots).
+
+**What neither option does.** USB traffic alone isn't enough to derive a
+per-host key, but it isn't a non-exportable TPM key. Anyone who could ask
+the TPM in an allowed boot (including other `tss` users) could keep its
+answers. The boot policy governs fresh derivations, not each signature from
+a key already held for an unlock or batch.
 
 #### Many logins with one touch
 

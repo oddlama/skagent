@@ -111,6 +111,6 @@ descriptor's room) and a test of the TPM's own refusal, all since dealt
 with. The names `host`, `host-any-boot` and `unlocked-detached` stay;
 `--host-any-boot` is the flag's name.
 
-Open, as a decision rather than a flaw: whether PCR 7 stays the default
-with what changes it in 2026 ([`../ssh-derived.md`](../ssh-derived.md),
-open questions). Either way, both modes stay as they are.
+Decided after review: both boot policies are named explicitly. The `host`
+mode is now selected by `--host-secure-boot`, not `--host`. No labels,
+templates, policies or descriptors change. See [the decision and evidence](../research/boot-policy.md).
