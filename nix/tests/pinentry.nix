@@ -2,6 +2,31 @@
 # popup as a layer-shell overlay, a virtual key, and the PIN typed on a
 # virtual keyboard. Screenshots of the steps land in the test's output
 # (result/*.png) for review.
+#
+# The real popup with the agent on a headless sway (pixman): another vendor's
+# Vulkan driver and EGL library installed (stand-ins that leave a file when
+# loaded, which `vulkaninfo` and `eglinfo` do) and never loaded by the popup
+# with `renderer = "cpu"`, which most of the test runs with and which says it
+# draws with llvmpipe; without the setting (`--renderer auto`) the popup loads
+# both and draws on the CPU for lack of a GPU, and with `renderer = "gpu"` it
+# doesn't show, the request fails and the key isn't asked; a layer-shell
+# overlay, the key asked for its touch only after the popup said `shown`,
+# behind a lock screen (swaylock) no `shown` and the request refused after 10
+# s, the PIN typed with `wtype`, pairing declined with Escape, a wrong PIN
+# asked again, Escape sending no PIN, the popup's process hardened like the
+# agent's, no key in the journal with `WAYLAND_DEBUG` in the agent's
+# environment, a failure that stays to be read and a popup that leaves by
+# itself afterwards (the agent doesn't kill it), a `[popup]` style (the
+# surface colour sampled from a screenshot of the 1.25 times larger window, a
+# missing font falling back to Inter), the PIN field's ring only once a
+# keyboard is on the seat (a sleeping `wtype` holds one; sway runs without
+# input devices) and Esc leaving at once, a fake desktop portal whose caret
+# doesn't blink, which the popup follows, and the popup alone, fed by a
+# script: a prompt held back behind a failure dropped once the input ends and
+# the popup gone after the failure's moment, a failure held back shown after
+# it. The popup logs its states, and what it holds back and drops, at debug
+# level to the agent's journal. Screenshots of the steps end up in
+# `result/*.png`; look at them after changing the popup.
 {
   pkgs,
   package,

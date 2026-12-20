@@ -13,6 +13,29 @@
 #
 # What the agent, the popup and both keys logged is read back as one
 # timeline: a failed check prints it.
+#
+# Security keys plugged in and unplugged at every moment of a request, in one
+# VM: the key a request waits for and an unrelated one (both
+# `--unplugged-file`), two sk keys and a derived one on the first, a backup sk
+# key on the second, a 6 s plug-in timeout, and the fake popup with `linger`
+# (final screens hold what follows back, as the real one does). The key coming
+# during the wait; an unrelated one coming and going (`wrong-key`, then
+# `no-key`, one countdown); the wait running out and a plug-in during the
+# failure asking nothing; ssh with both keys waiting once, its second key
+# refused at once; two requests at once, the one in line neither waiting nor
+# saying it again; unplugged during the PIN prompt (it ends at once, no try
+# used) and during the touch; an unrelated key in and out during the PIN and
+# the touch, never asked; a replug during the result's moment; the moment one
+# of a login's keys is plugged in, `finding` for it, before ssh's next request
+# goes on from the same screen. ssh offering every key in the agent's order:
+# the keys on the plugged-in security key listed first, the derived one too;
+# neither plugged in, the backup's wait shown as `any-key` with the desk key,
+# which ends it when plugged in (one popup, no failure); Esc in that wait
+# refusing ssh's next keys at once; the wait running out once for all of them.
+# What the agent (with the fake popup's stderr), both keys logged is read back
+# as one timeline (`events`, `timeline`), which a failed check prints: add a
+# scenario there, not a VM test of its own. The agent logs each security key
+# that comes or goes, with its node and serial.
 {
   pkgs,
   package,

@@ -1,6 +1,14 @@
 # Decrypting age files through a forwarded agent (--age-forwarding): a
 # client with the security key and skagent, a jump host and a target, each
 # with its own host keys and with age and skagent's plugin, but no agent.
+#
+# Three VMs (client, jump, target), age and the plugin on all of them, the
+# agent on the client. Refused without `--age-forwarding`; with it, the PIN
+# prompt naming the jump host as the client's `known_hosts` does, a touch per
+# file, two hops named (the target, which that file doesn't hold, by its key),
+# a request without a session bind unverified, a forwarded request inside a
+# running batch touched for, `skagent age` and `skagent batch` refused through
+# the forwarded agent.
 {
   pkgs,
   package,

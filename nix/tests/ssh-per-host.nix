@@ -12,6 +12,23 @@
 # test extends to stand for another boot. Then such a key is refused before
 # anything is asked, and a key of `--host-any-boot` goes on. An
 # agent without the override refuses when it can't verify Secure Boot.
+#
+# Per-host derived keys on two machines with swtpm
+# (`virtualisation.tpm.enable`, alice in `tss`) and one virtual key, its
+# `--state-file` copied through `/tmp/shared`: `skagent ssh new
+# --host-secure-boot`, logins, an unlocked post-quantum per-host key, the same
+# keys after a restart, `TSS2_LOG` and a closed `/dev/tpmrm0` refusing with
+# nothing asked, the second machine recovering the portable key but neither
+# per-host key, a cleared TPM (`tpm2_clear`) refusing the old key after its
+# touch, saying why, and making new ones. Its agents bind `host` keys to PCR
+# 16 (`--tpm-boot-pcr-for-tests 16`), which `tpm2_pcrextend` changes to stand
+# for another boot: the key refused with no PIN or touch, in the log and the
+# popup (`boot-state-changed`), a key of `--host-any-boot` (warned about) and
+# a portable one going on, the key back after `tpm2_pcrreset`; an agent
+# without the override makes no `host` key with missing EFI data, and `skagent
+# new` (driven by `pty-keys`) warns and goes back for both modes (a synthetic
+# EFI variable for the wizard only). `skagent ssh check-host` reads local
+# observations and compares `ssh.toml` without the agent.
 {
   pkgs,
   package,

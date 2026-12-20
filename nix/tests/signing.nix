@@ -2,6 +2,19 @@
 # ssh-keygen and ssh as clients, a real sshd as the server, logind for screen
 # lock events. Covers the PIN cache and every way a cached PIN goes away, and
 # keys that sign without a touch once the user granted it.
+#
+# Signing with the virtual key, sk keys without a touch once granted
+# (`forwarded = "refuse"` and `"allow"` included), sshd `verify-required`,
+# touch/PIN counting, retry/device guards, expiry, pinentry, eviction during
+# prompts/assertions, logind lock/sleep/outage handling, a `no-touch-required`
+# key that takes a touch and offers nothing without PIN caching, cancellation
+# on forget and on client hangup, unplug eviction as the node leaves `/dev`, a
+# replug's serial read before any request. A key made with
+# `no-touch-required`: logins without a touch once the PIN prompt said so,
+# signed data and a login through a forwarded agent touched for, a cached PIN
+# confirmed first (a no ends the request), the grant gone with the PIN,
+# `forwarded = "refuse"`. Suspend uses real logind but replaces
+# systemd-suspend's kernel action with a short sleep.
 {
   pkgs,
   package,

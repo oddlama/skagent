@@ -1,6 +1,16 @@
 # The home-manager module on NixOS: a socket-activated user service that
 # loads keys when the graphical session starts, prompts with that session's
 # display variables, and stops with the session.
+#
+# The module on NixOS through home-manager's NixOS module, with alice's real
+# user manager and session bus. Socket activation, `SSH_AUTH_SOCK`, load at
+# login with the session's display, what pinentry inherits, logout (PINs gone,
+# the key remembered), logging in without a security key (the key still
+# offered). A `test-session.target` bound to `graphical-session.target` stands
+# in for a compositor. Run commands as alice with `systemd-run
+# --machine=alice@ --user --wait --pipe` and an absolute `bash` path (the user
+# manager's PATH has no bash), and read user unit logs with `journalctl
+# _SYSTEMD_USER_UNIT=...` (`--user-unit` also matches the caller's uid).
 {
   pkgs,
   testkey,

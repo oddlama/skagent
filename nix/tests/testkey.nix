@@ -1,6 +1,11 @@
 # The virtual security key against stock OpenSSH, without skagent. This
 # validates the test harness: if OpenSSH can't use skagent-testkey like a
 # YubiKey, no skagent VM test that relies on it means anything.
+#
+# The virtual key against stock OpenSSH and, for hmac-secret, against
+# libfido2's tools (`docs/research/hmac-secret-check.sh`, the check run on
+# real keys); no skagent. If this fails, no FIDO VM test means anything. Its
+# quirks and workarounds: `docs/research/test-key.md`.
 { pkgs, testkey }:
 let
   common = import ./common.nix { inherit pkgs; };

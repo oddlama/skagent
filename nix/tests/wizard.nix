@@ -6,6 +6,21 @@
 # another one only when chosen. Stopping makes nothing; colors are the
 # basic ANSI ones, and none with NO_COLOR; without a terminal nothing is
 # asked.
+#
+# `skagent new` on a terminal, driven by `pty-keys.py` (pexpect: waits for a
+# question's text, types its keys): nothing asked without a terminal; the
+# first SSH key creating the credential without a question, with the
+# equivalent command and no color with `NO_COLOR`; the next from that
+# credential with one touch; another security key without it named, stopped
+# with nothing made and created only when chosen (the PIN twice); the named
+# key swapped for another while the question stands (`pty-keys`' hold), which
+# is asked nothing; the command it names run as it says, with a socket given
+# and a comment like an option (`-prod`), making the same; a key whose line
+# can't be written (stdout `/dev/full`) said to be made and in the agent; an
+# identity whose second touch never comes not said to be nothing, and finished
+# by "Make another one" with one touch; an age identity, another one only when
+# chosen; Ctrl-C stopping; the colors it writes the basic ANSI ones and plain
+# attributes only.
 {
   pkgs,
   package,

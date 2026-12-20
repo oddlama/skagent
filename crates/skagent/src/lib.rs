@@ -3,7 +3,73 @@
 //! requires a touch for every signature, unless the user granted a key to
 //! sign without one (`touchless`).
 //!
-//! See `docs/design.md` for the architecture and the caching rules.
+//! See `docs/design.md` for the architecture and the caching rules. What
+//! needs no I/O (the PIN cache, batches, unlocked keys, touchless signing)
+//! is `skagent-core`'s, re-exported here under its old paths.
+//!
+//! # Modules
+//!
+//! - **The way to a security key.** `signer` takes a request to its
+//!   security key's answer, for any `Job`: signing with an sk key
+//!   (`signer/sk.rs`), deriving an age identity's secret (`signer/age.rs`,
+//!   which also creates identities), signing with or creating a derived key
+//!   (`signer/ssh.rs`: a derivation per signature, checked before it
+//!   signs). Its steps are modules of their own: the PIN (`signer/pin.rs`),
+//!   waiting for a security key (`waits.rs`), pairing (`pairing.rs`), what
+//!   the popup says of a failure (`shown.rs`), `skagent load` (`load.rs`),
+//!   what creating asks of a security key (`create.rs`: picked and opened
+//!   like a load, then the touches). It keeps batches (`signer/batch.rs`)
+//!   and unlocked keys (`signer/unlocked.rs`) next to the PINs and watches
+//!   each, with a standing notification and Stop (`signer/indicator.rs`),
+//!   and grants to sign without a touch (`signer/granted.rs`).
+//! - **Which device.** `routing` holds per-device and per-credential locks,
+//!   waiting for a plug-in and exclusive touch selection; `bindings` decides
+//!   which device a request goes to (plug-in, pairing, YubiKey serial,
+//!   touch, or a wait) and remembers bindings with a serial or a pairing in
+//!   `bindings.toml`; `pairing` explains pairing (trust on first use, then a
+//!   silent challenge before any typed PIN) and verifies the challenge;
+//!   `hotplug` notices hidraw nodes coming and going in `/dev` (inotify, on
+//!   a thread of its own: tokio's `AsyncFd` takes `unsafe`), so a plug-in's
+//!   serial and pairing proof are read at once and an unplugged key's PINs
+//!   dropped at once; `device` reads a plug-in's identity from its node.
+//! - **The protocol.** `agent` answers both sockets (`SshSession`,
+//!   `AgeSession`); `frames` bounds messages; `socket` binds and checks
+//!   peers; `destination` decodes session binds and destination
+//!   constraints and says what a signature is for; `known_hosts` names a
+//!   host by what the user's `known_hosts` files call the host key its
+//!   session was bound to, and gives configured destinations of derived keys
+//!   their host keys when the agent starts (`KnownHosts::keys_for`).
+//! - **Who asks.** `peer` tells who is on the socket for age requests
+//!   (skagent's plugin or command line, by their executable; anything else
+//!   is refused) and who asks for a signature (`Client::caller`: the
+//!   program, what started it unless that was a shell, git's subcommand,
+//!   where ssh connects and what it runs there, a shared connection's
+//!   socket, and the command line with its wrappers passed over,
+//!   `peer::asked`, never logged); for a decryption the file age decrypts
+//!   (`Peer::decrypting`). A hint from `/proc`: shown apart from what was
+//!   verified, never a reason to refuse. `ancestry::Proc` proves descent
+//!   for batches.
+//! - **What is kept.** `identities` holds sk keys and remembers those added
+//!   here without a lifetime or destinations (`keys.toml`); `age` holds age
+//!   identities (`age.toml`); `derived` is SSH keys derived from a security
+//!   key (`docs/ssh-derived.md`): policies, modes (portable, or per host
+//!   with this machine's TPM behind `MachineKey`), random derivation ids,
+//!   the salt and mix (`Descriptor::inputs`, labels that never change once
+//!   a key exists), the recovery descriptor and `ssh.toml`, recovery data
+//!   that keeps removed keys, marked; `state_files` writes all of them
+//!   (private, atomic, synced, versioned).
+//! - **Commands.** `cli` and `client`; `batch_tool` is `skagent batch` (a
+//!   child subreaper that runs the command, not hardened since the command
+//!   would inherit it); `at_hand` and `git_signing` are `skagent
+//!   git-signing-key`; `wizard` is `skagent new` (`cliclack`, ending with
+//!   the command that does the same without questions; a credential created
+//!   after a refusal goes to the plug-in the refusal named, through a
+//!   permit, `permits`); `listing` is `skagent list`, as text or JSON (text
+//!   from elsewhere goes through `display::plain` before it reaches a
+//!   terminal).
+//! - **The user.** `prompt` and `pinentry` ask for PINs and confirmations,
+//!   `popup` drives skagent's own popup, `notify` shows notifications,
+//!   `logind` watches lock and sleep, `config` reads the configuration.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![forbid(unsafe_code)]
 

@@ -2,6 +2,23 @@
 # stock age as clients, the standalone plugin and the (virtual) security key,
 # and no agent. The agent only runs to create the identities, as it would on
 # the desktop they come from.
+#
+# The standalone plugin with rage (a scripted pinentry that records each
+# prompt, `standalone-pinentry.py`) and age (on a terminal of its own,
+# `pty-answers.py`), the virtual key and no agent; the agent only creates the
+# identities. One PIN and one touch and the prompt in full; the identity lines
+# of three people with the key's own last, and a file the key can't open
+# ending after one pass, with both clients; encrypting; a wrong PIN asked
+# again with the tries left, a short answer that costs no try; a missed touch
+# asking for the PIN again, and ending without it; an identity without data;
+# the process hardened; the request cancelled when rage is killed and on
+# SIGTERM, the next run finding the key free; two security keys and an agent's
+# socket refused before any PIN; two identities on one key; three wrong PINs
+# in a row, which comes last: the virtual key stays blocked until it is
+# restarted. The floor on PIN tries and a U2F token next to the key aren't
+# reachable with the virtual key and are in the crate's tests. Its PATH has
+# the standalone plugin first; don't install it in `systemPackages`, where it
+# would collide with the agent's.
 {
   pkgs,
   package,

@@ -1,4 +1,9 @@
 # End to end: the real binary in a VM, driven by stock OpenSSH tools.
+#
+# The release binary as a transient systemd unit in a NixOS VM, driven by
+# stock `ssh-add`. Build one VM test alone with `nix build -L
+# .#checks.x86_64-linux.vm-agent`. Keys remembered across a restart, except
+# with `-t` or added again with `-h`, and forgotten by `-d` and `-D`.
 { pkgs, package }:
 let
   socketDir = "/run/skagent-alice";

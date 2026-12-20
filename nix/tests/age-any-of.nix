@@ -3,6 +3,19 @@
 # identity on each of two security keys, age and rage decrypt with whichever
 # is plugged in, in the line's order, and ask in the popup for either when
 # neither is. In full, the line also encrypts to both; by hashes, it doesn't.
+#
+# Identity lines of several keys (version 2) with two virtual keys of their
+# own serials that unplug keeping their credentials. The key at hand decrypts
+# and the other isn't waited for (age and rage); both plugged in, the line's
+# order decides; a file for the second key takes a touch of each in one popup
+# ("once more" the second time); neither plugged in and none coming in time,
+# the popup's `failed` says `not-plugged-in` without a key and age that nobody
+# answered; neither plugged in, the popup's `any-key` names both YubiKeys and
+# the decryption it is for, and the decryption goes on in it once one is
+# plugged in; `age -e -i` with a full line encrypts to both, with a short one
+# it is refused; agenix-rekey's `ageWrapper` calls with the line as the one
+# master identity next to an offline key (three stanzas), and a batch of three
+# files through it for one touch of the backup key.
 {
   pkgs,
   package,

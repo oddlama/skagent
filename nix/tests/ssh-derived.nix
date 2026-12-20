@@ -4,6 +4,39 @@
 # key anew, with the PIN (cached) and a touch. Also: what is checked before
 # a key signs, the PIN its credential's keys share, removal and recovery,
 # ssh.toml as recovery data, pairing, and creation cancelled.
+#
+# Derived SSH keys with sshd and `ssh-keygen -Y verify`: `skagent ssh new`
+# (without `--create-credential` a bare security key makes nothing, after the
+# PIN and before a touch, with pairing on too, and the command line names it;
+# with it the PIN and two touches, one for a second key), ended by its client
+# at the PIN prompt and at either touch with nothing made, logins and
+# signatures for a touch each, none without, the keys across a restart, an
+# answer the virtual key changed refused with no PIN cached, a derivation that
+# gives another key than `ssh.toml` says refused, a forwarded login touched
+# for and refused with `forwarded = "refuse"`, the shared PIN under the
+# strictest `--pin-policy` (a key that joins, one that leaves, a login queued
+# behind a creation), a PIN rejected while creating dropping the key's cached
+# PIN, removal (`ssh-add -d`, `-D`) and `skagent ssh recover`, a key that
+# can't be written down not made, an `ssh.toml` that can't be read kept,
+# pairing when a key is made and proved after a replug, the popup's
+# `create-ssh-key` states, `skagent ssh list` and `skagent list`, a key this
+# machine never knew recovered by its line or its descriptor (the popup's
+# `recover-ssh-key`) and a line whose key isn't its descriptor's refused,
+# `skagent load` adding the keys the configuration names for this security key
+# (not one for another, not a removed one) and their first uses checking them
+# (a stranger's let go of), a configured destination allowing a login to
+# localhost and one without a host key allowing nothing, signed data refused
+# for a key with destinations. Unlocked keys: the unlock offered in the first
+# use's prompt, confirmed with a cached PIN and a no ending the request,
+# `skagent ssh unlock`, signed data and forwarded logins taking a confirming
+# touch instead of a derivation (the forwarded one after askpass warned that a
+# remote host uses the key in memory, a no ending it; a confirmation changed
+# on its way signing nothing; a detached key away from its security key
+# waiting for it), with `forwarded = "allow"` the unlock covering forwarded
+# logins, a second agent and the popup unlocking nothing, the notification
+# counting and its Stop, held keys listed first, and every end (agent lock,
+# session lock, suspend, forget, unplug but not for `unlocked-detached`,
+# removal, `-D`, forget during the unlock's touch, lifetime, idle time).
 {
   pkgs,
   package,

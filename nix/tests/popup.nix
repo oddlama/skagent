@@ -1,6 +1,36 @@
 # skagent's own popup (--popup), end to end with a fake popup that records
 # every state it is shown and answers like a user (fake-popup.py): one popup
 # per request, PIN retries in place, cancelling, queued requests.
+#
+# `--popup` with a fake popup (`fake-popup.py`, controlled by files in
+# `$SKAGENT_TEST_POPUP_DIR`; it writes what it does to stderr, the agent's
+# journal, and `linger` makes it hold states back behind final screens like
+# the real one) that logs every state: the states of a request, a selection
+# naming each blinking key (the YubiKey by its name, the other by its product
+# string), a cached PIN, a wrong PIN asked again in place, cancelling the PIN
+# and the touch, queued requests sharing one popup, waiting for a YubiKey that
+# isn't plugged in (`wrong-key`, then `no-key`; another key plugged in during
+# the wait, which goes on with the same countdown; cancelled in the popup,
+# timing out, ended by a client hangup), a replugged YubiKey recognized by
+# serial, pairing on the first signature (an extra touch), the pairing found
+# without a touch by a fresh agent, a security key without a serial named by
+# its pairing (the name the log gives) on every state after a restart,
+# `skagent list` as text and as JSON (and refused on the ssh-agent socket), a
+# key claiming the paired serial refused and the real one used next to it,
+# bindings remembered across an agent restart, the failure reasons for a key
+# the only security key doesn't hold and for one unplugged while its PIN is
+# asked for (`hold-pin`), a popup that fails to start, a popup that takes the
+# states and never says `SHOWN` (`blind`: the key isn't asked, the request
+# fails after 10 s, the popup is killed and the next request gets a new one),
+# the `[popup]` style sent right after `READY`, its renderer passed as an
+# argument, and an unusable style setting logged, not fatal. The test keys
+# unplug while `--unplugged-file` exists, keeping their credentials. Esc with
+# a request in line keeps the window for it (`CANCEL`, not `LEAVE`), and three
+# wrong PINs in a row are waited out through the unplug and the plug-in
+# (`replug`'s steps on one fuse), the PIN asked again with the tries left
+# (`mistake` with `replugged`). The fake popup says `LEAVE` when it leaves
+# after a cancel, `CANCEL` with requests in line, and holds a touch's cancel
+# while `hold-touch` exists.
 {
   pkgs,
   package,

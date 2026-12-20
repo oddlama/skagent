@@ -3,6 +3,25 @@
 # batch, that nothing is kept unless the user saw that the touch starts one,
 # every way a batch ends, and the notification that shows a running batch
 # and stops it.
+#
+# `skagent batch` end to end with stock age. Five files for one PIN and one
+# touch, and what the prompt says; with a cached PIN and no popup, nothing
+# kept unless askpass confirmed (a no, and an answer like a PIN, end the
+# request); a batch for two files refusing the third (no touch), with the
+# number in the prompt and the notification; the tool's exit codes; the seed's
+# `memfd_secret` mapping in `/proc/<agent>/smaps` while a batch runs and gone
+# after (the agent's PINs are in locked memory, so it is the only one); a
+# program outside the batch gets a touch; an orphaned process handed to the
+# tool stays a member; three decryptions at once take one touch; every end
+# (the command, the time limit, a lock, `skagent forget`, the notification's
+# Stop, an unplug noticed as it happens, while nobody asks and while a file
+# waits), after which the command's further files take a touch each; no
+# logind, nothing kept; the notification (after the touch and not before, its
+# count, its reason for an end, closed by the user, Stop pressed several times
+# and with `NotificationClosed` before `ActionInvoked`); the popup's states
+# for the batch's first request. Scripts a batch runs are installed in alice's
+# home so prompts name short commands; don't let one write to a file of its
+# own name.
 {
   pkgs,
   package,

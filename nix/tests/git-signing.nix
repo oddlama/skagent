@@ -2,6 +2,17 @@
 # keys on two security keys, git signs with the first of skagent.signingKey
 # that is plugged in, and asks in the popup for either when none is. The
 # signature then goes on in the same popup.
+#
+# `skagent git-signing-key` as git's `gpg.ssh.defaultKeyCommand`, with real
+# git and two YubiKeys of their own serials that unplug keeping their
+# credentials (`--unplugged-file`). Both plugged in: the first of
+# `skagent.signingKey` signs; the first unplugged: the second, not waited for;
+# neither: the popup's `any-key` names both keys and YubiKeys (the work key,
+# which answers like a YubiKey 5C NFC, with its model) and the git signature,
+# the commit waits, and the signature goes on in the same popup once one is
+# plugged in; a repository's own list after an empty value; cancelled in the
+# popup, no commit; neither coming in time, the popup's `failed` says
+# `not-plugged-in` for a git signature, without a key.
 {
   pkgs,
   package,

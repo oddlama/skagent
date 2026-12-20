@@ -1,6 +1,14 @@
 # Two distinct authenticators and PINs, and two keys on one of them. A
 # wrong-device cached PIN would cost a retry, which this test checks in
 # addition to prompt/touch counts.
+#
+# Two keys with different PINs; selection before prompting, independent
+# caches, parallel bound signing, removal, cancellation, replacement, a key
+# that gives up waiting during selection, and a client hanging up during
+# selection. Also two SSH keys on one security key: separate bindings and PIN
+# caches, a wrong PIN for one makes the other's cached PIN unusable (shared
+# retry counter), and their signatures queue on the device. Checks retry
+# counters stay at 8.
 {
   pkgs,
   package,

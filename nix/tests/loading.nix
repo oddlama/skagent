@@ -1,5 +1,10 @@
 # Resident loading runs entirely in the agent: no PIN argument or secret on
 # the agent socket, no stub files written, and authenticated PINs prime signing.
+#
+# Resident enumeration and cache priming, no stubs, preserved lifetimes, wrong
+# PIN, load/removal races, empty and multiple devices, `--if-connected`
+# without a device. The load extension carries no PIN. Keys on a security key
+# at hand listed first, loaded keys back after a restart.
 {
   pkgs,
   package,

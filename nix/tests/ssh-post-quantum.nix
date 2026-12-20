@@ -8,6 +8,20 @@
 # policy unlocked holds its seed; a removed key comes back from its line,
 # and a machine that never knew it derives the same key from its
 # descriptor alone.
+#
+# Derived `ssh-mldsa44-ed25519` keys against stock OpenSSH 10.6, whose sshd
+# has only a post-quantum host key, so every session is bound to one: `skagent
+# ssh new --type mldsa44-ed25519` (the PIN and two touches, the descriptor
+# naming the type), `ssh-add -l` and `-L`, a login and sshd's log of the key,
+# `ssh-keygen -Y verify` of two signatures of the same data that differ, none
+# without a touch, a forwarded login named by the host keys the binds
+# verified, no bind refused, a key whose configured destination is this host
+# signing its logins, an unlocked key signing without a touch, a removed key
+# recovered from its line (longer than recoveries took before), and on a fresh
+# machine the same key derived from the descriptor alone, while the descriptor
+# without its type gives another key; an `ssh.toml` of 181 post-quantum keys
+# read whole, and `ssh-add -l` listing as many as fit into 256 KiB, not
+# refusing them all.
 {
   pkgs,
   package,

@@ -1,6 +1,16 @@
 # The guided check for real security keys (`nix run .#age-check`), run
 # against the virtual one by a script that plays the person: so that the
 # check itself keeps working, and still reads the agent's log right.
+#
+# The guided check for real keys (`nix/age-check.sh`) against the virtual key,
+# run by `age-check-user.py`, which plays the person and does only what the
+# check says: answers, touches as often as told, unplugs, plugs, presses Stop.
+# An instruction that asks for one touch too few or too many makes it hang.
+# Its `fido2-token` lists the key once more as `pcsc://slot0`, like on a
+# machine with pcscd: the check, like skagent, only takes `/dev/hidraw*`. The
+# key comes with a wrong PIN behind it (7 tries) and the check's first PIN is
+# wrong too: it asks once more, and a counter that went up is no failure.
+# Built without the popup, so it stays out of the popup's workflow.
 {
   pkgs,
   ageCheck,

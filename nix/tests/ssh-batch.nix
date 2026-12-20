@@ -3,6 +3,17 @@
 # real sshd. One touch for each key, on a prompt that names the batch;
 # members waiting for the first; --signatures; every way a batch ends;
 # signed data, the popup and forwarded logins, which a batch doesn't serve.
+#
+# SSH signatures in `skagent batch` with a derived key of the policy touch and
+# an sk key with `touch-logins = "batch"` against sshd: one touch for each key
+# on a prompt that names the batch (a typed PIN, or a cached PIN's
+# confirmation; a no ends the request), logins at once waiting for the first,
+# the sk key signing with `up=false`, signed data following
+# `touch-signatures`, `--signatures` refusing the next one and `--files`
+# serving none, the notification's count, every end while the command waits
+# (Stop, forget, `--for`, an unplug), keys removed and added back while the
+# batch runs, forwarded logins, a second agent that doesn't keep `ssh.toml`,
+# `touch-logins = "always"`, and the popup, which starts no batch.
 {
   pkgs,
   package,

@@ -1,6 +1,11 @@
 # The home-manager module's prompt options, checked at evaluation: what
 # `skagent serve` gets, and which combinations are refused. The VM tests run
 # the arguments themselves (home-manager.nix, pinentry.nix).
+#
+# No VM. The module's prompt options, evaluated: the popup by default, a named
+# pinentry or askpass instead of it, pinentry-qt with the popup turned off,
+# and the combination it refuses; the popup style options, whose generated
+# file goes through `skagent check-config` while the check builds.
 {
   lib,
   pkgs,

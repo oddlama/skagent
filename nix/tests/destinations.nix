@@ -1,6 +1,14 @@
 # Agent forwarding and destination constraints across real hosts: a client
 # with the security key and skagent, a jump host and a target, each with
 # its own host keys.
+#
+# Three VMs (client, jump, target). `ssh-add -K` into skagent, agent
+# forwarding over two hops, a `git push` over ssh logged with what it pushes
+# and where, prompts naming the verified host as the client's `known_hosts`
+# does (by its key when the file doesn't hold it or revokes it, by trying what
+# ssh was told when the names are hashed), `ssh-add -h` constraints (direct,
+# forwarded, refused beyond the last allowed hop), no remote `skagent load`. A
+# key added through the forwarded agent isn't remembered.
 {
   pkgs,
   package,

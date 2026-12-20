@@ -1,6 +1,28 @@
 # age files with a key derived from a (virtual) security key, end to end:
 # stock age and rage as clients, encrypting to the identity's recipient
 # without skagent, and decrypting through age-plugin-skagent and the agent.
+#
+# Age files end to end with stock age and rage. Creating an identity (PIN, two
+# touches), a second one only on request; a second touch that never came, and
+# the next request finishing that identity with one touch and no credential;
+# encrypting to the recipient without skagent, and with `-e -i` through the
+# plugin (next to a native post-quantum recipient, refused next to a classic
+# one); decrypting through the plugin with one touch per file and the cached
+# PIN, the prompt naming the file (from age's command line, from its standard
+# input, none for a pipe); no touch, no file key; a file for someone else; an
+# identity file naming another key's recipient; stanzas of two files in one
+# request; `skagent forget` during the touch; a client that goes away; a
+# locked agent; each socket answering only its own requests; a copy of the
+# plugin refused; `skagent load` on a fresh machine; two identities and
+# requests that name none; an identity file with somebody else's line before
+# the agent's own, and a key file after such a line; a load whose key lists an
+# identity with another public key than `age.toml` holds, which keeps nothing;
+# a fresh machine with both, where a named request finds its identity with a
+# touch per try; a request through scripts named like agenix-rekey's
+# (`ageWrapper` around rage) shown to come from the script above the wrapper.
+# An answer the virtual key changed after signing it (`--tamper-file`),
+# refused by the signature and, without the credential's key, by the
+# recipient, with no PIN cached.
 {
   pkgs,
   package,
