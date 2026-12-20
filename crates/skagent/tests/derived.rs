@@ -1008,11 +1008,19 @@ fn a_reply_says_which_security_key_holds_no_credential() -> Result<()> {
         decode_new_key_reply(&no_credential_reply(&missing)?)?
             == Err(NotMade::NoCredential(missing.clone()))
     );
-    ensure!(decode_new_key_reply(&no_secure_boot_reply()?)? == Err(NotMade::NoSecureBoot));
-    // A recovery's reply: the line, or no Secure Boot; never a missing
-    // credential, which only making a key meets.
-    ensure!(decode_recover_reply(&new_reply(&line)?)? == Ok(line));
-    ensure!(decode_recover_reply(&no_secure_boot_reply()?)? == Err(NotMade::NoSecureBoot));
+    for reason in [
+        skagent_tpm::NoSecureBoot::Off,
+        skagent_tpm::NoSecureBoot::Unknown,
+        skagent_tpm::NoSecureBoot::Unmeasured { pcr: 16 },
+    ] {
+        let refusal = no_secure_boot_reply(reason)?;
+        ensure!(decode_new_key_reply(&refusal)? == Err(NotMade::Boot(reason)));
+        let error = decode_recover_reply(&refusal)
+            .err()
+            .context("recovered without Secure Boot")?;
+        ensure!(error.downcast_ref::<skagent_tpm::NoSecureBoot>() == Some(&reason));
+    }
+    ensure!(decode_recover_reply(&new_reply(&line)?)? == line);
     ensure!(decode_recover_reply(&no_credential_reply(&missing)?).is_err());
     ensure!(
         !format!("{missing:?}").contains(&missing.permit.to_string()),
@@ -1023,6 +1031,10 @@ fn a_reply_says_which_security_key_holds_no_credential() -> Result<()> {
             security_key: "x".repeat(MAX_COMMENT_BYTES + 1),
             permit: Permit::random()?,
         })?,
+        encode(&["unmeasured-pcr", "24"])?,
+        encode(&["unknown-secure-boot", "extra"])?,
+        encode(&["need-public-key"])?,
+        encode(&["different-public-key"])?,
         // A permit that isn't one.
         encode(&["no-credential", "work key", "0123"])?,
         new_reply("not a key line")?,

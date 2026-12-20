@@ -1580,22 +1580,11 @@ fn made_key(
     let public = DerivedSeed::derive(descriptor.key_type, &answer.secret, inputs.mix.as_ref())?
         .public_key()?;
     drop(answer);
-    if let Making::Recover(Some(expected)) = making {
-        ensure!(
-            public == *expected,
-            "this security key derives another key than the line's for {descriptor}{}: nothing \
-             is recovered",
-            match descriptor.mode {
-                Mode::Portable => "",
-                Mode::Host => {
-                    " (or, for a key of this machine, its TPM was cleared, the key was made on \
-                     another machine, or in another Secure Boot state)"
-                }
-                Mode::HostAnyBoot => {
-                    " (or, for a key of this machine, its TPM was cleared, or the key was made \
-                     on another machine)"
-                }
-            }
+    if let Making::Recover(Some(expected)) = making
+        && public != *expected
+    {
+        return Err(anyhow::Error::new(derived::RecoveryRefusal::DifferentKey)).with_context(
+            || format!("this security key derives another key than the line's for {descriptor}"),
         );
     }
     Ok(public)

@@ -167,10 +167,16 @@ pub struct SshArgs {
 #[derive(Debug, Subcommand)]
 pub enum SshCommand {
     /// Derive a new SSH key from a security key and print its public key
-    /// line, for `authorized_keys`. The running agent asks for the PIN;
-    /// the key then wants a touch. Every signature takes the PIN (cached)
-    /// and a touch. The comment starts with the key's recovery descriptor:
-    /// keep it.
+    /// line, for `authorized_keys`. Portable unless one of the two host
+    /// options is named. The agent asks for the PIN and the security key
+    /// needs a touch. Keep the complete line, including its comment.
+    // Otherwise clap's spelling correction suggests --host-any-boot for
+    // the old --host, silently dropping the policy the user meant.
+    #[command(arg(clap::Arg::new("host").long("host").hide(true)
+        .action(clap::ArgAction::SetTrue)
+        .value_parser(clap::builder::UnknownArgumentValueParser::suggest(
+            "--host was renamed to --host-secure-boot (same PCR 7 policy)"
+        ))))]
     New {
         /// Where the agent listens for skagent's own programs.
         #[command(flatten)]
@@ -195,20 +201,16 @@ pub enum SshCommand {
         #[arg(long, default_value = "touch", value_parser = parse_policy)]
         policy: crate::derived::Policy,
 
-        /// Derive it with this machine's TPM too, in its Secure Boot state:
-        /// another key on every machine, which only this one derives, only
-        /// booted with the Secure Boot keys and databases it has now into
-        /// something the same signatures let boot (a stick they let boot
-        /// too), and none once its TPM is cleared or those databases are
-        /// updated. Takes Secure Boot and access to /dev/tpmrm0.
+        /// Require this TPM and today's Secure Boot measurements (PCR 7).
+        /// Another OS may match. Secure Boot updates or a TPM clear can
+        /// permanently cost you access. Keep an independent way in.
         #[arg(long)]
-        host: bool,
+        host_secure_boot: bool,
 
-        /// Derive it with this machine's TPM too, in any boot: whoever
-        /// boots the machine otherwise, from any USB stick, derives the
-        /// key with the security key and its PIN. For machines without
-        /// Secure Boot; `--host` binds it to the Secure Boot state.
-        #[arg(long, conflicts_with = "host")]
+        /// Require this TPM, however the machine boots. Survives Secure
+        /// Boot changes, not a TPM clear. Another OS can use the same TPM
+        /// with your security key and PIN.
+        #[arg(long, conflicts_with = "host_secure_boot")]
         host_any_boot: bool,
 
         /// Create the credential SSH keys are derived from if the security
@@ -222,8 +224,9 @@ pub enum SshCommand {
     /// Bring back a derived key and print its public key line: one that was
     /// removed (`ssh-add -d`, `-D`), which the agent remembers, or one this
     /// machine never knew, derived again from its security key with the
-    /// PIN and a touch. Takes the key's recovery descriptor, or its public
-    /// key line, whose key then has to be the one derived.
+    /// PIN and a touch. Use the complete public key line, including its
+    /// descriptor. A descriptor alone works for a portable key or one
+    /// already recorded here (including in the configuration).
     Recover {
         /// Where the agent listens for skagent's own programs.
         #[command(flatten)]

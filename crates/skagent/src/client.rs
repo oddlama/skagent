@@ -231,17 +231,14 @@ pub async fn ssh_unlock(socket: &Path, key: Option<&str>) -> Result<crate::deriv
 }
 
 /// Brings back the removed derived key `text` names (a descriptor, or a
-/// public key line with one) and returns its public key line, or why a key
-/// bound to the Secure Boot state can't be recovered on this machine.
+/// public key line with one) and returns its public key line. A per-host
+/// key unknown here needs the complete line to verify its identity.
 ///
 /// # Errors
 ///
 /// Returns an error if `text` names no key, the agent can't be reached or
 /// refuses, or answers something else than a key line.
-pub async fn ssh_recover(
-    socket: &Path,
-    text: &str,
-) -> Result<std::result::Result<String, crate::derived::NotMade>> {
+pub async fn ssh_recover(socket: &Path, text: &str) -> Result<String> {
     let details = age_request(
         socket,
         crate::derived::RECOVER_EXTENSION,

@@ -21,13 +21,6 @@ use crate::derived::{KeyType, Mode, NewKey, NotMade, Policy, check_comment};
 use crate::display::{MAX_COMMENT_CHARS, plain};
 use crate::listing::Listing;
 
-/// What `skagent new` says when a key for this machine in any boot is
-/// chosen, before it asks whether to make it anyway or go back: every time.
-/// `skagent ssh new --host-any-boot` says `derived::ANY_BOOT_WARNING`.
-pub const ANY_BOOT_CHOSEN: &str = "This key won't notice if this machine is booted another \
-     way. Anyone who boots it from a USB stick, and has your security key and PIN, can make the \
-     same key. Choose it only if this machine can't use Secure Boot.";
-
 /// Whether `listing` says this machine knows no derived SSH key, removed
 /// ones included: a new key is the first one here, and may create the
 /// credential on a security key that holds none.
@@ -67,7 +60,7 @@ pub fn ssh_command(key: &NewKey, named: Option<&Path>) -> String {
     }
     match key.mode {
         Mode::Portable => {}
-        Mode::Host => command.push_str(" --host"),
+        Mode::Host => command.push_str(" --host-secure-boot"),
         Mode::HostAnyBoot => command.push_str(" --host-any-boot"),
     }
     if key.create_credential {
@@ -259,7 +252,7 @@ fn new_ssh_key(
     key.create_credential = first;
     let line = match make_ssh_key(runtime, socket, &key)? {
         Ok(line) => line,
-        Err(NotMade::NoSecureBoot) => bail!(NO_SECURE_BOOT),
+        Err(NotMade::Boot(reason)) => bail!("{reason}. Nothing was made."),
         Err(NotMade::NoCredential(missing)) => {
             let named = plain(&missing.security_key, MAX_COMMENT_CHARS);
             let go = ask(cliclack::select(format!(
@@ -280,7 +273,7 @@ fn new_ssh_key(
             key.permit = Some(missing.permit);
             match make_ssh_key(runtime, socket, &key)? {
                 Ok(line) => line,
-                Err(NotMade::NoSecureBoot) => bail!(NO_SECURE_BOOT),
+                Err(NotMade::Boot(reason)) => bail!("{reason}. Nothing was made."),
                 Err(NotMade::NoCredential(missing)) => {
                     return Err(anyhow::Error::new(missing).context("creating the credential"));
                 }
@@ -293,9 +286,10 @@ fn new_ssh_key(
     ))?;
     cliclack::log::remark(
         "Add this line to ~/.ssh/authorized_keys on your servers, or paste it into GitHub's SSH \
-         keys. Keep it: its comment holds the key's recovery descriptor.",
+         keys. Save the complete public key line off this machine, including the recovery \
+         descriptor in its comment. `skagent ssh recover` checks the key against that line.",
     )?;
-    cliclack::log::remark(after_ssh_key(key.mode))?;
+    cliclack::log::remark(key.mode.backup_advice())?;
     cliclack::outro("To try it with GitHub: ssh -T git@github.com")?;
     writeln!(io::stdout(), "{line}").context(
         "the key was made, and skagent knows it, but its line couldn't be written: `skagent ssh \
@@ -303,43 +297,8 @@ fn new_ssh_key(
     )
 }
 
-/// What a new user needs to know after an SSH key of `mode` was made: what
-/// its recovery descriptor is for, and what losing the security key means.
-fn after_ssh_key(mode: Mode) -> &'static str {
-    match mode {
-        Mode::Portable => {
-            "The descriptor isn't secret: with it, the security key makes the key again on any \
-             machine (skagent ssh recover). Without the security key nobody can. Make a key on \
-             a second security key too, as a backup? Add both to your servers."
-        }
-        Mode::Host => {
-            "The descriptor isn't secret: with it, the security key makes the key again on this \
-             machine (skagent ssh recover), as long as its TPM isn't cleared and it boots as now: \
-             Secure Boot's keys and databases, and a dock or another device the firmware checks \
-             plugged in or not, as when the key was made. An update of the databases, which \
-             firmware and system updates bring now and then, ends the key. Make a key on a \
-             second security key too, as a backup? Add both to your servers."
-        }
-        Mode::HostAnyBoot => {
-            "The descriptor isn't secret: with it, the security key makes the key again on this \
-             machine (skagent ssh recover), as long as its TPM isn't cleared. Make a key on a \
-             second security key too, as a backup? Add both to your servers."
-        }
-    }
-}
-
-/// What the wizard says when the agent refuses a key bound to the Secure
-/// Boot state on a machine without Secure Boot.
-const NO_SECURE_BOOT: &str = "This machine doesn't boot with Secure Boot, or its firmware \
-     measures nothing into the TPM (skagent's log says which), so nothing was made: a key for \
-     this machine alone is bound to its Secure Boot state, which means nothing without it. Run \
-     skagent new again and choose another kind.";
-
-/// Which machines can use the key, asked where this machine's TPM can be
-/// opened: any; this one, booted as now (the default for a key of this
-/// machine); or this one in any boot, an item of its own with what it
-/// gives up as its hint. Without Secure Boot the second isn't offered, and
-/// a word says why.
+/// Portable comes first. A per-host key always takes a separate choice of
+/// boot policy and a chance to reconsider its cost before creation.
 fn ask_mode() -> Result<Mode> {
     if !skagent_tpm::usable() {
         cliclack::log::remark(
@@ -348,12 +307,11 @@ fn ask_mode() -> Result<Mode> {
         )?;
         return Ok(Mode::Portable);
     }
-    let secure_boot = skagent_tpm::secure_boot();
-    if !secure_boot {
-        cliclack::log::remark(
-            "This machine doesn't use Secure Boot, so a key for it alone can't depend on how it \
-             boots.",
-        )?;
+    let secure_boot = skagent_tpm::secure_boot().require_enabled();
+    if let Err(reason) = secure_boot {
+        cliclack::log::remark(format!(
+            "{reason}. A key bound to the current Secure Boot state isn't available."
+        ))?;
     }
     loop {
         let question = cliclack::select("Which machines can use it?").item(
@@ -361,35 +319,26 @@ fn ask_mode() -> Result<Mode> {
             "Any machine you plug the security key into",
             "",
         );
-        let question = if secure_boot {
-            question
-                .item(
-                    Mode::Host,
-                    "Only this one",
-                    "it uses this machine's TPM and how it boots: each machine gets its own key",
-                )
-                .item(
-                    Mode::HostAnyBoot,
-                    "Only this one, however it boots",
-                    "weaker: someone who boots it from a USB stick can make this key too, with \
-                     your security key and PIN",
-                )
-        } else {
+        let question = if secure_boot.is_ok() {
             question.item(
-                Mode::HostAnyBoot,
-                "Only this one, however it boots",
-                "someone who boots it from a USB stick can make this key too, with your security \
-                 key and PIN",
+                Mode::Host,
+                "Only this machine, in its current Secure Boot state",
+                "a Secure Boot update can cost you access",
             )
+        } else {
+            question
         };
-        let mode = ask(question)?;
-        if mode != Mode::HostAnyBoot {
+        let mode = ask(question.item(
+            Mode::HostAnyBoot,
+            "Only this machine, however it boots",
+            "another operating system can use its TPM too",
+        ))?;
+        let Some(warning) = mode.creation_warning() else {
             return Ok(mode);
-        }
-        // Every time it is chosen, and a way back.
-        cliclack::log::warning(ANY_BOOT_CHOSEN)?;
+        };
+        cliclack::log::warning(warning)?;
         let make = ask(cliclack::select("Make this key?")
-            .item(true, "Make it anyway", "")
+            .item(true, "Make this key", "")
             .item(false, "Go back", ""))?;
         if make {
             return Ok(mode);
@@ -453,7 +402,7 @@ fn make_ssh_key(
         Ok(Err(NotMade::NoCredential(_))) => {
             waiting.stop("The security key has no credential for SSH keys yet");
         }
-        Ok(Err(NotMade::NoSecureBoot)) => waiting.error("No Secure Boot"),
+        Ok(Err(NotMade::Boot(_))) => waiting.error("Can't verify the boot state"),
         Err(_) => waiting.error("Failed"),
     }
     made

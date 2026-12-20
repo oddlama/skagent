@@ -48,7 +48,7 @@ use signature::RandomizedSigner as _;
 use signature::Signer as _;
 use skagent_fido::{AGE_PUBLIC_KEY_BYTES, DERIVED_SECRET_BYTES, SSH_DERIVED_RP_ID, SshCredential};
 use skagent_secret::SecretBuffer;
-use skagent_tpm::Binding;
+use skagent_tpm::{Binding, NoSecureBoot};
 use ssh_agent_lib::proto::{Identity, PublicCredential};
 use ssh_agent_lib::ssh_key::private::{Ed25519Keypair, MlDsa44Ed25519Keypair};
 use ssh_agent_lib::ssh_key::public::KeyData;
@@ -289,11 +289,8 @@ pub enum Mode {
     Portable,
     /// The security key and this machine's TPM, in the Secure Boot state
     /// the key was made in (PCR 7: Secure Boot's keys and databases, and
-    /// whose signatures let what booted boot): another key on every
-    /// machine, which this machine alone derives while it boots in that
-    /// state, until its TPM is cleared. Anything those signatures let boot
-    /// boots in the same state, a vendor's live stick too where the system
-    /// is that vendor's. Made only with Secure Boot on.
+    /// the measured authorities). Made only with Secure Boot on. Another
+    /// system can produce the same measurements; this isn't an OS identity.
     Host,
     /// The same in any boot of the machine: whoever boots it otherwise
     /// (from any USB stick) derives the key with the security key and its
@@ -319,6 +316,30 @@ impl Mode {
     #[must_use]
     pub fn per_host(self) -> bool {
         self != Self::Portable
+    }
+
+    /// Both interfaces show the same tradeoff before a per-host creation.
+    #[must_use]
+    pub fn creation_warning(self) -> Option<&'static str> {
+        match self {
+            Self::Portable => None,
+            Self::Host => Some(SECURE_BOOT_WARNING),
+            Self::HostAnyBoot => Some(ANY_BOOT_WARNING),
+        }
+    }
+
+    /// A second security key alone doesn't cover the loss of this TPM.
+    #[must_use]
+    pub fn backup_advice(self) -> &'static str {
+        match self {
+            Self::Portable => {
+                "For backup, add a key from a second security key to your servers and test it."
+            }
+            Self::Host | Self::HostAnyBoot => {
+                "Keep a tested way in that doesn't depend on this TPM or this security key. \
+                Use a portable key on a second security key if allowed, or a second authorized machine with its own security key."
+            }
+        }
     }
 
     /// What the labels of the salt and the mix start with, for a per-host
@@ -1952,27 +1973,29 @@ const CREATE_CREDENTIAL: &str = "create-credential";
 /// are derived from and creating one wasn't asked for.
 const NO_CREDENTIAL: &str = "no-credential";
 
-/// What `skagent ssh new` and `skagent new` say every time they make a key
-/// of the mode `host-any-boot`, before anything is asked.
-pub const ANY_BOOT_WARNING: &str = "This key isn't bound to this machine's Secure Boot state: any \
-     boot of the machine derives it. Whoever boots it otherwise, from a USB stick, with Secure \
-     Boot off or with other keys enrolled, and has your security key and its PIN, derives the key \
-     too. A key made with --host is derived only in the Secure Boot state it was made in; this one \
-     in any.";
+/// Risks to availability of a key made with `--host-secure-boot`.
+const SECURE_BOOT_WARNING: &str = "This key needs this TPM and today's Secure Boot measurements \
+    (PCR 7). Another system can have the same measurements. A Secure Boot update or clearing \
+    the TPM can permanently cost you access. Keep another way in.";
 
-/// What a reply says when a key bound to the Secure Boot state was asked
-/// for on a machine without Secure Boot.
+/// Risks of unrestricted boot policy, shown on every `--host-any-boot` creation.
+const ANY_BOOT_WARNING: &str = "This key isn't bound to this machine's Secure Boot state. \
+    Anyone who boots it from a USB stick and has your security key and PIN can derive the same \
+    key. It survives Secure Boot changes, but not a TPM clear.";
+
 const NO_SECURE_BOOT: &str = "no-secure-boot";
+const UNKNOWN_SECURE_BOOT: &str = "unknown-secure-boot";
+const UNMEASURED: &str = "unmeasured-pcr";
+const NEED_LINE: &str = "need-public-key";
+const DIFFERENT_KEY: &str = "different-public-key";
 
 /// Why the agent made no new key where the user can do something about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotMade {
     /// The security key holds no credential SSH keys are derived from.
     NoCredential(NoCredential),
-    /// A key bound to the Secure Boot state, and this machine doesn't boot
-    /// with Secure Boot: the binding would mean nothing. Nothing was asked
-    /// of the user or the security key.
-    NoSecureBoot,
+    /// No usable Secure Boot measurement. Neither PIN nor touch was asked for.
+    Boot(NoSecureBoot),
 }
 
 /// A security key that holds no credential SSH keys are derived from, for a
@@ -1992,7 +2015,7 @@ impl fmt::Display for NoCredential {
         write!(
             formatter,
             "{} holds no credential SSH keys are derived from, and creating one wasn't asked for \
-             (`skagent ssh new --create-credential`)",
+             (repeat the same command with `--create-credential`)",
             crate::display::shown(&self.security_key, crate::display::MAX_COMMENT_CHARS)
         )
     }
@@ -2122,14 +2145,36 @@ pub fn no_credential_reply(missing: &NoCredential) -> Result<Vec<u8>> {
     ])
 }
 
-/// The reply to a request for a key bound to the Secure Boot state on a
-/// machine without Secure Boot.
+/// A binding refused before asking the security key, for creation or recovery.
 ///
 /// # Errors
 ///
 /// Never in practice; for the encoding's sake.
-pub fn no_secure_boot_reply() -> Result<Vec<u8>> {
-    encode_strings(&[NO_SECURE_BOOT])
+pub fn no_secure_boot_reply(reason: NoSecureBoot) -> Result<Vec<u8>> {
+    match reason {
+        NoSecureBoot::Off => encode_string(NO_SECURE_BOOT),
+        NoSecureBoot::Unknown => encode_string(UNKNOWN_SECURE_BOOT),
+        NoSecureBoot::Unmeasured { pcr } => encode_strings(&[UNMEASURED, &pcr.to_string()]),
+    }
+}
+
+/// The two operations share successful replies and the boot-state checks.
+fn key_reply(fields: &[String]) -> Result<std::result::Result<String, NoSecureBoot>> {
+    match fields {
+        [status] if status == NO_SECURE_BOOT => Ok(Err(NoSecureBoot::Off)),
+        [status] if status == UNKNOWN_SECURE_BOOT => Ok(Err(NoSecureBoot::Unknown)),
+        [status, index] if status == UNMEASURED => {
+            let pcr =
+                skagent_tpm::Pcr::new(index.parse().context("reading the unmeasured PCR index")?)
+                    .context("invalid unmeasured PCR index")?;
+            Ok(Err(NoSecureBoot::Unmeasured { pcr: pcr.index() }))
+        }
+        [line] => {
+            check_line(line)?;
+            Ok(Ok(line.clone()))
+        }
+        _ => bail!("not a reply to a request for an SSH key"),
+    }
 }
 
 /// What a request for a new derived key came to: the new key's line, or
@@ -2141,11 +2186,6 @@ pub fn no_secure_boot_reply() -> Result<Vec<u8>> {
 /// [`no_credential_reply`] or [`no_secure_boot_reply`] makes.
 pub fn decode_new_key_reply(details: &[u8]) -> Result<std::result::Result<String, NotMade>> {
     match decode_string_list(details, 3)?.as_slice() {
-        [status] if status == NO_SECURE_BOOT => Ok(Err(NotMade::NoSecureBoot)),
-        [line] => {
-            check_line(line)?;
-            Ok(Ok(line.clone()))
-        }
         [status, security_key, permit] if status == NO_CREDENTIAL => {
             ensure!(
                 security_key.len() <= MAX_COMMENT_BYTES,
@@ -2156,22 +2196,51 @@ pub fn decode_new_key_reply(details: &[u8]) -> Result<std::result::Result<String
                 permit: permit.parse()?,
             })))
         }
-        _ => bail!("not a reply to a request for a new key"),
+        fields => Ok(key_reply(fields)?.map_err(NotMade::Boot)),
     }
 }
 
-/// What a request to recover a derived key came to: its line, or a key
-/// bound to the Secure Boot state on a machine where it can't be
-/// ([`NotMade::NoSecureBoot`]).
+/// A descriptor names a derivation, not necessarily the same public key
+/// on this machine. A recovery must have a reference and match it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum RecoveryRefusal {
+    /// A per-host descriptor unknown here, without a public key to compare.
+    NeedLine,
+    /// The line, the known key or the key actually derived don't agree.
+    DifferentKey,
+}
+
+impl RecoveryRefusal {
+    pub(crate) fn reply(self) -> Result<Vec<u8>> {
+        encode_string(match self {
+            Self::NeedLine => NEED_LINE,
+            Self::DifferentKey => DIFFERENT_KEY,
+        })
+    }
+}
+
+impl fmt::Display for RecoveryRefusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::NeedLine => "this per-host descriptor isn't known here. Pass the complete public key line, including its comment, so skagent can check it is the original key",
+            Self::DifferentKey => "the public keys don't match. Check the original line and security key. A per-host key also needs its original TPM and, if bound, the same Secure Boot state",
+        })
+    }
+}
+
+impl std::error::Error for RecoveryRefusal {}
+
+/// The public key line restored by a recovery.
 ///
 /// # Errors
 ///
-/// Returns an error for anything but a reply [`new_reply`] or
-/// [`no_secure_boot_reply`] makes.
-pub fn decode_recover_reply(details: &[u8]) -> Result<std::result::Result<String, NotMade>> {
-    match decode_new_key_reply(details)? {
-        Err(NotMade::NoCredential(_)) => bail!("not a reply to a recovery"),
-        made => Ok(made),
+/// Returns the reason if the identity couldn't be recovered, or an error
+/// for anything else, including a request to create a credential.
+pub fn decode_recover_reply(details: &[u8]) -> Result<String> {
+    match decode_string_list(details, 2)?.as_slice() {
+        [status] if status == NEED_LINE => Err(RecoveryRefusal::NeedLine.into()),
+        [status] if status == DIFFERENT_KEY => Err(RecoveryRefusal::DifferentKey.into()),
+        fields => Ok(key_reply(fields)??),
     }
 }
 

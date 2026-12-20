@@ -54,6 +54,36 @@ fn a_first_ssh_key_is_one_this_machine_knows_none_before() -> Result<()> {
     Ok(())
 }
 
+/// No ambiguous host flag or implicit choice between the two policies.
+#[test]
+fn per_host_choices_are_named_and_exclusive() -> Result<()> {
+    for option in ["--host-secure-boot", "--host-any-boot"] {
+        Cli::try_parse_from(["skagent", "ssh", "new", option])?;
+    }
+    let Some(retired) = Cli::try_parse_from(["skagent", "ssh", "new", "--host"]).err() else {
+        bail!("accepted an ambiguous host flag");
+    };
+    ensure!(
+        retired.to_string().contains("--host-secure-boot"),
+        "{retired}"
+    );
+    ensure!(
+        !retired.to_string().contains("--host-any-boot"),
+        "{retired}"
+    );
+    ensure!(
+        Cli::try_parse_from([
+            "skagent",
+            "ssh",
+            "new",
+            "--host-secure-boot",
+            "--host-any-boot"
+        ])
+        .is_err()
+    );
+    Ok(())
+}
+
 /// The command named at the end makes the same key through the same
 /// socket: it is skagent's own command line, read back, also for a
 /// comment that starts like an option.
@@ -95,7 +125,7 @@ fn the_command_without_questions_makes_the_same_key() -> Result<()> {
                 comment,
                 key_type,
                 policy,
-                host,
+                host_secure_boot,
                 host_any_boot,
                 create_credential,
             } = args.command
@@ -105,7 +135,7 @@ fn the_command_without_questions_makes_the_same_key() -> Result<()> {
             ensure!(given.age_socket.as_deref() == named, "{command}");
             ensure!(
                 NewKey {
-                    mode: match (host, host_any_boot) {
+                    mode: match (host_secure_boot, host_any_boot) {
                         (true, false) => Mode::Host,
                         (false, true) => Mode::HostAnyBoot,
                         (false, false) => Mode::Portable,

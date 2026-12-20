@@ -264,6 +264,23 @@ async fn the_command_line_may_list_and_create_but_not_decrypt() -> Result<()> {
 }
 
 #[tokio::test]
+async fn unknown_per_host_descriptors_need_a_public_key_before_any_device_is_asked() -> Result<()> {
+    let agent = Running::start(TakenFor::Agent, &[]).await?;
+    for mode in ["host", "host-any-boot"] {
+        let descriptor = format!("skagent:v1:{mode}:touch:{}", "ab".repeat(16));
+        let error = skagent::client::ssh_recover(&agent.age, &descriptor)
+            .await
+            .err()
+            .context("accepted an unknown per-host descriptor")?;
+        ensure!(
+            error.to_string().contains("complete public key line"),
+            "{error:#}"
+        );
+    }
+    agent.stop().await
+}
+
+#[tokio::test]
 async fn the_plugin_may_ask_for_file_keys_and_nothing_else() -> Result<()> {
     let agent = Running::start(TakenFor::Plugin, &[]).await?;
     ensure!(

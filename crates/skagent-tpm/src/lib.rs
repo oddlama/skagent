@@ -172,16 +172,14 @@ impl std::fmt::Display for BootStateChanged {
 
 impl std::error::Error for BootStateChanged {}
 
-/// A key can't be bound to this machine's boot state: the binding would
-/// mean nothing.
+/// Why this boot cannot be used to enroll a PCR-bound key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoSecureBoot {
-    /// The machine doesn't boot with Secure Boot: PCR 7 holds the same
-    /// value whatever boots. Nothing was asked of the TPM.
+    /// UEFI reports Secure Boot disabled, regardless of the PCR value.
     Off,
-    /// The boot PCR holds its reset value, 32 zeros: the firmware measured
-    /// nothing into it (measurements turned off in its setup, or broken),
-    /// in this boot and in every other.
+    /// The EFI variable was missing, unreadable or malformed.
+    Unknown,
+    /// The boot PCR holds its reset value, 32 zeros, in this boot.
     Unmeasured {
         /// The PCR.
         pcr: u8,
@@ -191,9 +189,10 @@ pub enum NoSecureBoot {
 impl std::fmt::Display for NoSecureBoot {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Off => formatter.write_str(
-                "this machine doesn't boot with Secure Boot, so a key can't be bound to its \
-                 Secure Boot state: PCR 7 holds the same value whatever boots",
+            Self::Off => formatter.write_str("Secure Boot is disabled"),
+            Self::Unknown => write!(
+                formatter,
+                "can't verify Secure Boot: {SECURE_BOOT_VARIABLE} is missing, unreadable or invalid"
             ),
             Self::Unmeasured { pcr } => write!(
                 formatter,
@@ -207,13 +206,45 @@ impl std::fmt::Display for NoSecureBoot {
 
 impl std::error::Error for NoSecureBoot {}
 
-/// Whether this machine booted with Secure Boot on, as UEFI's `SecureBoot`
-/// variable says: not on a machine without UEFI, or where it can't be read.
+/// What UEFI reports about Secure Boot. Only a positive reading permits
+/// enrollment. An unavailable reading is not evidence that it is disabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecureBoot {
+    /// UEFI reports that Secure Boot is on.
+    Enabled,
+    /// UEFI reports that Secure Boot is off.
+    Disabled,
+    /// No usable reading, including on machines without UEFI.
+    Unknown,
+}
+
+impl SecureBoot {
+    /// An efivarfs record: four bytes of attributes and exactly one boolean.
+    #[must_use]
+    pub fn from_variable(record: Option<&[u8]>) -> Self {
+        match record {
+            Some([_, _, _, _, 1]) => Self::Enabled,
+            Some([_, _, _, _, 0]) => Self::Disabled,
+            _ => Self::Unknown,
+        }
+    }
+
+    /// # Errors
+    ///
+    /// Refuses both a negative reading and a missing one, distinguishing them.
+    pub fn require_enabled(self) -> Result<(), NoSecureBoot> {
+        match self {
+            Self::Enabled => Ok(()),
+            Self::Disabled => Err(NoSecureBoot::Off),
+            Self::Unknown => Err(NoSecureBoot::Unknown),
+        }
+    }
+}
+
+/// Secure Boot for this boot, from UEFI's `SecureBoot` variable.
 #[must_use]
-pub fn secure_boot() -> bool {
-    std::fs::read(SECURE_BOOT_VARIABLE)
-        // Four bytes of attributes, then the value.
-        .is_ok_and(|bytes| bytes.get(4) == Some(&1))
+pub fn secure_boot() -> SecureBoot {
+    SecureBoot::from_variable(std::fs::read(SECURE_BOOT_VARIABLE).ok().as_deref())
 }
 
 /// Where the TPM is.
@@ -312,13 +343,10 @@ impl Tpm {
     /// another value than `binding` expects ([`BootStateChanged`]). A key
     /// bound to the Secure Boot state that no value is expected for (it is
     /// made, or recovered) is refused without Secure Boot ([`NoSecureBoot`]),
-    /// before the TPM is opened.
+    /// before the TPM is opened. An unmeasured PCR is refused after reading it.
     pub fn hmacs(&self, labels: &[&[u8]], binding: Binding) -> Result<Answers> {
-        if binding == (Binding::Boot { expected: None })
-            && self.boot_pcr == Pcr::SECURE_BOOT
-            && !secure_boot()
-        {
-            return Err(anyhow::Error::new(NoSecureBoot::Off));
+        if binding == (Binding::Boot { expected: None }) && self.boot_pcr == Pcr::SECURE_BOOT {
+            secure_boot().require_enabled()?;
         }
         ensure_debug_off()?;
         ensure!(!labels.is_empty(), "no label to ask the TPM for");

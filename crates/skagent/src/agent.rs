@@ -54,7 +54,7 @@ use crate::at_hand::{KEY_AT_HAND_EXTENSION, KeyAtHandReply, KeyAtHandRequest};
 use crate::batch::{BatchId, Command, Counted, Member, Membership, Numbers, Served, UsedUp};
 use crate::bindings::{NotPluggedIn, Presence};
 use crate::cancel::Hangup;
-use crate::derived::{self, DerivationId, DerivedKey, DerivedKeys, Descriptor};
+use crate::derived::{self, DerivationId, DerivedKey, DerivedKeys, Descriptor, RecoveryRefusal};
 use crate::destination::{
     self, Bound, DestinationConstraint, Purpose, Remote, SESSION_BIND_EXTENSION, SessionBindings,
 };
@@ -568,23 +568,17 @@ impl Drop for OpenBatch {
     }
 }
 
-/// Logs why a request is refused and turns it into a protocol `FAILURE`.
-/// Whether `error` is a key bound to the Secure Boot state that this
-/// machine can't make or recover (`skagent_tpm::NoSecureBoot`): the reply
-/// says so, and the client that the log says why, which this logs.
-fn no_secure_boot(error: &anyhow::Error) -> bool {
-    let refused = error
-        .chain()
-        .any(<dyn std::error::Error>::is::<skagent_tpm::NoSecureBoot>);
-    if refused {
-        tracing::info!(
-            reason = %format!("{error:#}"),
-            "made no key bound to the boot state"
-        );
-    }
-    refused
+/// Tell the client why a boot-bound key couldn't be made or derived. Other
+/// errors retain their full context for the normal refusal path.
+fn boot_refusal(error: anyhow::Error) -> Result<Vec<u8>> {
+    let Some(reason) = error.downcast_ref::<skagent_tpm::NoSecureBoot>() else {
+        return Err(error);
+    };
+    tracing::info!(reason = %format!("{error:#}"), "made no key bound to the boot state");
+    derived::no_secure_boot_reply(*reason)
 }
 
+/// Logs why a request is refused and turns it into a protocol `FAILURE`.
 fn refuse(request: &str, reason: &anyhow::Error) -> AgentError {
     tracing::warn!(reason = %format!("{reason:#}"), "refused {request}");
     AgentError::Failure
@@ -979,8 +973,7 @@ impl AgentSession {
                         permit,
                     })?
                 }
-                None if no_secure_boot(&error) => derived::no_secure_boot_reply()?,
-                None => return Err(error),
+                None => boot_refusal(error)?,
             },
         };
         Ok(Extension {
@@ -1235,15 +1228,30 @@ impl AgentSession {
         })
     }
 
-    /// Answers `ssh-recover@skagent`: brings back a derived key, and
-    /// returns its public key line. One that was removed without asking the
-    /// security key: `ssh.toml` holds what the key was checked against when
-    /// it was made. One this machine never knew is derived again from its
-    /// security key ([`Making::Recover`]), and has to be the key the line
-    /// names, if a line was given.
+    /// A recovery never creates a credential. Failures with a remedy have
+    /// their own replies; no diagnostic text goes over the socket.
     async fn ssh_recover(&self, details: &[u8]) -> Result<Extension> {
         self.age_peer(Program::Agent)?;
         let recovery = derived::decode_recover_request(details)?;
+        let reply = match self.recover_key(recovery).await {
+            Ok(line) => derived::new_reply(&line)?,
+            Err(error) => match error.downcast_ref::<RecoveryRefusal>() {
+                Some(reason) => {
+                    tracing::info!(reason = %format!("{error:#}"), "recovered no SSH key");
+                    reason.reply()?
+                }
+                None => boot_refusal(error)?,
+            },
+        };
+        Ok(Extension {
+            name: derived::RECOVER_EXTENSION.to_owned(),
+            details: Unparsed::from(reply),
+        })
+    }
+
+    /// `ssh.toml` already holds the original public key of a known or
+    /// removed identity. Restoring its listing is not a test of usability.
+    async fn recover_key(&self, recovery: derived::Recovery) -> Result<String> {
         let (mut state, _now) = self.shared.state_now().await;
         ensure!(state.lock.is_none(), "the agent is locked");
         if let Some(known) = state
@@ -1257,12 +1265,9 @@ impl AgentSession {
                     .public
                     .as_ref()
                     .is_none_or(|public| public == known.public()),
-                "the line's key isn't the one this descriptor gives"
+                RecoveryRefusal::DifferentKey
             );
-            return Ok(Extension {
-                name: derived::RECOVER_EXTENSION.to_owned(),
-                details: Unparsed::from(derived::new_reply(&known.line()?)?),
-            });
+            return known.line();
         }
         if let Some(public) = &recovery.public {
             let removed = state
@@ -1272,7 +1277,7 @@ impl AgentSession {
                 .find(|removed| *removed.descriptor() == recovery.descriptor);
             ensure!(
                 removed.is_none_or(|removed| removed.public() == public),
-                "the line's key isn't the one this descriptor gives"
+                RecoveryRefusal::DifferentKey
             );
         }
         let Some(recovered) = state.derived.recover(&recovery.descriptor)? else {
@@ -1283,27 +1288,25 @@ impl AgentSession {
                 .shared
                 .signer
                 .configured_derived_key(&recovery.descriptor);
+            if let (Some(line), Some(named)) = (&recovery.public, &configured) {
+                ensure!(*line == named.public, RecoveryRefusal::DifferentKey);
+            }
             let expected = recovery
                 .public
                 .or_else(|| configured.as_ref().map(|named| named.public.clone()));
+            ensure!(
+                !recovery.descriptor.mode.per_host() || expected.is_some(),
+                RecoveryRefusal::NeedLine
+            );
             let comment = recovery
                 .comment
                 .or_else(|| configured.and_then(|named| named.comment));
-            let derived = Box::pin(self.derive_and_note(
+            return Box::pin(self.derive_and_note(
                 Making::Recover(expected),
                 recovery.descriptor,
                 comment,
             ))
             .await;
-            let reply = match derived {
-                Ok(line) => derived::new_reply(&line)?,
-                Err(error) if no_secure_boot(&error) => derived::no_secure_boot_reply()?,
-                Err(error) => return Err(error),
-            };
-            return Ok(Extension {
-                name: derived::RECOVER_EXTENSION.to_owned(),
-                details: Unparsed::from(reply),
-            });
         };
         let limit = self
             .shared
@@ -1319,10 +1322,7 @@ impl AgentSession {
             descriptor = %recovered.descriptor(),
             "recovered a removed derived key"
         );
-        Ok(Extension {
-            name: derived::RECOVER_EXTENSION.to_owned(),
-            details: Unparsed::from(derived::new_reply(&recovered.line()?)?),
-        })
+        recovered.line()
     }
 
     /// What the user's `known_hosts` files hold, to name hosts by their

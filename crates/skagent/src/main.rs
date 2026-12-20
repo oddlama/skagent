@@ -183,24 +183,18 @@ fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
             comment,
             key_type,
             policy,
-            host,
+            host_secure_boot,
             host_any_boot,
             create_credential,
         } => {
-            let mode = match (host, host_any_boot) {
+            let mode = match (host_secure_boot, host_any_boot) {
                 (true, _) => skagent::derived::Mode::Host,
                 (false, true) => skagent::derived::Mode::HostAnyBoot,
                 (false, false) => skagent::derived::Mode::Portable,
             };
-            if mode == skagent::derived::Mode::HostAnyBoot {
-                // Every time, before anything is asked.
-                writeln!(
-                    io::stderr(),
-                    "{} {}",
-                    output::warning_label(),
-                    skagent::derived::ANY_BOOT_WARNING
-                )
-                .context("writing the warning")?;
+            if let Some(warning) = mode.creation_warning() {
+                writeln!(io::stderr(), "{} {warning}", output::warning_label())
+                    .context("writing the per-host warning")?;
             }
             let key = skagent::derived::NewKey {
                 mode,
@@ -212,19 +206,14 @@ fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
             };
             let line = match runtime.block_on(client::ssh_new(&age_socket(socket)?, &key))? {
                 Ok(line) => line,
-                Err(skagent::derived::NotMade::NoSecureBoot) => bail!(
-                    "This machine doesn't boot with Secure Boot, or its firmware measures nothing \
-                     into the TPM (the agent's log says which), so nothing was made: a key made \
-                     with --host is bound to the machine's Secure Boot state, which means \
-                     nothing without it. Turn Secure Boot on, or make a key that any boot of \
-                     this machine derives with --host-any-boot (whoever boots it \
-                     otherwise, from any USB stick, derives that key with the security key and \
-                     its PIN), or a portable key without either."
+                Err(skagent::derived::NotMade::Boot(reason)) => bail!(
+                    "{reason}. Nothing was made: --host-secure-boot requires verified Secure Boot \
+                     and a measured PCR. Check the firmware settings and access to EFI variables."
                 ),
                 Err(skagent::derived::NotMade::NoCredential(missing)) => bail!(
                     "{} holds no credential SSH keys are derived from, so nothing was made. \
-                     `skagent ssh new --create-credential` creates one on it, with one more \
-                     touch: once on each security key, for its first key.",
+                     To create one on this security key, repeat the same command with \
+                     `--create-credential` added. This takes one extra touch.",
                     skagent::display::plain(
                         &missing.security_key,
                         skagent::display::MAX_COMMENT_CHARS
@@ -235,8 +224,9 @@ fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
             writeln!(
                 io::stderr(),
                 "Derived an SSH key. Put the line above into `authorized_keys`; ssh finds the \
-                 key in the agent.\nIts comment starts with the key's recovery descriptor: keep it \
-                 with the line."
+                 key in the agent.\nKeep the complete public key line, including its recovery \
+                 descriptor, somewhere safe off this machine.\n{}",
+                mode.backup_advice()
             )
             .context("writing the hints")
         }
@@ -256,18 +246,15 @@ fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
             writeln!(io::stdout(), "{said}").context("writing what was unlocked")
         }
         SshCommand::Recover { socket, key } => {
-            let Ok(line) = runtime.block_on(client::ssh_recover(&age_socket(socket)?, &key))?
-            else {
-                bail!(
-                    "This machine doesn't boot with Secure Boot, or its firmware measures nothing \
-                     into the TPM (the agent's log says which), so nothing was recovered: a key \
-                     made with --host is bound to the Secure Boot state it was made in, and \
-                     derived only in it."
-                );
-            };
+            let line = runtime
+                .block_on(client::ssh_recover(&age_socket(socket)?, &key))
+                .context("recovering the SSH key")?;
             writeln!(io::stdout(), "{line}").context("writing the key's public key line")?;
-            writeln!(io::stderr(), "The key is back; ssh finds it in the agent.")
-                .context("writing the hints")
+            writeln!(
+                io::stderr(),
+                "The agent lists this key. Test it before relying on it."
+            )
+            .context("writing the hints")
         }
     }
 }
