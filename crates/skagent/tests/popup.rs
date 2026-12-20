@@ -21,8 +21,10 @@ const SOON: Duration = Duration::from_secs(5);
 /// state that it is shown (not with `dir/blind`, and with `dir/slow` only
 /// after 400 ms), answers PIN states with `1234%` (sent escaped) and
 /// timeouts with RETRY or, if `dir/cancel` exists, cancels them and touch
-/// states. With `dir/leave` it exits after its first state, like a popup
-/// the user closed; with `dir/close-failed` the user closes a failure.
+/// states: `LEAVE`, or with `dir/stay` (requests in line) `CANCEL`;
+/// declining pairing is always `CANCEL`. With `dir/leave` it exits after
+/// its first state, like a popup the user closed; with `dir/close-failed`
+/// the user closes a failure.
 fn fake_popup(dir: &Path) -> Result<PathBuf> {
     let dir = dir.display();
     let version = skagent_popup::VERSION;
@@ -35,6 +37,7 @@ echo $$ > {dir}/pid
 echo start >> {dir}/log
 [ -e {dir}/exit ] && exit 1
 if [ -e {dir}/old-version ]; then echo "READY 1"; else echo "READY {version}"; fi
+cancel() {{ if [ -e {dir}/stay ]; then echo "CANCEL $1"; else echo "LEAVE $1"; fi; }}
 while IFS= read -r line; do
   printf '%s\n' "$line" >> {dir}/log
   seq=$(printf '%s\n' "$line" | sed -n 's/.*"seq":\([0-9]*\).*/\1/p')
@@ -48,14 +51,16 @@ while IFS= read -r line; do
   case "$line" in
     *'"name":"pin"'*)
       if [ -e {dir}/garbage ]; then echo "hunter2"
-      elif [ -e {dir}/cancel ]; then echo "CANCEL $seq"
+      elif [ -e {dir}/cancel ]; then cancel "$seq"
       else echo "PIN $seq 1234%25"; fi ;;
-    *'"name":"touch"'*|*'"name":"pair"'*)
+    *'"name":"touch"'*)
+      if [ -e {dir}/cancel ]; then cancel "$seq"; fi ;;
+    *'"name":"pair"'*)
       if [ -e {dir}/cancel ]; then echo "CANCEL $seq"; fi ;;
     *'"name":"timeout"'*)
-      if [ -e {dir}/cancel ]; then echo "CANCEL $seq"; else echo "RETRY $seq"; fi ;;
+      if [ -e {dir}/cancel ]; then cancel "$seq"; else echo "RETRY $seq"; fi ;;
     *'"name":"failed"'*)
-      if [ -e {dir}/close-failed ]; then echo "CANCEL $seq"; fi ;;
+      if [ -e {dir}/close-failed ]; then cancel "$seq"; fi ;;
   esac
 done
 echo exit >> {dir}/log"#
@@ -508,8 +513,8 @@ async fn a_popup_the_user_cancelled_in_is_never_handed_on() -> Result<()> {
     let cancelled = first.ask_pin(pin_state()).await;
     ensure!(cancelled.is_err(), "the PIN wasn't cancelled");
     drop(first);
-    // The fake goes on running, as a popup does between its CANCEL and
-    // its exit.
+    // The fake goes on running, as a popup does between its LEAVE and its
+    // exit.
     let mut second = popup.session(SOON, queued()).await?;
     second.start().await?;
     second.show_visibly(touch_state()).await?;
@@ -533,6 +538,27 @@ async fn a_popup_the_user_cancelled_in_is_never_handed_on() -> Result<()> {
     let mut next = popup.session(SOON, queued()).await?;
     next.start().await?;
     next.show(touch_state())?;
+    let text = log(dir.path());
+    ensure!(text.matches("start").count() == 1, "{text}");
+    Ok(())
+}
+
+/// A popup the user cancelled in while requests waited in line stays for
+/// them (it says `CANCEL`, not `LEAVE`): the next request takes it.
+#[tokio::test]
+async fn a_popup_cancelled_in_with_requests_in_line_is_handed_on() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("cancel"), "")?;
+    std::fs::write(dir.path().join("stay"), "")?;
+    let popup = popup(dir.path())?;
+    let mut first = popup.session(SOON, queued()).await?;
+    first.start().await?;
+    let cancelled = first.ask_pin(pin_state()).await;
+    ensure!(cancelled.is_err(), "the PIN wasn't cancelled");
+    drop(first);
+    let mut second = popup.session(SOON, queued()).await?;
+    second.start().await?;
+    second.show_visibly(touch_state()).await?;
     let text = log(dir.path());
     ensure!(text.matches("start").count() == 1, "{text}");
     Ok(())

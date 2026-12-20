@@ -9,7 +9,7 @@ use skagent_popup::{
     Batched, Caller, CommandLine, Counted, Failure, Grant, Granted, Host, Intent, Key, KeyKind,
     Message, Mistake, Queued, ReplugStep, Request, Requester, Scope, SecurityKey, State,
     TouchPolicy, UsedUp, VERSION, Wait, Warning, cancel_line, decode_message, encode_message,
-    parse_intent, pin_line, ready_line, retry_line, shown_line,
+    leave_line, parse_intent, pin_line, ready_line, retry_line, shown_line,
 };
 
 fn key() -> Key {
@@ -134,6 +134,12 @@ fn the_other_intents_parse() -> Result<()> {
         parse_intent(without_newline(retry_line(10).as_bytes()))?,
         Intent::Retry { seq: 10 }
     ));
+    ensure!(leave_line(11) == "LEAVE 11\n");
+    ensure!(matches!(
+        parse_intent(without_newline(leave_line(11).as_bytes()))?,
+        Intent::Leave { seq: 11 }
+    ));
+    ensure!(parse_intent(b"LEAVE").is_err());
     Ok(())
 }
 

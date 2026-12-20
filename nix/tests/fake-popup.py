@@ -19,7 +19,8 @@ like a user would, as the files in $SKAGENT_TEST_POPUP_DIR say:
   the moment of what it shows
 
 Like skagent-pinentry it leaves at once after it cancelled a state whose
-cancel ends the request (all but pair).
+cancel ends the request (all but pair), saying LEAVE; with requests in
+line it says CANCEL and stays for the next one.
 
 What it does is also written to stderr, which is the agent's journal: the
 events of a test, in the order they happened.
@@ -117,19 +118,28 @@ class Popup:
         self.held_touch = None
         self.ended = False
         self.left = False
+        # The requests in line, as the agent last said.
+        self.waiting = []
 
     def cancel(self, seq, name):
+        if name != "pair" and not self.waiting:
+            say(f"LEAVE {seq}")
+            event(f"cancelled seq={seq}")
+            event("the request ended: leaving")
+            self.left = True
+            return
         say(f"CANCEL {seq}")
         event(f"cancelled seq={seq}")
         if name != "pair":
-            event("the request ended: leaving")
-            self.left = True
+            event("the request ended: staying for the requests in line")
 
     def receive(self, line):
         if self.left:
             return
         log(line)
         message = json.loads(line)
+        if message["type"] in ("show", "queue"):
+            self.waiting = message["waiting"]
         if message["type"] != "show":
             return
         seq = message["seq"]
@@ -196,7 +206,7 @@ class Popup:
         if held_touch and not os.path.exists(path("hold-touch")):
             self.cancel(self.held_touch, "touch")
             self.held_touch = None
-            return True
+            return self.left
         if self.pending is not None and now >= self.until:
             seq, state = self.pending
             self.pending = None

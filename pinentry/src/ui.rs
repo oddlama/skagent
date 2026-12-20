@@ -55,6 +55,10 @@ const GROWING: Duration = Duration::from_millis(600);
 /// How long a screen that closes by itself fades out.
 const FADE_OUT: Duration = Duration::from_millis(120);
 
+/// How long keys are ignored after the next request in line took the
+/// window from one the user ended.
+const KEYS_AFTER_SWAP: Duration = Duration::from_millis(300);
+
 /// Details, open: the picture and the headline beside it.
 const DETAILS_PAD: f32 = 22.;
 /// The small picture of Details.
@@ -111,6 +115,10 @@ struct Shown {
     /// Whether cancelling it ends its request
     /// ([`State::cancel_ends_request`]).
     cancel_ends: bool,
+    /// It took the window from a request the user ended while it waited in
+    /// line: drawn whole at once, no crossfade, and keys are ignored for
+    /// [`KEYS_AFTER_SWAP`], so a repeated Esc or Enter can't land on it.
+    swapped: bool,
 }
 
 impl Shown {
@@ -180,6 +188,9 @@ pub struct Popup {
     /// When the popup began to fade out: a screen that closes by itself
     /// does, for [`FADE_OUT`]; Esc and Close leave at once.
     fading: Option<Instant>,
+    /// The state whose request the user ended while others waited in
+    /// line: the next state swaps in ([`Shown::swapped`]).
+    ended_in_line: Option<u64>,
 }
 
 impl Popup {
@@ -228,6 +239,7 @@ impl Popup {
                 blinking: false,
             },
             fading: None,
+            ended_in_line: None,
         }
     }
 
@@ -343,7 +355,12 @@ impl Popup {
         // slot.
         self.details.open &= screen.has_details() && screen.message.is_none();
         self.focused = None;
-        let before = self.shown.take().map(|shown| shown.screen);
+        let swapped = self.ended_in_line.take().is_some_and(|ended| seq > ended);
+        let before = self
+            .shown
+            .take()
+            .map(|shown| shown.screen)
+            .filter(|_| !swapped);
         self.shown = Some(Shown {
             seq,
             screen,
@@ -354,6 +371,7 @@ impl Popup {
             paused: Duration::ZERO,
             paused_since: None,
             cancel_ends: state.cancel_ends_request(),
+            swapped,
         });
         self.caret.since = Instant::now();
     }
@@ -482,18 +500,27 @@ impl Popup {
         };
         match shown.screen.close {
             Close::Cancel => {
-                self.answers
-                    .send(skagent_popup::cancel_line(shown.seq).as_bytes());
-                tracing::debug!(seq = shown.seq, "cancelled");
-                // Nothing more is shown for the request: gone at once, not
-                // once the agent closes the popup. The agent hands it to no
-                // other request.
-                if shown.cancel_ends {
+                let seq = shown.seq;
+                // Nothing more is shown for the request and nothing waits
+                // in line: gone at once, not once the agent closes the
+                // popup, which hands it to no other request. With requests
+                // in line the window stays for the next: a new one might
+                // open without the keyboard.
+                if shown.cancel_ends && (self.ended || self.waiting.is_empty()) {
+                    self.answers.send(skagent_popup::leave_line(seq).as_bytes());
+                    tracing::debug!(seq, "cancelled");
                     tracing::debug!("the request ended: leaving");
                     // Off the screen now: quitting takes GPUI a moment.
                     window.remove_window();
                     cx.quit();
                     return;
+                }
+                self.answers
+                    .send(skagent_popup::cancel_line(seq).as_bytes());
+                tracing::debug!(seq, "cancelled");
+                if shown.cancel_ends {
+                    tracing::debug!("the request ended: staying for the requests in line");
+                    self.ended_in_line = Some(seq);
                 }
             }
             Close::Close => {
@@ -505,10 +532,16 @@ impl Popup {
                     if self.ended {
                         self.end(cx);
                     }
+                } else if !self.ended && !self.waiting.is_empty() {
+                    // The next request in line takes the window.
+                    self.answers
+                        .send(skagent_popup::cancel_line(shown.seq).as_bytes());
+                    tracing::debug!(seq = shown.seq, "closed, staying for the requests in line");
+                    self.ended_in_line = Some(shown.seq);
                 } else {
                     if !self.ended {
                         self.answers
-                            .send(skagent_popup::cancel_line(shown.seq).as_bytes());
+                            .send(skagent_popup::leave_line(shown.seq).as_bytes());
                     }
                     tracing::debug!(seq = shown.seq, "closed");
                     cx.quit();
@@ -597,6 +630,16 @@ impl Popup {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Meant for the request the user just ended, not the one that took
+        // its window.
+        if self
+            .shown
+            .as_ref()
+            .is_some_and(|shown| shown.swapped && shown.since.elapsed() < KEYS_AFTER_SWAP)
+        {
+            tracing::debug!("a key right after the swap: ignored");
+            return;
+        }
         // Another key: the one for Details wasn't pressed alone.
         self.details.held = false;
         self.caret.since = Instant::now();
@@ -700,6 +743,7 @@ impl Render for Popup {
         let fade = Fade {
             before: shown.before.as_ref(),
             elapsed,
+            whole: shown.swapped,
         };
         let tween = Tween::between(fade.before, &fitted.screen);
         let state = Drawn {
@@ -862,12 +906,14 @@ struct Caret {
 struct Fade<'screen> {
     before: Option<&'screen Screen>,
     elapsed: Duration,
+    /// Drawn whole at once: it swapped in.
+    whole: bool,
 }
 
 impl Fade<'_> {
     /// The opacity of a part that is `same` as before or not.
     fn of(&self, same: impl Fn(&Screen) -> bool) -> f32 {
-        if self.before.is_some_and(same) {
+        if self.whole || self.before.is_some_and(same) {
             1.
         } else {
             fraction(self.elapsed, CROSSFADE)
@@ -2932,8 +2978,8 @@ impl Popup {
         let Some((seq, faded)) = self
             .shown
             .as_ref()
+            .filter(|shown| shown.swapped || shown.since.elapsed() >= CROSSFADE)
             .map(|shown| (shown.seq, shown.since.elapsed()))
-            .filter(|(_, faded)| *faded >= CROSSFADE)
             .filter(|_| sized)
             .filter(|(seq, _)| self.shown_due != Some(*seq))
         else {

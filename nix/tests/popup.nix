@@ -309,6 +309,26 @@ pkgs.testers.runNixOSTest {
         assert popup_log()[mark:].count("start") == 1, "the popup was started again"
         assert popup_log()[mark:].count("exit") == 1, "the popup closed in between"
 
+    with subtest("Esc with a request in line keeps the window for it"):
+        mark = len(popup_log())
+        requested = touches()
+        alice_ok("touch ${dir}/cancel-touch ${dir}/hold-touch")
+        start_sign("ended-in-line")
+        retry(lambda _last_try: touches() == requested + 1, timeout_seconds=10)
+        start_sign("next-in-line")
+        retry(lambda _last_try: [1] == [len(waiting) for waiting in queued(mark)][:1], timeout_seconds=10)
+        # Esc on the first while the second waits: CANCEL, not LEAVE, and
+        # the second takes the same window.
+        alice_ok("rm ${dir}/cancel-touch ${dir}/hold-touch")
+        finished("ended-in-line", success=False)
+        retry(lambda _last_try: touches() == requested + 2, timeout_seconds=10)
+        touch()
+        finished("next-in-line")
+        closed()
+        assert names(mark) == ["finding", "touch", "finding", "touch", "signed"], names(mark)
+        assert popup_log()[mark:].count("start") == 1, "a new popup opened for the request in line"
+        assert "fake-popup: the request ended: staying for the requests in line" in journal("skagent")
+
     with subtest("a touch timeout offers to try again with the PIN kept"):
         alice_ok("touch ${dir}/retry")
         mark = len(popup_log())

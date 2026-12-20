@@ -1023,8 +1023,18 @@ pub enum Intent {
         /// The PIN, in locked memory.
         pin: SecretBuffer,
     },
-    /// The user cancelled in state `seq`.
+    /// The user cancelled in state `seq`, and the popup stays: for `pair`,
+    /// whose request goes on, and for the requests in line, the next of
+    /// which takes the window.
     Cancel {
+        /// The state the user cancelled in.
+        seq: u64,
+    },
+    /// The user cancelled in state `seq` (or closed it), and the popup
+    /// leaves at once: nothing waits in line. It is never handed to another
+    /// request, also before it is gone. One line, so that whoever reads it
+    /// knows the popup leaves before it hears of the cancel.
+    Leave {
         /// The state the user cancelled in.
         seq: u64,
     },
@@ -1081,6 +1091,9 @@ pub fn parse_intent(line: &[u8]) -> Result<Intent> {
         b"CANCEL" => Ok(Intent::Cancel {
             seq: parse_number(rest).context("a CANCEL line without a sequence number")?,
         }),
+        b"LEAVE" => Ok(Intent::Leave {
+            seq: parse_number(rest).context("a LEAVE line without a sequence number")?,
+        }),
         b"RETRY" => Ok(Intent::Retry {
             seq: parse_number(rest).context("a RETRY line without a sequence number")?,
         }),
@@ -1115,6 +1128,12 @@ pub fn shown_line(seq: u64) -> String {
 #[must_use]
 pub fn cancel_line(seq: u64) -> String {
     format!("CANCEL {seq}\n")
+}
+
+/// The `LEAVE` line for state `seq`, with its newline.
+#[must_use]
+pub fn leave_line(seq: u64) -> String {
+    format!("LEAVE {seq}\n")
 }
 
 /// The `NOROOM` line for state `seq`, with its newline.
