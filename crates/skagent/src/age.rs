@@ -17,11 +17,11 @@
 //! known: an answer that doesn't fit is refused, not learned.
 
 use std::ffi::OsStr;
-use std::fmt::{self, Write as _};
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use signature::Verifier as _;
 use skagent_age::{Identity, Recipient};
 use skagent_fido::{AGE_PUBLIC_KEY_BYTES, AGE_RP_ID, AgeCredential, Derivation};
@@ -552,18 +552,22 @@ pub fn default_age_path(xdg_state_home: Option<&OsStr>, home: Option<&OsStr>) ->
     state_files::state_path(DEFAULT_AGE_NAME, xdg_state_home, home)
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct RememberedFile {
+    #[serde(default = "state_files::format_version")]
+    version: u32,
     #[serde(default)]
     identity: Vec<Remembered>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct Remembered {
     credential: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     credential_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     recipient: Option<String>,
 }
 
@@ -571,8 +575,7 @@ fn read_remembered(file: &Path) -> Result<Vec<AgeIdentity>> {
     let Some(text) = state_files::read(file)? else {
         return Ok(Vec::new());
     };
-    let parsed: RememberedFile =
-        toml::from_str(&text).with_context(|| format!("parsing {}", file.display()))?;
+    let parsed: RememberedFile = state_files::parse(file, &text)?;
     anyhow::ensure!(
         parsed.identity.len() <= MAX_IDENTITIES,
         "{} holds more than {MAX_IDENTITIES} identities",
@@ -616,22 +619,16 @@ fn read_remembered(file: &Path) -> Result<Vec<AgeIdentity>> {
 
 /// Replaces `file` with `known`.
 fn write_remembered(file: &Path, known: &[AgeIdentity]) -> Result<()> {
-    let mut text = HEADER.to_owned();
-    for identity in known {
-        write!(
-            text,
-            "\n[[identity]]\ncredential = \"{}\"\n",
-            hex(identity.credential.id())
-        )
-        .context("formatting the remembered age identities")?;
-        if let Some(credential_key) = &identity.credential_key {
-            writeln!(text, "credential-key = \"{}\"", hex(credential_key))
-                .context("formatting the remembered age identities")?;
-        }
-        if let Some(recipient) = &identity.recipient {
-            writeln!(text, "recipient = \"{recipient}\"")
-                .context("formatting the remembered age identities")?;
-        }
-    }
-    state_files::write(file, &text)
+    let contents = RememberedFile {
+        version: state_files::FORMAT_VERSION,
+        identity: known
+            .iter()
+            .map(|identity| Remembered {
+                credential: hex(identity.credential.id()),
+                credential_key: identity.credential_key.as_ref().map(|key| hex(key)),
+                recipient: identity.recipient.as_ref().map(ToString::to_string),
+            })
+            .collect(),
+    };
+    state_files::write(file, &state_files::text(HEADER, &contents)?)
 }

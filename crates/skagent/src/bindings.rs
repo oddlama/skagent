@@ -14,13 +14,13 @@
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::fmt::{self, Write as _};
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use skagent_fido::PairingCredential;
 
 use crate::device::DeviceIdentity;
@@ -629,19 +629,24 @@ pub fn default_bindings_path(
     state_files::state_path(DEFAULT_BINDINGS_NAME, xdg_state_home, home)
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct RememberedFile {
+    #[serde(default = "state_files::format_version")]
+    version: u32,
     #[serde(default)]
     binding: Vec<Remembered>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct Remembered {
     credential: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     serial: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pairing_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pairing_key: Option<String>,
 }
 
@@ -649,8 +654,7 @@ fn read_remembered(file: &Path) -> Result<HashMap<[u8; 32], Binding>> {
     let Some(text) = state_files::read(file)? else {
         return Ok(HashMap::new());
     };
-    let parsed: RememberedFile =
-        toml::from_str(&text).with_context(|| format!("parsing {}", file.display()))?;
+    let parsed: RememberedFile = state_files::parse(file, &text)?;
     parsed
         .binding
         .into_iter()
@@ -681,28 +685,23 @@ fn read_remembered(file: &Path) -> Result<HashMap<[u8; 32], Binding>> {
 
 /// Replaces `file` with the bindings worth remembering.
 fn write_remembered(file: &Path, entries: &HashMap<[u8; 32], Binding>) -> Result<()> {
-    let mut remembered: Vec<(String, &Binding)> = entries
+    let mut binding: Vec<Remembered> = entries
         .iter()
         .filter(|(_, binding)| binding.remembered())
-        .map(|(digest, binding)| (hex(digest), binding))
+        .map(|(digest, binding)| Remembered {
+            credential: hex(digest),
+            serial: binding.serial,
+            pairing_id: binding.pairing.as_ref().map(|pairing| hex(&pairing.id)),
+            pairing_key: binding
+                .pairing
+                .as_ref()
+                .map(|pairing| hex(&pairing.public_key)),
+        })
         .collect();
-    remembered.sort_by(|left, right| left.0.cmp(&right.0));
-    let mut text = HEADER.to_owned();
-    for (credential, binding) in remembered {
-        write!(text, "\n[[binding]]\ncredential = \"{credential}\"\n")
-            .context("formatting the remembered bindings")?;
-        if let Some(serial) = binding.serial {
-            writeln!(text, "serial = {serial}").context("formatting the remembered bindings")?;
-        }
-        if let Some(pairing) = &binding.pairing {
-            writeln!(
-                text,
-                "pairing-id = \"{}\"\npairing-key = \"{}\"",
-                hex(&pairing.id),
-                hex(&pairing.public_key)
-            )
-            .context("formatting the remembered bindings")?;
-        }
-    }
-    state_files::write(file, &text)
+    binding.sort_by(|left, right| left.credential.cmp(&right.credential));
+    let contents = RememberedFile {
+        version: state_files::FORMAT_VERSION,
+        binding,
+    };
+    state_files::write(file, &state_files::text(HEADER, &contents)?)
 }

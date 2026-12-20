@@ -7,7 +7,8 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
 use anyhow::{Context as _, Result, ensure};
-use skagent::state_files::{read, write};
+use serde::{Deserialize, Serialize};
+use skagent::state_files::{FORMAT_VERSION, parse, read, text, write};
 
 /// The names in `directory`, sorted.
 fn names(directory: &Path) -> Result<Vec<String>> {
@@ -94,5 +95,69 @@ fn concurrent_writers_never_mix() -> Result<()> {
     );
     let names = names(directory.path())?;
     ensure!(names == ["bindings.toml"], "left behind: {names:?}");
+    Ok(())
+}
+
+/// A state file's shape, as the stores declare theirs.
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Entries {
+    #[serde(default = "first")]
+    version: u32,
+    #[serde(default)]
+    entry: Vec<Entry>,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    comment: String,
+}
+
+fn first() -> u32 {
+    FORMAT_VERSION
+}
+
+#[test]
+fn a_file_from_before_versions_is_of_the_first() -> Result<()> {
+    let file = Path::new("keys.toml");
+    let read: Entries = parse(file, "# skagent\n\n[[entry]]\ncomment = \"a\"\n")?;
+    ensure!(read.version == 1 && read.entry.len() == 1);
+    let read: Entries = parse(file, "version = 1\n")?;
+    ensure!(read.entry.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_file_of_another_version_is_refused() -> Result<()> {
+    let refused = parse::<Entries>(Path::new("ssh.toml"), "version = 2\n\n[[entry]]\nnew = 1\n")
+        .err()
+        .context("read a newer file")?;
+    let said = format!("{refused:#}");
+    ensure!(said.contains("format version 2"), "{said}");
+    Ok(())
+}
+
+/// What a key comment may hold comes back as it was: quotes, backslashes,
+/// line breaks and other controls.
+#[test]
+fn what_is_written_reads_back_as_it_was() -> Result<()> {
+    let written = Entries {
+        version: FORMAT_VERSION,
+        entry: vec![
+            Entry {
+                comment: "plain".to_owned(),
+            },
+            Entry {
+                comment: "\"quoted\" \\ back\nslash\ttab\u{1b}[31m\u{7f}".to_owned(),
+            },
+        ],
+    };
+    let header = "# skagent's test file\n# two lines\n";
+    let text = text(header, &written)?;
+    ensure!(text.starts_with(header), "{text}");
+    ensure!(text.contains("version = 1"), "{text}");
+    let read: Entries = parse(Path::new("test.toml"), &text)?;
+    ensure!(read == written, "{read:?}");
     Ok(())
 }

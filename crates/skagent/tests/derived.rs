@@ -1742,6 +1742,21 @@ fn a_file_changed_under_the_agent_is_kept() -> Result<()> {
     Ok(())
 }
 
+/// A file of a format this skagent doesn't know, from a newer one, is kept
+/// as it is, and no key is made: it may hold keys this one can't read.
+#[test]
+fn a_file_of_a_newer_format_is_kept() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let file = directory.path().join("ssh.toml");
+    let newer = "version = 2\n\n[[key]]\nsomething-new = true\n";
+    std::fs::write(&file, newer)?;
+    let mut known = DerivedKeys::remembered_in(file.clone());
+    ensure!(known.all().is_empty() && known.check_room().is_err());
+    ensure!(known.add(key(1, None)?).is_err());
+    ensure!(std::fs::read_to_string(&file)? == newer);
+    Ok(())
+}
+
 /// An agent with no place for the file makes no key: one that isn't
 /// written down is lost with the agent.
 #[test]

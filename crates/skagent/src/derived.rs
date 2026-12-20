@@ -38,13 +38,13 @@
 pub mod host_check;
 
 use std::ffi::OsStr;
-use std::fmt::{self, Write as _};
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use hkdf::Hkdf;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use signature::RandomizedSigner as _;
 use signature::Signer as _;
@@ -58,7 +58,7 @@ use ssh_agent_lib::ssh_key::{HashAlg, PublicKey, Signature};
 use zeroize::Zeroizing;
 
 use crate::pin_cache::{CredentialKey, KeyId};
-use crate::state_files::{self, hex, parse_hex, toml_string};
+use crate::state_files::{self, hex, parse_hex};
 
 /// The file's name in `$XDG_STATE_HOME/skagent`.
 pub const DEFAULT_SSH_NAME: &str = "ssh.toml";
@@ -1760,14 +1760,16 @@ pub fn default_ssh_path(xdg_state_home: Option<&OsStr>, home: Option<&OsStr>) ->
     state_files::state_path(DEFAULT_SSH_NAME, xdg_state_home, home)
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct RememberedFile {
+    #[serde(default = "state_files::format_version")]
+    version: u32,
     #[serde(default)]
     key: Vec<Remembered>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct Remembered {
     credential: String,
@@ -1775,16 +1777,18 @@ struct Remembered {
     public_key: String,
     comment: String,
     /// Removed, and kept to recover it.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     removed: bool,
     /// Added from the configuration, and not yet derived.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     unverified: bool,
+    /// The PCR the boot state is of: 7, another only for tests.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    boot_pcr: Option<u8>,
     /// For a key bound to the boot state: the PCR's value when it was
     /// made, in hex.
+    #[serde(skip_serializing_if = "Option::is_none")]
     boot_state: Option<String>,
-    /// The PCR that value is of: 7, another only for tests.
-    boot_pcr: Option<u8>,
 }
 
 /// The keys in `file`, known and removed, checked like keys added one by
@@ -1793,8 +1797,7 @@ fn read_remembered(file: &Path) -> Result<(Vec<DerivedKey>, Vec<DerivedKey>, Opt
     let Some(text) = state_files::read(file)? else {
         return Ok((Vec::new(), Vec::new(), None));
     };
-    let parsed: RememberedFile =
-        toml::from_str(&text).with_context(|| format!("parsing {}", file.display()))?;
+    let parsed: RememberedFile = state_files::parse(file, &text)?;
     ensure!(
         parsed.key.len() <= MAX_KEYS,
         "{} holds more than {MAX_KEYS} keys",
@@ -1855,41 +1858,30 @@ fn read_remembered(file: &Path) -> Result<(Vec<DerivedKey>, Vec<DerivedKey>, Opt
 
 /// The file that remembers `known` and `removed`.
 fn remembered_text(known: &[DerivedKey], removed: &[DerivedKey]) -> Result<String> {
-    let mut text = HEADER.to_owned();
-    for (key, removed) in known
+    let key = known
         .iter()
         .map(|key| (key, false))
         .chain(removed.iter().map(|key| (key, true)))
-    {
-        let public = PublicKey::new(key.key_data(), "")
-            .to_openssh()
-            .context("encoding a derived key's public key")?;
-        write!(
-            text,
-            "\n[[key]]\ncredential = \"{}\"\ncredential-key = \"{}\"\npublic-key = {}\ncomment = {}\n",
-            hex(key.credential.id()),
-            hex(&key.credential_key),
-            toml_string(&public),
-            toml_string(&key.comment())
-        )
-        .context("formatting the remembered derived keys")?;
-        if removed {
-            text.push_str("removed = true\n");
-        }
-        if !key.verified {
-            text.push_str("unverified = true\n");
-        }
-        if let Some(boot) = key.boot {
-            writeln!(
-                text,
-                "boot-pcr = {}\nboot-state = \"{}\"",
-                boot.pcr,
-                hex(&boot.value)
-            )
-            .context("formatting the remembered derived keys")?;
-        }
-    }
-    Ok(text)
+        .map(|(key, removed)| {
+            Ok(Remembered {
+                credential: hex(key.credential.id()),
+                credential_key: hex(&key.credential_key),
+                public_key: PublicKey::new(key.key_data(), "")
+                    .to_openssh()
+                    .context("encoding a derived key's public key")?,
+                comment: key.comment(),
+                removed,
+                unverified: !key.verified,
+                boot_pcr: key.boot.map(|boot| boot.pcr),
+                boot_state: key.boot.map(|boot| hex(&boot.value)),
+            })
+        })
+        .collect::<Result<_>>()?;
+    let contents = RememberedFile {
+        version: state_files::FORMAT_VERSION,
+        key,
+    };
+    state_files::text(HEADER, &contents)
 }
 
 /// The extension `skagent ssh new` asks the agent with, on the socket for

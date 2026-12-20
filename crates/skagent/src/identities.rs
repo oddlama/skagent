@@ -10,12 +10,12 @@
 //! Time is always passed in as `now`, so expiry is deterministic in tests.
 
 use std::ffi::OsStr;
-use std::fmt::{self, Write as _};
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use skagent_fido::ResidentCredential;
 use ssh_agent_lib::proto::{
     Extension, Identity, KeyConstraint, PrivateCredential, PublicCredential,
@@ -28,7 +28,7 @@ use crate::destination::{
     DestinationConstraint, RESTRICT_DESTINATION_CONSTRAINT, parse_destination_constraints,
 };
 use crate::display::{self, MAX_NAME_CHARS};
-use crate::state_files::{self, hex, parse_hex, toml_string};
+use crate::state_files::{self, hex, parse_hex};
 
 /// The file's name in `$XDG_STATE_HOME/skagent`.
 pub const DEFAULT_KEYS_NAME: &str = "keys.toml";
@@ -591,14 +591,16 @@ pub fn default_keys_path(xdg_state_home: Option<&OsStr>, home: Option<&OsStr>) -
     state_files::state_path(DEFAULT_KEYS_NAME, xdg_state_home, home)
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct KeysFile {
+    #[serde(default = "state_files::format_version")]
+    version: u32,
     #[serde(default)]
     key: Vec<RememberedKey>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct RememberedKey {
     public_key: String,
@@ -612,8 +614,7 @@ fn read_keys(file: &Path) -> Result<Vec<SkIdentity>> {
     let Some(text) = state_files::read(file)? else {
         return Ok(Vec::new());
     };
-    let parsed: KeysFile =
-        toml::from_str(&text).with_context(|| format!("parsing {}", file.display()))?;
+    let parsed: KeysFile = state_files::parse(file, &text)?;
     ensure!(
         parsed.key.len() <= MAX_REMEMBERED_KEYS,
         "more than {MAX_REMEMBERED_KEYS} keys"
@@ -661,20 +662,22 @@ fn read_keys(file: &Path) -> Result<Vec<SkIdentity>> {
 }
 
 fn write_keys(file: &Path, identities: &[SkIdentity]) -> Result<()> {
-    let mut text = KEYS_HEADER.to_owned();
-    for identity in identities {
-        let public = PublicKey::new(identity.key_data(), "")
-            .to_openssh()
-            .context("encoding a public key")?;
-        writeln!(
-            text,
-            "\n[[key]]\npublic-key = {}\nflags = {}\nkey-handle = \"{}\"\ncomment = {}",
-            toml_string(&public),
-            identity.flags,
-            hex(&identity.key_handle),
-            toml_string(&identity.comment)
-        )
-        .context("formatting the remembered keys")?;
-    }
-    state_files::write(file, &text)
+    let key = identities
+        .iter()
+        .map(|identity| {
+            Ok(RememberedKey {
+                public_key: PublicKey::new(identity.key_data(), "")
+                    .to_openssh()
+                    .context("encoding a public key")?,
+                flags: identity.flags,
+                key_handle: hex(&identity.key_handle),
+                comment: identity.comment.clone(),
+            })
+        })
+        .collect::<Result<_>>()?;
+    let contents = KeysFile {
+        version: state_files::FORMAT_VERSION,
+        key,
+    };
+    state_files::write(file, &state_files::text(KEYS_HEADER, &contents)?)
 }

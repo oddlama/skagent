@@ -13,6 +13,53 @@ use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, anyhow, ensure};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+/// The format of every state file, in its `version` key. A file without one
+/// is of this format: all were before it was written down. A file of
+/// another is refused like one that can't be read: what this skagent
+/// doesn't know of it, it would drop.
+pub const FORMAT_VERSION: u32 = 1;
+
+/// [`FORMAT_VERSION`], for serde's `default` of a file's `version`.
+pub(crate) fn format_version() -> u32 {
+    FORMAT_VERSION
+}
+
+/// `text`, what `file` holds, as `T`, if it is of [`FORMAT_VERSION`].
+///
+/// # Errors
+///
+/// Returns an error if `text` isn't TOML, is of another format version, or
+/// isn't a `T`.
+pub fn parse<T: DeserializeOwned>(file: &Path, text: &str) -> Result<T> {
+    /// The version alone, whatever else the file holds.
+    #[derive(serde::Deserialize)]
+    struct Format {
+        #[serde(default = "format_version")]
+        version: u32,
+    }
+    let Format { version } =
+        toml::from_str(text).with_context(|| format!("parsing {}", file.display()))?;
+    ensure!(
+        version == FORMAT_VERSION,
+        "{} is of format version {version}, and this skagent reads {FORMAT_VERSION} only: \
+         written by a newer one?",
+        file.display()
+    );
+    toml::from_str(text).with_context(|| format!("parsing {}", file.display()))
+}
+
+/// The text of a state file: `header` (comments), then `contents` as TOML.
+///
+/// # Errors
+///
+/// Returns an error if `contents` can't be written as TOML.
+pub fn text<T: Serialize>(header: &str, contents: &T) -> Result<String> {
+    let body = toml::to_string(contents).context("writing a state file as TOML")?;
+    Ok(format!("{header}\n{body}"))
+}
 
 /// Where skagent's file `name` lives: `$XDG_STATE_HOME/skagent/name`, else
 /// `$HOME/.local/state/skagent/name`.
@@ -165,25 +212,4 @@ pub(crate) fn parse_fixed<const N: usize>(text: &str) -> Result<[u8; N]> {
     parse_hex(text, N)?
         .try_into()
         .map_err(|bytes: Vec<u8>| anyhow!("{} bytes instead of {N}", bytes.len()))
-}
-
-/// `text` as a TOML basic string, quotes included: backslashes, quotes and
-/// control characters escaped.
-pub(crate) fn toml_string(text: &str) -> String {
-    let mut quoted = String::with_capacity(text.len().saturating_add(2));
-    quoted.push('"');
-    for character in text.chars() {
-        match character {
-            '"' => quoted.push_str("\\\""),
-            '\\' => quoted.push_str("\\\\"),
-            '\t' => quoted.push(character),
-            control if control.is_control() => {
-                // Writing to a String can't fail.
-                let _ = write!(quoted, "\\u{:04X}", u32::from(control));
-            }
-            other => quoted.push(other),
-        }
-    }
-    quoted.push('"');
-    quoted
 }
