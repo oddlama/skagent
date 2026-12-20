@@ -319,7 +319,7 @@ pub enum Tone {
 /// The keys loaded, as tiles.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Loaded {
-    /// Up to [`MAX_LOADED`].
+    /// Up to `MAX_LOADED`.
     pub glyphs: Vec<Glyph>,
     /// How many more there are.
     pub more: usize,
@@ -634,7 +634,7 @@ pub enum Picture {
     One(Tile),
     /// Several, any of which will do, or which blink to be touched.
     Several {
-        /// Up to [`MAX_TILES`].
+        /// Up to `MAX_TILES`.
         faces: Vec<Face>,
         /// Those not shown, as a `+N` tile.
         more: usize,
@@ -1178,7 +1178,7 @@ fn one(security_key: Option<&SecurityKey>, frame: Frame, badge: Option<Badge>) -
     })
 }
 
-/// Several security keys: up to [`MAX_TILES`], else two and `+N`.
+/// Several security keys: up to `MAX_TILES`, else two and `+N`.
 fn several(faces: Vec<Face>, dashed: bool) -> Picture {
     if faces.len() <= MAX_TILES {
         return Picture::Several {

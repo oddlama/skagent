@@ -15,7 +15,7 @@
 //! reader when any subscription queue is full, which would also stall the
 //! reply to a method call made from inside the loop. So the calls made
 //! there (session ownership, the sleep inhibitor after resuming) are
-//! bounded by [`CALL_IN_LOOP_TIMEOUT`], and proxies don't cache properties
+//! bounded by `CALL_IN_LOOP_TIMEOUT`, and proxies don't cache properties
 //! (caching adds a match rule and a `GetAll` round trip per proxy). A
 //! timed-out inhibitor ends the watch like a lost connection: caching stays
 //! off until the next attempt succeeds.

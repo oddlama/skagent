@@ -147,7 +147,7 @@ pub fn resolved(wanted: &[Wanted], listed: &[KeyData]) -> Result<Vec<KeyData>> {
         .collect()
 }
 
-/// What git takes from [`gpg.ssh.defaultKeyCommand`]: `key::` and the key.
+/// What git takes from `gpg.ssh.defaultKeyCommand`: `key::` and the key.
 #[must_use]
 pub fn for_git(key: &KeyData) -> String {
     let line = PublicKey::from(key.clone())

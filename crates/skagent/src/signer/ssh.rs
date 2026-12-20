@@ -851,7 +851,7 @@ impl Signer {
     /// what its grant covers with the seed it holds, without a touch.
     /// Otherwise the security key derives its secret (the PIN, a touch),
     /// the key is derived from it, checked, signs and is wiped, unless the
-    /// request offered to unlock it ([`Signer::unlock_offer`]) and the user
+    /// request offered to unlock it (`Signer::unlock_offer`) and the user
     /// saw that: then it is held. The PIN of its credential is cached under
     /// the strictest of its keys' policies, whatever this one's is.
     /// `may_hold`: whether this agent may hold seeds, see

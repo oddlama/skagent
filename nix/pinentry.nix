@@ -99,9 +99,12 @@ rustPlatform.buildRustPackage (
     dontPatchELF = true;
 
     passthru = {
-      # The workspace's lints over every target, warnings denied as above.
+      # The workspace's lints over every target, warnings denied as above;
+      # then its documentation, without a warning (broken or private links),
+      # from what clippy compiled of the dependencies.
       clippy = cargoCheck "clippy" ''
         cargo clippy --all-targets --offline --locked
+        RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --offline --locked
       '';
       # Every crate linked into the popup is permissively licensed.
       licenses = cargoCheck "licenses" ''

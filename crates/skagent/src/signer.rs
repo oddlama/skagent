@@ -539,7 +539,7 @@ impl LastWord {
 }
 
 /// One of several keys, any of which will do: for `skagent
-/// git-signing-key` ([`Signer::any_at_hand`]), and the keys ssh offers
+/// git-signing-key` (`Signer::any_at_hand`), and the keys ssh offers
 /// after the one a login asks for ([`Connection::next`]).
 #[derive(Debug, Clone)]
 pub struct Candidate {

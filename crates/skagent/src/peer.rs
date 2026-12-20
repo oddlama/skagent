@@ -845,7 +845,7 @@ fn in_front(wrapper: &[String], runs: &[String]) -> Vec<String> {
 }
 
 /// `command`, every word made safe to show and the whole bounded: at most
-/// [`MAX_COMMAND_WORDS`] words, the last `…` if there were more. A word in
+/// `MAX_COMMAND_WORDS` words, the last `…` if there were more. A word in
 /// `home` starts with `~`, as a shell's prompt has it.
 #[must_use]
 pub fn sanitized(command: &CommandLine, home: Option<&Path>) -> CommandLine {

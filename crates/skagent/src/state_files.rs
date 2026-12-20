@@ -3,7 +3,7 @@
 //! Nothing in them is secret. They're written privately (0600, in a 0700
 //! directory) to a new file of a name of its own, which is then renamed over
 //! the old one, and the directory synced: a crash leaves the old file or the
-//! new one, and once [`write`] returned, the new one.
+//! new one, and once [`write()`] returned, the new one.
 
 use std::ffi::OsStr;
 use std::fmt::Write as _;

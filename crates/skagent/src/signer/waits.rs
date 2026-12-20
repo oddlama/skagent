@@ -208,12 +208,12 @@ impl Signer {
     }
 
     /// Which of `identities` (in the order the user prefers them) is at
-    /// hand, see [`Signer::any_at_hand`]. The popup closes a moment later
+    /// hand, see `Signer::any_at_hand`. The popup closes a moment later
     /// unless the signature that follows takes it.
     ///
     /// # Errors
     ///
-    /// Returns an error where [`Signer::any_at_hand`] does.
+    /// Returns an error where `Signer::any_at_hand` does.
     pub async fn key_at_hand(
         &self,
         identities: &[SkIdentity],

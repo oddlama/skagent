@@ -71,7 +71,7 @@ const DEBUG_VARIABLE: &str = "TSS2_LOG";
 const SELECT: PcrSelectSize = PcrSelectSize::ThreeOctets;
 
 /// A PCR of the SHA-256 bank a key can be bound to: one that a selection of
-/// [`SELECT`] octets holds.
+/// `SELECT` octets holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pcr(u8);
 

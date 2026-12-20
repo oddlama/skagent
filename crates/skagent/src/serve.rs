@@ -198,7 +198,7 @@ fn remembered() -> (IdentityStore, AgeIdentities, DerivedKeys) {
     remembered_at(state_home.as_deref(), home.as_deref())
 }
 
-/// [`remembered`] for `XDG_STATE_HOME` `state_home` and `HOME` `home`.
+/// `remembered` for `XDG_STATE_HOME` `state_home` and `HOME` `home`.
 /// Without either as an absolute path, keys and age identities aren't
 /// remembered across restarts, and no derived key is made: its file is the
 /// only thing that recovers it.

@@ -132,6 +132,32 @@
             ];
           };
 
+          # `command` on the crates' sources with `toolchain`, outside of
+          # nci: for checks that need another toolchain or another cargo
+          # command. The toolchain and crane come from what nci pins.
+          cargoCommand =
+            {
+              name,
+              toolchain,
+              command,
+            }:
+            let
+              craneLib = (import inputs.nci.inputs.crane { inherit pkgs; }).overrideToolchain (_: toolchain);
+            in
+            craneLib.mkCargoDerivation (
+              systemLibraries
+              // {
+                pname = "skagent-${name}";
+                version = "0.1.0";
+                src = cargoSource;
+                cargoArtifacts = null;
+                cargoVendorDir = craneLib.vendorCargoDeps { cargoLock = ./Cargo.lock; };
+                buildPhaseCargoCommand = command;
+                installPhaseCommand = "touch $out";
+                doInstallCargoArtifacts = false;
+              }
+            );
+
           # skagent-pinentry (GPUI): linked against at build time ...
           pinentryLibraries = [
             pkgs.fontconfig
@@ -438,28 +464,24 @@
               # with, and which the checks above (on the pinned toolchain)
               # don't show: clippy's incompatible_msrv knows the standard
               # library's APIs, not the language. Compiled, not linted: a
-              # lint the older compiler doesn't know isn't a failure. The
-              # toolchain and crane come from what nci pins.
+              # lint the older compiler doesn't know isn't a failure.
               msrv =
                 let
                   promised = (lib.importTOML ./Cargo.toml).workspace.package.rust-version;
                   release = if lib.length (lib.splitVersion promised) == 2 then "${promised}.0" else promised;
-                  toolchain = (inputs.nci.inputs.rust-overlay.lib.mkRustBin { } pkgs).stable.${release}.minimal;
-                  craneLib = (import inputs.nci.inputs.crane { inherit pkgs; }).overrideToolchain (_: toolchain);
                 in
-                craneLib.mkCargoDerivation (
-                  systemLibraries
-                  // {
-                    pname = "skagent-msrv";
-                    version = release;
-                    src = cargoSource;
-                    cargoArtifacts = null;
-                    cargoVendorDir = craneLib.vendorCargoDeps { cargoLock = ./Cargo.lock; };
-                    buildPhaseCargoCommand = "cargo check --workspace --all-targets --locked --offline";
-                    installPhaseCommand = "touch $out";
-                    doInstallCargoArtifacts = false;
-                  }
-                );
+                cargoCommand {
+                  name = "msrv";
+                  toolchain = (inputs.nci.inputs.rust-overlay.lib.mkRustBin { } pkgs).stable.${release}.minimal;
+                  command = "cargo check --workspace --all-targets --locked --offline";
+                };
+              # The documentation `cargo doc` makes of every crate, without a
+              # warning: no link that is broken or leads to a private item.
+              docs = cargoCommand {
+                name = "docs";
+                toolchain = config.nci.toolchains.mkBuild pkgs;
+                command = ''RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked --offline'';
+              };
               # The GitHub workflows, their shell steps through shellcheck.
               workflows =
                 pkgs.runCommand "skagent-workflows"
