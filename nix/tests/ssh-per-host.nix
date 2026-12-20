@@ -1,17 +1,17 @@
 # Per-host derived SSH keys, end to end with swtpm: two machines, each with
 # a TPM of its own, and one virtual security key, whose state is copied
-# from the first to the second. `skagent ssh new --host` makes keys with
+# from the first to the second. `skagent ssh new --host-secure-boot` uses
 # this machine's TPM: stock ssh logs in with them, an unlocked one holds
 # its seed, and the TPM gives the same keys after a restart. On the other
-# machine the same security key derives the same portable key and another
-# per-host one. Nothing is asked of the security key with TSS2_LOG set or
+# machine the same security key recovers the portable key but neither
+# per-host key. Nothing is asked of the security key with TSS2_LOG set or
 # without access to the TPM, and a cleared TPM gives other keys.
 #
-# The VMs have no Secure Boot: the agents bind `--host` keys to the
+# The VMs have no Secure Boot: the agents bind `--host-secure-boot` keys to the
 # resettable PCR 16 instead of PCR 7 (`--tpm-boot-pcr-for-tests`), which the
 # test extends to stand for another boot. Then such a key is refused before
 # anything is asked, and a key of `--host-any-boot` goes on. An
-# agent without the override makes no `--host` key without Secure Boot.
+# agent without the override refuses when it can't verify Secure Boot.
 {
   pkgs,
   package,
@@ -201,16 +201,27 @@ pkgs.testers.runNixOSTest {
         # PCR 16 at its reset value, as PCR 7 where the firmware measures
         # nothing.
         before = counts(here)
-        status, out = alice(here, "skagent ssh new --host --create-credential --comment unmeasured")
-        assert status != 0 and "measures nothing" in out, out
+        status, out = alice(here, "skagent ssh new --host-secure-boot --create-credential --comment unmeasured")
+        assert status != 0 and "measured nothing into PCR 16" in out, out
+        assert out.startswith("warning: This key needs this TPM") and "permanently" in out, out
         assert counts(here) == before, (before, counts(here))
         assert "measured nothing into PCR 16" in journal(here, "skagent")
         for m in [here, there]:
             measured(m)
 
+    with subtest("a missing credential asks to add a flag, not to make a portable key"):
+        before = counts(here)
+        status, out = alice(here, "skagent ssh new --host-secure-boot --type mldsa44-ed25519")
+        assert status != 0 and "repeat the same command with `--create-credential` added" in out, out
+        assert "skagent ssh new --create-credential" not in out, out
+        assert counts(here) == (before[0] + 1, before[1]), counts(here)
+
     with subtest("a per-host key takes the PIN and two touches, and its descriptor says so"):
         before = counts(here)
-        line = made(here, "skagent ssh new --host --create-credential --comment here", 2, rf"{host_touch} here")
+        status, out = touching(here, "skagent ssh new --host-secure-boot --create-credential --comment here", 2)
+        assert status == 0 and out.startswith("warning: This key needs this TPM"), out
+        assert "complete public key line" in out and "second authorized machine" in out, out
+        line = next(printed for printed in out.splitlines() if re.fullmatch(rf"{host_touch} here", printed))
         assert counts(here) == (before[0] + 1, before[1] + 2), (before, counts(here))
         alice_ok(here, f"echo {shlex.quote(line)} > ~/host.pub")
         portable = made(
@@ -219,7 +230,7 @@ pkgs.testers.runNixOSTest {
         alice_ok(here, f"echo {shlex.quote(portable)} > ~/portable.pub")
         held = made(
             here,
-            "skagent ssh new --host --type mldsa44-ed25519 --policy unlocked --comment held",
+            "skagent ssh new --host-secure-boot --type mldsa44-ed25519 --policy unlocked --comment held",
             1,
             r"ssh-mldsa44-ed25519 AAAA\S+ skagent:v1:host:unlocked:mldsa44-ed25519:[0-9a-f]{32} held",
         )
@@ -256,13 +267,14 @@ pkgs.testers.runNixOSTest {
         before = counts(here)
         status, out = touching(here, "skagent ssh new --host-any-boot --comment anyboot", 1)
         assert status == 0, out
-        assert "warning: This key isn't bound to this machine's Secure Boot state" in out, out
+        assert out.startswith("warning: This key isn't bound to this machine's Secure Boot state"), out
+        assert "portable key on a second security key" in out, out
         any_boot = [printed for printed in out.splitlines() if re.fullmatch(rf"{any_boot_touch} anyboot", printed)]
         assert len(any_boot) == 1, out
         # Making a key asks for the PIN, cached or not.
         assert counts(here) == (before[0] + 1, before[1] + 1), (before, counts(here))
         alice_ok(here, f"echo {shlex.quote(any_boot[0])} > ~/anyboot.pub && cat ~/anyboot.pub >> ~/.ssh/authorized_keys")
-        # Both --host keys are remembered with the boot state they were
+        # Both PCR-bound keys are remembered with the boot state they were
         # made in, the one of any boot without.
         remembered = alice_ok(here, "cat ~/.local/state/skagent/ssh.toml")
         assert remembered.count("boot-state = ") == 2, remembered
@@ -287,21 +299,53 @@ pkgs.testers.runNixOSTest {
         assert counts(here) == (before[0], before[1] + 1), (before, counts(here))
         stop_agent(here, "skagent-again")
 
-    with subtest("without Secure Boot no --host key is made, before anything is asked"):
+    with subtest("check-host compares local records without the agent, a PIN or a touch"):
+        before = counts(here)
+        observed = alice_ok(here, "skagent ssh check-host")
+        assert "TPM access: allowed" in observed and "Secure Boot: unknown" in observed, observed
+        assert observed.count("test PCR (not compared)") == 2 and "any boot" in observed, observed
+        assert "portable" not in observed and counts(here) == before, observed
+        assert alice_ok(here, "cat ~/.local/state/skagent/ssh.toml") == remembered
+
+    with subtest("missing EFI data prevents creation and fresh recovery, without recommending any boot"):
+        state = "~/.local/state/skagent/ssh.toml"
+        alice_ok(here, f"mv {state} ~/original.toml")
         start_agent(here, "skagent-no-override", test_pcr=False)
         units["here"].append("skagent-no-override")
         before = counts(here)
-        status, out = alice(here, "skagent ssh new --host --comment nothing")
-        assert status != 0, out
-        assert "doesn't boot with Secure Boot" in out and "--host-any-boot" in out, out
-        assert "this machine doesn't boot with Secure Boot" in journal(here, "skagent-no-override")
+        for action in ["new --host-secure-boot --comment nothing", f"recover {shlex.quote(line)}"]:
+            status, out = alice(here, f"skagent ssh {action}")
+            assert status != 0 and "can't verify Secure Boot" in out, out
+            assert "--host-any-boot" not in out and "Secure Boot is disabled" not in out, out
+        assert "can't verify Secure Boot" in journal(here, "skagent-no-override")
         assert counts(here) == before, (before, counts(here))
-        assert not [listed for listed in alice_ok(here, "skagent ssh list").splitlines() if listed.endswith(" nothing")]
-        # Nor recovered from a descriptor this machine never knew.
-        status, out = alice(here, "skagent ssh recover skagent:v1:host:touch:" + "ab" * 16)
-        assert status != 0 and "so nothing was recovered" in out, out
-        assert counts(here) == before, (before, counts(here))
+        assert "ssh-ed25519" not in alice_ok(here, "skagent ssh list")
         stop_agent(here, "skagent-no-override")
+
+    with subtest("the original machine checks a supplied or configured line, then remembers the identity"):
+        fp = alice_ok(here, "ssh-keygen -lf ~/anyboot.pub").split()[1]
+        config = f'[keys."{fp}"]\nderived = "{any_boot[0]}"\n'
+        alice_ok(here, f"mkdir -p ~/.config/skagent; printf %s {shlex.quote(config)} > ~/.config/skagent/config.toml")
+        start_agent(here, "skagent-recover")
+        units["here"].append("skagent-recover")
+        before = counts(here)
+        different = " ".join(portable.split()[:2] + any_boot[0].split()[2:])
+        status, out = alice(here, f"skagent ssh recover {shlex.quote(different)}")
+        assert status != 0 and "public keys don't match" in out and counts(here) == before, out
+        another_boot(here)
+        status, out = touching(here, f"skagent ssh recover {shlex.quote(line)}", 1)
+        assert status != 0 and "public keys don't match" in out, out
+        assert line.split()[2] not in alice_ok(here, "skagent ssh list")
+        boot_as_before(here)
+        for original, argument in [(line, line), (any_boot[0], any_boot[0].split()[2])]:
+            status, out = touching(here, f"skagent ssh recover {shlex.quote(argument)}", 1)
+            assert status == 0 and original in out.splitlines(), out
+        alice_ok(here, "ssh-add -d ~/host.pub")
+        before = counts(here)
+        assert alice_ok(here, f"skagent ssh recover {line.split()[2]} 2>/dev/null").strip() == line
+        assert counts(here) == before, counts(here)
+        stop_agent(here, "skagent-recover")
+        alice_ok(here, f"rm ~/.config/skagent/config.toml; mv ~/original.toml {state}")
 
     with subtest("skagent new without Secure Boot offers a key of any boot, warns when it is chosen, and goes back"):
         start_agent(here, "skagent-wizard", test_pcr=False)
@@ -322,13 +366,35 @@ pkgs.testers.runNixOSTest {
         keys = " ".join(shlex.quote(part) for answer in answers for part in answer)
         status, out = touching(here, f"pty-keys {keys} -- skagent new", 1)
         assert status == 0, out
-        assert "This machine doesn't use Secure Boot" in out and "Only this one, however it boots" in out, out
-        assert "Only this one (" not in out and "Only this one\n" not in out, out
+        assert "can't verify Secure Boot" in out and "Only this machine, however it boots" in out, out
+        assert "Only this machine, in its current Secure Boot state" not in out, out
         # Warned each time it was chosen, the first time gone back from.
-        assert out.count("This key won't notice if this machine is booted another way") == 2, out
+        assert out.count("This key isn't bound to this machine's Secure Boot state") == 2, out
+        assert "--host-any-boot" in out and "second authorized machine" in out, out
         listed = alice_ok(here, "skagent ssh list")
         assert re.search(r"skagent:v1:host-any-boot:touch:[0-9a-f]{32} wizard-any-boot", listed), listed
         stop_agent(here, "skagent-wizard")
+
+    with subtest("the bound choice warns and offers to go back before making a host key"):
+        # Only the wizard sees a synthetic UEFI variable in its own mount
+        # namespace. The agent independently checks the measured PCR 16.
+        start_agent(here, "skagent-wizard-bound")
+        units["here"].append("skagent-wizard-bound")
+        efi = "/run/firmware/efi/efivars"
+        variable = f"{efi}/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"
+        here.succeed(f"mkdir -p {efi}; printf '\\006\\000\\000\\000\\001' > {variable}")
+        here.succeed("touch ${touchFile}")
+        out = here.succeed(
+            "systemd-run --quiet --pipe --wait --uid=alice -p BindReadOnlyPaths=/run/firmware:/sys/firmware"
+            " --setenv SKAGENT_AGE_SOCKET=${ageSocket}"
+            f" /run/current-system/sw/bin/pty-keys {keys.replace('wizard-any-boot', 'wizard-bound')}"
+            " -- /run/current-system/sw/bin/skagent new"
+        )
+        assert "Only this machine, in its current Secure Boot state" in out, out
+        assert out.count("This key needs this TPM") == 2 and "permanently" in out, out
+        assert "--host-secure-boot" in out and "second authorized machine" in out, out
+        assert re.search(rf"{host_touch} wizard-bound", alice_ok(here, "skagent ssh list")), out
+        stop_agent(here, "skagent-wizard-bound")
 
     with subtest("with TSS2_LOG set no per-host key is used, and the security key isn't asked"):
         start_agent(here, "skagent-logging", "TSS2_LOG=all+trace")
@@ -347,7 +413,7 @@ pkgs.testers.runNixOSTest {
     with subtest("without access to the TPM no per-host key is made, before the PIN is asked"):
         here.succeed("chmod 0600 /dev/tpmrm0")
         before = counts(here)
-        status, out = alice(here, "skagent ssh new --host")
+        status, out = alice(here, "skagent ssh new --host-secure-boot")
         assert status != 0 and "refused; its log says why" in out, out
         assert counts(here) == before, (before, counts(here))
         assert "tss group" in journal(here, "skagent-third")
@@ -365,15 +431,17 @@ pkgs.testers.runNixOSTest {
         status, out = touching(there, f"skagent ssh recover {shlex.quote(portable)}", 1)
         assert status == 0 and out.splitlines()[0] == portable, out
         assert counts(there) == (before[0] + 1, before[1] + 1), (before, counts(there))
-        # The per-host key's line: this machine's TPM derives another key.
-        status, out = touching(there, f"skagent ssh recover {shlex.quote(line)}", 1)
-        assert status != 0, out
+        for original in [line, any_boot[0]]:
+            # A bare descriptor is refused before a PIN or touch. Its
+            # complete line is checked and refused after deriving once.
+            before = counts(there)
+            status, out = alice(there, f"skagent ssh recover {original.split()[2]}")
+            assert status != 0 and "complete public key line" in out, out
+            assert counts(there) == before, counts(there)
+            status, out = touching(there, f"skagent ssh recover {shlex.quote(original)}", 1)
+            assert status != 0 and "public keys don't match" in out, out
+            assert original.split()[2] not in alice_ok(there, "skagent ssh list")
         assert "derives another key than the line's" in journal(there, "skagent")
-        # Its descriptor alone: another key, under the same descriptor.
-        status, out = touching(there, f"skagent ssh recover {line.split()[2]}", 1)
-        assert status == 0, out
-        other = out.splitlines()[0]
-        assert other.split()[2] == line.split()[2] and key_bytes(other) != key_bytes(line), (other, line)
 
     with subtest("a cleared TPM gives other per-host keys, and portable ones stay"):
         here.succeed("TPM2TOOLS_TCTI=device:/dev/tpmrm0 tpm2_clear")
@@ -383,7 +451,7 @@ pkgs.testers.runNixOSTest {
         assert counts(here)[1] == before[1] + 1, (before, counts(here))
         assert "this machine's TPM was cleared since it was made" in journal(here, "skagent-third")
         logged_in(here, "portable.pub")
-        renewed = made(here, "skagent ssh new --host --comment renewed", 1, rf"{host_touch} renewed")
+        renewed = made(here, "skagent ssh new --host-secure-boot --comment renewed", 1, rf"{host_touch} renewed")
         assert key_bytes(renewed) != key_bytes(line)
         alice_ok(here, f"echo {shlex.quote(renewed)} > ~/renewed.pub && cat ~/renewed.pub >> ~/.ssh/authorized_keys")
         logged_in(here, "renewed.pub")

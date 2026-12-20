@@ -246,7 +246,7 @@ pkgs.testers.runNixOSTest {
         status, out = alice("skagent ssh new --comment 'work laptop'")
         assert status != 0, out
         assert "test key one holds no credential SSH keys are derived from" in out, out
-        assert "skagent ssh new --create-credential" in out, out
+        assert "repeat the same command with `--create-credential` added" in out, out
         assert counts() == (before[0] + 1, before[1]), (before, counts())
         assert journal("testkey").count(created) == made
         assert "creating one wasn't asked for: nothing is made" in journal("skagent")
@@ -485,7 +485,7 @@ pkgs.testers.runNixOSTest {
         mixed = " ".join(second.split()[:2] + line.split()[2:])
         status, out = alice(f"skagent ssh recover {shlex.quote(mixed)}")
         assert status != 0 and line not in listed(), out
-        assert "the line's key isn't the one this descriptor gives" in journal("skagent-keys")
+        assert "the public keys don't match" in out, out
         own = line.split()[2]
         assert alice_ok(f"skagent ssh recover {own} 2>/dev/null").strip() == line
         # All of them, across a restart.
