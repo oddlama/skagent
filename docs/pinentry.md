@@ -676,3 +676,98 @@ or has to compare.
 
 Each step comes with its Rust and VM tests and ends with `nix flake check`
 green.
+
+## design v7.3
+
+The designer's answer to
+[`briefs/popup-after-v7.2.md`](briefs/popup-after-v7.2.md) (`V73.md`, its
+boards Typing, States, AnyKeyLogin, SecureBoot, Replug and TpmKeys; kept
+outside this repository like the others): where typing goes, hover,
+pressed and focus, Esc, a login's keys, a changed Secure Boot state,
+reinserting after three wrong PINs, the wizard's choice of machines, and
+a direction for keys in the TPM.
+
+### what changes
+
+- **The PIN field says where typing goes.** With the keyboard: a white
+  field (`field-active`), the ring in the accent, the caret. Without it:
+  the field in `field`, the ring in `field-border`, no caret, and the
+  message line "Click the field to type here"; after a wrong PIN two
+  lines, "Wrong PIN, 6 tries left." in red and "Click the field to type
+  again.". A click anywhere in the popup gives the field the keyboard.
+  The caret blinks as the desktop says (GNOME's `cursor-blink`,
+  `cursor-blink-time`, `cursor-blink-timeout`), and not at all where it
+  turned animations off.
+- **One shape per control:** hover fills it, pressing darkens it a step
+  more, Tab rings it 2 px outside in `text`. Footer legends are pills
+  (`field`, pressed `pressed`), filled buttons 6 % and 12 % darker (lighter
+  in dark), the quiet button a step and two, copy buttons a square, and a
+  check in `success-text` for 1.5 s once copied. The empty PIN's submit has
+  no hover and takes no Tab.
+- **Esc** leaves at once where nothing waits. **With requests in line the
+  window stays:** the next one takes it without a crossfade, the queue
+  chip counts down, and keys are ignored for 300 ms, so a repeated Esc or
+  Enter can't land on it. A screen that closes by itself fades out in
+  120 ms.
+- **A login's keys:** the moment one of them is plugged in, the screen is
+  `finding` for it, also where ssh's next request goes on with it.
+- **A changed Secure Boot state** is the amber card with the shield: what
+  the user can undo, what they can't, and what nobody chose. The picture
+  is the machine, with the failure's badge.
+- **Reinserting after three wrong PINs** waits, with the popup: "Unplug
+  Desk 5C NFC", then "Plug Desk 5C NFC back in", one fuse across both, the
+  amber "3 wrong PINs in a row, 5 tries left" above them; then the PIN
+  again with "5 tries left" in amber, or `failed` with "Desk 5C NFC wasn't
+  plugged back in". pinentry and askpass have no screen for it: there the
+  request ends as before.
+- **Details** has a row **Covers** on a grant's screens and on `signed`
+  after one.
+- **The wizard's choice of machines** in the designer's words, and a
+  question after "Only this one, however it boots": "Make it anyway" or
+  "Go back".
+- **Keys in the TPM:** a direction, not a spec; noted in
+  [`tpm.md`](tpm.md).
+
+### decisions
+
+- **The PIN's dots** are the user's, closer than the boards' (22 px
+  bullets 2 px apart): 6.5 px circles 3.5 apart.
+- **The boot state's card** keeps the designer's three causes with the
+  words of the review that came after the brief: what brings the key back
+  is booting as when it was made (Secure Boot on, the same databases, a
+  dock in or out as then); what doesn't is an update of the databases or
+  the firmware, not "the Secure Boot keys" alone.
+- **Covers** says what the grant covers as the agent knows it: logins,
+  and signatures of any namespace ("all SSH signatures"), not a list of
+  git's: `touch-signatures` covers every SSHSIG namespace.
+- **Colours:** `field-active`, `field-border` and `pressed` are new; the
+  Tab ring is `text`.
+
+### protocol version 5
+
+- **`replug`** has a `step` (`unplug`, `plug-in`) and, while the agent
+  waits, its `wait`; without one it ends the request as before.
+- **`mistake`** has `replugged`: the tries left after a reinsertion,
+  which isn't a wrong PIN.
+- **Failures:** `not-replugged`.
+
+### steps
+
+1. **Protocol version 5** and the new colours: the types, their tests, the
+   style's presets and mixes, home-manager's options.
+2. **The popup:** the PIN field with and without the keyboard, hover,
+   pressed and focus, the copy check, the closing fade, Covers, the boot
+   state's card, the replug screens; fixtures, previews, screenshots.
+3. **Esc with requests in line:** the popup stays and the agent hands it
+   on; keys ignored after the swap. `vm-popup`.
+4. **A login's keys:** `finding` at once. `vm-plugging`.
+5. **Reinserting:** the agent waits for the security key to go and come
+   back, the virtual key forgets its wrong PINs when replugged, as a real
+   one does. `vm-popup`.
+6. **The caret** as the desktop says. `vm-pinentry`.
+7. **The wizard's words.** `vm-wizard`.
+8. **Docs:** this section folded into the ones above, the brief closed,
+   the TPM's screens noted.
+
+Each step comes with its Rust and VM tests and ends with `nix flake check`
+green.
