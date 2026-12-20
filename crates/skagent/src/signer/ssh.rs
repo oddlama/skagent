@@ -262,11 +262,7 @@ impl Job for DerivedJob<'_> {
         }
     }
 
-    fn grants(&self) -> bool {
-        self.unlock.is_some() || self.batch.is_some()
-    }
-
-    fn popup_grant(&self) -> Option<skagent_popup::Grant> {
+    fn grant(&self) -> Option<skagent_popup::Grant> {
         match (self.unlock, &self.batch) {
             (Some(offer), _) => Some(offer.shown()),
             (None, Some(batch)) => Some(batch.shown()),
@@ -392,11 +388,7 @@ impl Job for ConfirmJob<'_> {
         }
     }
 
-    fn warns(&self) -> bool {
-        self.remote
-    }
-
-    fn popup_warning(&self) -> Option<skagent_popup::Warning> {
+    fn warning(&self) -> Option<skagent_popup::Warning> {
         self.remote
             .then_some(skagent_popup::Warning::RemoteUsesUnlocked)
     }

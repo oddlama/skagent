@@ -677,7 +677,7 @@ or has to compare.
    (`signer/granted.rs`); `vm-signing`.
 4. ~~**Unlocks through the popup** (`skagent ssh unlock` too), and the
    warning when a remote host uses an unlocked key.~~ Done:
-   `Job::popup_grant` and `Job::popup_warning` on the PIN and the touch,
+   `Job::grant` and `Job::warning` on the PIN and the touch,
    the unlock's receipt; `vm-ssh-derived`.
 5. ~~**Batches** of signatures through the popup, and decryption batches in
    the new form.~~ Done: `Request::Batch` is gone, a batch is its first

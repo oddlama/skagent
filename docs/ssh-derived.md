@@ -865,7 +865,7 @@ watch the test fail, restore.
        Decided with the review: only the agent that holds `ssh.toml.lock`
        holds seeds (`DerivedKeys::owns_file`); in the popup since design
        v7.2, the PIN's and the touch's card say what they unlock
-       (`Job::popup_grant`), the last screen until when; forwarded requests
+       (`Job::grant`), the last screen until when; forwarded requests
        never unlock and never sign with a held seed, `forwarded = "allow"`
        counting as `"touch"` until step 7. Signing with a held seed happens
        under the signer's state lock, so a signature and a revocation never
@@ -923,7 +923,7 @@ watch the test fail, restore.
    "allow"` for keys that unlock, offered and granted with the unlock. sk
    keys had the three settings since step 2; `vm-signing` covers
    `"allow"` now. In the popup since design v7.2: the warning on the
-   PIN and the touch (`Job::popup_warning`), the touch screen being the
+   PIN and the touch (`Job::warning`), the touch screen being the
    confirmation, Esc ending the request.
 8. ~~**`ssh-mldsa44-ed25519`.**~~ Done, as reviewed
    ([`briefs/mldsa-derivation.md`](briefs/mldsa-derivation.md)): `skagent

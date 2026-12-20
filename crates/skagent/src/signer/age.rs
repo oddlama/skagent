@@ -313,12 +313,8 @@ impl Job for DeriveJob {
         self.again
     }
 
-    fn grants(&self) -> bool {
-        // The batch keeps what this touch derives.
-        self.batch.is_some()
-    }
-
-    fn popup_grant(&self) -> Option<skagent_popup::Grant> {
+    /// The batch keeps what this touch derives.
+    fn grant(&self) -> Option<skagent_popup::Grant> {
         self.batch.as_ref().map(Offer::shown)
     }
 }
