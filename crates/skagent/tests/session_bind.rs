@@ -237,7 +237,7 @@ async fn the_key_at_hand_is_refused_through_ssh_connections() -> Result<()> {
         .with_plug_in_timeout(std::time::Duration::from_secs(10));
     let agent = RunningAgent::start_with(
         &dir.path().join("agent.sock"),
-        skagent::agent::SkAgent::new(signer),
+        skagent::agent::SkAgent::in_memory_for_tests(signer),
     )
     .await?;
     let mut local = agent.client().await?;

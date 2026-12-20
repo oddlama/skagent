@@ -1147,7 +1147,7 @@ pub fn check_comment(comment: &str) -> Result<()> {
 /// down before the agent makes it ([`DerivedKeys::add`],
 /// [`DerivedKeys::remove`]). A removed key stays in the file, marked, so
 /// that `skagent ssh recover` brings it back.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct DerivedKeys {
     known: Vec<DerivedKey>,
     /// Keys removed (`ssh-add -d`, `-D`), kept to recover them.
@@ -1156,11 +1156,11 @@ pub struct DerivedKeys {
 }
 
 /// Where the derived keys are remembered.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 enum Store {
-    /// Nowhere: the keys last as long as the agent. Only for tests; an
-    /// agent without a place for its file gets [`Store::Unusable`].
-    #[default]
+    /// Nowhere: the keys last as long as the agent. Only for tests
+    /// ([`DerivedKeys::in_memory_for_tests`]); an agent without a place for
+    /// its file gets [`Store::Unusable`].
     Memory,
     /// In `path`, which this agent alone writes while `_lock` is open
     /// ([`state_files::lock`]). `text`: what the file held when the agent
@@ -1201,6 +1201,23 @@ impl Store {
 }
 
 impl DerivedKeys {
+    /// Keys remembered nowhere, made anyway: each one is lost with the
+    /// agent, and with it the only record of its derivation id. For tests
+    /// only; an agent without a place for the file gets
+    /// [`DerivedKeys::unavailable`], which makes none.
+    #[must_use]
+    pub fn in_memory_for_tests() -> Self {
+        Self::kept_in(Store::Memory)
+    }
+
+    fn kept_in(store: Store) -> Self {
+        Self {
+            known: Vec::new(),
+            removed: Vec::new(),
+            store,
+        }
+    }
+
     /// The keys remembered in `file`, and remembered there from now on, by
     /// this agent alone: it holds the file's lock while it lives.
     ///
@@ -1783,7 +1800,8 @@ fn read_remembered(file: &Path) -> Result<(Vec<DerivedKey>, Vec<DerivedKey>, Opt
         "{} holds more than {MAX_KEYS} keys",
         file.display()
     );
-    let mut known = DerivedKeys::default();
+    // Checked like keys added one by one, in a list of their own.
+    let mut known = DerivedKeys::kept_in(Store::Memory);
     for remembered in parsed.key {
         let credential =
             SshCredential::new(parse_hex(&remembered.credential, 1024).context("credential id")?)?;

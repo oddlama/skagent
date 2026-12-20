@@ -1513,7 +1513,7 @@ fn the_file_is_never_replaced_and_a_key_not_written_down_is_not_made() -> Result
 /// security key anything.
 #[test]
 fn a_full_store_says_so_before_a_key_is_made() -> Result<()> {
-    let mut known = DerivedKeys::default();
+    let mut known = DerivedKeys::in_memory_for_tests();
     for index in 0..skagent::derived::MAX_KEYS {
         let [low, high, ..] = u32::try_from(index)?.to_le_bytes();
         let mut seed = [0; 32];
@@ -1769,7 +1769,7 @@ fn a_key_to_unlock_is_named_or_the_only_one() -> Result<()> {
             None,
         )
     };
-    let mut known = DerivedKeys::default();
+    let mut known = DerivedKeys::in_memory_for_tests();
     ensure!(known.named("").is_err(), "no key, and one named");
     known.add(key(1, None)?)?;
     ensure!(known.named("").is_err(), "a touch key unlocks");

@@ -36,7 +36,7 @@ pub struct RunningAgent {
 /// never reaches one plugged into the machine running it.
 #[must_use]
 pub fn agent() -> SkAgent {
-    SkAgent::new(Signer::default().without_security_keys())
+    SkAgent::in_memory_for_tests(Signer::default().without_security_keys())
 }
 
 impl RunningAgent {

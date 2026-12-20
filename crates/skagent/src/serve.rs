@@ -214,7 +214,7 @@ pub fn remembered_at(
                 error = %format!("{error:#}"),
                 "not remembering keys across restarts"
             );
-            IdentityStore::default()
+            IdentityStore::in_memory()
         }
     };
     let age = match default_age_path(state_home, home) {
@@ -224,7 +224,7 @@ pub fn remembered_at(
                 error = %format!("{error:#}"),
                 "not remembering age identities across restarts"
             );
-            AgeIdentities::default()
+            AgeIdentities::in_memory()
         }
     };
     // A derived key not written down is lost with the agent: without a

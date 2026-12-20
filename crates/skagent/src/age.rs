@@ -210,7 +210,7 @@ pub fn check_answer(
 }
 
 /// The age identities the agent knows.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct AgeIdentities {
     known: Vec<AgeIdentity>,
     /// Where they are remembered, if anywhere.
@@ -218,6 +218,17 @@ pub struct AgeIdentities {
 }
 
 impl AgeIdentities {
+    /// Identities remembered nowhere: those found are forgotten when the
+    /// agent ends, and found again by `skagent load`. For an agent without
+    /// a place for the file, and for tests.
+    #[must_use]
+    pub fn in_memory() -> Self {
+        Self {
+            known: Vec::new(),
+            file: None,
+        }
+    }
+
     /// The identities remembered in `file`, and remembered there from now
     /// on. A file that can't be read is ignored, with a warning, and
     /// replaced by the next change.

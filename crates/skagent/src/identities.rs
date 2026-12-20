@@ -351,7 +351,7 @@ pub fn check_application(application: &str) -> Result<()> {
 }
 
 /// The agent's identities, in the order they were added.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct IdentityStore {
     identities: Vec<SkIdentity>,
     /// The identities remembered across restarts, as written to `file`.
@@ -361,6 +361,17 @@ pub struct IdentityStore {
 }
 
 impl IdentityStore {
+    /// Identities remembered nowhere: offered until the agent ends. For an
+    /// agent without a place for the file, and for tests.
+    #[must_use]
+    pub fn in_memory() -> Self {
+        Self {
+            identities: Vec::new(),
+            remembered: Vec::new(),
+            file: None,
+        }
+    }
+
     /// The identities remembered in `file`, remembering further ones there.
     /// A missing file holds none; one that can't be read is ignored with a
     /// warning, and replaced on the next change.

@@ -19,7 +19,7 @@ const SEVERAL_RETRIES: Duration = Duration::from_secs(100);
 /// request (socket activation) survives the first failed attempt.
 #[tokio::test(start_paused = true)]
 async fn failing_to_reach_logind_revokes_no_request() -> Result<()> {
-    let agent = SkAgent::new(Signer::default().without_security_keys());
+    let agent = SkAgent::in_memory_for_tests(Signer::default().without_security_keys());
     agent.caching_pending().await;
     let startup = agent.signer().ticket();
 

@@ -125,26 +125,25 @@ pub const UNLOCK_DELAY_STEP: Duration = Duration::from_millis(100);
 pub const UNLOCK_DELAY_MAX_STEPS: u32 = 100;
 
 /// Agent state shared by all connections.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct SkAgent {
     shared: Arc<Shared>,
 }
 
 impl SkAgent {
-    /// An agent that signs with `signer`.
+    /// An agent that signs with `signer` and remembers nothing: no file
+    /// holds its keys, age identities or derived keys, and the derived keys
+    /// it makes are lost with it ([`DerivedKeys::in_memory_for_tests`]).
+    /// For tests only; `skagent serve` is [`SkAgent::with_stores`].
     #[must_use]
-    pub fn new(signer: Signer) -> Self {
-        Self::with_identities(signer, IdentityStore::default())
-    }
-
-    /// An agent that signs with `signer` and starts with `identities`, e.g.
-    /// the ones remembered from before a restart.
-    #[must_use]
-    pub fn with_identities(signer: Signer, identities: IdentityStore) -> Self {
+    pub fn in_memory_for_tests(signer: Signer) -> Self {
         Self::with_stores(
             signer,
-            identities,
-            (AgeIdentities::default(), DerivedKeys::default()),
+            IdentityStore::in_memory(),
+            (
+                AgeIdentities::in_memory(),
+                DerivedKeys::in_memory_for_tests(),
+            ),
             None,
         )
     }
@@ -185,9 +184,13 @@ impl SkAgent {
                     identities,
                     age,
                     derived,
-                    ..State::default()
+                    lock: None,
+                    failed_unlocks: 0,
                 }),
-                ..Shared::default()
+                unlock_attempts: Mutex::new(()),
+                age_forwarding: AtomicBool::new(false),
+                without_logind: AtomicBool::new(false),
+                host_files: std::sync::Mutex::default(),
             }),
         }
     }
@@ -325,7 +328,7 @@ impl SkAgent {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Shared {
     state: Mutex<State>,
     /// Held for the whole unlock attempt, including the penalty wait.
@@ -380,7 +383,7 @@ impl Shared {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct State {
     identities: IdentityStore,
     /// The age identities found on security keys.

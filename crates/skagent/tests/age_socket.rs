@@ -83,7 +83,7 @@ impl Running {
             TakenFor::Plugin => OwnPrograms::new(other, Some(this)),
             TakenFor::Stranger => OwnPrograms::new(other, None),
         };
-        let mut known = AgeIdentities::default();
+        let mut known = AgeIdentities::in_memory();
         for &(byte, derived) in identities {
             let credential = AgeCredential::new(vec![byte; 32])?;
             known.found(&[(credential.clone(), [byte; 32])]);
@@ -93,8 +93,8 @@ impl Running {
         }
         let agent = SkAgent::with_stores(
             signer,
-            IdentityStore::default(),
-            (known, derived::DerivedKeys::default()),
+            IdentityStore::in_memory(),
+            (known, derived::DerivedKeys::in_memory_for_tests()),
             Some(own),
         );
         // Caching is the test's to say, not the machine's logind's.

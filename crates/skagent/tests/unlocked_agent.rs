@@ -176,8 +176,8 @@ async fn a_removal_that_cant_be_written_still_ends_the_unlocks() -> Result<()> {
     derived.add(two.clone())?;
     let agent = SkAgent::with_stores(
         signer().await,
-        IdentityStore::default(),
-        (AgeIdentities::default(), derived),
+        IdentityStore::in_memory(),
+        (AgeIdentities::in_memory(), derived),
         None,
     );
     let running =
@@ -415,15 +415,15 @@ async fn a_derived_key_keeps_to_the_destinations_its_configuration_names() -> Re
         constrained.fingerprint(),
         constrained.line()?
     ))?;
-    let mut derived = DerivedKeys::default();
+    let mut derived = DerivedKeys::in_memory_for_tests();
     derived.add(constrained.clone())?;
     derived.add(anywhere.clone())?;
     let agent = SkAgent::with_stores(
         Signer::default()
             .without_security_keys()
             .with_config(std::sync::Arc::new(config)),
-        IdentityStore::default(),
-        (AgeIdentities::default(), derived),
+        IdentityStore::in_memory(),
+        (AgeIdentities::in_memory(), derived),
         None,
     );
     let running = RunningAgent::start_with(&dir.path().join("agent.sock"), agent.clone()).await?;
@@ -506,7 +506,7 @@ async fn an_unlock_is_kept_only_where_its_credentials_pin_would_be() -> Result<(
     use skagent::pin_cache::{KeyPinPolicy, KeySelector};
     let unlocking = key(1, Policy::Unlocked)?;
     let sibling = key(2, Policy::Touch)?;
-    let mut derived = DerivedKeys::default();
+    let mut derived = DerivedKeys::in_memory_for_tests();
     derived.add(unlocking.clone())?;
     derived.add(sibling.clone())?;
     let no_pin = KeyPinPolicy {
@@ -538,7 +538,7 @@ async fn an_unlock_ends_when_a_key_that_keeps_no_pin_joins_its_credential() -> R
     use skagent::pin_cache::{KeyPinPolicy, KeySelector};
     let unlocking = key(1, Policy::Unlocked)?;
     let joining = key(2, Policy::Touch)?;
-    let mut derived = DerivedKeys::default();
+    let mut derived = DerivedKeys::in_memory_for_tests();
     derived.add(unlocking.clone())?;
     let no_pin = KeyPinPolicy {
         selector: KeySelector::Fingerprint(joining.fingerprint()),
@@ -575,7 +575,7 @@ async fn no_unlock_is_offered_where_its_credential_keeps_no_pin() -> Result<()> 
     use skagent::prompt::{Askpass, PinPrompt};
     let unlocking = key(1, Policy::Unlocked)?;
     let sibling = key(2, Policy::Touch)?;
-    let mut derived = DerivedKeys::default();
+    let mut derived = DerivedKeys::in_memory_for_tests();
     derived.add(unlocking.clone())?;
     derived.add(sibling.clone())?;
     let no_pin = KeyPinPolicy {
@@ -614,13 +614,13 @@ async fn an_unlocked_key_is_listed_first_only_where_its_unlock_signs() -> Result
     let dir = tempfile::tempdir()?;
     let touched = key(2, Policy::Touch)?;
     let unlocking = key(1, Policy::Unlocked)?;
-    let mut derived = DerivedKeys::default();
+    let mut derived = DerivedKeys::in_memory_for_tests();
     derived.add(touched.clone())?;
     derived.add(unlocking.clone())?;
     let agent = SkAgent::with_stores(
         Signer::default().without_security_keys(),
-        IdentityStore::default(),
-        (AgeIdentities::default(), derived),
+        IdentityStore::in_memory(),
+        (AgeIdentities::in_memory(), derived),
         None,
     );
     let running = RunningAgent::start_with(&dir.path().join("agent.sock"), agent.clone()).await?;
@@ -671,12 +671,12 @@ async fn post_quantum_agent(socket: &std::path::Path) -> Result<(RunningAgent, D
         seed.public_key()?,
         Some("post-quantum".to_owned()),
     )?;
-    let mut derived = DerivedKeys::default();
+    let mut derived = DerivedKeys::in_memory_for_tests();
     derived.add(post_quantum.clone())?;
     let agent = SkAgent::with_stores(
         Signer::default().without_security_keys(),
-        IdentityStore::default(),
-        (AgeIdentities::default(), derived),
+        IdentityStore::in_memory(),
+        (AgeIdentities::in_memory(), derived),
         None,
     );
     let running = RunningAgent::start_with(socket, agent.clone()).await?;

@@ -100,8 +100,11 @@ async fn a_request_right_after_a_wait_ran_out_doesnt_wait_again() -> Result<()> 
     let signer = Signer::default()
         .without_security_keys()
         .with_plug_in_timeout(timeout);
-    let agent =
-        RunningAgent::start_with(&dir.path().join("agent.sock"), SkAgent::new(signer)).await?;
+    let agent = RunningAgent::start_with(
+        &dir.path().join("agent.sock"),
+        SkAgent::in_memory_for_tests(signer),
+    )
+    .await?;
     let mut client = agent.client().await?;
     // Neither is bound: both wait for any security key, of which none is
     // plugged in.
@@ -138,8 +141,11 @@ async fn a_request_in_line_behind_a_wait_that_ran_out_doesnt_wait_again() -> Res
     let signer = Signer::default()
         .without_security_keys()
         .with_plug_in_timeout(timeout);
-    let agent =
-        RunningAgent::start_with(&dir.path().join("agent.sock"), SkAgent::new(signer)).await?;
+    let agent = RunningAgent::start_with(
+        &dir.path().join("agent.sock"),
+        SkAgent::in_memory_for_tests(signer),
+    )
+    .await?;
     agent
         .client()
         .await?
@@ -233,7 +239,7 @@ async fn two_yubikeys(socket: &std::path::Path, timeout: Duration) -> Result<Run
         .without_security_keys()
         .with_bindings(bindings)
         .with_plug_in_timeout(timeout);
-    let agent = RunningAgent::start_with(socket, SkAgent::new(signer)).await?;
+    let agent = RunningAgent::start_with(socket, SkAgent::in_memory_for_tests(signer)).await?;
     let mut client = agent.client().await?;
     client.add_identity(add_sk(7, "primary")?).await?;
     client.add_identity(add_sk(8, "backup")?).await?;

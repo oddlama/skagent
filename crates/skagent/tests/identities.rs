@@ -130,7 +130,7 @@ fn debug_shows_no_key_handle_bytes() -> Result<()> {
 #[test]
 fn store_keeps_insertion_order_and_replaces_duplicates() -> Result<()> {
     let now = Instant::now();
-    let mut store = IdentityStore::default();
+    let mut store = IdentityStore::in_memory();
     ensure!(!store.add(identity(1, "first", None)?, Origin::Local));
     ensure!(!store.add(identity(2, "second", None)?, Origin::Local));
     ensure!(
@@ -150,7 +150,7 @@ fn store_keeps_insertion_order_and_replaces_duplicates() -> Result<()> {
 #[test]
 fn store_removes_single_and_all_keys() -> Result<()> {
     let now = Instant::now();
-    let mut store = IdentityStore::default();
+    let mut store = IdentityStore::in_memory();
     store.add(identity(1, "first", None)?, Origin::Local);
     store.add(identity(2, "second", None)?, Origin::Local);
 
@@ -172,7 +172,7 @@ fn store_removes_single_and_all_keys() -> Result<()> {
 #[test]
 fn keys_expire_at_their_lifetime() -> Result<()> {
     let start = Instant::now();
-    let mut store = IdentityStore::default();
+    let mut store = IdentityStore::in_memory();
     store.add(
         identity(1, "short", Some(later(start, 10)?))?,
         Origin::Local,
@@ -196,7 +196,7 @@ fn keys_expire_at_their_lifetime() -> Result<()> {
 #[test]
 fn re_adding_resets_the_lifetime() -> Result<()> {
     let start = Instant::now();
-    let mut store = IdentityStore::default();
+    let mut store = IdentityStore::in_memory();
     store.add(identity(1, "k", Some(later(start, 10)?))?, Origin::Local);
     store.add(identity(1, "k", None)?, Origin::Local);
     ensure!(store.find(&sk_key_data(1), later(start, 3600)?).is_some());
@@ -206,7 +206,7 @@ fn re_adding_resets_the_lifetime() -> Result<()> {
 #[test]
 fn take_expired_hands_out_exactly_the_ended_identities() -> Result<()> {
     let start = Instant::now();
-    let mut store = IdentityStore::default();
+    let mut store = IdentityStore::in_memory();
     store.add(
         identity(1, "short", Some(later(start, 10)?))?,
         Origin::Local,
@@ -247,7 +247,7 @@ fn impostor(public_seed: u8, handle_seed: u8) -> Result<SkIdentity> {
 
 #[test]
 fn another_public_key_for_a_loaded_credential_is_detected() -> Result<()> {
-    let mut store = IdentityStore::default();
+    let mut store = IdentityStore::in_memory();
     store.add(identity(1, "real", None)?, Origin::Local);
 
     let shared = store.sharing_credential(&impostor(2, 1)?);
@@ -272,7 +272,7 @@ fn another_public_key_for_a_loaded_credential_is_detected() -> Result<()> {
 
 #[test]
 fn resident_imports_refuse_a_credential_loaded_under_another_key() -> Result<()> {
-    let mut store = IdentityStore::default();
+    let mut store = IdentityStore::in_memory();
     store.add(impostor(2, 1)?, Origin::Local);
     let now = Instant::now();
     ensure!(

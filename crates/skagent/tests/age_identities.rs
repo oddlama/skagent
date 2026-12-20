@@ -39,7 +39,7 @@ fn is(identity: &AgeIdentity, byte: u8) -> bool {
 
 #[test]
 fn found_credentials_become_identities_once() -> Result<()> {
-    let mut known = AgeIdentities::default();
+    let mut known = AgeIdentities::in_memory();
     ensure!(known.found(&[listed(1)?, listed(2)?]) == 2);
     ensure!(
         known.found(&[listed(2)?, listed(3)?]) == 1,
@@ -63,7 +63,7 @@ fn found_credentials_become_identities_once() -> Result<()> {
 
 #[test]
 fn a_derivation_tells_the_recipient_and_makes_an_identity_known() -> Result<()> {
-    let mut known = AgeIdentities::default();
+    let mut known = AgeIdentities::in_memory();
     known.found(&[listed(1)?]);
     known.derived(&credential(1)?, &recipient(1)?);
     known.derived(&credential(2)?, &recipient(2)?);
@@ -79,7 +79,7 @@ fn a_derivation_tells_the_recipient_and_makes_an_identity_known() -> Result<()> 
 
 #[test]
 fn a_request_without_a_name_takes_the_only_identity_or_the_one_at_hand() -> Result<()> {
-    let mut known = AgeIdentities::default();
+    let mut known = AgeIdentities::in_memory();
     ensure!(known.choose(None, |_| true) == Err(NotChosen::NoIdentity));
 
     known.found(&[listed(1)?]);
@@ -105,7 +105,7 @@ fn a_request_without_a_name_takes_the_only_identity_or_the_one_at_hand() -> Resu
 
 #[test]
 fn a_named_request_takes_its_identity_or_one_that_could_be_it() -> Result<()> {
-    let mut known = AgeIdentities::default();
+    let mut known = AgeIdentities::in_memory();
     known.derived(&credential(1)?, &recipient(1)?);
     known.derived(&credential(2)?, &recipient(2)?);
 
@@ -164,7 +164,7 @@ fn a_named_request_takes_its_identity_or_one_that_could_be_it() -> Result<()> {
 /// known yet; none whose recipient is known and not named.
 #[test]
 fn an_identity_of_several_keys_is_any_it_names_or_could_name() -> Result<()> {
-    let mut known = AgeIdentities::default();
+    let mut known = AgeIdentities::in_memory();
     known.found(&[listed(1)?, listed(2)?, listed(3)?, listed(4)?]);
     known.derived(&credential(1)?, &recipient(1)?);
     known.derived(&credential(2)?, &recipient(2)?);
@@ -261,7 +261,7 @@ fn a_known_recipient_or_credential_key_is_never_replaced() -> Result<()> {
 
 #[test]
 fn an_identity_known_without_its_credential_key_learns_it_from_a_listing() -> Result<()> {
-    let mut known = AgeIdentities::default();
+    let mut known = AgeIdentities::in_memory();
     // Known from a derivation, before credential keys were remembered.
     ensure!(known.derived(&credential(1)?, &recipient(1)?));
     ensure!(
@@ -426,7 +426,7 @@ fn the_file_lives_in_the_state_directory() -> Result<()> {
 /// it: a credential known with another public key stops it.
 #[test]
 fn a_listing_with_another_public_key_for_a_known_credential_is_refused() -> Result<()> {
-    let mut known = AgeIdentities::default();
+    let mut known = AgeIdentities::in_memory();
     known.found(&[listed(1)?]);
     ensure!(known.check_found(&[listed(1)?, listed(2)?]).is_ok());
     ensure!(known.check_found(&[]).is_ok());
@@ -437,7 +437,7 @@ fn a_listing_with_another_public_key_for_a_known_credential_is_refused() -> Resu
     );
     // Known without its public key: learned on first use, nothing to
     // contradict.
-    let mut without = AgeIdentities::default();
+    let mut without = AgeIdentities::in_memory();
     ensure!(without.derived(&credential(3)?, &recipient(3)?));
     ensure!(without.check_found(&[(credential(3)?, [9; 32])]).is_ok());
     Ok(())
@@ -449,7 +449,7 @@ fn a_listing_with_another_public_key_for_a_known_credential_is_refused() -> Resu
 /// then dropped.
 #[test]
 fn a_listing_is_checked_whole_before_anything_of_it_is_taken() -> Result<()> {
-    let known = AgeIdentities::default();
+    let known = AgeIdentities::in_memory();
     ensure!(
         known
             .check_found(&[(credential(1)?, [1; 32]), (credential(1)?, [2; 32])])
@@ -459,7 +459,7 @@ fn a_listing_is_checked_whole_before_anything_of_it_is_taken() -> Result<()> {
     // Listed twice alike: one identity.
     ensure!(known.check_found(&[listed(1)?, listed(1)?]).is_ok());
 
-    let mut full = AgeIdentities::default();
+    let mut full = AgeIdentities::in_memory();
     let every: Vec<_> = (0..MAX_IDENTITIES)
         .map(|index| {
             let id = u16::try_from(index)?.to_be_bytes();
@@ -484,7 +484,7 @@ fn a_listing_is_checked_whole_before_anything_of_it_is_taken() -> Result<()> {
         .err()
         .context("created past the room")?;
     ensure!(format!("{refused:#}").contains("already"), "{refused:#}");
-    ensure!(AgeIdentities::default().check_room().is_ok());
+    ensure!(AgeIdentities::in_memory().check_room().is_ok());
     Ok(())
 }
 
@@ -492,7 +492,7 @@ fn a_listing_is_checked_whole_before_anything_of_it_is_taken() -> Result<()> {
 /// be noted.
 #[test]
 fn a_created_identity_is_checked_against_what_is_known() -> Result<()> {
-    let mut known = AgeIdentities::default();
+    let mut known = AgeIdentities::in_memory();
     ensure!(
         known
             .check_created(&credential(1)?, [1; 32], &recipient(1)?)
