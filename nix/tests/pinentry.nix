@@ -72,6 +72,7 @@ pkgs.testers.runNixOSTest {
       testkey
       common.makeSkStub
       common.testAskpass
+      common.fakePortal
       pkgs.grim
       pkgs.imagemagick
       pkgs.libfido2
@@ -274,6 +275,21 @@ pkgs.testers.runNixOSTest {
             # Unwrapped: the wrapper starts a dbus-daemon, which isn't there.
             " ${pkgs.sway-unwrapped}/bin/sway --config ${swayConfig}"
         )
+        # A session bus for the agent and its popup, with a desktop portal
+        # whose caret doesn't blink.
+        machine.succeed(
+            "systemd-run --unit session-bus --uid alice ${pkgs.dbus}/bin/dbus-daemon --session --nofork"
+            " --address=unix:path=${dir}/bus"
+        )
+        machine.wait_for_file("${dir}/bus")
+        machine.succeed(
+            "systemd-run --unit portal --uid alice --setenv DBUS_SESSION_BUS_ADDRESS=unix:path=${dir}/bus"
+            " /run/current-system/sw/bin/fake-portal cursor-blink=false cursor-blink-time=1200"
+        )
+        machine.wait_until_succeeds(
+            "su alice -c '${pkgs.systemd}/bin/busctl --address=unix:path=${dir}/bus call org.freedesktop.DBus"
+            " /org/freedesktop/DBus org.freedesktop.DBus NameHasOwner s org.freedesktop.portal.Desktop' | grep -F 'b true'"
+        )
         machine.wait_until_succeeds("ls ${runtime} | grep -E '^wayland-[0-9]+$'", timeout=30)
         display = machine.succeed("ls ${runtime} | grep -E '^wayland-[0-9]+$' | head -1").strip()
         # WAYLAND_DEBUG, as someone debugging their desktop may have it in
@@ -281,7 +297,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed(
             f"systemd-run --unit skagent --uid alice --setenv XDG_RUNTIME_DIR=${runtime}"
             f" --setenv WAYLAND_DISPLAY={display} --setenv SKAGENT_PINENTRY_LOG=skagent_pinentry=debug"
-            " --setenv WAYLAND_DEBUG=1"
+            " --setenv WAYLAND_DEBUG=1 --setenv DBUS_SESSION_BUS_ADDRESS=unix:path=${dir}/bus"
             " ${package}/bin/skagent serve --log skagent=debug --socket ${socket}"
             " --config ${dir}/config.toml --popup ${pinentry}/bin/skagent-pinentry"
         )
@@ -303,6 +319,9 @@ pkgs.testers.runNixOSTest {
         wait_until_shown(mark, "pin")
         settle()
         assert not logged(mark, "has the keyboard"), popup_lines()[mark:]
+        # The desktop's caret doesn't blink, the portal says: nor does this one.
+        wait_for(lambda: any("the caret blinks as the desktop says" in line and "half: None" in line for line in popup_lines()[mark:]))
+        assert "read org.gnome.desktop.interface cursor-blink" in journal("portal")
         screenshot("pin-without-keyboard")
         without = field_blue("pin-without-keyboard")
         # A virtual keyboard that stays (wtype sleeping after a Shift, for

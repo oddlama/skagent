@@ -84,6 +84,15 @@
     ];
   } (builtins.readFile ./fake-notifications.py);
 
+  # A desktop portal that says how GNOME's caret blinks; see the script.
+  fakePortal = pkgs.writers.writePython3Bin "fake-portal" {
+    libraries = [ pkgs.python3Packages.dbus-next ];
+    flakeIgnore = [
+      "F722"
+      "F821"
+    ];
+  } (builtins.readFile ./fake-portal.py);
+
   # A private session bus plus the fake notification service on it, owned
   # by alice. The returned shell commands are for systemd-run in a test.
   notificationSetup =

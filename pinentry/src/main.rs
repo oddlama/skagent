@@ -392,6 +392,7 @@ async fn open(
             let popup = cx.new(|cx| {
                 let mut popup = Popup::new(answers, mode, style, fonts, cx);
                 popup.watch_keyboard(window, cx);
+                popup.follow_desktop(cx);
                 popup
             });
             let focus = popup.read(cx).focus_handle();

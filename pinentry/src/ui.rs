@@ -236,6 +236,7 @@ impl Popup {
                 watch: None,
                 since: Instant::now(),
                 steady: false,
+                blink: caret::Blink::default(),
                 blinking: false,
             },
             fading: None,
@@ -253,6 +254,22 @@ impl Popup {
     /// The caret doesn't blink: for previews and screenshots.
     pub fn steady_caret(&mut self) {
         self.caret.steady = true;
+    }
+
+    /// Asks the desktop how its caret blinks, and blinks so once it
+    /// answered: by default until then, and if it doesn't.
+    pub fn follow_desktop(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let blink = cx
+                .background_executor()
+                .spawn(crate::desktop::caret_blink())
+                .await;
+            let _gone = this.update(cx, |popup, cx| {
+                popup.caret.blink = blink;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// The focus handle that takes the keyboard.
@@ -844,7 +861,12 @@ impl Popup {
         if !(keyboard && asks_pin) {
             return None;
         }
-        let (drawn, due) = caret::caret(self.caret.since.elapsed(), self.caret.steady);
+        let blink = if self.caret.steady {
+            caret::Blink::STEADY
+        } else {
+            self.caret.blink
+        };
+        let (drawn, due) = caret::caret(self.caret.since.elapsed(), blink);
         if let Some(due) = due
             && !self.caret.blinking
         {
@@ -895,8 +917,11 @@ struct Caret {
     /// When the caret last started a blink shown: a new screen, a key, the
     /// keyboard coming.
     since: Instant,
-    /// The caret doesn't blink (`--steady-caret`, previews).
+    /// The caret doesn't blink (`--steady-caret`, previews), whatever the
+    /// desktop says.
     steady: bool,
+    /// How it blinks otherwise: as the desktop says, once it said.
+    blink: caret::Blink,
     /// The caret's next blink is to be drawn soon.
     blinking: bool,
 }

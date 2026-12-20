@@ -8,6 +8,7 @@
 pub mod answers;
 pub mod assets;
 pub mod caret;
+pub mod desktop;
 pub mod fit;
 pub mod fixtures;
 pub mod fonts;
