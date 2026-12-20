@@ -50,8 +50,18 @@ struct Swtpm {
     _state: tempfile::TempDir,
 }
 
+/// Held while a swtpm starts. The tests run in parallel: without it two of
+/// them could pick the same free port, one swtpm fail to bind it, and its
+/// test take the other's for its own, which answered the check below.
+static STARTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 impl Swtpm {
+    /// Starts a swtpm on two free ports, and returns once it listens. Only
+    /// one starts at a time, and one that exited isn't taken for listening.
     fn start() -> Result<Self> {
+        let _starting = STARTING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let binary = std::env::var_os("SKAGENT_TEST_SWTPM")
             .map(PathBuf::from)
             .context("SKAGENT_TEST_SWTPM names swtpm, which these tests run (the devshell and the nix builds set it)")?;
@@ -74,7 +84,10 @@ impl Swtpm {
                 if child.try_wait()?.is_some() {
                     break;
                 }
-                if TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_ok() {
+                // Ours listens, and is still running after it did.
+                if TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_ok()
+                    && child.try_wait()?.is_none()
+                {
                     return Ok(Self {
                         child,
                         port,
