@@ -406,7 +406,7 @@ impl Agent<PeerCheckedListener> for SkAgent {
                 );
             })
             .ok();
-        AgentSession {
+        SshSession(AgentSession {
             shared: Arc::clone(&self.shared),
             hangup,
             bindings: SessionBindings::default(),
@@ -414,7 +414,7 @@ impl Agent<PeerCheckedListener> for SkAgent {
             client: Client::of(socket.get_ref()),
             batch: None,
             offered: Offered::default(),
-        }
+        })
     }
 }
 
@@ -457,7 +457,7 @@ impl Agent<PeerCheckedListener> for AgeSocket {
                 }
             },
         };
-        AgentSession {
+        AgeSession(AgentSession {
             shared,
             hangup,
             bindings: SessionBindings::default(),
@@ -465,7 +465,7 @@ impl Agent<PeerCheckedListener> for AgeSocket {
             client: None,
             batch: None,
             offered: Offered::default(),
-        }
+        })
     }
 }
 
@@ -481,9 +481,12 @@ enum Channel {
     AgeRefused,
 }
 
-/// One client connection.
+/// One client connection, on either socket: what [`SshSession`] and
+/// [`AgeSession`] answer with. Which of its requests a connection reaches
+/// is decided by the session type, not by `channel`, which says who is on
+/// the socket for age requests.
 #[derive(Debug)]
-pub struct AgentSession {
+struct AgentSession {
     shared: Arc<Shared>,
     /// Lets long requests (signing, loading) stop when the client is gone.
     hangup: Option<Hangup>,
@@ -1502,18 +1505,6 @@ impl AgentSession {
             name: LOAD_KEYS_EXTENSION.to_owned(),
             details: Unparsed::from(reply),
         })
-    }
-
-    /// Refuses what the socket for age requests doesn't answer: everything
-    /// of the ssh-agent protocol itself.
-    fn on_ssh_socket(&self, request: &str) -> Result<(), AgentError> {
-        match self.channel {
-            Channel::Ssh => Ok(()),
-            Channel::Age(_) | Channel::AgeRefused => Err(refuse(
-                request,
-                &anyhow!("the socket for age requests answers nothing else"),
-            )),
-        }
     }
 
     /// The command line skagent's own program on the socket for age
@@ -2663,26 +2654,10 @@ fn refusal_of(error: &anyhow::Error, ticket: &SigningTicket) -> Refusal {
     }
 }
 
-#[async_trait]
-impl Session for AgentSession {
-    /// A message of a type the protocol doesn't know is answered with
-    /// `FAILURE` (RFC 9987 5.1), the library's default, and without its
-    /// error in the log: `ssh-add -D` still sends SSH1's
-    /// `REMOVE_ALL_RSA_IDENTITIES` (9) after the real request.
-    async fn unknown_message(
-        &mut self,
-        message_type: u8,
-        _payload: Unparsed,
-    ) -> Result<Option<Response>, AgentError> {
-        tracing::debug!(
-            message_type,
-            "answered a message of an unknown type with FAILURE"
-        );
-        Ok(None)
-    }
-
-    async fn request_identities(&mut self) -> Result<Vec<Identity>, AgentError> {
-        self.on_ssh_socket("listing keys")?;
+/// The ssh-agent protocol, for [`SshSession`]: only the ssh-agent socket
+/// reaches these.
+impl AgentSession {
+    async fn ssh_list(&mut self) -> Result<Vec<Identity>, AgentError> {
         let (visible, derived): (Vec<SkIdentity>, Vec<DerivedKey>) = {
             let (mut state, now) = self.shared.state_now().await;
             if state.lock.is_some() {
@@ -2756,8 +2731,7 @@ impl Session for AgentSession {
         Ok(listed)
     }
 
-    async fn sign(&mut self, request: SignRequest) -> Result<Signature, AgentError> {
-        self.on_ssh_socket("signature request")?;
+    async fn ssh_sign(&mut self, request: SignRequest) -> Result<Signature, AgentError> {
         if let PublicCredential::Key(key) = &request.credential {
             self.offered.asked(key);
         }
@@ -2770,18 +2744,16 @@ impl Session for AgentSession {
         signed.map_err(|reason| refuse("signature request", &reason))
     }
 
-    async fn add_identity(&mut self, identity: AddIdentity) -> Result<(), AgentError> {
-        self.on_ssh_socket("adding a key")?;
+    async fn ssh_add(&mut self, identity: AddIdentity) -> Result<(), AgentError> {
         self.add(identity, AcceptedConstraints::default())
             .await
             .map_err(|reason| refuse("adding a key", &reason))
     }
 
-    async fn add_identity_constrained(
+    async fn ssh_add_constrained(
         &mut self,
         request: AddIdentityConstrained,
     ) -> Result<(), AgentError> {
-        self.on_ssh_socket("adding a key")?;
         let added = match evaluate_constraints(&request.constraints) {
             Ok(accepted) => self.add(request.identity, accepted).await,
             Err(reason) => Err(reason),
@@ -2789,15 +2761,13 @@ impl Session for AgentSession {
         added.map_err(|reason| refuse("adding a key", &reason))
     }
 
-    async fn remove_identity(&mut self, identity: RemoveIdentity) -> Result<(), AgentError> {
-        self.on_ssh_socket("removing a key")?;
+    async fn ssh_remove(&mut self, identity: RemoveIdentity) -> Result<(), AgentError> {
         self.remove(&identity.credential)
             .await
             .map_err(|reason| refuse("removing a key", &reason))
     }
 
-    async fn remove_all_identities(&mut self) -> Result<(), AgentError> {
-        self.on_ssh_socket("removing all keys")?;
+    async fn ssh_remove_all(&mut self) -> Result<(), AgentError> {
         let (mut state, now) = self.shared.state_now().await;
         if state.lock.is_some() {
             return Err(refuse("removing all keys", &anyhow!("the agent is locked")));
@@ -2829,10 +2799,10 @@ impl Session for AgentSession {
         Ok(())
     }
 
-    async fn extension(&mut self, extension: Extension) -> Result<Option<Extension>, AgentError> {
-        if !matches!(self.channel, Channel::Ssh) {
-            return self.age_extension(&extension).await;
-        }
+    async fn ssh_extension(
+        &mut self,
+        extension: Extension,
+    ) -> Result<Option<Extension>, AgentError> {
         // Processed while locked too, like OpenSSH: binding a new forwarded
         // connection must work before the agent is unlocked.
         if extension.name == SESSION_BIND_EXTENSION {
@@ -2909,17 +2879,153 @@ impl Session for AgentSession {
         Err(AgentError::Failure)
     }
 
-    async fn lock(&mut self, passphrase: String) -> Result<(), AgentError> {
-        self.on_ssh_socket("locking the agent")?;
+    async fn lock_agent(&mut self, passphrase: String) -> Result<(), AgentError> {
         self.lock_with(passphrase)
             .await
             .map_err(|reason| refuse("locking the agent", &reason))
     }
 
-    async fn unlock(&mut self, passphrase: String) -> Result<(), AgentError> {
-        self.on_ssh_socket("unlocking the agent")?;
+    async fn unlock_agent(&mut self, passphrase: String) -> Result<(), AgentError> {
         self.unlock_with(passphrase)
             .await
             .map_err(|reason| refuse("unlocking the agent", &reason))
+    }
+}
+
+/// A connection to the ssh-agent socket: the ssh-agent protocol and
+/// skagent's extensions to it. Nothing of the socket for age requests is
+/// reachable from here but the one forwarded request `--age-forwarding`
+/// allows.
+#[derive(Debug)]
+pub struct SshSession(AgentSession);
+
+#[async_trait]
+impl Session for SshSession {
+    /// A message of a type the protocol doesn't know is answered with
+    /// `FAILURE` (RFC 9987 5.1), the library's default, and without its
+    /// error in the log: `ssh-add -D` still sends SSH1's
+    /// `REMOVE_ALL_RSA_IDENTITIES` (9) after the real request.
+    async fn unknown_message(
+        &mut self,
+        message_type: u8,
+        _payload: Unparsed,
+    ) -> Result<Option<Response>, AgentError> {
+        tracing::debug!(
+            message_type,
+            "answered a message of an unknown type with FAILURE"
+        );
+        Ok(None)
+    }
+
+    async fn request_identities(&mut self) -> Result<Vec<Identity>, AgentError> {
+        self.0.ssh_list().await
+    }
+
+    async fn sign(&mut self, request: SignRequest) -> Result<Signature, AgentError> {
+        self.0.ssh_sign(request).await
+    }
+
+    async fn add_identity(&mut self, identity: AddIdentity) -> Result<(), AgentError> {
+        self.0.ssh_add(identity).await
+    }
+
+    async fn add_identity_constrained(
+        &mut self,
+        request: AddIdentityConstrained,
+    ) -> Result<(), AgentError> {
+        self.0.ssh_add_constrained(request).await
+    }
+
+    async fn remove_identity(&mut self, identity: RemoveIdentity) -> Result<(), AgentError> {
+        self.0.ssh_remove(identity).await
+    }
+
+    async fn remove_all_identities(&mut self) -> Result<(), AgentError> {
+        self.0.ssh_remove_all().await
+    }
+
+    async fn extension(&mut self, extension: Extension) -> Result<Option<Extension>, AgentError> {
+        self.0.ssh_extension(extension).await
+    }
+
+    async fn lock(&mut self, passphrase: String) -> Result<(), AgentError> {
+        self.0.lock_agent(passphrase).await
+    }
+
+    async fn unlock(&mut self, passphrase: String) -> Result<(), AgentError> {
+        self.0.unlock_agent(passphrase).await
+    }
+}
+
+/// A connection to the socket for age requests: skagent's extensions for
+/// its own programs, each answered only to the program that may ask it.
+/// The ssh-agent protocol is refused here, by type: these methods reach
+/// none of it.
+#[derive(Debug)]
+pub struct AgeSession(AgentSession);
+
+/// What the socket for age requests answers to the ssh-agent protocol.
+fn refused_on_age_socket(request: &str) -> AgentError {
+    refuse(
+        request,
+        &anyhow!("the socket for age requests answers nothing else"),
+    )
+}
+
+#[async_trait]
+impl Session for AgeSession {
+    /// A message of a type the protocol doesn't know is answered with
+    /// `FAILURE` (RFC 9987 5.1), the library's default, and without its
+    /// error in the log: `ssh-add -D` still sends SSH1's
+    /// `REMOVE_ALL_RSA_IDENTITIES` (9) after the real request.
+    async fn unknown_message(
+        &mut self,
+        message_type: u8,
+        _payload: Unparsed,
+    ) -> Result<Option<Response>, AgentError> {
+        tracing::debug!(
+            message_type,
+            "answered a message of an unknown type with FAILURE"
+        );
+        Ok(None)
+    }
+
+    async fn request_identities(&mut self) -> Result<Vec<Identity>, AgentError> {
+        Err(refused_on_age_socket("listing keys"))
+    }
+
+    async fn sign(&mut self, _request: SignRequest) -> Result<Signature, AgentError> {
+        Err(refused_on_age_socket("signature request"))
+    }
+
+    async fn add_identity(&mut self, _identity: AddIdentity) -> Result<(), AgentError> {
+        Err(refused_on_age_socket("adding a key"))
+    }
+
+    async fn add_identity_constrained(
+        &mut self,
+        _request: AddIdentityConstrained,
+    ) -> Result<(), AgentError> {
+        Err(refused_on_age_socket("adding a key"))
+    }
+
+    async fn remove_identity(&mut self, _identity: RemoveIdentity) -> Result<(), AgentError> {
+        Err(refused_on_age_socket("removing a key"))
+    }
+
+    async fn remove_all_identities(&mut self) -> Result<(), AgentError> {
+        Err(refused_on_age_socket("removing all keys"))
+    }
+
+    async fn extension(&mut self, extension: Extension) -> Result<Option<Extension>, AgentError> {
+        self.0.age_extension(&extension).await
+    }
+
+    async fn lock(&mut self, _passphrase: String) -> Result<(), AgentError> {
+        Err(refused_on_age_socket("locking the agent"))
+    }
+
+    async fn unlock(&mut self, _passphrase: String) -> Result<(), AgentError> {
+        Err(refused_on_age_socket("unlocking the agent"))
     }
 }
