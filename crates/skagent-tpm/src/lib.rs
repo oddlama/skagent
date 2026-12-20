@@ -280,6 +280,12 @@ impl Tpm {
         self
     }
 
+    /// The PCR keys bound to the boot state are bound to.
+    #[must_use]
+    pub fn boot_pcr(&self) -> Pcr {
+        self.boot_pcr
+    }
+
     /// The TPM behind the kernel's resource manager, [`DEFAULT_DEVICE`].
     #[must_use]
     pub fn device() -> Self {

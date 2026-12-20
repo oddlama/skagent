@@ -11,8 +11,8 @@ use signature::Verifier as _;
 use skagent::derived::{
     BootState, DerivationId, DerivedKey, DerivedKeys, DerivedSeed, Descriptor, KeyType,
     MAX_COMMENT_BYTES, MAX_DESCRIPTOR_BYTES, MAX_IDENTITY_BYTES, MAX_KEYS, MAX_LISTED_BYTES,
-    MAX_RECOVERY_BYTES, MachineKey, Mode, NewKey, NoCredential, NotMade, Permit, Policy, Recovery,
-    UnlockReply, decode_new_key_reply, decode_new_reply, decode_new_request,
+    MAX_RECOVERY_BYTES, MachineKey, Mode, NewKey, NoCredential, NotMade, OtherBootPcr, Permit,
+    Policy, Recovery, UnlockReply, decode_new_key_reply, decode_new_reply, decode_new_request,
     decode_recover_request, decode_unlock_reply, decode_unlock_request, listed_credential,
     new_reply, new_request, no_credential_reply, no_secure_boot_reply, recover_request,
     unlock_reply, unlock_request,
@@ -100,6 +100,10 @@ impl MachineKey for StandIn {
             .collect::<Result<_>>()?;
         Ok(Answers { hmacs, boot })
     }
+
+    fn boot_pcr(&self) -> u8 {
+        7
+    }
 }
 
 /// A machine that answers what it shouldn't: a buffer of each length, and
@@ -118,6 +122,10 @@ impl MachineKey for Broken {
             hmacs,
             boot: self.1,
         })
+    }
+
+    fn boot_pcr(&self) -> u8 {
+        7
     }
 }
 
@@ -138,6 +146,10 @@ impl MachineKey for Recording {
                 binding,
             ));
         StandIn.hmacs(labels, binding)
+    }
+
+    fn boot_pcr(&self) -> u8 {
+        7
     }
 }
 
@@ -727,7 +739,15 @@ fn each_per_host_mode_asks_the_tpm_for_its_own() -> Result<()> {
         ..bound
     };
     let made = bound.inputs(Some(&machine), None)?;
-    ensure!(made.boot == Some(BootState([0; 32])), "{:?}", made.boot);
+    ensure!(
+        made.boot
+            == Some(BootState {
+                pcr: 7,
+                value: [0; 32]
+            }),
+        "{:?}",
+        made.boot
+    );
     let again = bound.inputs(Some(&machine), made.boot)?;
     ensure!(*again.salt == *made.salt && again.boot == made.boot);
     let other = any_boot.inputs(Some(&machine), None)?;
@@ -759,7 +779,13 @@ fn each_per_host_mode_asks_the_tpm_for_its_own() -> Result<()> {
     );
     // Another boot state than the key was made in: refused, saying why.
     let refused = bound
-        .inputs(Some(&machine), Some(BootState([1; 32])))
+        .inputs(
+            Some(&machine),
+            Some(BootState {
+                pcr: 7,
+                value: [1; 32],
+            }),
+        )
         .err()
         .context("derived in another boot state")?;
     ensure!(
@@ -772,7 +798,13 @@ fn each_per_host_mode_asks_the_tpm_for_its_own() -> Result<()> {
     for descriptor in [any_boot, descriptor(1)] {
         ensure!(
             descriptor
-                .inputs(Some(&machine), Some(BootState([0; 32])))
+                .inputs(
+                    Some(&machine),
+                    Some(BootState {
+                        pcr: 7,
+                        value: [0; 32]
+                    })
+                )
                 .is_err(),
             "{descriptor}"
         );
@@ -794,9 +826,16 @@ fn the_boot_state_is_remembered_with_the_key() -> Result<()> {
         None,
     )?;
     ensure!(bound.boot().is_none());
-    let bound = bound.in_boot_state(BootState([7; 32]))?;
+    let bound = bound.in_boot_state(BootState {
+        pcr: 7,
+        value: [7; 32],
+    })?;
     ensure!(
-        made.in_boot_state(BootState([7; 32])).is_err(),
+        made.in_boot_state(BootState {
+            pcr: 7,
+            value: [7; 32]
+        })
+        .is_err(),
         "a portable key"
     );
     {
@@ -805,20 +844,39 @@ fn the_boot_state_is_remembered_with_the_key() -> Result<()> {
     }
     let text = std::fs::read_to_string(&file)?;
     ensure!(
-        text.contains(&format!("boot-state = \"{}\"", "07".repeat(32))),
+        text.contains(&format!(
+            "boot-pcr = 7\nboot-state = \"{}\"",
+            "07".repeat(32)
+        )),
         "{text}"
     );
     let known = DerivedKeys::remembered_in(file.clone());
     let read = known.find(&bound.key_data()).context("not remembered")?;
-    ensure!(read.boot() == Some(BootState([7; 32])));
-    // Not with a portable key, nor of another length.
+    ensure!(
+        read.boot()
+            == Some(BootState {
+                pcr: 7,
+                value: [7; 32]
+            })
+    );
+    // A test override's PCR is written down as such.
+    std::fs::write(&file, text.replace("boot-pcr = 7", "boot-pcr = 16"))?;
+    let known = DerivedKeys::remembered_in(file.clone());
+    let read = known.find(&bound.key_data()).context("not remembered")?;
+    ensure!(read.boot().map(|boot| boot.pcr) == Some(16));
+    // Not with a portable key, nor of another length, nor without its PCR
+    // or of a PCR there is none of.
     for wrong in [
         text.replace("skagent:v1:host:", "skagent:v1:portable:"),
         text.replace(&"07".repeat(32), &"07".repeat(31)),
+        text.replace("boot-pcr = 7\n", ""),
+        text.replace("boot-pcr = 7", "boot-pcr = 24"),
     ] {
-        std::fs::write(&file, wrong)?;
+        std::fs::write(&file, &wrong)?;
+        // Not read at all: nothing known. (Whether keys may be added is no
+        // test here: the instances above hold the file's lock.)
         let known = DerivedKeys::remembered_in(file.clone());
-        ensure!(known.check_room().is_err(), "read a wrong boot state");
+        ensure!(known.all().is_empty(), "read: {wrong}");
     }
     Ok(())
 }
@@ -1973,5 +2031,40 @@ fn no_descriptor_is_longer_than_the_room_it_is_given() -> Result<()> {
         }
     }
     ensure!(longest == MAX_DESCRIPTOR_BYTES, "{longest}");
+    Ok(())
+}
+
+/// A key bound to the boot state of another PCR than the machine binds keys
+/// to (one made with `--tpm-boot-pcr-for-tests`) is refused before the
+/// machine is asked, saying so: it isn't a key whose Secure Boot state
+/// changed.
+#[test]
+fn a_key_of_another_boot_pcr_is_refused_before_the_tpm_is_asked() -> Result<()> {
+    let machine = Recording::default();
+    let refused = host(KeyType::Ed25519, Policy::Touch)
+        .inputs(
+            Some(&machine),
+            Some(BootState {
+                pcr: 16,
+                value: [0; 32],
+            }),
+        )
+        .err()
+        .context("derived with another PCR's boot state")?;
+    ensure!(
+        refused
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<OtherBootPcr>())
+            == Some(&OtherBootPcr { key: 16, agent: 7 }),
+        "{refused:#}"
+    );
+    ensure!(
+        machine
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("poisoned"))?
+            .is_empty(),
+        "the machine was asked"
+    );
     Ok(())
 }

@@ -342,18 +342,55 @@ impl FromStr for Mode {
     }
 }
 
-/// The value of the PCR a key of the mode `host` is bound to (PCR 7, the
-/// Secure Boot state) when it was made: what the TPM's key for it is made
-/// from, and what tells a changed boot state before anything else is
-/// asked. Not secret; kept with the key in `ssh.toml`.
+/// The PCR a key of the mode `host` is bound to (PCR 7, the Secure Boot
+/// state; another only with `--tpm-boot-pcr-for-tests`) and the value it
+/// held when the key was made: what the TPM's key for it is made from, and
+/// what tells a changed boot state before anything else is asked. Not
+/// secret; kept with the key in `ssh.toml`.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub struct BootState(pub [u8; 32]);
+pub struct BootState {
+    /// The PCR's index.
+    pub pcr: u8,
+    /// Its value.
+    pub value: [u8; 32],
+}
 
 impl fmt::Debug for BootState {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "BootState({})", hex(&self.0))
+        write!(
+            formatter,
+            "BootState(PCR {}: {})",
+            self.pcr,
+            hex(&self.value)
+        )
     }
 }
+
+/// A key bound to the boot state of another PCR than this agent binds keys
+/// to: one made with `--tpm-boot-pcr-for-tests`, bound to nothing, which
+/// only an agent with the same override uses. Nothing was asked of the
+/// TPM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OtherBootPcr {
+    /// The PCR the key is bound to.
+    pub key: u8,
+    /// The PCR this agent binds keys to.
+    pub agent: u8,
+}
+
+impl fmt::Display for OtherBootPcr {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "the key is bound to PCR {}, and this agent binds per-host keys to PCR {}: a key made \
+             with --tpm-boot-pcr-for-tests is bound to nothing and works only with the same \
+             override",
+            self.key, self.agent
+        )
+    }
+}
+
+impl std::error::Error for OtherBootPcr {}
 
 /// What a machine adds to its per-host keys: HMAC-SHA-256 under a key that
 /// only its TPM computes (`skagent_tpm::Tpm`; a stand-in in tests), for
@@ -369,11 +406,19 @@ pub trait MachineKey: Send + Sync + fmt::Debug {
     /// is to make a key bound to a boot state without Secure Boot
     /// (`skagent_tpm::NoSecureBoot`).
     fn hmacs(&self, labels: &[&[u8]], binding: Binding) -> Result<skagent_tpm::Answers>;
+
+    /// The PCR keys bound to the boot state are bound to: 7, the Secure
+    /// Boot state.
+    fn boot_pcr(&self) -> u8;
 }
 
 impl MachineKey for skagent_tpm::Tpm {
     fn hmacs(&self, labels: &[&[u8]], binding: Binding) -> Result<skagent_tpm::Answers> {
         skagent_tpm::Tpm::hmacs(self, labels, binding)
+    }
+
+    fn boot_pcr(&self) -> u8 {
+        skagent_tpm::Tpm::boot_pcr(self).index()
     }
 }
 
@@ -566,9 +611,17 @@ impl Descriptor {
         };
         let machine = machine
             .with_context(|| format!("{self} is a per-host key, which takes this machine's TPM"))?;
+        if let Some(boot) = boot
+            && boot.pcr != machine.boot_pcr()
+        {
+            return Err(anyhow::Error::new(OtherBootPcr {
+                key: boot.pcr,
+                agent: machine.boot_pcr(),
+            }));
+        }
         let binding = match self.mode {
             Mode::Host => Binding::Boot {
-                expected: boot.map(|boot| boot.0),
+                expected: boot.map(|boot| boot.value),
             },
             Mode::Portable | Mode::HostAnyBoot => Binding::AnyBoot,
         };
@@ -580,7 +633,10 @@ impl Descriptor {
             answers.boot.is_some() == matches!(binding, Binding::Boot { .. }),
             "the TPM's answers are bound to another boot state than asked"
         );
-        let boot = answers.boot.map(BootState);
+        let boot = answers.boot.map(|value| BootState {
+            pcr: machine.boot_pcr(),
+            value,
+        });
         let [salt, mix] = <[SecretBuffer; 2]>::try_from(answers.hmacs)
             .map_err(|answers| anyhow!("the TPM gave {} answers for two labels", answers.len()))?;
         ensure!(
@@ -1678,6 +1734,8 @@ struct Remembered {
     /// For a key bound to the boot state: the PCR's value when it was
     /// made, in hex.
     boot_state: Option<String>,
+    /// The PCR that value is of: 7, another only for tests.
+    boot_pcr: Option<u8>,
 }
 
 /// The keys in `file`, known and removed, checked like keys added one by
@@ -1715,15 +1773,20 @@ fn read_remembered(file: &Path) -> Result<(Vec<DerivedKey>, Vec<DerivedKey>, Opt
         } else {
             key
         };
-        let key = match &remembered.boot_state {
-            Some(boot) => {
-                let boot: [u8; 32] = parse_hex(boot, 32)
+        let key = match (&remembered.boot_state, remembered.boot_pcr) {
+            (Some(boot), Some(pcr)) => {
+                let value: [u8; 32] = parse_hex(boot, 32)
                     .context("boot state")?
                     .try_into()
                     .map_err(|_short: Vec<u8>| anyhow!("a boot state has 32 bytes"))?;
-                key.in_boot_state(BootState(boot))?
+                ensure!(
+                    skagent_tpm::Pcr::new(pcr).is_some(),
+                    "a boot state of PCR {pcr}, which there is none of"
+                );
+                key.in_boot_state(BootState { pcr, value })?
             }
-            None => key,
+            (None, None) => key,
+            _ => bail!("a boot state goes with the PCR it is of (boot-state, boot-pcr)"),
         };
         known.check_consistent(&key)?;
         if remembered.removed {
@@ -1762,8 +1825,13 @@ fn remembered_text(known: &[DerivedKey], removed: &[DerivedKey]) -> Result<Strin
             text.push_str("unverified = true\n");
         }
         if let Some(boot) = key.boot {
-            writeln!(text, "boot-state = \"{}\"", hex(&boot.0))
-                .context("formatting the remembered derived keys")?;
+            writeln!(
+                text,
+                "boot-pcr = {}\nboot-state = \"{}\"",
+                boot.pcr,
+                hex(&boot.value)
+            )
+            .context("formatting the remembered derived keys")?;
         }
     }
     Ok(text)

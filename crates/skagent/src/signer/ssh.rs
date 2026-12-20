@@ -1035,6 +1035,7 @@ impl Signer {
                 cause.is::<skagent_tpm::BootStateChanged>()
                     || cause.is::<skagent_tpm::NoSecureBoot>()
                     || cause.is::<skagent_tpm::NoSha256Bank>()
+                    || cause.is::<derived::OtherBootPcr>()
             };
             if error.chain().any(boot) {
                 error
