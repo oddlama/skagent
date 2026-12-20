@@ -2,6 +2,12 @@
   description = "skagent: ssh-agent for FIDO2 (sk) keys that caches the PIN and still requires a touch per signature";
 
   inputs = {
+    # RustSec's advisories for `checks.advisories`; `nix flake update
+    # advisory-db` brings the newest.
+    advisory-db = {
+      url = "github:rustsec/advisory-db";
+      flake = false;
+    };
     devshell = {
       url = "github:numtide/devshell";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -367,6 +373,23 @@
                   "zbus"
                 ];
               };
+              # Known vulnerabilities in either lockfile, against the
+              # advisories pinned in flake.lock: offline, so the result
+              # changes with an update of that input, not with the date.
+              # Unmaintained and unsound crates are reported, not failed on.
+              advisories =
+                pkgs.runCommand "skagent-advisories"
+                  {
+                    nativeBuildInputs = [ pkgs.cargo-audit ];
+                  }
+                  ''
+                    export HOME=$TMPDIR
+                    for lockfile in ${./Cargo.lock} ${./pinentry/Cargo.lock}; do
+                      echo "checking $lockfile"
+                      cargo-audit audit --db ${inputs.advisory-db} --no-fetch --stale --no-yanked --file "$lockfile"
+                    done
+                    touch $out
+                  '';
               plugin-libraries = pkgs.callPackage ./nix/plugin-libraries.nix {
                 plugin = "${config.packages.default}/bin/age-plugin-skagent";
                 standalone = lib.getExe config.packages.age-plugin-skagent-standalone;
