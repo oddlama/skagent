@@ -6,7 +6,7 @@
 use anyhow::{Context as _, Result, ensure};
 use skagent::at_hand::{KeyAtHandReply, KeyAtHandRequest, MAX_KEYS, choose, names_of_all};
 use skagent::bindings::Presence;
-use skagent::git_signing::{Wanted, for_git, listed, resolved, wanted};
+use skagent::git_signing::{Wanted, for_git, listed, selectors, wanted};
 use ssh_agent_lib::ssh_key::public::KeyData;
 use ssh_agent_lib::ssh_key::{HashAlg, PublicKey};
 
@@ -24,7 +24,10 @@ fn key(line: &str) -> Result<KeyData> {
 #[test]
 fn a_request_names_keys_in_order_and_is_read_strictly() -> Result<()> {
     let request = KeyAtHandRequest {
-        keys: vec![key(WORK)?, key(BACKUP)?],
+        keys: vec![
+            key(WORK)?.fingerprint(HashAlg::Sha256).to_string(),
+            key(BACKUP)?.fingerprint(HashAlg::Sha256).to_string(),
+        ],
     };
     let details = request.encode()?;
     ensure!(KeyAtHandRequest::decode(&details)? == request);
@@ -42,7 +45,7 @@ fn a_request_names_keys_in_order_and_is_read_strictly() -> Result<()> {
         "no keys"
     );
     let many = KeyAtHandRequest {
-        keys: vec![key(WORK)?; MAX_KEYS + 1],
+        keys: vec![key(WORK)?.fingerprint(HashAlg::Sha256).to_string(); MAX_KEYS + 1],
     };
     ensure!(many.encode().is_err(), "too many");
     let mut other_version = details;
@@ -83,8 +86,15 @@ fn a_signing_key_is_named_like_git_names_one() -> Result<()> {
     let named = |value: &str| wanted(value, Some(home.path()));
     ensure!(named(&format!("key::{WORK}"))? == Wanted::Key(key(WORK)?));
     ensure!(named(BACKUP)? == Wanted::Key(key(BACKUP)?));
-    ensure!(named("  SHA256:abc  ")? == Wanted::Fingerprint("SHA256:abc".to_owned()));
+    ensure!(named("  SHA256:abc  ").is_err());
     ensure!(named("~/work.pub")? == Wanted::Key(key(WORK)?));
+    ensure!(
+        format!(
+            "{:#}",
+            named("sk-absent.pub").err().context("unexpected file")?
+        )
+        .contains("reading sk-absent.pub")
+    );
     let absolute = home.path().join("work.pub");
     ensure!(named(&absolute.to_string_lossy())? == Wanted::Key(key(WORK)?));
     ensure!(named("~/missing.pub").is_err());
@@ -95,16 +105,16 @@ fn a_signing_key_is_named_like_git_names_one() -> Result<()> {
 
 #[test]
 fn fingerprints_are_the_agents_keys_and_git_gets_a_key_line() -> Result<()> {
-    let listed = vec![key(WORK)?, key(BACKUP)?];
     let fingerprint = key(BACKUP)?.fingerprint(HashAlg::Sha256).to_string();
-    let keys = resolved(
-        &[Wanted::Fingerprint(fingerprint), Wanted::Key(key(WORK)?)],
-        &listed,
-    )?;
-    ensure!(keys == [key(BACKUP)?, key(WORK)?], "{keys:?}");
+    let keys = selectors(&[
+        Wanted::Fingerprint(fingerprint.clone()),
+        Wanted::Key(key(WORK)?),
+    ]);
     ensure!(
-        resolved(&[Wanted::Fingerprint("SHA256:nothing".to_owned())], &listed).is_err(),
-        "a fingerprint of no key of the agent's"
+        keys == [
+            fingerprint,
+            key(WORK)?.fingerprint(HashAlg::Sha256).to_string()
+        ]
     );
     let line = for_git(&key(WORK)?);
     ensure!(

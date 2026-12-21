@@ -21,7 +21,8 @@
 # machine the same key derived from the descriptor alone, while the descriptor
 # without its type gives another key; an `ssh.toml` of 181 post-quantum keys
 # read whole, and `ssh-add -l` listing as many as fit into 256 KiB, not
-# refusing them all.
+# refusing them all. Git selection skips an unloaded fingerprint and an
+# unloaded key file, then returns the large derived key in full.
 {
   pkgs,
   package,
@@ -37,7 +38,7 @@ let
   answerFile = "${socketDir}/pin";
   promptLog = "${socketDir}/prompts";
   # What alice's commands need to find the agent.
-  environment = "SKAGENT_AGE_SOCKET=${ageSocket} SSH_AUTH_SOCK=${socket}";
+  environment = "SKAGENT_SOCKET=${socket} SKAGENT_AGE_SOCKET=${ageSocket} SSH_AUTH_SOCK=${socket}";
 in
 pkgs.testers.runNixOSTest {
   name = "skagent-ssh-post-quantum";
@@ -208,6 +209,18 @@ pkgs.testers.runNixOSTest {
         assert len(line) > 1024, len(line)
         status, out = alice("skagent ssh new --type mldsa65-ed448")
         assert status != 0 and "mldsa44-ed25519" in out, out
+
+    with subtest("Git selects a derived key by file or fingerprint, skipping absent preferences"):
+        alice_ok('ssh-keygen -q -t ed25519 -N "" -f ~/unloaded')
+        missing = fingerprint("unloaded.pub")
+        expected = "key::" + " ".join(line.split()[:2])
+        before = counts()
+        for name in ["sk-work.pub", "ssh-work.pub", "ecdsa-work.pub"]:
+            alice_ok(f"cp ~/pq.pub ~/{name}")
+            selected = alice_ok(f"skagent git-signing-key {missing} {name}")
+            assert selected.strip() == expected, selected
+        selected = alice_ok(f"skagent git-signing-key unloaded.pub {fingerprint('pq.pub')}")
+        assert selected.strip() == expected and counts() == before, selected
 
     with subtest("a login takes a touch and the cached PIN, in a session bound to the post-quantum host key"):
         alice_ok("install -d -m 700 ~/.ssh && cp ~/pq.pub ~/.ssh/authorized_keys")

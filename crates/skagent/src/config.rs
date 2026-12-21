@@ -542,7 +542,7 @@ pub fn default_config_path(
     Ok(base.join("skagent").join(DEFAULT_CONFIG_NAME))
 }
 
-fn check_fingerprint(fingerprint: &str) -> Result<()> {
+pub(crate) fn check_fingerprint(fingerprint: &str) -> Result<()> {
     let base64 = fingerprint
         .strip_prefix("SHA256:")
         .with_context(|| format!("key {fingerprint:?} is not a SHA256:… fingerprint"))?;

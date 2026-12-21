@@ -16,7 +16,7 @@ use std::process::Command;
 use anyhow::{Context as _, Result, bail, ensure};
 use ssh_agent_lib::agent::Session as _;
 use ssh_agent_lib::client::Client;
-use ssh_agent_lib::proto::{Extension, PublicCredential, Unparsed};
+use ssh_agent_lib::proto::{Extension, Unparsed};
 use ssh_agent_lib::ssh_key::public::KeyData;
 use ssh_agent_lib::ssh_key::{HashAlg, PublicKey};
 use tokio::net::UnixStream;
@@ -46,6 +46,7 @@ pub enum Wanted {
 pub fn wanted(value: &str, home: Option<&Path>) -> Result<Wanted> {
     let value = value.trim();
     if value.starts_with("SHA256:") {
+        crate::config::check_fingerprint(value)?;
         return Ok(Wanted::Fingerprint(value.to_owned()));
     }
     if let Some(key) = value.strip_prefix("key::") {
@@ -75,9 +76,13 @@ pub fn wanted(value: &str, home: Option<&Path>) -> Result<Wanted> {
 }
 
 fn looks_like_a_key(value: &str) -> bool {
-    ["ssh-", "sk-", "ecdsa-"]
-        .iter()
-        .any(|prefix| value.starts_with(prefix))
+    value
+        .split_once(char::is_whitespace)
+        .is_some_and(|(algorithm, _)| {
+            ["ssh-", "sk-", "ecdsa-"]
+                .iter()
+                .any(|prefix| algorithm.starts_with(prefix))
+        })
 }
 
 fn public_key(line: &str) -> Result<KeyData> {
@@ -127,22 +132,14 @@ pub fn listed(values: &str) -> Vec<String> {
     keys
 }
 
-/// The keys `wanted` names among those the agent `listed`, in order:
-/// fingerprints are looked up there, keys taken as they are.
-///
-/// # Errors
-///
-/// Returns an error if a fingerprint isn't one of the agent's keys.
-pub fn resolved(wanted: &[Wanted], listed: &[KeyData]) -> Result<Vec<KeyData>> {
+/// Canonical selectors for a single lookup of the agent's current inventory.
+#[must_use]
+pub fn selectors(wanted: &[Wanted]) -> Vec<String> {
     wanted
         .iter()
-        .map(|wanted| match wanted {
-            Wanted::Key(key) => Ok(key.clone()),
-            Wanted::Fingerprint(fingerprint) => listed
-                .iter()
-                .find(|key| key.fingerprint(HashAlg::Sha256).to_string() == *fingerprint)
-                .cloned()
-                .with_context(|| format!("the agent holds no key {fingerprint}")),
+        .map(|value| match value {
+            Wanted::Fingerprint(fingerprint) => fingerprint.clone(),
+            Wanted::Key(key) => key.fingerprint(HashAlg::Sha256).to_string(),
         })
         .collect()
 }
@@ -186,25 +183,8 @@ pub async fn key_at_hand(socket: &Path, values: &[String]) -> Result<KeyData> {
         .await
         .with_context(|| format!("connecting to the agent at {}", socket.display()))?;
     let mut client = Client::new(stream);
-    let listed: Vec<KeyData> = if wanted
-        .iter()
-        .any(|wanted| matches!(wanted, Wanted::Fingerprint(_)))
-    {
-        client
-            .request_identities()
-            .await
-            .map_err(|error| anyhow::anyhow!("listing the agent's keys: {error}"))?
-            .into_iter()
-            .filter_map(|identity| match identity.credential {
-                PublicCredential::Key(key) => Some(key),
-                PublicCredential::Cert(_) => None,
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
     let request = KeyAtHandRequest {
-        keys: resolved(&wanted, &listed)?,
+        keys: selectors(&wanted),
     };
     let reply = client
         .extension(Extension {
@@ -226,7 +206,9 @@ pub async fn key_at_hand(socket: &Path, values: &[String]) -> Result<KeyData> {
     );
     let key = KeyAtHandReply::decode(reply.details.as_ref())?.key;
     ensure!(
-        request.keys.contains(&key),
+        request
+            .keys
+            .contains(&key.fingerprint(HashAlg::Sha256).to_string()),
         "the agent answered with a key that wasn't asked about"
     );
     Ok(key)

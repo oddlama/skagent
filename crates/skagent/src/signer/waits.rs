@@ -13,7 +13,6 @@ use crate::bindings::{
 };
 use crate::config::{Config, Seen};
 use crate::errors;
-use crate::identities::SkIdentity;
 use crate::notify::{Notification, Notifier};
 use crate::popup::{CancelledInPopup, PopupSession};
 use crate::routing::{OnSelect, OnWait, Plugged, RoutedDevice, SELECTION_TIMEOUT};
@@ -21,9 +20,7 @@ use skagent_core::device::DeviceIdentity;
 use skagent_core::pin_cache::CredentialKey;
 
 use super::shown::show_best_effort;
-use super::{
-    Candidate, Job, PluggedIn, Signer, SigningTicket, WaitingFor, credential_key, shown_name,
-};
+use super::{Candidate, Job, PluggedIn, Signer, SigningTicket, WaitingFor};
 use crate::device::Present as _;
 
 impl Signer {
@@ -218,26 +215,18 @@ impl Signer {
     /// # Errors
     ///
     /// Returns an error where `Signer::any_at_hand` does.
-    pub async fn key_at_hand(
+    pub(crate) async fn key_at_hand(
         &self,
-        identities: &[SkIdentity],
+        candidates: &[Candidate],
         ticket: &SigningTicket,
     ) -> Result<usize> {
-        let candidates: Vec<Candidate> = identities
-            .iter()
-            .map(|identity| Candidate {
-                key: credential_key(identity),
-                popup: self.popup_key(identity),
-                label: shown_name(identity, self.label(identity)),
-            })
-            .collect();
         let signature = Request::Sign {
             namespace: "git".to_owned(),
             by: None,
             from: None,
         };
         let (index, _session) = self
-            .any_at_hand(&candidates, ticket, None, signature)
+            .any_at_hand(candidates, ticket, None, signature)
             .await?;
         Ok(index)
     }

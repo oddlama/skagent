@@ -624,47 +624,48 @@ impl AgentSession {
             !self.bindings.is_remote(),
             "only on request from this machine, not through a forwarded agent"
         );
-        let request = KeyAtHandRequest::decode(details)
-            .context("decoding the request for the key at hand")?;
-        let (candidates, ticket) = {
+        let request = KeyAtHandRequest::decode(details)?;
+        let signer = &self.shared.signer;
+        let (keys, candidates, ticket) = {
             let (mut state, now) = self.shared.state_now().await;
             ensure!(state.lock.is_none(), "the agent is locked");
-            let mut candidates: Vec<SkIdentity> = Vec::new();
-            for key in &request.keys {
-                let Some(identity) = state.identities.find(key, now) else {
-                    continue;
-                };
-                if self.visible(identity).is_ok()
-                    && !candidates.iter().any(|known| known.matches(key))
+            let mut keys = Vec::new();
+            let mut candidates = Vec::new();
+            for fingerprint in &request.keys {
+                if let Some(key) = state
+                    .identities
+                    .identities(now)
+                    .iter()
+                    .find(|k| k.fingerprint() == *fingerprint)
                 {
-                    candidates.push(identity.clone());
+                    keys.push(key.key_data());
+                    candidates.push(signer.candidate(key));
+                } else if let Some(key) = state
+                    .derived
+                    .all()
+                    .iter()
+                    .find(|k| k.fingerprint() == *fingerprint)
+                {
+                    keys.push(key.key_data());
+                    candidates.push(signer.derived_candidate(key));
                 }
             }
             ensure!(
-                !candidates.is_empty(),
-                "none of the {} keys asked about is in the agent",
-                request.keys.len()
+                !keys.is_empty(),
+                "none of the requested signing keys is loaded"
             );
-            (candidates, self.shared.signer.ticket())
+            (keys, candidates, signer.ticket())
         };
-        // Waiting for a plug-in ends when the client leaves.
         let chosen = Hangup::unless_closed(
             self.hangup.as_ref(),
-            self.shared.signer.key_at_hand(&candidates, &ticket),
+            signer.key_at_hand(&candidates, &ticket),
         )
         .await?;
-        let identity = candidates.get(chosen).context("the key chosen")?;
-        tracing::debug!(
-            fingerprint = %identity.fingerprint(),
-            comment = %identity.comment(),
-            asked = request.keys.len(),
-            "answered with the key at hand"
-        );
         Ok(Extension {
             name: KEY_AT_HAND_EXTENSION.to_owned(),
             details: Unparsed::from(
                 KeyAtHandReply {
-                    key: identity.key_data(),
+                    key: keys.get(chosen).context("the key chosen")?.clone(),
                 }
                 .encode()?,
             ),

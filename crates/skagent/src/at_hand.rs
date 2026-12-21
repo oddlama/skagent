@@ -26,13 +26,13 @@ pub const MAX_KEYS: usize = 32;
 
 /// Longest public key accepted, encoded: far more than any key the agent
 /// holds.
-const MAX_KEY_BYTES: usize = 1024;
+const MAX_KEY_BYTES: usize = 4096;
 
 /// Asks which of `keys` is at hand.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyAtHandRequest {
-    /// The public keys, in the order the user prefers them.
-    pub keys: Vec<KeyData>,
+    /// Canonical SHA256 fingerprints in preference order.
+    pub keys: Vec<String>,
 }
 
 impl KeyAtHandRequest {
@@ -51,7 +51,8 @@ impl KeyAtHandRequest {
         let mut out = vec![VERSION];
         out.extend_from_slice(&u32::try_from(self.keys.len())?.to_be_bytes());
         for key in &self.keys {
-            put(&mut out, &encoded(key)?)?;
+            crate::config::check_fingerprint(key)?;
+            out.extend_from_slice(key.as_bytes());
         }
         Ok(out)
     }
@@ -70,7 +71,13 @@ impl KeyAtHandRequest {
         );
         let mut keys = Vec::with_capacity(count);
         for _ in 0..count {
-            keys.push(key(&mut rest)?);
+            let (bytes, after) = rest
+                .split_first_chunk::<50>()
+                .context("truncated SHA256 fingerprint")?;
+            let fingerprint = std::str::from_utf8(bytes)?;
+            crate::config::check_fingerprint(fingerprint)?;
+            keys.push(fingerprint.to_owned());
+            rest = after;
         }
         ensure!(rest.is_empty(), "{} bytes after the request", rest.len());
         Ok(Self { keys })
@@ -148,6 +155,10 @@ fn encoded(key: &KeyData) -> Result<Vec<u8>> {
     let mut blob = Vec::new();
     key.encode(&mut blob)
         .map_err(|error| anyhow::anyhow!("encoding a public key: {error}"))?;
+    ensure!(
+        blob.len() <= MAX_KEY_BYTES,
+        "public key too long for a selection reply"
+    );
     Ok(blob)
 }
 

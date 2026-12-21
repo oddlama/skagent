@@ -247,7 +247,11 @@ async fn the_key_at_hand_is_refused_through_ssh_connections() -> Result<()> {
             name: KEY_AT_HAND_EXTENSION.to_owned(),
             details: Unparsed::from(
                 KeyAtHandRequest {
-                    keys: vec![sk_key_data(7)],
+                    keys: vec![
+                        sk_key_data(7)
+                            .fingerprint(ssh_key::HashAlg::Sha256)
+                            .to_string(),
+                    ],
                 }
                 .encode()?,
             ),
