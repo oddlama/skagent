@@ -6,7 +6,7 @@ use std::fs;
 use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
 
 use anyhow::{Context as _, Result, bail};
-pub use skagent_core::device::DeviceIdentity;
+use skagent_core::device::DeviceIdentity;
 
 /// The identity of the device node at `path` right now.
 ///

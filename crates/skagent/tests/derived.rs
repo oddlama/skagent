@@ -17,7 +17,7 @@ use skagent::derived::{
     listed_credential, new_reply, new_request, no_credential_reply, no_secure_boot_reply,
     recover_request, unlock_reply, unlock_request,
 };
-use skagent::pin_cache::{CredentialKey, KeyId};
+use skagent_core::pin_cache::{CredentialKey, KeyId};
 use skagent_fido::SshCredential;
 use skagent_secret::SecretBuffer;
 use skagent_tpm::{Answers, Binding, BootStateChanged};

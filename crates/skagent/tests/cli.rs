@@ -141,7 +141,7 @@ fn touch_notifications_are_on_unless_switched_off() -> Result<()> {
 #[test]
 fn pin_policies_need_one_selector_and_an_override() -> Result<()> {
     use skagent::cli::parse_pin_policy;
-    use skagent::pin_cache::{KeyPinPolicy, KeySelector};
+    use skagent_core::pin_cache::{KeyPinPolicy, KeySelector};
 
     let rule = parse_pin_policy("application=ssh:personal,lifetime=1h,idle=15m")
         .map_err(anyhow::Error::msg)?;

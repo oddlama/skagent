@@ -27,8 +27,8 @@ use ssh_agent_lib::ssh_key::{HashAlg, PublicKey};
 use crate::destination::{
     DestinationConstraint, RESTRICT_DESTINATION_CONSTRAINT, parse_destination_constraints,
 };
-use crate::display::{self, MAX_NAME_CHARS};
 use crate::state_files::{self, hex, parse_hex};
+use skagent_core::display::{self, MAX_NAME_CHARS};
 
 /// The file's name in `$XDG_STATE_HOME/skagent`.
 pub const DEFAULT_KEYS_NAME: &str = "keys.toml";
@@ -274,7 +274,7 @@ impl SkIdentity {
     /// Whether its flags ask for a touch on every signature: not for a key
     /// made with `no-touch-required`. A resident key found by `skagent
     /// load` always does, as with OpenSSH: the security key doesn't know.
-    /// What the agent does with it is [`crate::touchless`]'s.
+    /// What the agent does with it is [`skagent_core::touchless`]'s.
     #[must_use]
     pub fn requires_presence(&self) -> bool {
         self.flags & SK_USER_PRESENCE_REQUIRED != 0
@@ -345,7 +345,7 @@ pub fn check_application(application: &str) -> Result<()> {
     ensure!(
         !application.starts_with(skagent_fido::SKAGENT_RP_PREFIX),
         "{} is skagent's own relying party; no SSH key of it is taken",
-        crate::display::shown(application, crate::display::MAX_NAME_CHARS)
+        skagent_core::display::shown(application, skagent_core::display::MAX_NAME_CHARS)
     );
     Ok(())
 }

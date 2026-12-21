@@ -28,8 +28,8 @@ use skagent_fido::{AGE_PUBLIC_KEY_BYTES, AGE_RP_ID, AgeCredential, Derivation};
 use ssh_agent_lib::ssh_key::public::{Ed25519PublicKey, KeyData};
 use ssh_agent_lib::ssh_key::{Algorithm, Signature};
 
-use crate::pin_cache::{CredentialKey, KeyId};
 use crate::state_files::{self, hex, parse_hex};
+use skagent_core::pin_cache::{CredentialKey, KeyId};
 
 /// The file's name in `$XDG_STATE_HOME/skagent`.
 pub const DEFAULT_AGE_NAME: &str = "age.toml";

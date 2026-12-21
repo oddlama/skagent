@@ -24,7 +24,7 @@ use colored::Colorize as _;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{Config, Seen, grouped_digits, pairing_name};
-use crate::display;
+use skagent_core::display;
 
 /// The extension `skagent list` asks the agent with, on the socket for age
 /// requests.

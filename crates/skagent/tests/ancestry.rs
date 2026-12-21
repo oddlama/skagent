@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use rustix::process::{Signal, getpid, pidfd_send_signal, set_child_subreaper};
-use skagent::ancestry::{MAX_GENERATIONS, NotProven, Pinned, Proc, Processes, descends};
+use skagent::ancestry::Proc;
+use skagent_core::ancestry::{MAX_GENERATIONS, NotProven, Pinned, Processes, descends};
 
 /// One process of the scripted table: which one it is (no two ever share
 /// that), and its parent's pid.

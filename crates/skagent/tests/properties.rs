@@ -20,11 +20,11 @@ use skagent::derived::{
 use skagent::destination::{
     SessionBindings, parse_destination_constraints, parse_sshsig_request, parse_userauth_request,
 };
-use skagent::display::{is_hidden, plain, shown};
 use skagent::frames::{BoundedStream, MAX_MESSAGE_LEN};
 use skagent::known_hosts::KnownHosts;
 use skagent::peer::parse_stat;
 use skagent::pinentry::{decode_data, escape, fits_line};
+use skagent_core::display::{is_hidden, plain, shown};
 use skagent_secret::SecretBuffer;
 use ssh_key::public::{Ed25519PublicKey, KeyData};
 use tokio::io::{AsyncRead, ReadBuf};

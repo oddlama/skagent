@@ -5,7 +5,7 @@ use std::fs;
 use std::os::fd::OwnedFd;
 
 use rustix::process::{Pid, PidfdFlags, pidfd_open};
-pub use skagent_core::ancestry::{MAX_GENERATIONS, NotProven, Pinned, Processes, descends};
+use skagent_core::ancestry::Processes;
 
 use crate::peer::parse_stat;
 

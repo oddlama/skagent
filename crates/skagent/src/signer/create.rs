@@ -19,11 +19,11 @@ use super::{
     read_retries, select_in_popup, with_tries_left,
 };
 use crate::cancel::{DeviceInterrupt, Ended};
-use crate::device::DeviceIdentity;
 use crate::device::Present as _;
 use crate::popup::{CancelledInPopup, PopupSession};
 use crate::prompt::PinRequest;
 use crate::routing::RoutedDevice;
+use skagent_core::device::DeviceIdentity;
 use skagent_fido::ErrorKind;
 
 /// What is created, or recovered, for the PIN prompt and the popup.

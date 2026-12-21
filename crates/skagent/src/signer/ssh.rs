@@ -28,21 +28,21 @@ use super::{
     final_state, log_started, popup_request, show_best_effort, still_plugged_in,
 };
 use crate::age::{AnswerMismatch, confirmed_by, signed_by};
-use crate::batch::{Keeping, Member, Signed as BatchSigned};
 use crate::derived::{
     self, BootState, DerivedKey, DerivedKeys, DerivedSeed, Descriptor, Inputs, Mode,
 };
 use crate::destination::{Purpose, Reach};
-use crate::device::DeviceIdentity;
 use crate::device::Present as _;
-use crate::display::{self, MAX_COMMENT_CHARS};
 use crate::errors;
 use crate::peer;
-use crate::pin_cache::{CachePolicy, CredentialKey, policy_for};
 use crate::popup::PopupSession;
 use crate::routing::RoutedDevice;
-use crate::touchless::{self, Decision, Scope, Settings, Touch};
-use crate::unlocked::{Ended as UnlockEnded, Signed, Unlocked};
+use skagent_core::batch::{Keeping, Member, Signed as BatchSigned};
+use skagent_core::device::DeviceIdentity;
+use skagent_core::display::{self, MAX_COMMENT_CHARS};
+use skagent_core::pin_cache::{CachePolicy, CredentialKey, policy_for};
+use skagent_core::touchless::{self, Decision, Scope, Settings, Touch};
+use skagent_core::unlocked::{Ended as UnlockEnded, Signed, Unlocked};
 
 /// How a derived key is called where it has neither a label nor a comment.
 const KEY_NAME: &str = "derived SSH key";
@@ -666,7 +666,7 @@ impl Signer {
 
     /// The same signer, keeping the PIN of each credential `keys` are
     /// derived from under the strictest of their policies
-    /// ([`crate::pin_cache::PinCache::limit`]): for an agent that starts
+    /// ([`skagent_core::pin_cache::PinCache::limit`]): for an agent that starts
     /// with them.
     #[must_use]
     pub fn with_derived(mut self, keys: &DerivedKeys) -> Self {
@@ -689,7 +689,7 @@ impl Signer {
 
     /// Keeps the PIN of the credential `key` under `limit` from now on: the
     /// strictest policy of the keys derived from it, `None` without keys
-    /// ([`crate::pin_cache::PinCache::limit`]).
+    /// ([`skagent_core::pin_cache::PinCache::limit`]).
     pub async fn limit_derived(&self, key: &CredentialKey, limit: Option<CachePolicy>) {
         self.state
             .lock()

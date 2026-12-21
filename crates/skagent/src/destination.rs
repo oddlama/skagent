@@ -43,8 +43,8 @@ use ssh_agent_lib::ssh_encoding::{self, Decode as _, Decoder, Reader};
 use ssh_agent_lib::ssh_key::public::KeyData;
 use ssh_agent_lib::ssh_key::{self, Algorithm, HashAlg, Signature};
 
-use crate::display::{self, MAX_NAME_CHARS};
 use crate::known_hosts::KnownHosts;
+use skagent_core::display::{self, MAX_NAME_CHARS};
 
 /// Agent extension that binds a connection to an SSH session.
 pub const SESSION_BIND_EXTENSION: &str = "session-bind@openssh.com";
@@ -1007,11 +1007,11 @@ impl Destination {
 impl Purpose {
     /// What kind of signature this is, as far as touching goes.
     #[must_use]
-    pub fn kind(&self) -> crate::touchless::Kind {
+    pub fn kind(&self) -> skagent_core::touchless::Kind {
         match self {
-            Self::Login { .. } => crate::touchless::Kind::Login,
-            Self::SignData { .. } => crate::touchless::Kind::Data,
-            Self::Unknown { .. } => crate::touchless::Kind::Other,
+            Self::Login { .. } => skagent_core::touchless::Kind::Login,
+            Self::SignData { .. } => skagent_core::touchless::Kind::Data,
+            Self::Unknown { .. } => skagent_core::touchless::Kind::Other,
         }
     }
 

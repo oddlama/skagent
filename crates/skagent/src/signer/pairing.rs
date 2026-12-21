@@ -10,11 +10,11 @@ use skagent_popup::{SecurityKey, State as Shown};
 use skagent_secret::SecretBuffer;
 
 use crate::cancel::{DeviceInterrupt, Ended};
-use crate::device::DeviceIdentity;
 use crate::notify::Notification;
-use crate::pin_cache::CredentialKey;
 use crate::popup::{PopupSession, cancelled_in_popup};
 use crate::routing::RoutedDevice;
+use skagent_core::device::DeviceIdentity;
+use skagent_core::pin_cache::CredentialKey;
 
 use super::waits::popup_cancelled;
 use super::{Signer, SigningTicket, TOUCH_TIMEOUT_HINT};

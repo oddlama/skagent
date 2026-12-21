@@ -1,6 +1,6 @@
 //! Unlocked derived keys as the signer keeps them: next to the PINs, so
 //! that whatever evicts PINs ends them under the same lock. The rules are
-//! in [`crate::unlocked`].
+//! in [`skagent_core::unlocked`].
 
 use std::time::{Duration, Instant};
 
@@ -11,12 +11,12 @@ use super::indicator::{Indicator, STOP, Showing, Words};
 use super::{Caching, Signer, SigningTicket, State, still_plugged_in};
 use crate::derived::{DerivedKey, DerivedSeed};
 use crate::destination::Reach;
-use crate::device::DeviceIdentity;
-use crate::display::{self, MAX_COMMENT_CHARS};
 use crate::notify::Answer;
-use crate::pin_cache::KeyId;
-use crate::touchless::Scope;
-use crate::unlocked::{Ended, Needs, Notice, Progress, Signed, Unlocked, Unlocking};
+use skagent_core::device::DeviceIdentity;
+use skagent_core::display::{self, MAX_COMMENT_CHARS};
+use skagent_core::pin_cache::KeyId;
+use skagent_core::touchless::Scope;
+use skagent_core::unlocked::{Ended, Needs, Notice, Progress, Signed, Unlocked, Unlocking};
 
 impl Showing for Progress {
     fn over(&self) -> bool {
@@ -97,7 +97,7 @@ impl Signer {
 
     /// Signs `data` with `key`'s held seed, without a touch, if the key is
     /// unlocked and its grant covers what the request `needs`
-    /// ([`crate::unlocked::UnlockedKeys::sign`]).
+    /// ([`skagent_core::unlocked::UnlockedKeys::sign`]).
     ///
     /// # Errors
     ///
@@ -138,7 +138,7 @@ impl Signer {
 
     /// Signs `data` with `key`'s held seed for a request a confirming touch
     /// vouched for, if the key is still unlocked
-    /// ([`crate::unlocked::UnlockedKeys::sign_confirmed`]). The request
+    /// ([`skagent_core::unlocked::UnlockedKeys::sign_confirmed`]). The request
     /// `ticket` authorized must still stand.
     ///
     /// # Errors

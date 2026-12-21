@@ -9,12 +9,13 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
-use skagent::ancestry::{Proc, Processes as _};
-use skagent::batch::{Counted, Ended, Membership, Numbers, Opened, Served};
-use skagent::device::DeviceIdentity;
-use skagent::pin_cache::{CachePolicy, CredentialKey, KeyId};
+use skagent::ancestry::Proc;
 use skagent::signer::{BatchOutcome, SeedForBatch, Signer};
 use skagent_age::{FileKey, Seed, Stanza};
+use skagent_core::ancestry::Processes as _;
+use skagent_core::batch::{Counted, Ended, Membership, Numbers, Opened, Served};
+use skagent_core::device::DeviceIdentity;
+use skagent_core::pin_cache::{CachePolicy, CredentialKey, KeyId};
 
 /// This process, as the tool of a batch.
 fn myself() -> Result<(u32, OwnedFd)> {

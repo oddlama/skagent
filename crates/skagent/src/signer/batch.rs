@@ -1,6 +1,6 @@
 //! Batches of decryptions as the signer keeps them: next to the PINs, so
 //! that whatever evicts PINs ends them under the same lock. The rules are
-//! in [`crate::batch`].
+//! in [`skagent_core::batch`].
 
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
@@ -12,16 +12,16 @@ use tokio::sync::{OwnedMutexGuard, watch};
 
 use super::indicator::{Indicator, STOP, Showing, Words};
 use super::{Caching, Signer, SigningTicket, still_plugged_in};
-use crate::ancestry::Pinned;
-use crate::batch::{
+use crate::notify::{Answer, Notifier};
+use skagent_core::ancestry::Pinned;
+use skagent_core::batch::{
     BatchId, Command, Counted, Counts, Ended, Keeping, Member, Membership, Notice, Numbers, Opened,
     Progress, Served, Signed, UsedUp,
 };
-use crate::device::DeviceIdentity;
-use crate::display::{self, MAX_COMMAND_CHARS};
-use crate::notify::{Answer, Notifier};
-use crate::pin_cache::{CachePolicy, CredentialKey, KeyId};
-use crate::touchless::Scope;
+use skagent_core::device::DeviceIdentity;
+use skagent_core::display::{self, MAX_COMMAND_CHARS};
+use skagent_core::pin_cache::{CachePolicy, CredentialKey, KeyId};
+use skagent_core::touchless::Scope;
 
 /// A seed for a batch of decryptions to keep: the batch and the identity it
 /// is kept for, the seed and the recipient it gives, and the plug-in of the
@@ -295,7 +295,7 @@ impl Signer {
     }
 
     /// Unwraps the file key of `stanzas` with the seed the batch `id` keeps
-    /// for the credential `key`, see [`crate::batch::Batches::unwrap`].
+    /// for the credential `key`, see [`skagent_core::batch::Batches::unwrap`].
     ///
     /// # Errors
     ///
@@ -325,7 +325,7 @@ impl Signer {
     ///
     /// Returns an error if the request was revoked, there's no memory to
     /// keep the seed in, or the batch decrypted the files it was started for
-    /// meanwhile ([`crate::batch::UsedUp`]): the file key isn't to be handed
+    /// meanwhile ([`skagent_core::batch::UsedUp`]): the file key isn't to be handed
     /// out then.
     pub async fn keep_seed(
         &self,
@@ -434,7 +434,7 @@ impl Signer {
     }
 
     /// What the batch `id` does with a signature of `key` that `needs` a
-    /// grant to cover it, see [`crate::batch::Batches::sign`].
+    /// grant to cover it, see [`skagent_core::batch::Batches::sign`].
     ///
     /// # Errors
     ///

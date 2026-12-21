@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
-use crate::pin_cache::{KeyPinPolicy, KeySelector};
+use skagent_core::pin_cache::{KeyPinPolicy, KeySelector};
 
 /// ssh-agent for FIDO2 (sk) keys: caches the PIN, still requires a touch per signature.
 #[derive(Debug, Parser)]

@@ -23,13 +23,13 @@ use super::{
     show_best_effort,
 };
 use crate::age::{AgeIdentity, check_answer};
-use crate::batch::Member;
-use crate::device::DeviceIdentity;
 use crate::device::Present as _;
-use crate::display::{self, MAX_COMMAND_CHARS, MAX_NAME_CHARS};
-use crate::pin_cache::{CachePolicy, CredentialKey, policy_for};
 use crate::popup::PopupSession;
 use crate::routing::RoutedDevice;
+use skagent_core::batch::Member;
+use skagent_core::device::DeviceIdentity;
+use skagent_core::display::{self, MAX_COMMAND_CHARS, MAX_NAME_CHARS};
+use skagent_core::pin_cache::{CachePolicy, CredentialKey, policy_for};
 
 /// How an age identity is called where it has no name of its own.
 const IDENTITY_NAME: &str = "age identity";

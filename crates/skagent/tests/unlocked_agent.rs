@@ -13,11 +13,11 @@ use skagent::derived::{
     DerivationId, DerivedKey, DerivedKeys, DerivedSeed, Descriptor, KeyType, Mode, Policy,
 };
 use skagent::destination::SESSION_BIND_EXTENSION;
-use skagent::device::DeviceIdentity;
 use skagent::identities::IdentityStore;
 use skagent::signer::{Signer, SigningTicket};
-use skagent::touchless::Scope;
-use skagent::unlocked::Signed;
+use skagent_core::device::DeviceIdentity;
+use skagent_core::touchless::Scope;
+use skagent_core::unlocked::Signed;
 use skagent_fido::SshCredential;
 use skagent_secret::SecretBuffer;
 use ssh_agent_lib::agent::Session as _;
@@ -221,8 +221,8 @@ async fn a_removal_that_cant_be_written_still_ends_the_unlocks() -> Result<()> {
 /// asked anything, wherever it can't be done as the user would agree to it.
 #[tokio::test]
 async fn an_unlock_is_refused_where_it_cant_be_shown_or_kept() -> Result<()> {
-    use skagent::pin_cache::CachePolicy;
     use skagent::prompt::{Askpass, PinPrompt};
+    use skagent_core::pin_cache::CachePolicy;
 
     let unlocking = key(1, Policy::Unlocked)?;
     let askpass = || PinPrompt::Askpass(Askpass::new("/nonexistent/askpass".into()));
@@ -297,7 +297,7 @@ async fn an_unlock_is_refused_where_it_cant_be_shown_or_kept() -> Result<()> {
 /// asked in between.
 #[tokio::test]
 async fn an_unlock_ends_at_its_time_without_a_sweep() -> Result<()> {
-    use skagent::pin_cache::CachePolicy;
+    use skagent_core::pin_cache::CachePolicy;
     use std::time::Duration;
 
     let signer = std::sync::Arc::new(
@@ -510,7 +510,7 @@ async fn a_derived_key_keeps_to_the_destinations_its_configuration_names() -> Re
 /// policy would keep one.
 #[tokio::test]
 async fn an_unlock_is_kept_only_where_its_credentials_pin_would_be() -> Result<()> {
-    use skagent::pin_cache::{KeyPinPolicy, KeySelector};
+    use skagent_core::pin_cache::{KeyPinPolicy, KeySelector};
     let unlocking = key(1, Policy::Unlocked)?;
     let sibling = key(2, Policy::Touch)?;
     let mut derived = DerivedKeys::in_memory_for_tests();
@@ -542,7 +542,7 @@ async fn an_unlock_is_kept_only_where_its_credentials_pin_would_be() -> Result<(
 /// whatever kept it before.
 #[tokio::test]
 async fn an_unlock_ends_when_a_key_that_keeps_no_pin_joins_its_credential() -> Result<()> {
-    use skagent::pin_cache::{KeyPinPolicy, KeySelector};
+    use skagent_core::pin_cache::{KeyPinPolicy, KeySelector};
     let unlocking = key(1, Policy::Unlocked)?;
     let joining = key(2, Policy::Touch)?;
     let mut derived = DerivedKeys::in_memory_for_tests();
@@ -578,8 +578,8 @@ async fn an_unlock_ends_when_a_key_that_keeps_no_pin_joins_its_credential() -> R
 /// ssh unlock` says why before anything is asked of a security key.
 #[tokio::test]
 async fn no_unlock_is_offered_where_its_credential_keeps_no_pin() -> Result<()> {
-    use skagent::pin_cache::{CachePolicy, KeyPinPolicy, KeySelector};
     use skagent::prompt::{Askpass, PinPrompt};
+    use skagent_core::pin_cache::{CachePolicy, KeyPinPolicy, KeySelector};
     let unlocking = key(1, Policy::Unlocked)?;
     let sibling = key(2, Policy::Touch)?;
     let mut derived = DerivedKeys::in_memory_for_tests();

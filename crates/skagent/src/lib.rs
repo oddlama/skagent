@@ -5,7 +5,7 @@
 //!
 //! See `docs/design.md` for the architecture and the caching rules. What
 //! needs no I/O (the PIN cache, batches, unlocked keys, touchless signing)
-//! is `skagent-core`'s, re-exported here under its old paths.
+//! lives in `skagent-core`; import those modules there directly.
 //!
 //! # Modules
 //!
@@ -111,5 +111,3 @@ pub mod signer;
 pub mod socket;
 pub mod state_files;
 pub mod wizard;
-
-pub use skagent_core::{batch, display, offered, pin_cache, touchless, unlocked};

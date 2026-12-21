@@ -8,8 +8,8 @@ use anyhow::{Context as _, Result};
 use skagent_tpm::{Pcr, SecureBoot};
 
 use super::{DerivedKey, Mode, read_remembered};
-use crate::display::{MAX_COMMENT_CHARS, plain};
 use crate::state_files::{hex, parse_fixed};
+use skagent_core::display::{MAX_COMMENT_CHARS, plain};
 
 /// Public observations made as the caller, independent of the running agent.
 /// The kernel exposes PCRs even to users who cannot open the TPM itself.

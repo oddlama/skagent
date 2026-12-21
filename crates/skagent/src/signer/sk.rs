@@ -8,14 +8,14 @@ use skagent_fido::{AssertRequest, Statement};
 use skagent_popup::{Caller, Grant as PopupGrant, Key, Request, SecurityKey, State as Shown};
 use ssh_agent_lib::ssh_key::{Algorithm, Signature};
 
-use crate::batch::{Keeping, Member, Signed};
 use crate::destination::Purpose;
-use crate::device::DeviceIdentity;
-use crate::display::{self, MAX_COMMAND_CHARS};
 use crate::identities::SkIdentity;
 use crate::peer;
-use crate::pin_cache::{CachePolicy, CredentialKey, KeyId};
-use crate::touchless::{self, Decision, Scope, Settings};
+use skagent_core::batch::{Keeping, Member, Signed};
+use skagent_core::device::DeviceIdentity;
+use skagent_core::display::{self, MAX_COMMAND_CHARS};
+use skagent_core::pin_cache::{CachePolicy, CredentialKey, KeyId};
+use skagent_core::touchless::{self, Decision, Scope, Settings};
 
 use super::batch::{KeptForBatch, SshOffer};
 use super::shown::popup_request;

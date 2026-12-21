@@ -8,7 +8,7 @@
 use std::time::{Duration, Instant};
 
 use crate::derived::Permit;
-use crate::device::DeviceIdentity;
+use skagent_core::device::DeviceIdentity;
 
 /// How long a permit lasts: as long as a question waits for its answer.
 pub const PERMIT_LIFETIME: Duration = Duration::from_mins(10);

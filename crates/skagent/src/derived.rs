@@ -54,8 +54,8 @@ use ssh_agent_lib::ssh_key::public::KeyData;
 use ssh_agent_lib::ssh_key::{HashAlg, PublicKey};
 use zeroize::Zeroizing;
 
-use crate::pin_cache::{CredentialKey, KeyId};
 use crate::state_files::{self, hex, parse_hex};
+use skagent_core::pin_cache::{CredentialKey, KeyId};
 
 /// The file's name in `$XDG_STATE_HOME/skagent`.
 pub const DEFAULT_SSH_NAME: &str = "ssh.toml";
@@ -127,7 +127,7 @@ pub enum Policy {
     /// The first use from this machine (or `skagent ssh unlock`) derives
     /// the key and holds it, on a prompt that says so; then it signs what
     /// the prompt named without a touch until the unlock ends
-    /// ([`crate::unlocked`]), unplugging its security key included.
+    /// ([`skagent_core::unlocked`]), unplugging its security key included.
     Unlocked,
     /// [`Policy::Unlocked`], but unplugging the security key doesn't end
     /// the unlock. Never a default.
@@ -865,7 +865,7 @@ fn check_type(public: &KeyData, descriptor: &Descriptor) -> Result<()> {
 
 /// Checks a comment a user gave a derived key: it is shown as it is, so
 /// nothing in it may be hidden or change the layout around it
-/// ([`crate::display::is_hidden`]), and it is read back from the key's line,
+/// ([`skagent_core::display::is_hidden`]), and it is read back from the key's line,
 /// so it has no whitespace at either end.
 ///
 /// # Errors
@@ -877,7 +877,7 @@ pub fn check_comment(comment: &str) -> Result<()> {
         "a comment has at most {MAX_COMMENT_BYTES} bytes"
     );
     ensure!(
-        !comment.chars().any(crate::display::is_hidden),
+        !comment.chars().any(skagent_core::display::is_hidden),
         "a comment has no control, format or separator characters"
     );
     // A public key line's reader drops it at the end, and the line would
@@ -1783,7 +1783,10 @@ impl fmt::Display for NoCredential {
             formatter,
             "{} holds no credential SSH keys are derived from, and creating one wasn't asked for \
              (repeat the same command with `--create-credential`)",
-            crate::display::shown(&self.security_key, crate::display::MAX_COMMENT_CHARS)
+            skagent_core::display::shown(
+                &self.security_key,
+                skagent_core::display::MAX_COMMENT_CHARS
+            )
         )
     }
 }

@@ -7,7 +7,7 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, ensure};
 use skagent::config::{Config, Seen, default_config_path, grouped_digits, pairing_name};
-use skagent::touchless::{Forwarded, Touch};
+use skagent_core::touchless::{Forwarded, Touch};
 
 const FINGERPRINT: &str = "SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ";
 

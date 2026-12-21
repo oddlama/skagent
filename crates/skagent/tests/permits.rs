@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
 use skagent::derived::Permit;
-use skagent::device::DeviceIdentity;
 use skagent::permits::{MAX_PERMITS, PERMIT_LIFETIME, Permits};
+use skagent_core::device::DeviceIdentity;
 
 fn plug_in(number: u64) -> DeviceIdentity {
     DeviceIdentity::new("/dev/hidraw0", 7, number, (0, 0))

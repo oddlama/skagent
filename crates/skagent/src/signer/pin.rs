@@ -9,11 +9,11 @@ use skagent_fido::{ErrorKind, PairingCredential, error_kind};
 use skagent_popup::{Grant as PopupGrant, Granted, Mistake, SecurityKey, State as Shown};
 use skagent_secret::SecretBuffer;
 
-use crate::device::DeviceIdentity;
-use crate::pin_cache::{CredentialKey, Granting, Lookup, Miss};
 use crate::popup::PopupSession;
 use crate::prompt::PinRequest;
 use crate::routing::RoutedDevice;
+use skagent_core::device::DeviceIdentity;
+use skagent_core::pin_cache::{CredentialKey, Granting, Lookup, Miss};
 
 use super::waits::still_plugged_in;
 use super::{

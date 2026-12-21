@@ -49,7 +49,7 @@ use serde::Deserialize;
 use skagent_popup::style::Style;
 
 use crate::destination::{ConfiguredDestination, MAX_CONFIGURED_DESTINATIONS};
-use crate::touchless::{Forwarded, Touch};
+use skagent_core::touchless::{Forwarded, Touch};
 
 /// File name below `$XDG_CONFIG_HOME/skagent`.
 pub const DEFAULT_CONFIG_NAME: &str = "config.toml";

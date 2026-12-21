@@ -51,14 +51,12 @@ use zeroize::Zeroize as _;
 
 use crate::age::{AgeIdentities, AgeIdentity, AnswerMismatch, MAX_IDENTITIES, NotChosen};
 use crate::at_hand::{KEY_AT_HAND_EXTENSION, KeyAtHandReply, KeyAtHandRequest};
-use crate::batch::{BatchId, Command, Counted, Member, Membership, Numbers, Served, UsedUp};
 use crate::bindings::{NotPluggedIn, Presence};
 use crate::cancel::Hangup;
 use crate::derived::{self, DerivationId, DerivedKey, DerivedKeys, Descriptor, RecoveryRefusal};
 use crate::destination::{
     self, Bound, DestinationConstraint, Purpose, Remote, SESSION_BIND_EXTENSION, SessionBindings,
 };
-use crate::display::{self, MAX_COMMAND_CHARS};
 use crate::errors;
 use crate::frames::BoundedStream;
 use crate::identities::{
@@ -67,11 +65,8 @@ use crate::identities::{
 use crate::known_hosts::{self, KnownHosts};
 use crate::listing::{self, Held, Holder};
 use crate::loading::PreparedLoad;
-use crate::offered::Offered;
 use crate::peer::{self, Client, OwnPrograms, Peer, Program};
 use crate::permits::Permits;
-use crate::pin_cache::CachePolicy;
-use crate::pin_cache::CredentialKey;
 use crate::popup::cancelled_in_popup;
 use crate::prompt::declined;
 use crate::signer::{
@@ -79,7 +74,12 @@ use crate::signer::{
     NoCredentialOn, Offer, SeedForBatch, Signer, Signing, SigningTicket, decryption_purpose,
 };
 use crate::socket::PeerCheckedListener;
-use crate::unlocked::Unlocked;
+use skagent_core::batch::{BatchId, Command, Counted, Member, Membership, Numbers, Served, UsedUp};
+use skagent_core::display::{self, MAX_COMMAND_CHARS};
+use skagent_core::offered::Offered;
+use skagent_core::pin_cache::CachePolicy;
+use skagent_core::pin_cache::CredentialKey;
+use skagent_core::unlocked::Unlocked;
 
 /// Agent protocol extension that drops all cached PINs and keeps the keys.
 /// `skagent forget` sends it; screen lockers can run that.

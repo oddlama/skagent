@@ -21,12 +21,12 @@ use crate::known_hosts;
 use crate::logind;
 use crate::notify::Notifier;
 use crate::peer::OwnPrograms;
-use crate::pin_cache::CachePolicy;
 use crate::pinentry::Pinentry;
 use crate::popup::Popup;
 use crate::prompt::{Askpass, PinPrompt};
 use crate::signer::Signer;
 use crate::socket::{self, PeerCheckedListener};
+use skagent_core::pin_cache::CachePolicy;
 
 /// How often expired PINs and keys are wiped. Lookups check expiry
 /// themselves; this makes sure an unused PIN doesn't sit in memory past its

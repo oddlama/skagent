@@ -27,7 +27,7 @@ use anyhow::{Context as _, Result, bail};
 use skagent_popup::{Caller, CommandLine};
 use tokio::net::UnixStream;
 
-use crate::display;
+use skagent_core::display;
 
 /// The plugin's file name: what age looks for in `PATH` for identities of
 /// the plugin `skagent`.

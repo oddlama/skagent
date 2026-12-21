@@ -5,9 +5,9 @@
 mod support;
 
 use anyhow::{Result, ensure};
-use skagent::display::{MAX_NAME_CHARS, shown};
 use skagent::identities::SkIdentity;
 use skagent::signer::describe;
+use skagent_core::display::{MAX_NAME_CHARS, shown};
 
 #[test]
 fn plain_names_are_shown_as_they_are() -> Result<()> {
@@ -103,7 +103,7 @@ fn how_long_something_lasts_is_said_in_words_and_never_understated() {
         (7200, "2 hours"),
         (7201, "3 hours"),
     ] {
-        assert_eq!(skagent::display::about(seconds), words);
+        assert_eq!(skagent_core::display::about(seconds), words);
     }
 }
 

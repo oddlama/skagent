@@ -23,13 +23,13 @@ use crate::bindings::{
     SerialClaimedTwice, Unrecognized,
 };
 use crate::cancel::{Abandoned, AbandonedFlag};
-use crate::device::DeviceIdentity;
 use crate::device::Present as _;
-use crate::display::{self, MAX_NAME_CHARS};
 use crate::notify::Notifier;
 use crate::pairing::{self, Proof};
-use crate::pin_cache::CredentialKey;
 use crate::signer::SigningTicket;
+use skagent_core::device::DeviceIdentity;
+use skagent_core::display::{self, MAX_NAME_CHARS};
+use skagent_core::pin_cache::CredentialKey;
 
 /// How long a touch selection waits.
 pub(crate) const SELECTION_TIMEOUT: Duration = Duration::from_secs(30);

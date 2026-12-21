@@ -51,28 +51,30 @@ use skagent_secret::SecretBuffer;
 use tokio::sync::{Mutex, watch};
 
 use crate::ancestry::Proc;
-use crate::batch::{Batches, Ended as BatchEnded};
 use crate::bindings::Bindings;
 use crate::cancel::{DeviceInterrupt, Ended};
 use crate::config::{Config, Seen};
 use crate::destination::{Purpose, Reach};
-use crate::device::DeviceIdentity;
 use crate::device::Present as _;
-use crate::display::{self, MAX_COMMENT_CHARS};
 use crate::errors;
 use crate::identities::SkIdentity;
 use crate::notify::{Notification, Notifier};
-use crate::pin_cache::{CachePolicy, CredentialKey, KeyId, KeyPinPolicy, PinCache, policy_for};
 use crate::popup::{CancelledInPopup, Popup, PopupSession};
 use crate::prompt::{ConfirmRequest, PinPrompt};
 use crate::routing::{DeviceSource, QUEUE_TIMEOUT, RoutedDevice, Router};
-use crate::touchless::Scope;
-use crate::unlocked::{Ended as UnlockEnded, UnlockedKeys};
 use pin::{PopupPin, TriesLeft, check_typed_pin, read_retries, with_tries_left};
 use shown::{NotReplugged, TpmUnavailable, final_state, show_best_effort, to_act_on};
 pub use shown::{popup_host, popup_remote, popup_request};
 use sk::log_started;
 pub use sk::{check_statement_flags, ssh_signature, verified_signature};
+use skagent_core::batch::{Batches, Ended as BatchEnded};
+use skagent_core::device::DeviceIdentity;
+use skagent_core::display::{self, MAX_COMMENT_CHARS};
+use skagent_core::pin_cache::{
+    CachePolicy, CredentialKey, KeyId, KeyPinPolicy, PinCache, policy_for,
+};
+use skagent_core::touchless::Scope;
+use skagent_core::unlocked::{Ended as UnlockEnded, UnlockedKeys};
 use waits::{popup_cancelled, select_in_popup, still_plugged_in, unplugged};
 
 /// The longest a batch of decryptions lasts unless `--batch-lifetime` says
@@ -341,7 +343,7 @@ pub(crate) struct Asked {
     pub touch: bool,
 }
 
-/// A request that may go without a touch (see [`crate::touchless`]).
+/// A request that may go without a touch (see [`skagent_core::touchless`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Touchless {
     /// What a grant has to cover for it to go without one.
@@ -1834,7 +1836,7 @@ impl Signer {
     }
 
     /// Whether `running` asks for a touch, and what the user grants with
-    /// it (see [`crate::touchless`]). None where a grant covers the request.
+    /// it (see [`skagent_core::touchless`]). None where a grant covers the request.
     /// Else a touch, which grants what the key offers if the user saw that:
     /// a PIN they typed was asked for with it, and with a cached PIN the
     /// configured prompt asks them to confirm it, or the popup's touch

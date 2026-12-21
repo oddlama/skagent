@@ -23,10 +23,10 @@ use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
 use skagent_fido::PairingCredential;
 
-use crate::device::DeviceIdentity;
 use crate::pairing::Proof;
-use crate::pin_cache::CredentialKey;
 use crate::state_files::{self, hex, parse_fixed, parse_hex};
+use skagent_core::device::DeviceIdentity;
+use skagent_core::pin_cache::CredentialKey;
 
 /// The file's name in `$XDG_STATE_HOME/skagent`.
 pub const DEFAULT_BINDINGS_NAME: &str = "bindings.toml";

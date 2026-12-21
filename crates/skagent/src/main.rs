@@ -216,9 +216,9 @@ fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
                     "{} holds no credential SSH keys are derived from, so nothing was made. \
                      To create one on this security key, repeat the same command with \
                      `--create-credential` added. This takes one extra touch.",
-                    skagent::display::plain(
+                    skagent_core::display::plain(
                         &missing.security_key,
-                        skagent::display::MAX_COMMENT_CHARS
+                        skagent_core::display::MAX_COMMENT_CHARS
                     )
                 ),
             };
@@ -244,7 +244,7 @@ fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
         SshCommand::Unlock { socket, key } => {
             let reply =
                 runtime.block_on(client::ssh_unlock(&age_socket(socket)?, key.as_deref()))?;
-            let lasts = skagent::display::about(reply.seconds);
+            let lasts = skagent_core::display::about(reply.seconds);
             let said = if reply.now {
                 format!(
                     "Unlocked: signs logins without a touch for up to {lasts}, until a lock, sleep \
@@ -291,7 +291,7 @@ fn ssh_list(runtime: &tokio::runtime::Runtime, socket: AgeSocketArgs, removed: b
             Err(error) => writeln!(
                 io::stderr(),
                 "skipping {}: {error:#}",
-                skagent::display::plain(&key.fingerprint, 80)
+                skagent_core::display::plain(&key.fingerprint, 80)
             )
             .context("writing the hints")?,
         }

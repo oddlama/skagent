@@ -5,7 +5,7 @@
 
 use anyhow::{Result, ensure};
 use skagent::destination::{Destination, Purpose, Reach};
-use skagent::touchless::{Decision, Forwarded, Kind, Scope, Settings, Touch, decide};
+use skagent_core::touchless::{Decision, Forwarded, Kind, Scope, Settings, Touch, decide};
 
 const LOGINS: Scope = Scope {
     logins: true,

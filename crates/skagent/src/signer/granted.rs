@@ -1,9 +1,9 @@
-//! Grants to sign without a touch (`crate::touchless`) as the user sees
+//! Grants to sign without a touch (`skagent_core::touchless`) as the user sees
 //! them: a standing notification while one runs, which counts what it
 //! signed and has a button to stop it, like an unlock's (design v7.2's
 //! answer to "seeing a grant later": one thing means that something signs
 //! without asking right now). The grant itself lives on its PIN
-//! ([`crate::pin_cache::PinCache::grant`]).
+//! ([`skagent_core::pin_cache::PinCache::grant`]).
 
 use std::time::Instant;
 
@@ -11,9 +11,9 @@ use tokio::sync::{mpsc, watch};
 
 use super::Signer;
 use super::indicator::{Indicator, STOP, Showing, Words};
-use crate::display::{self, MAX_COMMENT_CHARS};
 use crate::notify::Answer;
-use crate::pin_cache::{CredentialKey, GrantProgress};
+use skagent_core::display::{self, MAX_COMMENT_CHARS};
+use skagent_core::pin_cache::{CredentialKey, GrantProgress};
 
 /// A grant that just began: for whoever shows it.
 #[derive(Debug)]

@@ -12,13 +12,13 @@ use crate::bindings::{
     Missing, NotPluggedIn, Presence, SerialClaimedTwice, Unrecognized, present_first,
 };
 use crate::config::{Config, Seen};
-use crate::device::DeviceIdentity;
 use crate::errors;
 use crate::identities::SkIdentity;
 use crate::notify::{Notification, Notifier};
-use crate::pin_cache::CredentialKey;
 use crate::popup::{CancelledInPopup, PopupSession};
 use crate::routing::{OnSelect, OnWait, Plugged, RoutedDevice, SELECTION_TIMEOUT};
+use skagent_core::device::DeviceIdentity;
+use skagent_core::pin_cache::CredentialKey;
 
 use super::shown::show_best_effort;
 use super::{

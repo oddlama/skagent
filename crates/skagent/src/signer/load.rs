@@ -12,10 +12,10 @@ use skagent_secret::SecretBuffer;
 
 use crate::identities::SkIdentity;
 use crate::loading::PreparedLoad;
-use crate::pin_cache::{CachePolicy, CredentialKey};
 use crate::popup::{CancelledInPopup, PopupSession};
 use crate::prompt::PinRequest;
 use crate::routing::RoutedDevice;
+use skagent_core::pin_cache::{CachePolicy, CredentialKey};
 
 use super::pin::{TriesLeft, read_retries, with_tries_left};
 use super::shown::{final_state, show_best_effort};

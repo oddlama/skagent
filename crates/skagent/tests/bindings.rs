@@ -12,9 +12,9 @@ use anyhow::{Context as _, Result, ensure};
 use skagent::bindings::{
     Bindings, Missing, Presence, RAN_OUT_FOR, RanOut, Resolution, default_bindings_path,
 };
-use skagent::device::DeviceIdentity;
 use skagent::pairing::Proof;
-use skagent::pin_cache::CredentialKey;
+use skagent_core::device::DeviceIdentity;
+use skagent_core::pin_cache::CredentialKey;
 use skagent_fido::PairingCredential;
 
 const DESK: u32 = 12_345_678;

@@ -4,7 +4,8 @@
 
 use anyhow::{Context as _, Result, ensure};
 use skagent::device::Present as _;
-use skagent::device::{DeviceGone, DeviceIdentity, identity_of};
+use skagent::device::{DeviceGone, identity_of};
+use skagent_core::device::DeviceIdentity;
 
 /// Whether `identity` counts as gone, with a [`DeviceGone`] in the chain.
 fn gone(identity: &DeviceIdentity) -> bool {
