@@ -103,7 +103,7 @@ Each VM test (`nix/tests/*.nix`, `checks.vm-*`) says at its top what it covers, 
 
 ## known ssh-agent-lib behavior
 
-- skagent uses an unreleased revision of ssh-agent-lib, pinned in the workspace's `Cargo.toml`: its `main` moved to `ssh-key` 0.7, which knows `ssh-mldsa44-ed25519`, after the last release (0.6.0). Back to a release once there is one; read what changed before moving the pin.
+- Use ssh-agent-lib from crates.io with `ssh-key` 0.7 for both composite SSH algorithms. A Git revision can break Nix evaluation on a cold cache when the upstream branch advances. Review upstream changes before updating the dependency.
 - Unknown message types (e.g. the SSH1 `REMOVE_ALL_RSA_IDENTITIES` = 9 that `ssh-add -D` still sends) are answered with `FAILURE` and the connection goes on; skagent answers them without the library's error in the log (`AgentSession::unknown_message`).
 - Every refused request (default `Session` methods) is logged at `ERROR` by the library. That's noisy but contains no secrets.
 - `listen()` ends on the first `accept` error. `PeerCheckedListener` retries transient errors so that can't happen for resource exhaustion.
