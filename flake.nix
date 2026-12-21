@@ -274,6 +274,15 @@
             # A guided check of age identities and batches against a real
             # security key: `nix run .#age-check`.
             age-check = ageCheck { popup = lib.getExe config.packages.pinentry; };
+            fido-check = pkgs.writeShellApplication {
+              name = "skagent-fido-check";
+              runtimeInputs = [
+                config.packages.default
+                libfido2
+                pkgs.openssh
+              ];
+              text = ''exec ${lib.getExe pkgs.python3} -I ${./nix/fido-check.py} "$@"'';
+            };
             # Pictures of the popup's every state, drawn by the popup in a VM.
             screenshots = import ./nix/screenshots {
               inherit pkgs lib;
@@ -399,6 +408,12 @@
               vm-multiple-keys = import ./nix/tests/multiple-keys.nix {
                 inherit pkgs;
                 package = config.packages.default;
+                testkey = config.packages.testkey;
+              };
+              vm-fido-check = import ./nix/tests/fido-check.nix {
+                inherit pkgs;
+                package = config.packages.default;
+                check = config.packages.fido-check;
                 testkey = config.packages.testkey;
               };
               vm-testkey = import ./nix/tests/testkey.nix {
