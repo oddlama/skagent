@@ -82,7 +82,7 @@ fails on skipped popup style settings. Only an absent **default** file means
 defaults. The file is read at startup; restart the agent after changing it.
 Launch overrides are applied after the file. An explicit list of rules or
 host files replaces the file's list. These tables coexist with `[keys]`,
-`[security-keys]` and `[popup]` described in the [README](../README.md).
+`[security-keys]` and `[popup]` described in the [user guide](../USAGE.md).
 
 ```toml
 [agent]
@@ -138,6 +138,26 @@ ordered rules, rather than synthesizing a comma-separated policy.
    but durability is uncertain and further changes are suspended. Inspect
    and back up the file, correct the storage problem and restart. Do not
    repeat key creation in an attempt to repair it.
+
+### Rehearsing a restore
+
+Keep the original instance and login intact. On the recovery machine, start
+an empty, separately named instance with the right configuration (including
+constraints and trusted host files). Set both environment variables as
+[above](#instance-and-endpoints). Pick **one** intended `line` in the
+export, not a removed key or an unverified record. Save it as `key.pub`.
+
+```sh
+ssh-keygen -lf key.pub  # compare with the separately trusted fingerprint
+skagent ssh recover "$(cat key.pub)"
+skagent ssh list
+```
+
+[Test the login](../README.md#migrate-one-service-at-a-time) with just this
+key and check the accepted fingerprint. A known removal can be undone from
+local state without deriving, so listing alone is no test. Decrypt a real
+file with each backup age recipient, with only its authenticator connected.
+Keep the state and configuration backups: the JSON isn't a copy of them.
 
 ## Protocol boundaries
 

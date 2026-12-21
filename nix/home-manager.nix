@@ -208,7 +208,7 @@ let
 in
 {
   options.services.skagent = {
-    enable = lib.mkEnableOption "skagent, an ssh-agent for FIDO2 security keys that caches the PIN and still requires a touch per signature";
+    enable = lib.mkEnableOption "skagent, a FIDO2 ssh-agent with resident keys, derived post-quantum SSH keys and an age plugin";
 
     instance = mkOption {
       type = types.strMatching "[a-zA-Z0-9_][a-zA-Z0-9_-]{0,31}";

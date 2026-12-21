@@ -1,5 +1,5 @@
 {
-  description = "skagent: ssh-agent for FIDO2 (sk) keys that caches the PIN and still requires a touch per signature";
+  description = "skagent: FIDO2 ssh-agent with resident keys, derived post-quantum SSH keys and an age plugin";
 
   inputs = {
     # RustSec's advisories for `checks.advisories`; `nix flake update
