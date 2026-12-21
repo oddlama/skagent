@@ -164,20 +164,20 @@ impl Job for DerivedJob<'_> {
         &self.credential
     }
 
-    fn popup_key(&self) -> Key {
-        self.popup_key.clone()
+    fn description(&self) -> super::Description<'_> {
+        super::Description {
+            key: &self.popup_key,
+            described: &self.described,
+            name: &self.name,
+            doing: match self.task {
+                Task::Sign { .. } => "signing",
+                Task::Unlock { .. } => "unlocking",
+            },
+        }
     }
 
     fn popup_request(&self) -> Request {
         self.task.shown()
-    }
-
-    fn described(&self) -> &str {
-        &self.described
-    }
-
-    fn name(&self) -> &str {
-        &self.name
     }
 
     fn purpose(&self) -> String {
@@ -210,13 +210,6 @@ impl Job for DerivedJob<'_> {
 
     fn policy(&self) -> CachePolicy {
         self.policy
-    }
-
-    fn doing(&self) -> &'static str {
-        match self.task {
-            Task::Sign { .. } => "signing",
-            Task::Unlock { .. } => "unlocking",
-        }
     }
 
     fn work(&self, _touch: bool) -> Work<Derivation> {
@@ -258,7 +251,7 @@ impl Job for DerivedJob<'_> {
 
     fn done(&self, security_key: Option<skagent_popup::SecurityKey>) -> Shown {
         Shown::Signed {
-            key: self.popup_key(),
+            key: self.popup_key.clone(),
             request: self.popup_request(),
             security_key,
             grant: None,
@@ -316,20 +309,17 @@ impl Job for ConfirmJob<'_> {
         &self.credential
     }
 
-    fn popup_key(&self) -> Key {
-        self.popup_key.clone()
+    fn description(&self) -> super::Description<'_> {
+        super::Description {
+            key: &self.popup_key,
+            described: &self.described,
+            name: &self.name,
+            doing: "confirming",
+        }
     }
 
     fn popup_request(&self) -> Request {
         popup_request(self.purpose, self.caller)
-    }
-
-    fn described(&self) -> &str {
-        &self.described
-    }
-
-    fn name(&self) -> &str {
-        &self.name
     }
 
     fn purpose(&self) -> String {
@@ -356,10 +346,6 @@ impl Job for ConfirmJob<'_> {
         self.policy
     }
 
-    fn doing(&self) -> &'static str {
-        "confirming"
-    }
-
     fn work(&self, _touch: bool) -> Work<Confirmation> {
         // Always with a touch: it stands in for one.
         let credential = self.key.credential().clone();
@@ -384,7 +370,7 @@ impl Job for ConfirmJob<'_> {
 
     fn done(&self, security_key: Option<skagent_popup::SecurityKey>) -> Shown {
         Shown::Signed {
-            key: self.popup_key(),
+            key: self.popup_key.clone(),
             request: self.popup_request(),
             security_key,
             grant: None,

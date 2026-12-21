@@ -63,13 +63,13 @@ impl Signer {
         );
         let miss = match lookup {
             Ok((pin, granted)) => {
-                tracing::debug!(key = %job.described(), "using the cached PIN");
+                tracing::debug!(key = %job.description().described, "using the cached PIN");
                 return Ok(PinSource::Cache(pin, granted));
             }
             Err(miss) => miss,
         };
         if miss != Miss::NotCached {
-            tracing::info!(key = %job.described(), reason = %miss, "asking for the PIN again");
+            tracing::info!(key = %job.description().described, reason = %miss, "asking for the PIN again");
         }
 
         if let Some(PopupPin {
@@ -92,7 +92,7 @@ impl Signer {
                 .or_else(|| job.grant());
             let pin = session
                 .ask_pin(Shown::Pin {
-                    key: job.popup_key(),
+                    key: job.description().key.clone(),
                     request: job.popup_request(),
                     security_key,
                     mistake,
@@ -105,7 +105,7 @@ impl Signer {
         let prompt = self.prompt().ok_or_else(|| {
             anyhow!(
                 "{} needs a PIN, but no PIN prompt is configured (--pinentry, --askpass or --popup)",
-                job.described()
+                job.description().described
             )
         })?;
         // What typing the PIN grants, it has to say.
@@ -115,7 +115,7 @@ impl Signer {
         };
         let pin = prompt
             .ask(&PinRequest {
-                key: job.described(),
+                key: job.description().described,
                 retries: Some(retries),
                 error: last_failure.as_deref(),
                 // Nor where a batch's grant covers it.
@@ -196,12 +196,12 @@ impl Signer {
         }
         let granted = state.cache.granted(key, now);
         tracing::info!(
-            key = %job.described(),
+            key = %job.description().described,
             %granted,
             "the key signs this without a touch until its PIN is forgotten"
         );
         if let Granting::Started(progress) = granting {
-            self.grant_started(key.clone(), job.name(), progress);
+            self.grant_started(key.clone(), job.description().name, progress);
         }
         Ok(state.cache.lasts(key, now).map(|lasts| PopupGrant {
             what: Granted::NoTouch {

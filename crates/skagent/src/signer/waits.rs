@@ -85,8 +85,8 @@ impl Signer {
             let on_wait = self.on_wait(
                 session,
                 WaitingFor::Key {
-                    key: job.popup_key(),
-                    label: job.name().to_owned(),
+                    key: job.description().key.clone(),
+                    label: job.description().name.to_owned(),
                     request: job.popup_request(),
                 },
                 wanted,
@@ -141,7 +141,7 @@ impl Signer {
         next: &[(Candidate, SecurityKey)],
     ) -> Result<Option<OnWait>> {
         if let Some(session) = session {
-            let keys = std::iter::once(job.popup_key())
+            let keys = std::iter::once(job.description().key.clone())
                 .chain(next.iter().map(|(candidate, _)| candidate.popup.clone()))
                 .collect();
             let holders = std::iter::once(wanted)
@@ -155,7 +155,7 @@ impl Signer {
                 self.router.plug_in_timeout,
             )?));
         }
-        let labels: Vec<String> = std::iter::once(job.name().to_owned())
+        let labels: Vec<String> = std::iter::once(job.description().name.to_owned())
             .chain(next.iter().map(|(candidate, _)| candidate.label.clone()))
             .collect();
         Ok(self

@@ -17,6 +17,7 @@
 
 mod age;
 mod batch;
+mod consent;
 mod create;
 mod granted;
 mod indicator;
@@ -385,6 +386,16 @@ fn with_grant(purpose: &str, offers: Scope) -> String {
 pub(crate) type Work<T> =
     Box<dyn FnOnce(&mut skagent_fido::Device, Option<&SecretBuffer>) -> Result<T> + Send>;
 
+/// Stable presentation fields, borrowed for the request. Grant terms and
+/// purpose remain live: their timeouts can change between attempts.
+#[derive(Clone, Copy)]
+pub(crate) struct Description<'a> {
+    key: &'a Key,
+    described: &'a str,
+    name: &'a str,
+    doing: &'static str,
+}
+
 /// What one request asks of a credential on a security key.
 /// [`Signer::run`] takes it from routing to the result.
 pub(crate) trait Job: Sync {
@@ -395,22 +406,16 @@ pub(crate) trait Job: Sync {
 
     /// The credential on the security key.
     fn credential(&self) -> &CredentialKey;
-    /// The key as the popup shows it.
-    fn popup_key(&self) -> Key;
+    /// Non-secret values used by every presentation of the request.
+    fn description(&self) -> Description<'_>;
     /// What the request is for, as the popup shows it.
     fn popup_request(&self) -> Request;
-    /// The key for prompts and logs: its name and what identifies it.
-    fn described(&self) -> &str;
-    /// The key's name alone, for notifications.
-    fn name(&self) -> &str;
     /// What the request is for, for prompts, notifications and logs.
     fn purpose(&self) -> String;
     /// Whether the credential needs the PIN.
     fn needs_pin(&self) -> bool;
     /// How long its PIN is cached.
     fn policy(&self) -> CachePolicy;
-    /// What is done with the key, for errors and logs: "signing".
-    fn doing(&self) -> &'static str;
     /// The security key's part, with a touch or (`touch` false) without.
     fn work(&self, touch: bool) -> Work<Self::Raw>;
     /// Checks what the security key `device` returned for what was
@@ -1129,7 +1134,7 @@ impl Signer {
             None
         } else {
             let queued = Queued {
-                key: Some(job.popup_key()),
+                key: Some(job.description().key.clone()),
             };
             let mut session = self.popup_session(&ticket, queued).await?;
             if let Some(session) = session.as_mut() {
@@ -1141,7 +1146,7 @@ impl Signer {
                 show_best_effort(
                     session,
                     Shown::Finding {
-                        key: job.popup_key(),
+                        key: job.description().key.clone(),
                         request: job.popup_request(),
                         security_key: bound,
                     },
@@ -1157,14 +1162,14 @@ impl Signer {
             elapsed_ms = ticket.elapsed_ms(),
             succeeded = done.is_ok(),
             "{} ended",
-            job.doing()
+            job.description().doing
         );
         match done {
             Ok((done, consent)) => Ok((
                 done,
                 LastWord {
                     session,
-                    key: job.popup_key(),
+                    key: job.description().key.clone(),
                     request: job.popup_request(),
                     security_key,
                     touched: consent.touch,
@@ -1179,7 +1184,7 @@ impl Signer {
                     } else if let Some(state) = final_state(
                         &error,
                         &ticket,
-                        Some(job.popup_key()),
+                        Some(job.description().key.clone()),
                         security_key,
                         Some(job.popup_request()),
                     ) {
@@ -1299,11 +1304,11 @@ impl Signer {
             guard = self.router.credentials.lock_within(key.clone(), QUEUE_TIMEOUT) => guard?,
         };
         ticket.check()?;
-        tracing::info!(key = %job.described(), "resolving the signing device");
+        tracing::info!(key = %job.description().described, "resolving the signing device");
         let on_select = match session.as_deref() {
             Some(session) => Some(select_in_popup(
                 session,
-                Some((job.popup_key(), job.popup_request())),
+                Some((job.description().key.clone(), job.popup_request())),
                 Arc::clone(&self.config),
             )?),
             None => None,
@@ -1316,7 +1321,7 @@ impl Signer {
             biased;
             () = ticket.revoked() => bail!("device selection cancelled by PIN eviction or key removal"),
             () = popup_cancelled(session.as_deref_mut()) => return Err(anyhow::Error::new(CancelledInPopup)),
-            routed = self.router.route(&key, &instead, ticket.clone(), job.described(), on_select, on_wait) => {
+            routed = self.router.route(&key, &instead, ticket.clone(), job.description().described, on_select, on_wait) => {
                 self.waited_for(routed, wanted.as_ref(), security_key)?
             }
         };
@@ -1327,11 +1332,11 @@ impl Signer {
             "found the security key"
         );
         tracing::info!(
-            key = %job.described(),
+            key = %job.description().described,
             security_key = %self.device_name(&routed),
             serial = routed.serial,
             "{} on the security key",
-            job.doing()
+            job.description().doing
         );
         let running = Running {
             job,
@@ -1404,7 +1409,7 @@ impl Signer {
                         .as_deref_mut()
                         .context("a touch timed out without a popup")?;
                     let state = Shown::Timeout {
-                        key: Some(job.popup_key()),
+                        key: Some(job.description().key.clone()),
                         security_key: running.security_key.clone(),
                         request: Some(job.popup_request()),
                     };
@@ -1445,7 +1450,7 @@ impl Signer {
         let total = self.router.plug_in_timeout;
         let started = Instant::now();
         let replug = |step, left| Shown::Replug {
-            key: Some(job.popup_key()),
+            key: Some(job.description().key.clone()),
             security_key: running.security_key.clone(),
             tries_left,
             request: Some(job.popup_request()),
@@ -1453,7 +1458,7 @@ impl Signer {
             wait: Some(Wait::of(total, left)),
         };
         tracing::info!(
-            key = %job.described(),
+            key = %job.description().described,
             device = running.device.path(),
             "three wrong PINs in a row: waiting for the security key to be unplugged and plugged \
              back in"
@@ -1478,7 +1483,7 @@ impl Signer {
         ))?;
         let on_select = Some(select_in_popup(
             session,
-            Some((job.popup_key(), job.popup_request())),
+            Some((job.description().key.clone(), job.popup_request())),
             Arc::clone(&self.config),
         )?);
         let routed = tokio::select! {
@@ -1486,7 +1491,7 @@ impl Signer {
             () = ticket.revoked() => bail!("waiting for a reinsertion cancelled by PIN eviction or key removal"),
             () = popup_cancelled(Some(&mut *session)) => return Err(anyhow::Error::new(CancelledInPopup)),
             () = &mut ran_out => return Err(anyhow::Error::new(NotReplugged)),
-            routed = self.router.route(&running.key, &[], ticket.clone(), job.described(), on_select, None) => routed?,
+            routed = self.router.route(&running.key, &[], ticket.clone(), job.description().described, on_select, None) => routed?,
         };
         tracing::info!(
             device = routed.identity.path(),
@@ -1566,7 +1571,13 @@ impl Signer {
         let (consent, notification) = self
             .consent(running, session.as_deref_mut(), &source, again)
             .await
-            .with_context(|| format!("{} with {}", job.doing(), job.described()))?;
+            .with_context(|| {
+                format!(
+                    "{} with {}",
+                    job.description().doing,
+                    job.description().described
+                )
+            })?;
         let work = job.work(consent.touch);
         ticket.check()?;
         let retry_guard = matches!(source, PinSource::Cache(..))
@@ -1578,7 +1589,7 @@ impl Signer {
         let (interrupt, finished) = DeviceInterrupt::new(routed.device.canceller());
         let worker = {
             let device = running.device.clone();
-            let doing = job.doing();
+            let doing = job.description().doing;
             tokio::task::spawn_blocking(move || {
                 let _finished = finished;
                 let outcome = work_on(&mut routed, &device, work, source.pin(), retry_guard, doing);
@@ -1626,9 +1637,13 @@ impl Signer {
             pin: source.pin().is_some(),
             touch: consent.touch,
         };
-        let done = job
-            .accept(raw, asked, &running.device)
-            .with_context(|| format!("{} with {}", job.doing(), job.described()))?;
+        let done = job.accept(raw, asked, &running.device).with_context(|| {
+            format!(
+                "{} with {}",
+                job.description().doing,
+                job.description().described
+            )
+        })?;
         // The key just proved it holds the credential with a PIN the user
         // typed: the moment to pair with it, once.
         let pairing = match &source {
@@ -1657,7 +1672,7 @@ impl Signer {
         error: anyhow::Error,
     ) -> Result<Attempt<J::Done>> {
         let job = running.job;
-        self.record_failure(job.described(), &running.key, &source, &error)
+        self.record_failure(job.description().described, &running.key, &source, &error)
             .await;
         if in_popup {
             match error_kind(&error) {
@@ -1666,7 +1681,7 @@ impl Signer {
                     return Ok(Attempt::WrongPin(routed));
                 }
                 Some(ErrorKind::TouchTimeout) => {
-                    tracing::info!(key = %job.described(), "nobody touched the security key in time");
+                    tracing::info!(key = %job.description().described, "nobody touched the security key in time");
                     return Ok(Attempt::TimedOut(routed, source));
                 }
                 // The popup waits for the reinsertion, then asks again.
@@ -1677,260 +1692,11 @@ impl Signer {
                 _ => {}
             }
         }
-        Err(error.context(format!("{} with {}", job.doing(), job.described())))
-    }
-
-    /// Whether the user sees what the touch of `running` grants beyond its
-    /// request before they touch. In the popup they do: its touch screen
-    /// names it, and the key isn't asked before the popup said `SHOWN`. A
-    /// PIN they typed was asked for with it. With a cached PIN, the
-    /// configured prompt asks them to confirm it. A notification doesn't
-    /// count: it may never show.
-    ///
-    /// Returns `false` only where nothing can show it: no prompt at all.
-    /// The request is an ordinary one then.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::prompt::Declined`] if the user doesn't confirm, and
-    /// another error if the prompt fails or the request is revoked: the
-    /// request ends, it isn't tried without the grant.
-    async fn confirm_grant<J: Job>(
-        &self,
-        running: &Running<'_, J>,
-        in_popup: bool,
-        source: &PinSource,
-    ) -> Result<bool> {
-        let job = running.job;
-        // In the popup, only what its screens say: a grant without a card
-        // is no grant.
-        if in_popup {
-            return Ok(job.grant().is_some());
-        }
-        // The prompt it was typed into said what the touch grants.
-        if matches!(source, PinSource::User(..)) {
-            return Ok(true);
-        }
-        let Some(prompt) = self.prompt() else {
-            tracing::info!(
-                key = %job.described(),
-                "no prompt can show what this touch is for: it is an ordinary one"
-            );
-            return Ok(false);
-        };
-        self.confirm_in(prompt, running, &job.purpose()).await?;
-        Ok(true)
-    }
-
-    /// Makes sure the user saw what `running` warns of before they touch
-    /// ([`Job::warning`]): a PIN they typed was asked for with it, and the
-    /// popup's touch screen says it (the key isn't asked before it is on
-    /// the screen, and Esc ends the request); with a cached PIN, the
-    /// configured prompt asks them to confirm it. Without a prompt the
-    /// touch notification says it, the only place left.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error where [`Signer::confirm_grant`] does: a no ends the
-    /// request.
-    async fn confirm_warning<J: Job>(
-        &self,
-        running: &Running<'_, J>,
-        in_popup: bool,
-        source: &PinSource,
-    ) -> Result<()> {
-        let job = running.job;
-        if in_popup || matches!(source, PinSource::User(..)) {
-            return Ok(());
-        }
-        let Some(prompt) = self.prompt() else {
-            tracing::info!(
-                key = %job.described(),
-                "no prompt can show the warning: only the touch notification says it"
-            );
-            return Ok(());
-        };
-        self.confirm_in(prompt, running, &job.purpose()).await
-    }
-
-    /// Asks the user in `prompt` to confirm `purpose` for `running`'s key.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::prompt::Declined`] if they don't, and another error
-    /// if the prompt fails or the request is revoked meanwhile.
-    async fn confirm_in<J: Job>(
-        &self,
-        prompt: &PinPrompt,
-        running: &Running<'_, J>,
-        purpose: &str,
-    ) -> Result<()> {
-        let job = running.job;
-        let request = ConfirmRequest {
-            key: job.described(),
-            purpose,
-        };
-        tokio::select! {
-            biased;
-            () = running.ticket.revoked() => bail!("the confirmation was cancelled by PIN eviction or key removal"),
-            confirmed = prompt.confirm(&request) => confirmed?,
-        }
-        tracing::info!(key = %job.described(), %purpose, "the user confirmed");
-        Ok(())
-    }
-
-    /// What the user agrees to with this attempt, right before the security
-    /// key is asked: what a batch's touch grants ([`Signer::confirm_grant`]),
-    /// whether there is a touch at all and what it grants
-    /// ([`Signer::touchless`]). The security key blinks once the user was
-    /// told what for: the touch is shown, and its notification comes back
-    /// with it, to last while the key waits.
-    async fn consent<J: Job>(
-        &self,
-        running: &Running<'_, J>,
-        session: Option<&mut PopupSession>,
-        source: &PinSource,
-        again: bool,
-    ) -> Result<(Consent, Option<Notification>)> {
-        let job = running.job;
-        let in_popup = session.is_some();
-        if job.warning().is_some() {
-            self.confirm_warning(running, in_popup, source).await?;
-        }
-        let batch = job.grant().is_some() && self.confirm_grant(running, in_popup, source).await?;
-        let (touch, mut touchless) = self.touchless(running, in_popup, source).await?;
-        // What the popup's touch screen says the touch grants: for as long
-        // as the cached PIN lasts. A grant it can't say isn't given.
-        let mut shown = None;
-        if in_popup
-            && touch
-            && let Some(offers) = touchless
-        {
-            let lasts = self
-                .state
-                .lock()
-                .await
-                .cache
-                .lasts(&running.key, Instant::now());
-            shown = lasts.map(|lasts| PopupGrant {
-                what: Granted::NoTouch {
-                    scope: shown_scope(offers),
-                },
-                lasts_ms: millis(lasts),
-            });
-            touchless = touchless.filter(|_| shown.is_some());
-        }
-        // What the job's touch grants: the touch screen says it, the touch
-        // agrees ([`Signer::confirm_grant`]).
-        if in_popup && batch && shown.is_none() {
-            shown = job.grant();
-        }
-        let notification = if touch {
-            tokio::select! {
-                biased;
-                () = running.ticket.revoked() => bail!("the request was cancelled by PIN eviction or key removal"),
-                shown = self.show_touch(running, session, again, shown) => shown?,
-            }
-        } else {
-            tracing::info!(key = %job.described(), "{} without a touch, as the user granted", job.doing());
-            None
-        };
-        Ok((
-            Consent {
-                batch,
-                touch,
-                touchless,
-                receipt: None,
-            },
-            notification,
-        ))
-    }
-
-    /// Whether `running` asks for a touch, and what the user grants with
-    /// it (see [`skagent_core::touchless`]). None where a grant covers the request.
-    /// Else a touch, which grants what the key offers if the user saw that:
-    /// a PIN they typed was asked for with it, and with a cached PIN the
-    /// configured prompt asks them to confirm it, or the popup's touch
-    /// screen says it (`docs/pinentry.md`, design v7.2): there the touch is
-    /// the agreement.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::prompt::Declined`] if the user doesn't confirm, and
-    /// another error if the prompt fails or the request is revoked: the
-    /// request ends, it isn't signed with a touch instead.
-    async fn touchless<J: Job>(
-        &self,
-        running: &Running<'_, J>,
-        in_popup: bool,
-        source: &PinSource,
-    ) -> Result<(bool, Option<Scope>)> {
-        let job = running.job;
-        if job.granted_by_batch() {
-            return Ok((false, None));
-        }
-        let Some(Touchless { needs, offers }) = job.touchless() else {
-            return Ok((true, None));
-        };
-        match source {
-            PinSource::Cache(_, granted) if granted.covers(needs) => Ok((false, None)),
-            // The prompt it was typed into said what it grants (the popup's
-            // PIN screen too): decided there, not again, so what the user
-            // agreed to is what happens.
-            PinSource::User(_, Some(offered)) => Ok((false, Some(*offered))),
-            PinSource::User(_, None) | PinSource::None => Ok((true, None)),
-            PinSource::Cache(..) => {
-                // Nothing to agree to for a grant that can't be kept.
-                let grantable = self.state.lock().await.grantable(job);
-                if !grantable {
-                    return Ok((true, None));
-                }
-                // The popup's touch screen says what the touch grants, and
-                // the key isn't asked before it is on the screen.
-                if in_popup {
-                    return Ok((true, Some(offers)));
-                }
-                let Some(prompt) = self.prompt() else {
-                    return Ok((true, None));
-                };
-                let purpose = with_grant(&job.purpose(), offers);
-                self.confirm_in(prompt, running, &purpose).await?;
-                Ok((true, Some(offers)))
-            }
-        }
-    }
-
-    /// Tells the user to touch the key: in the popup, which has it on the
-    /// screen when this returns, or with a desktop notification that lasts
-    /// until the returned guard is dropped.
-    async fn show_touch<J: Job>(
-        &self,
-        running: &Running<'_, J>,
-        session: Option<&mut PopupSession>,
-        again: bool,
-        grant: Option<PopupGrant>,
-    ) -> Result<Option<Notification>> {
-        let job = running.job;
-        if let Some(session) = session {
-            session
-                .show_visibly(Shown::Touch {
-                    key: job.popup_key(),
-                    request: job.popup_request(),
-                    security_key: running.security_key.clone(),
-                    timeout_ms: millis(TOUCH_TIMEOUT_HINT),
-                    again,
-                    grant,
-                    warning: job.warning(),
-                })
-                .await?;
-            return Ok(None);
-        }
-        Ok(self.notifier().map(|notifier| {
-            notifier.show(
-                "Touch your security key",
-                &format!("{}: {}", job.name(), job.purpose()),
-            )
-        }))
+        Err(error.context(format!(
+            "{} with {}",
+            job.description().doing,
+            job.description().described
+        )))
     }
 }
 

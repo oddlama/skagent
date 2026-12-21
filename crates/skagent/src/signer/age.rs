@@ -220,22 +220,19 @@ impl Job for DeriveJob {
         &self.key
     }
 
-    fn popup_key(&self) -> Key {
-        self.popup_key.clone()
+    fn description(&self) -> super::Description<'_> {
+        super::Description {
+            key: &self.popup_key,
+            described: &self.described,
+            name: IDENTITY_NAME,
+            doing: "decrypting",
+        }
     }
 
     fn popup_request(&self) -> Request {
         Request::Decrypt {
             by: self.by.clone(),
         }
-    }
-
-    fn described(&self) -> &str {
-        &self.described
-    }
-
-    fn name(&self) -> &str {
-        IDENTITY_NAME
     }
 
     fn purpose(&self) -> String {
@@ -252,10 +249,6 @@ impl Job for DeriveJob {
 
     fn policy(&self) -> CachePolicy {
         self.policy
-    }
-
-    fn doing(&self) -> &'static str {
-        "decrypting"
     }
 
     fn work(&self, _touch: bool) -> Work<Derivation> {
@@ -299,7 +292,7 @@ impl Job for DeriveJob {
 
     fn done(&self, security_key: Option<skagent_popup::SecurityKey>) -> Shown {
         Shown::Signed {
-            key: self.popup_key(),
+            key: self.popup_key.clone(),
             request: self.popup_request(),
             security_key,
             grant: None,

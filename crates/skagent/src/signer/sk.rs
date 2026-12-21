@@ -137,7 +137,7 @@ impl Signer {
                     let error = anyhow::Error::new(self::batch::Spent::of(member));
                     self.fail_before_asking(
                         &ticket,
-                        job.popup_key(),
+                        job.description().key.clone(),
                         job.popup_request(),
                         &job.credential,
                         &error,
@@ -252,20 +252,17 @@ impl Job for SignJob<'_> {
         &self.credential
     }
 
-    fn popup_key(&self) -> Key {
-        self.popup_key.clone()
+    fn description(&self) -> super::Description<'_> {
+        super::Description {
+            key: &self.popup_key,
+            described: &self.described,
+            name: &self.name,
+            doing: "signing",
+        }
     }
 
     fn popup_request(&self) -> Request {
         popup_request(self.purpose, self.caller)
-    }
-
-    fn described(&self) -> &str {
-        &self.described
-    }
-
-    fn name(&self) -> &str {
-        &self.name
     }
 
     fn purpose(&self) -> String {
@@ -289,10 +286,6 @@ impl Job for SignJob<'_> {
 
     fn policy(&self) -> CachePolicy {
         self.policy
-    }
-
-    fn doing(&self) -> &'static str {
-        "signing"
     }
 
     fn work(&self, touch: bool) -> Work<Statement> {
@@ -351,7 +344,7 @@ impl Job for SignJob<'_> {
 
     fn done(&self, security_key: Option<SecurityKey>) -> Shown {
         Shown::Signed {
-            key: self.popup_key(),
+            key: self.popup_key.clone(),
             request: self.popup_request(),
             security_key,
             grant: None,
