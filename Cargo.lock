@@ -2461,8 +2461,9 @@ dependencies = [
 
 [[package]]
 name = "ssh-agent-lib"
-version = "0.6.0"
-source = "git+https://github.com/wiktor-k/ssh-agent-lib?rev=5553eaa37e4a801fddd5ad629a833326407066fd#5553eaa37e4a801fddd5ad629a833326407066fd"
+version = "0.7.0-rc.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c99271dc0da3fd3237e2062ace9c2fe8529fffa60e9fe0d3b03f230c43bae4e"
 dependencies = [
  "async-trait",
  "byteorder",

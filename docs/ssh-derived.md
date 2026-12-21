@@ -717,8 +717,8 @@ other data its touch.
   algorithms as `name@domain` (`algorithm/name.rs`), so ssh-agent-lib could
   neither list such a key nor decode a sign request for it. `ssh-key` 0.7.0
   knows the type (its `mldsa` feature: the key, the composite signature,
-  OpenSSH's fixtures in its tests), and ssh-agent-lib's `main` moved to it
-  after its last release; skagent pins that revision until there is one.
+  OpenSSH's fixtures in its tests). `ssh-agent-lib` 0.7.0-rc.0 uses
+  `ssh-key` 0.7, so skagent can use the published crate without a Git pin.
   With the feature on, a session bind to a host key of the type is verified
   like any other, where it failed before: both halves of the signature
   have to hold, and a key constrained to such a host signs its logins
