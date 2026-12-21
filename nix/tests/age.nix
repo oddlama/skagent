@@ -229,6 +229,23 @@ pkgs.testers.runNixOSTest {
         # The same file from the recipient alone, without the agent.
         assert alice_ok(f"SKAGENT_AGE_SOCKET=/nonexistent skagent age identity {recipient}") == identity
 
+    with subtest("a successful full export fits stock age's line scanner; larger ones fail before output"):
+        # Repeat a valid public recipient to exercise the size limit without
+        # provisioning dozens of credentials. Neither client needs a device.
+        for size in [33, 34, 68]:
+            # Build argv inside the VM: 68 recipients exceed the kernel limit
+            # on a single argument to the driver's shell.
+            status, out = alice(
+                f'for n in $(seq {size}); do set -- "$@" {recipient}; done; '
+                'skagent age identity "$@" > ~/large.txt'
+            )
+            if size == 33:
+                assert status == 0, out
+                alice_ok("echo limit | age -e -i ~/large.txt > ~/limit.age")
+            else:
+                assert status == 1 and "--short" in out, out
+                alice_ok("test ! -s ~/large.txt")
+
     with subtest("a second identity on the same key has to be asked for"):
         before = (prompts(), touches())
         status, out = alice("skagent age new")

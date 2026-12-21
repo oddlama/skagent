@@ -390,15 +390,13 @@ fn age(runtime: &tokio::runtime::Runtime, command: AgeCommand) -> Result<()> {
                         "skagent knows no age identity with its recipient yet; pass the \
                          recipient (age1pq1…)"
                     ),
-                    ([only], false) => client::identity_file(only),
+                    ([only], false) => client::identity_file(only)?,
                     (_, false) => bail!(
                         "skagent knows several age identities; pass the recipients of those you \
                          mean (`skagent age list` prints them), or --any for all of them"
                     ),
                     (_, true) => client::any_of_identity_file(&known, short)?,
                 }
-            } else if let ([only], false) = (given.as_slice(), short) {
-                client::identity_file(only)
             } else {
                 client::any_of_identity_file(&given, short)?
             };

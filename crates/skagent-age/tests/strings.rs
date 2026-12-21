@@ -95,7 +95,7 @@ fn recipients_of_the_wrong_size_or_with_a_bad_key_are_refused() -> Result<()> {
 fn the_identity_without_data_is_what_age_sends_for_dash_j() -> Result<()> {
     // `age -d -j skagent` hands this string to the plugin (age 1.3.2).
     const FROM_AGE: &str = "AGE-PLUGIN-SKAGENT-1W3SFA8";
-    ensure!(Identity::AtHand.to_string() == FROM_AGE);
+    ensure!(Identity::AtHand.encode()? == FROM_AGE);
     ensure!(FROM_AGE.parse::<Identity>()? == Identity::AtHand);
     ensure!(Identity::from_data(&[])? == Identity::AtHand);
     ensure!(Identity::AtHand.recipient().is_none());
@@ -107,7 +107,7 @@ fn the_identity_without_data_is_what_age_sends_for_dash_j() -> Result<()> {
 fn a_named_identity_carries_its_recipient() -> Result<()> {
     let recipient = support::spec_recipient()?;
     let identity = Identity::Named(recipient.clone());
-    let text = identity.to_string();
+    let text = identity.encode()?;
     ensure!(text.starts_with("AGE-PLUGIN-SKAGENT-1"));
     ensure!(
         text == text.to_uppercase(),
@@ -219,7 +219,7 @@ fn an_identity_of_several_keys_names_them_in_full_or_by_hash() -> Result<()> {
     );
     ensure!(data.first() == Some(&2), "version");
     ensure!(Identity::from_data(&data)? == identity);
-    let text = identity.to_string();
+    let text = identity.encode()?;
     ensure!(text.starts_with("AGE-PLUGIN-SKAGENT-1") && text == text.to_uppercase());
     ensure!(text.parse::<Identity>()? == identity);
 
@@ -236,7 +236,8 @@ fn an_identity_of_several_keys_names_them_in_full_or_by_hash() -> Result<()> {
         Entry::Hashed(RecipientHash::of(&first)),
         Entry::Hashed(RecipientHash::of(&second)),
     ]);
-    ensure!(short.to_string().len() < 100, "{}", short.to_string().len());
+    let text = short.encode()?;
+    ensure!(text.len() < 100, "{}", text.len());
     Ok(())
 }
 
@@ -304,7 +305,7 @@ fn a_long_identity_is_written_and_read() -> Result<()> {
         .map(|byte| recipient(byte).map(Entry::Full))
         .collect::<Result<Vec<_>>>()?;
     let identity = Identity::AnyOf(entries);
-    let text = identity.to_string();
+    let text = identity.encode()?;
     ensure!(
         text.len() > 50_000 && text.len() < 64 * 1024,
         "{}",

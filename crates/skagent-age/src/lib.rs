@@ -35,8 +35,8 @@ pub mod wire;
 mod xwing;
 
 pub use identity::{
-    Entry, Identity, MAX_ENTRIES, PLUGIN_NAME, RECIPIENT_HASH_BYTES, RECIPIENT_HASH_LABEL,
-    RecipientHash,
+    Entry, Identity, MAX_ENTRIES, MAX_LINE_BYTES, PLUGIN_NAME, RECIPIENT_HASH_BYTES,
+    RECIPIENT_HASH_LABEL, RecipientHash,
 };
 pub use recipient::{RECIPIENT_BYTES, Recipient, WRAP_RANDOM_BYTES};
 pub use seed::{

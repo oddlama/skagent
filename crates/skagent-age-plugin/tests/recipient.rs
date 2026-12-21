@@ -26,8 +26,8 @@ fn run(client: &[Message]) -> Result<Vec<Message>> {
     output(&out)
 }
 
-fn add_identity(identity: &Identity) -> Message {
-    Message::new("add-identity", &[&identity.to_string()])
+fn add_identity(identity: &Identity) -> Result<Message> {
+    Ok(Message::new("add-identity", &[&identity.encode()?]))
 }
 
 fn wrap(file_key: &[u8]) -> Message {
@@ -44,7 +44,7 @@ fn stanza(message: &Message) -> Result<Stanza> {
 fn a_file_key_is_wrapped_for_the_recipient_the_identity_names() -> Result<()> {
     let (seed, recipient) = support::identity(1)?;
     let client = [
-        add_identity(&Identity::Named(recipient)),
+        add_identity(&Identity::Named(recipient))?,
         wrap(b"YELLOW SUBMARINE"),
         Message::new("extension-labels", &[]),
         done(),
@@ -70,7 +70,7 @@ fn a_file_key_is_wrapped_for_the_recipient_the_identity_names() -> Result<()> {
 fn labels_are_only_sent_to_a_client_that_asked() -> Result<()> {
     let (_, recipient) = support::identity(1)?;
     let client = [
-        add_identity(&Identity::Named(recipient)),
+        add_identity(&Identity::Named(recipient))?,
         wrap(b"YELLOW SUBMARINE"),
         done(),
         ok(),
@@ -91,9 +91,9 @@ fn every_file_key_is_wrapped_for_every_identity_with_fresh_randomness() -> Resul
     let (first_seed, first) = support::identity(1)?;
     let (second_seed, second) = support::identity(2)?;
     let client = [
-        add_identity(&Identity::Named(first)),
+        add_identity(&Identity::Named(first))?,
         wrap(b"the first file!!"),
-        add_identity(&Identity::Named(second)),
+        add_identity(&Identity::Named(second))?,
         wrap(b"the second file!"),
         done(),
         ok(),
@@ -142,7 +142,7 @@ fn an_identity_of_several_keys_is_encrypted_to_all_or_none() -> Result<()> {
         Entry::Full(second.clone()),
     ]);
     let client = [
-        add_identity(&full),
+        add_identity(&full)?,
         wrap(b"YELLOW SUBMARINE"),
         done(),
         ok(),
@@ -166,7 +166,7 @@ fn an_identity_of_several_keys_is_encrypted_to_all_or_none() -> Result<()> {
         Entry::Hashed(RecipientHash::of(&second)),
     ]);
     let client = [
-        add_identity(&hashed),
+        add_identity(&hashed)?,
         wrap(b"YELLOW SUBMARINE"),
         done(),
         ok(),
@@ -192,11 +192,11 @@ fn an_identity_of_several_keys_is_encrypted_to_all_or_none() -> Result<()> {
 #[test]
 fn what_cant_be_wrapped_to_is_an_error_and_then_nothing_is_wrapped() -> Result<()> {
     let (_, recipient) = support::identity(1)?;
-    let good = add_identity(&Identity::Named(recipient));
+    let good = add_identity(&Identity::Named(recipient))?;
     let cases: [(&str, Vec<Message>, &str); 5] = [
         (
             "the identity without a recipient",
-            vec![add_identity(&Identity::AtHand), wrap(b"YELLOW SUBMARINE")],
+            vec![add_identity(&Identity::AtHand)?, wrap(b"YELLOW SUBMARINE")],
             "error identity 0",
         ),
         (
@@ -247,7 +247,7 @@ fn what_cant_be_wrapped_to_is_an_error_and_then_nothing_is_wrapped() -> Result<(
 fn a_client_that_doesnt_answer_ok_is_an_error() -> Result<()> {
     let (_, recipient) = support::identity(1)?;
     let client = [
-        add_identity(&Identity::Named(recipient)),
+        add_identity(&Identity::Named(recipient))?,
         wrap(b"YELLOW SUBMARINE"),
         done(),
         Message::new("fail", &[]),
@@ -260,7 +260,7 @@ fn a_client_that_doesnt_answer_ok_is_an_error() -> Result<()> {
 fn failing_randomness_wraps_nothing() -> Result<()> {
     let (_, recipient) = support::identity(1)?;
     let client = [
-        add_identity(&Identity::Named(recipient)),
+        add_identity(&Identity::Named(recipient))?,
         wrap(b"YELLOW SUBMARINE"),
         done(),
         ok(),

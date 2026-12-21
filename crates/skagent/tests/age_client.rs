@@ -14,7 +14,7 @@ use skagent_fds::Passed;
 #[test]
 fn an_identity_file_names_its_recipient_twice() -> Result<()> {
     let recipient = Seed::from_bytes(&[1; 32])?.recipient()?;
-    let file = identity_file(&recipient);
+    let file = identity_file(&recipient)?;
     let lines: Vec<&str> = file.lines().collect();
     let [comment, in_words, identity] = lines.as_slice() else {
         anyhow::bail!("{} lines", lines.len());
@@ -58,6 +58,31 @@ fn an_identity_file_for_several_keys_names_each() -> Result<()> {
     let short = any_of_identity_file(&both, true)?;
     ensure!(short.lines().last().is_some_and(|line| line.len() < 100));
     ensure!(any_of_identity_file(&[], false).is_err());
+    Ok(())
+}
+
+#[test]
+fn exports_fit_the_stock_reader_and_the_plugin() -> Result<()> {
+    let one = Seed::from_bytes(&[1; 32])?.recipient()?;
+    for count in [1, 33, 34, 68, 256] {
+        let keys = vec![one.clone(); count];
+        for short in [false, true] {
+            let file = any_of_identity_file(&keys, short);
+            if !short && count > 33 {
+                ensure!(file.is_err(), "exported {count} full entries");
+                continue;
+            }
+            let file = file?;
+            let line = file.lines().last().context("missing identity")?;
+            ensure!(format!("-> add-identity {line}\n").len() <= 65536);
+            let read = line.parse::<Identity>()?;
+            if count == 1 && !short {
+                ensure!(read == Identity::Named(one.clone()));
+            } else {
+                ensure!(matches!(read, Identity::AnyOf(entries) if entries.len() == count));
+            }
+        }
+    }
     Ok(())
 }
 

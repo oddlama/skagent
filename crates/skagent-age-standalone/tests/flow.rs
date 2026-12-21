@@ -71,7 +71,7 @@ fn run(client: &[Message], model: &Rc<RefCell<Model>>) -> Result<Ran> {
 fn file_for(named: &[u8], to: &[u8]) -> Result<Vec<Message>> {
     let mut client = Vec::new();
     for answer in named {
-        client.push(add_identity(&Identity::Named(recipient(*answer)?)));
+        client.push(add_identity(&Identity::Named(recipient(*answer)?))?);
     }
     for (position, answer) in to.iter().enumerate() {
         let randomness = u8::try_from(position)?.saturating_add(1);
@@ -379,7 +379,7 @@ fn a_line_of_several_keys_is_read_by_its_entries() -> Result<()> {
             .iter()
             .map(|answer| Ok(Entry::Hashed(RecipientHash::of(&recipient(*answer)?))))
             .collect::<Result<Vec<_>>>()?;
-        Ok(add_identity(&Identity::AnyOf(entries)))
+        add_identity(&Identity::AnyOf(entries))
     };
     let file = |to: u8| -> Result<Vec<Message>> {
         Ok(vec![
@@ -492,7 +492,7 @@ fn a_missed_touch_and_no_pin_to_try_again_end_the_run() -> Result<()> {
 #[test]
 fn an_identity_without_data_is_refused_and_the_others_still_count() -> Result<()> {
     let model = Model::holding(&[1]);
-    let mut client = vec![add_identity(&Identity::AtHand)];
+    let mut client = vec![add_identity(&Identity::AtHand)?];
     client.extend(file_for(&[1], &[1])?);
     // `ok` to the error, the PIN, `ok` to the touch and to the file key.
     let ran = run(&with(client, &[ok(), typed(PIN), ok(), ok()]), &model)?;
@@ -514,7 +514,7 @@ fn an_identity_without_data_is_refused_and_the_others_still_count() -> Result<()
     );
 
     // Alone, it leaves nothing to ask a key for.
-    let mut client = vec![add_identity(&Identity::AtHand)];
+    let mut client = vec![add_identity(&Identity::AtHand)?];
     client.extend(file_for(&[], &[1])?);
     let ran = run(&with(client, &[ok()]), &model)?;
     ensure!(
@@ -549,7 +549,7 @@ fn an_identity_that_isnt_ours_stops_everything() -> Result<()> {
 fn a_file_without_a_stanza_of_ours_asks_for_nothing() -> Result<()> {
     let model = Model::holding(&[1]);
     let client = [
-        add_identity(&Identity::Named(recipient(1)?)),
+        add_identity(&Identity::Named(recipient(1)?))?,
         Message::with_body("recipient-stanza", &["0", "X25519", "abc"], &[0; 32]),
         done(),
     ];
@@ -559,7 +559,7 @@ fn a_file_without_a_stanza_of_ours_asks_for_nothing() -> Result<()> {
 
     // A stanza of ours that is malformed makes its file's header invalid.
     let client = [
-        add_identity(&Identity::Named(recipient(1)?)),
+        add_identity(&Identity::Named(recipient(1)?))?,
         Message::with_body(
             "recipient-stanza",
             &["0", "mlkem768x25519", "abc"],
@@ -627,7 +627,7 @@ fn each_file_takes_its_own_touch_and_one_pin_does_for_all() -> Result<()> {
     let model = Model::holding(&[1]);
     let to = recipient(1)?;
     let client = [
-        add_identity(&Identity::Named(to.clone())),
+        add_identity(&Identity::Named(to.clone()))?,
         stanza(&to, "0", 1)?,
         stanza(&to, "1", 2)?,
         done(),

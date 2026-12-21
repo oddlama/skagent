@@ -13,8 +13,8 @@ use skagent_age_plugin::ipc::Message;
 use support::{Scripted, ScriptedAgent, done, file_key, head, input, ok, output};
 
 /// `add-identity` as the age client sends it.
-fn add_identity(identity: &Identity) -> Message {
-    Message::new("add-identity", &[&identity.to_string()])
+fn add_identity(identity: &Identity) -> Result<Message> {
+    Ok(Message::new("add-identity", &[&identity.encode()?]))
 }
 
 /// A stanza of ours for `recipient`, and `recipient-stanza FILE …` for it.
@@ -44,7 +44,7 @@ fn the_file_key_the_agent_unwraps_goes_to_the_client() -> Result<()> {
     let (sent, message) = stanza(&recipient, "0", 1)?;
     let named = Identity::Named(recipient);
     let mut agent = ScriptedAgent::answering(vec![Scripted::Reply(file_key(b"YELLOW SUBMARINE")?)]);
-    let written = run(&[add_identity(&named), message, done(), ok()], &mut agent)?;
+    let written = run(&[add_identity(&named)?, message, done(), ok()], &mut agent)?;
 
     ensure!(agent.asked.len() == 1);
     let asked = agent.asked.first().context("not asked")?;
@@ -57,7 +57,7 @@ fn the_file_key_the_agent_unwraps_goes_to_the_client() -> Result<()> {
 #[test]
 fn stanzas_of_other_types_never_reach_the_agent() -> Result<()> {
     let client = [
-        add_identity(&Identity::AtHand),
+        add_identity(&Identity::AtHand)?,
         Message::with_body("recipient-stanza", &["0", "X25519", "abc"], &[7; 32]),
         Message::with_body("recipient-stanza", &["0", "grease", "x", "y"], &[1, 2, 3]),
         // Unknown commands are ignored in this phase.
@@ -77,7 +77,7 @@ fn a_file_that_isnt_for_the_identity_gets_no_answer_and_no_error() -> Result<()>
     let (_, message) = stanza(&recipient, "0", 1)?;
     let mut agent = ScriptedAgent::answering(vec![Scripted::Reply(UnwrapReply::NoMatch)]);
     let written = run(
-        &[add_identity(&Identity::AtHand), message, done()],
+        &[add_identity(&Identity::AtHand)?, message, done()],
         &mut agent,
     )?;
     ensure!(agent.asked.len() == 1);
@@ -93,7 +93,7 @@ fn each_file_is_one_request_with_all_its_stanzas() -> Result<()> {
     let (b, message_b) = stanza(&second, "0", 2)?;
     let (c, message_c) = stanza(&first, "1", 3)?;
     let client = [
-        add_identity(&Identity::AtHand),
+        add_identity(&Identity::AtHand)?,
         message_a,
         Message::with_body("recipient-stanza", &["0", "X25519", "abc"], &[7; 32]),
         message_b,
@@ -123,7 +123,7 @@ fn identities_are_tried_in_order_until_one_fits() -> Result<()> {
     let (_, second) = support::identity(2)?;
     let (_, message) = stanza(&second, "0", 1)?;
     let identities = [Identity::Named(first), Identity::Named(second)];
-    let mut client: Vec<Message> = identities.iter().map(add_identity).collect();
+    let mut client: Vec<Message> = identities.iter().map(add_identity).collect::<Result<_>>()?;
     client.extend([message, done(), ok()]);
     let mut agent = ScriptedAgent::answering(vec![
         Scripted::Reply(UnwrapReply::NoMatch),
@@ -158,7 +158,7 @@ fn a_refusal_is_told_and_ends_the_run_unless_another_identity_may_fit() -> Resul
         (Refusal::Ambiguous, false),
     ] {
         let client = [
-            add_identity(&Identity::AtHand),
+            add_identity(&Identity::AtHand)?,
             file_0.clone(),
             file_1.clone(),
             done(),
@@ -205,7 +205,7 @@ fn an_identity_that_isnt_the_agents_is_answered_with_nothing() -> Result<()> {
     // Lines of several keys too.
     let several = Identity::AnyOf(vec![Entry::Hashed(RecipientHash::of(&recipient))]);
     for refusal in [Refusal::NoIdentity, Refusal::AnotherIdentity] {
-        let client = [add_identity(&several), message.clone(), done()];
+        let client = [add_identity(&several)?, message.clone(), done()];
         let mut agent =
             ScriptedAgent::answering(vec![Scripted::Reply(UnwrapReply::Refused(refusal))]);
         let written = run(&client, &mut agent)?;
@@ -216,7 +216,7 @@ fn an_identity_that_isnt_the_agents_is_answered_with_nothing() -> Result<()> {
     }
     for refusal in [Refusal::NoIdentity, Refusal::AnotherIdentity] {
         // A run of its own, as the clients start it.
-        let client = [add_identity(&named), message.clone(), done()];
+        let client = [add_identity(&named)?, message.clone(), done()];
         let mut agent =
             ScriptedAgent::answering(vec![Scripted::Reply(UnwrapReply::Refused(refusal))]);
         let written = run(&client, &mut agent)?;
@@ -228,8 +228,8 @@ fn an_identity_that_isnt_the_agents_is_answered_with_nothing() -> Result<()> {
 
         // And in one run with the next line, which the agent has a key for.
         let client = [
-            add_identity(&named),
-            add_identity(&named),
+            add_identity(&named)?,
+            add_identity(&named)?,
             message.clone(),
             done(),
             ok(),
@@ -253,7 +253,7 @@ fn an_identity_that_isnt_the_agents_is_answered_with_nothing() -> Result<()> {
         Refusal::Failed,
         Refusal::Ambiguous,
     ] {
-        let client = [add_identity(&named), message.clone(), done(), ok()];
+        let client = [add_identity(&named)?, message.clone(), done(), ok()];
         let mut agent =
             ScriptedAgent::answering(vec![Scripted::Reply(UnwrapReply::Refused(refusal))]);
         let written = run(&client, &mut agent)?;
@@ -272,7 +272,7 @@ fn a_malformed_stanza_of_ours_fails_its_file_and_no_other() -> Result<()> {
     let (_, later_message) = stanza(&recipient, "1", 2)?;
     let enc = good.enc_argument();
     let client = [
-        add_identity(&Identity::AtHand),
+        add_identity(&Identity::AtHand)?,
         Message::with_body("recipient-stanza", &["0", "X25519", "abc"], &[7; 32]),
         good_message,
         // A third argument, and in the next one a body of the wrong length.
@@ -307,7 +307,7 @@ fn an_identity_that_isnt_ours_stops_everything() -> Result<()> {
     let (_, recipient) = support::identity(1)?;
     let (_, message) = stanza(&recipient, "0", 1)?;
     let client = [
-        add_identity(&Identity::AtHand),
+        add_identity(&Identity::AtHand)?,
         Message::new(
             "add-identity",
             &["AGE-PLUGIN-YUBIKEY-16CFWSQYZC6JFAUGPQESMC"],
@@ -332,7 +332,7 @@ fn the_client_hears_about_the_wait_once_and_only_if_it_takes_long() -> Result<()
     let (_, file_0) = stanza(&recipient, "0", 1)?;
     let (_, file_1) = stanza(&recipient, "1", 2)?;
     let client = [
-        add_identity(&Identity::AtHand),
+        add_identity(&Identity::AtHand)?,
         file_0,
         file_1,
         done(),
@@ -360,7 +360,7 @@ fn the_client_hears_about_the_wait_once_and_only_if_it_takes_long() -> Result<()
     let mut agent =
         ScriptedAgent::answering(vec![Scripted::Slow(1, file_key(b"YELLOW SUBMARINE")?)]);
     let written = run(
-        &[add_identity(&Identity::AtHand), quick, done(), ok()],
+        &[add_identity(&Identity::AtHand)?, quick, done(), ok()],
         &mut agent,
     )?;
     ensure!(written.iter().map(head).collect::<Vec<_>>() == ["file-key 0", "done"]);
@@ -374,7 +374,7 @@ fn nobody_is_waited_for_once_the_client_is_gone() -> Result<()> {
     let mut agent = ScriptedAgent::answering(vec![Scripted::Slow(1, UnwrapReply::NoMatch)]);
     let mut out = Vec::new();
     let result = identity::run(
-        &mut input(&[add_identity(&Identity::AtHand), message, done()])?,
+        &mut input(&[add_identity(&Identity::AtHand)?, message, done()])?,
         &mut out,
         &mut agent,
         || true,
@@ -392,20 +392,20 @@ fn an_agent_that_cant_be_reached_and_a_client_that_stops_early_are_errors() -> R
     let (_, recipient) = support::identity(1)?;
     let (_, message) = stanza(&recipient, "0", 1)?;
     let mut agent = ScriptedAgent::answering(vec![Scripted::Unreachable]);
-    let client = [add_identity(&Identity::AtHand), message.clone(), done()];
+    let client = [add_identity(&Identity::AtHand)?, message.clone(), done()];
     ensure!(run(&client, &mut agent).is_err(), "no agent");
 
     // No `done`, and no answer to the file key.
     let mut agent = ScriptedAgent::default();
     ensure!(
         run(
-            &[add_identity(&Identity::AtHand), message.clone()],
+            &[add_identity(&Identity::AtHand)?, message.clone()],
             &mut agent
         )
         .is_err()
     );
     let mut agent = ScriptedAgent::answering(vec![Scripted::Reply(file_key(b"YELLOW SUBMARINE")?)]);
-    let client = [add_identity(&Identity::AtHand), message, done()];
+    let client = [add_identity(&Identity::AtHand)?, message, done()];
     ensure!(run(&client, &mut agent).is_err(), "no answer to file-key");
     Ok(())
 }

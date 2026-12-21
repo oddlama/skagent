@@ -22,7 +22,7 @@ const BODY_LINE_BYTES: usize = 48;
 
 /// Longest line read. An identity of ours is under 2000 characters, as is a
 /// stanza's first line with its encapsulated key.
-const MAX_LINE_BYTES: usize = 64 * 1024;
+const MAX_LINE_BYTES: usize = skagent_age::MAX_LINE_BYTES;
 
 /// Largest body read, decoded.
 const MAX_BODY_BYTES: usize = 64 * 1024;

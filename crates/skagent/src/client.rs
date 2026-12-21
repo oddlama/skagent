@@ -343,14 +343,16 @@ pub async fn open_batch(
 /// The content of an identity file for `recipient`: what `age -d -i` takes
 /// to decrypt through the agent, and `age -e -i` to encrypt without it. The
 /// comment is for people and for tools that read the recipient from it.
-#[must_use]
-pub fn identity_file(recipient: &Recipient) -> String {
-    format!(
+///
+/// # Errors
+/// Returns an error if the identity cannot be encoded.
+pub fn identity_file(recipient: &Recipient) -> Result<String> {
+    Ok(format!(
         "# skagent age identity: no secret in here, the key is on a security key.\n\
          # Recipient: {recipient}\n\
          {}\n",
-        Identity::Named(recipient.clone())
-    )
+        Identity::Named(recipient.clone()).encode()?
+    ))
 }
 
 /// The content of an identity file for any of `recipients`, in that order:
@@ -364,6 +366,9 @@ pub fn identity_file(recipient: &Recipient) -> String {
 /// Returns an error for no recipients, or more than an identity names.
 pub fn any_of_identity_file(recipients: &[Recipient], short: bool) -> Result<String> {
     ensure!(!recipients.is_empty(), "no recipients to name");
+    if let ([only], false) = (recipients, short) {
+        return identity_file(only);
+    }
     let entries = recipients
         .iter()
         .map(|recipient| {
@@ -377,7 +382,7 @@ pub fn any_of_identity_file(recipients: &[Recipient], short: bool) -> Result<Str
     let identity = Identity::AnyOf(entries);
     // Encoded first: a line that can't be written is an error, not a
     // file without its identity.
-    let line = identity.to_data().map(|_| identity.to_string())?;
+    let line = identity.encode()?;
     let mut file = String::from(
         "# skagent age identity: no secret in here, the keys are on security keys.\n\
          # Decrypts with whichever of these is plugged in, tried in this order:\n",

@@ -70,8 +70,8 @@ pub fn typed(secret: &[u8]) -> Message {
 }
 
 /// `add-identity` as the age client sends it.
-pub fn add_identity(identity: &Identity) -> Message {
-    Message::new("add-identity", &[&identity.to_string()])
+pub fn add_identity(identity: &Identity) -> Result<Message> {
+    Ok(Message::new("add-identity", &[&identity.encode()?]))
 }
 
 /// The recipient of the identity whose credential makes a security key

@@ -56,7 +56,7 @@ fn written(output: &Output) -> Result<Vec<Message>> {
 fn decrypting() -> Result<Vec<Message>> {
     let to = recipient(1)?;
     Ok(vec![
-        add_identity(&Identity::Named(to.clone())),
+        add_identity(&Identity::Named(to.clone()))?,
         stanza(&to, "0", 1)?,
         done(),
         ok(),
@@ -66,7 +66,7 @@ fn decrypting() -> Result<Vec<Message>> {
 
 fn encrypting() -> Result<Vec<Message>> {
     Ok(vec![
-        add_identity(&Identity::Named(recipient(1)?)),
+        add_identity(&Identity::Named(recipient(1)?))?,
         Message::with_body("wrap-file-key", &[], FILE_KEY),
         done(),
         ok(),

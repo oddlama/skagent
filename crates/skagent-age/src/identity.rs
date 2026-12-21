@@ -4,7 +4,6 @@
 //! needs, neither the agent nor the security key), or any of several, named
 //! in full or by a short hash.
 
-use std::fmt;
 use std::str::FromStr;
 
 use anyhow::{Context as _, Result, bail, ensure};
@@ -271,11 +270,35 @@ fn entries_from(mut data: &[u8]) -> Result<Vec<Entry>> {
     Ok(entries)
 }
 
-impl fmt::Display for Identity {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let data = self.to_data().map_err(|_| fmt::Error)?;
-        let encoded = encoding::encode(PREFIX, &data).map_err(|_| fmt::Error)?;
-        formatter.write_str(&encoded)
+/// Maximum length of a line shared by age and the plugin, including its newline.
+pub const MAX_LINE_BYTES: usize = 64 * 1024;
+
+impl Identity {
+    /// Encodes the identity for an identity file and the plugin's `add-identity` line.
+    ///
+    /// # Errors
+    /// Refuses an invalid identity or one that cannot cross both interfaces intact.
+    pub fn encode(&self) -> Result<String> {
+        let data = self.to_data()?;
+        let count = match self {
+            Self::AtHand => 0,
+            Self::Named(_) => 1,
+            Self::AnyOf(entries) => entries.len(),
+        };
+        let framing = "-> add-identity \n"
+            .len()
+            .saturating_add(PREFIX.len())
+            .saturating_add(7);
+        let length = data
+            .len()
+            .saturating_mul(8)
+            .div_ceil(5)
+            .saturating_add(framing);
+        ensure!(
+            length <= MAX_LINE_BYTES,
+            "{count} entries need a {length}-byte add-identity line; age takes at most {MAX_LINE_BYTES} bytes. Name fewer recipients, or use --short for decryption only (not age -e -i)"
+        );
+        encoding::encode(PREFIX, &data)
     }
 }
 
