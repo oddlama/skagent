@@ -22,13 +22,19 @@
 # without its type gives another key; an `ssh.toml` of 181 post-quantum keys
 # read whole, and `ssh-add -l` listing as many as fit into 256 KiB, not
 # refusing them all. Git selection skips an unloaded fingerprint and an
-# unloaded key file, then returns the large derived key in full.
+# unloaded key file, then returns the large derived key in full. Also
+# checks device capabilities without interaction and exports removed keys.
+# `next` runs the same client keys against an upstream 87-only host, then
+# migrates a login to a derived 87 key and recovers it from the exported line.
 {
   pkgs,
   package,
   testkey,
+  next ? false,
 }:
 let
+  ssh = if next then import ./openssh-pq.nix pkgs else pkgs.openssh;
+  hostType = if next then "mldsa87-p384" else "mldsa44-ed25519";
   common = import ./common.nix { inherit pkgs; };
   pin = "246810";
   socketDir = "/run/skagent-alice";
@@ -41,7 +47,7 @@ let
   environment = "XDG_RUNTIME_DIR=${socketDir} SSH_AUTH_SOCK=${socket}";
 in
 pkgs.testers.runNixOSTest {
-  name = "skagent-ssh-post-quantum";
+  name = if next then "skagent-ssh-mldsa87" else "skagent-ssh-post-quantum";
 
   nodes.machine = {
     imports = [ common.virtualKeyMachine ];
@@ -50,15 +56,17 @@ pkgs.testers.runNixOSTest {
       testkey
       common.testAskpass
       pkgs.libfido2
-      pkgs.openssh
+      ssh
     ];
+    programs.ssh.package = ssh;
     services.openssh = {
       enable = true;
+      package = ssh;
       # Only OpenSSH 10's post-quantum host key.
       hostKeys = [
         {
-          type = "mldsa44-ed25519";
-          path = "/etc/ssh/ssh_host_mldsa44_ed25519_key";
+          type = hostType;
+          path = "/etc/ssh/ssh_host_${hostType}_key";
         }
       ];
     };
@@ -242,7 +250,7 @@ pkgs.testers.runNixOSTest {
         logged_in("pq.pub")
         assert counts() == (before[0], before[1] + 1), (before, counts())
         known = alice_ok("cat ~/.ssh/known_hosts")
-        assert "ssh-mldsa44-ed25519" in known and "ssh-ed25519" not in known, known
+        assert "ssh-${hostType}" in known and "ssh-ed25519" not in known, known
         assert "signed with a derived key" in journal("skagent")
         accepted = machine.succeed("journalctl --no-pager -o cat | grep 'Accepted publickey for alice'")
         assert f"MLDSA44-ED25519 {fingerprint('pq.pub')}" in accepted, accepted
@@ -299,10 +307,10 @@ pkgs.testers.runNixOSTest {
         assert counts() == before, (before, counts())
 
     with subtest("a post-quantum key of the policy unlocked holds its seed, and signs logins without a touch"):
-        status, out = touching("skagent ssh new --type mldsa44-ed25519 --policy unlocked --comment held", 1)
+        status, out = touching("skagent ssh new --type ${hostType} --policy unlocked --comment held", 1)
         assert status == 0, out
         held = out.splitlines()[0]
-        assert re.fullmatch(r"ssh-mldsa44-ed25519 AAAA\S+ skagent:v1:portable:unlocked:mldsa44-ed25519:[0-9a-f]{32} held", held), held
+        assert re.fullmatch(r"ssh-${hostType} AAAA\S+ skagent:v1:portable:unlocked:${hostType}:[0-9a-f]{32} held", held), held
         alice_ok(f"echo {shlex.quote(held)} > ~/held.pub && cat ~/held.pub >> ~/.ssh/authorized_keys")
         alice_ok("skagent forget")
         before = counts()
@@ -351,6 +359,49 @@ pkgs.testers.runNixOSTest {
         composite = base64.b64decode(line.split()[1])
         assert len(composite) == 4 + 19 + 4 + 1344, len(composite)
         assert base64.b64decode(other.split()[1])[-32:] != composite[-32:]
+
+    if "${hostType}" == "mldsa87-p384":
+        with subtest("migrate a login to 87, sign and recover it without relying on the old key"):
+            status, out = touching("skagent ssh new --type mldsa87-p384 --comment " + "x" * 256, 1)
+            assert status == 0, out
+            new_line = out.splitlines()[0]
+            assert new_line.startswith("ssh-mldsa87-p384 AAAA") and new_line in listed()
+            alice_ok(f"echo {shlex.quote(new_line)} > ~/next.pub && cat ~/next.pub >> ~/.ssh/authorized_keys")
+            assert fingerprint("next.pub") in alice_ok("ssh-add -l")
+            assert line.split()[1] in alice_ok("${pkgs.openssh}/bin/ssh-add -L")
+            assert new_line.split()[1] in alice_ok("skagent git-signing-key next.pub")
+            trial = "ssh -S none -o PreferredAuthentications=publickey -o PubkeyAcceptedAlgorithms=ssh-mldsa87-p384 -o IdentitiesOnly=yes -i ~/next.pub localhost true"
+            status, out = touching(trial, 1)
+            assert status == 0, out
+            assert f"MLDSA87-P384 {fingerprint('next.pub')}" in machine.succeed("journalctl --no-pager -o cat | grep 'Accepted publickey for alice'")
+            status, out = touching(f"ssh -A {pq_login} {shlex.quote(trial)}", 2)
+            assert status == 0, out
+            unbound("skagent-fresh")
+            alice_ok('echo "alice $(cat ~/next.pub)" > ~/allowed')
+            touch()
+            alice_ok("ssh-keygen -Y sign -f ~/next.pub -n test < ~/msg > ~/next.sig")
+            alice_ok("ssh-keygen -Y verify -f ~/allowed -I alice -n test -s ~/next.sig < ~/msg")
+            assert alice("ssh-keygen -Y verify -f ~/allowed -I alice -n test -s ~/one.sig < ~/msg")[0] != 0
+            alice_ok("cp ~/next.pub ~/.ssh/authorized_keys")
+            assert alice(login_command("pq.pub"))[0] != 0
+            assert alice(trial)[0] != 0, "login without user presence"
+            alice_ok("skagent ssh export ~/next.json")
+            exported = json.loads(alice_ok("cat ~/next.json"))
+            backup = next(k["line"] for k in exported["keys"] if k["algorithm"] == "ssh-mldsa87-p384")
+            assert backup == new_line
+            alice_ok("ssh-add -d ~/next.pub")
+            assert new_line not in listed() and new_line in alice_ok("skagent ssh list --removed")
+            stop_agent("skagent-fresh")
+            machine.succeed(f"mv {state} {state}.next")
+            policy = f'[keys."{fingerprint("next.pub")}"]\nderived = "{backup}"\ndestinations = ["localhost"]\n'
+            alice_ok(f"printf %s {shlex.quote(policy)} > ${socketDir}/restored.toml")
+            start_agent("skagent-fresh", "--config ${socketDir}/restored.toml")
+            status, out = touching(f"skagent ssh recover {shlex.quote(backup)}", 1)
+            assert status == 0 and new_line in listed(), out
+            logged_in("next.pub")
+            before = counts()
+            assert alice("ssh-keygen -Y sign -f ~/next.pub -n test < ~/msg")[0] != 0
+            assert counts() == before
 
     with subtest("a listing ssh reads whole: more keys than fit into 256 KiB leave the last ones out"):
         # 181 post-quantum keys, more than skagent makes now, in a file as an

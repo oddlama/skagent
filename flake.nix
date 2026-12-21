@@ -369,6 +369,12 @@
                 package = config.packages.default;
                 testkey = config.packages.testkey;
               };
+              vm-ssh-mldsa87 = import ./nix/tests/ssh-post-quantum.nix {
+                inherit pkgs;
+                package = config.packages.default;
+                testkey = config.packages.testkey;
+                next = true;
+              };
               vm-ssh-per-host = import ./nix/tests/ssh-per-host.nix {
                 inherit pkgs;
                 package = config.packages.default;
