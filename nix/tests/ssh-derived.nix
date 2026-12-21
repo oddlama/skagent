@@ -38,6 +38,9 @@
 # counting and its Stop, held keys listed first, and every end (agent lock,
 # session lock, suspend, forget, unplug but not for `unlocked-detached`,
 # removal, `-D`, forget during the unlock's touch, lifetime, idle time).
+# Reject a fresh proof on an already recognized attachment: ordinary
+# derivation, confirmation with an unlocked seed, recovery, load, creation
+# and age decryption must all stop before using the PIN.
 {
   pkgs,
   package,
@@ -53,6 +56,7 @@ let
   # While this exists, the test key changes a derivation's answer after
   # signing it, as a relay that read it would.
   tamperFile = "/run/testkey-tamper";
+  denyProof = "/run/testkey-deny-proof";
   answerFile = "${socketDir}/pin";
   promptLog = "${socketDir}/prompts";
   # What the fake popup was shown; it answers with the PIN in the answer file.
@@ -82,6 +86,7 @@ pkgs.testers.runNixOSTest {
       common.fakeNotifications
       common.fakePopup
       common.testAskpass
+      pkgs.age
       pkgs.libfido2
       pkgs.openssh
     ];
@@ -241,7 +246,7 @@ pkgs.testers.runNixOSTest {
     machine.succeed(
         "systemd-run --unit testkey --setenv SKAGENT_TESTKEY_PIN=${pin}"
         " ${testkey}/bin/skagent-testkey --touch file --touch-file ${touchFile}"
-        " --touch-timeout 3 --name 'test key one' --tamper-file ${tamperFile}"
+        " --touch-timeout 3 --name 'test key one' --tamper-file ${tamperFile} --deny-pairing-file ${denyProof}"
         " --unplugged-file ${unpluggedFile}"
     )
     machine.wait_until_succeeds("fido2-token -L | grep -F 'test key one' >/dev/null")
@@ -1173,6 +1178,36 @@ pkgs.testers.runNixOSTest {
         assert counts() == (before[0] + 1, before[1] + 1), (before, counts())
         agent_log = journal("skagent-paired-again")
         assert "asked for skagent's pairing" in agent_log and "proof=Proven" in agent_log, agent_log
+
+    with subtest("a failed fresh pairing proof stops every device path, even with cached PINs"):
+        status, out = touching("skagent age new", 2)
+        assert status == 0, out
+        recipient = out.splitlines()[0]
+        alice_ok(f"echo paired | age -r {recipient} -o ~/paired.age && skagent age identity > ~/paired.txt")
+        decrypt = "age -d -i ~/paired.txt ~/paired.age"
+        touch()
+        assert "paired" in alice_ok(decrypt)
+        logged_in("unlocking.pub")
+        quietly("unlocking.pub")
+        confirm = "ssh-keygen -Y sign -f ~/unlocking.pub -n test < ~/msg"
+        machine.succeed("touch ${denyProof}")
+        before = counts()
+        for command in [login_command("derived.pub"), confirm, decrypt,
+                        "skagent ssh recover skagent:v1:portable:touch:" + "ef" * 16,
+                        "skagent load", "skagent ssh new", "skagent age new --another"]:
+            refused = journal("testkey").count("refused silent pairing proof")
+            status, out = alice(command)
+            assert status != 0, (command, out)
+            assert journal("testkey").count("refused silent pairing proof") == refused + 1, command
+            assert counts() == before, (command, before, counts())
+        machine.succeed("rm ${denyProof}")
+        # The same attachment can prove itself again. No permanent negative
+        # placement or grant to sign arbitrary data came from the errors.
+        logged_in("derived.pub")
+        touch()
+        assert "BEGIN SSH SIGNATURE" in alice_ok(confirm)
+        touch()
+        assert "paired" in alice_ok(decrypt)
         stop_agent("skagent-paired-again")
 
     with subtest("the popup says that it creates an SSH key, named by its comment, its kind and the command the user ran"):
