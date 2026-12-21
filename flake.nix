@@ -390,6 +390,12 @@
                 package = config.packages.default;
                 testkey = config.packages.testkey;
               };
+              vm-ssh-batch-mldsa87 = import ./nix/tests/ssh-batch.nix {
+                inherit pkgs;
+                package = config.packages.default;
+                testkey = config.packages.testkey;
+                next = true;
+              };
               vm-destinations = import ./nix/tests/destinations.nix {
                 inherit pkgs;
                 package = config.packages.default;

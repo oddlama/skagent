@@ -13,13 +13,18 @@
 # serving none, the notification's count, every end while the command waits
 # (Stop, forget, `--for`, an unplug), keys removed and added back while the
 # batch runs, forwarded logins, two isolated instances,
-# `touch-logins = "always"`, and the popup, which starts no batch.
+# `touch-logins = "always"`, and the popup's grant and key kind. The same
+# scenarios run with stock SSH and the default Ed25519 key, then with the
+# pinned upstream SSH and an ML-DSA-87/P-384 key. Don't replace the stock run.
 {
   pkgs,
   package,
   testkey,
+  next ? false,
 }:
 let
+  openssh = if next then import ./openssh-pq.nix pkgs else pkgs.openssh;
+  algorithm = if next then "ssh-mldsa87-p384" else "ssh-ed25519";
   common = import ./common.nix { inherit pkgs; };
   pin = "246810";
   socketDir = "/run/skagent-alice";
@@ -105,7 +110,7 @@ let
   );
 in
 pkgs.testers.runNixOSTest {
-  name = "skagent-ssh-batch";
+  name = if next then "skagent-ssh-batch-mldsa87" else "skagent-ssh-batch";
 
   nodes.machine = {
     imports = [ common.virtualKeyMachine ];
@@ -116,9 +121,13 @@ pkgs.testers.runNixOSTest {
       common.fakePopup
       common.testAskpass
       pkgs.libfido2
-      pkgs.openssh
+      openssh
     ];
-    services.openssh.enable = true;
+    programs.ssh.package = openssh;
+    services.openssh = {
+      enable = true;
+      package = openssh;
+    };
     security.polkit.enable = true;
     # A logind session for alice: PINs are only cached, and batches only
     # kept, while lock and sleep can be watched.
@@ -252,9 +261,11 @@ pkgs.testers.runNixOSTest {
         )
         alice_ok("echo hello > ~/msg")
         start_agent("skagent")
-        status, out = touching("skagent ssh new --create-credential --comment batched", 2)
+        status, out = touching("skagent ssh new ${pkgs.lib.optionalString next "--type mldsa87-p384 "}--create-credential --comment batched", 2)
         assert status == 0, out
-        alice_ok(f"echo {shlex.quote(out.splitlines()[0])} > ~/derived.pub && cat ~/derived.pub >> ~/.ssh/authorized_keys")
+        public_line = out.splitlines()[0]
+        assert public_line.startswith("${algorithm} "), public_line
+        alice_ok(f"echo {shlex.quote(public_line)} > ~/derived.pub && cat ~/derived.pub >> ~/.ssh/authorized_keys")
         # Outside a batch: a touch each, and the host key accepted.
         for key in ["derived.pub", "id_sk.pub"]:
             status, out = touching(login_command(key), 1)
@@ -429,9 +440,9 @@ pkgs.testers.runNixOSTest {
 
     with subtest("independent instances never inherit keys or grants"):
         start_agent("skagent-second", instance="second")
-        assert "ssh-ed25519" not in alice_ok("SKAGENT_INSTANCE=second skagent ssh list")
-        assert "ssh-ed25519" in alice_ok("SKAGENT_INSTANCE=second skagent --instance default ssh list")
-        assert "ssh-ed25519" not in alice_ok("skagent --instance second ssh list")
+        assert public_line not in alice_ok("SKAGENT_INSTANCE=second skagent ssh list")
+        assert public_line in alice_ok("SKAGENT_INSTANCE=second skagent --instance default ssh list")
+        assert public_line not in alice_ok("skagent --instance second ssh list")
         machine.fail("test -e /home/alice/.local/state/skagent/second/ssh.toml")
         machine.succeed("systemctl stop skagent-second")
 
@@ -494,6 +505,10 @@ pkgs.testers.runNixOSTest {
         for popup_state in states[1:]:
             # The login is what is asked; the batch is on the card.
             assert popup_state["request"]["kind"] == "login", popup_state
+            kind = popup_state["key"]["kind"]
+            assert kind["algorithm"] == "${algorithm}" and kind["touch"] == "every-signature", kind
+            assert kind.get("post_quantum", False) == ${if next then "True" else "False"}, kind
+            assert popup_state["key"]["fingerprint"] == derived, popup_state
             granted = popup_state["grant"]["what"]
             assert granted["kind"] == "batch", popup_state
             assert granted["of"] == {"kind": "signatures", "scope": {"logins": True}}, popup_state
