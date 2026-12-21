@@ -36,6 +36,7 @@
 
 pub mod control;
 pub mod descriptor;
+pub mod export;
 pub mod host_check;
 pub mod machine;
 pub mod store;

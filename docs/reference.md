@@ -54,6 +54,13 @@ and paths must match. See [the unit definitions](../nix/home-manager.nix).
   and `ssh list --removed` print derived public lines; `age list` prints known
   recipients. Diagnostics go to stderr. Use `ssh-add -L` for the keys actually
   offered to OpenSSH. `ssh check-host` works offline.
+* `ssh export FILE` saves one local inventory of derived keys to a **new**
+  owner-only file, including removed and not-yet-verified records. Version 1
+  JSON has `version` and `keys`, each with `line`, `fingerprint`, `algorithm`,
+  `policy`, `mode`, `removed` and `verified`. Verified describes the stored
+  record, not today's hardware. No secrets, handles, grants or destination
+  policies. Protect labels and machine associations; keep an authentic copy.
+  Empty or incomplete inventories are refused. No bulk import.
 * `git-signing-key` resolves an ordered list against the selected instance's
   sk and derived keys. An unloaded key is skipped, malformed input is an error.
 * `batch [--for TIME] [--files N] [--signatures N] -- COMMAND ...` grants

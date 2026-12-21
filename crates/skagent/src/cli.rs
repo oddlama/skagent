@@ -224,8 +224,13 @@ pub enum SshCommand {
         /// `skagent:v1:…`, or the key's public key line.
         key: String,
     },
-    /// Print the public key line of every derived key the agent knows, for
-    /// `authorized_keys`. `skagent status` shows them with their state.
+    /// Export public recovery metadata for active and removed derived SSH
+    /// keys as JSON. Creates a new private file, never replaces one.
+    Export {
+        /// New file to create. Keep a trustworthy copy off this machine.
+        file: PathBuf,
+    },
+    /// Print derived public lines. Enroll only the intended key, not the list.
     List {
         /// The keys that were removed instead, which `skagent ssh recover`
         /// brings back.

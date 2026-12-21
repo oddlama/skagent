@@ -316,6 +316,12 @@ pkgs.testers.runNixOSTest {
         alice_ok("ssh-add -d ~/pq.pub")
         assert line not in listed()
         before = counts()
+        alice_ok("skagent ssh export ~/saved.json")
+        assert alice("skagent ssh export ~/saved.json")[0] != 0
+        assert alice_ok("stat -c %a ~/saved.json").strip() == "600"
+        saved = json.loads(alice_ok("cat ~/saved.json"))
+        assert saved["version"] == 1
+        assert [k["line"] for k in saved["keys"] if k["removed"]] == [line], saved
         recovered = alice_ok(f"skagent ssh recover {shlex.quote(line)} 2>/dev/null").strip()
         assert recovered == line, recovered
         assert counts() == before, (before, counts())

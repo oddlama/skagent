@@ -252,6 +252,11 @@ fn ssh(
             write!(io::stdout(), "{report}").context("writing the per-host check")
         }
         SshCommand::List { removed } => ssh_list(runtime, instance, removed),
+        SshCommand::Export { file } => {
+            let listing = runtime.block_on(client::list(&control_socket(instance)?))?;
+            let count = skagent::derived::export::save(&listing, &file)?;
+            writeln!(io::stderr(), "Saved {count} public recovery records (including removed keys). Keep an independent login and back up your configuration separately.").context("writing the recovery reminder")
+        }
         SshCommand::Unlock { key } => {
             let reply = runtime.block_on(client::ssh_unlock(
                 &control_socket(instance)?,
