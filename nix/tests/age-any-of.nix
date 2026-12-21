@@ -15,7 +15,8 @@
 # plugged in; `age -e -i` with a full line encrypts to both, with a short one
 # it is refused; agenix-rekey's `ageWrapper` calls with the line as the one
 # master identity next to an offline key (three stanzas), and a batch of three
-# files through it for one touch of the backup key.
+# files through it for one touch of the backup key. Rehearse restoring each
+# identity on its own in an empty agent with only its authenticator present.
 {
   pkgs,
   package,
@@ -272,7 +273,36 @@ pkgs.testers.runNixOSTest {
         assert all(f"secret-{n}" in out for n in range(3)), out
         plug_in("work")
 
+    with subtest("a fresh installation decrypts the saved file with either independent backup"):
+        closed()
+        machine.succeed("systemctl stop skagent")
+        assert work != backup
+        for key, other in [("backup", "work"), ("work", "backup")]:
+            unplug(other)
+            unit = f"restore-{key}"
+            machine.fail(f"test -e /home/alice/.local/state/skagent/{unit}")
+            machine.succeed(
+                f"systemd-run --unit {unit} --uid alice --setenv SKAGENT_TEST_POPUP_DIR=${dir}"
+                f" --setenv XDG_RUNTIME_DIR=${dir} ${package}/bin/skagent --instance {unit} serve"
+                " --no-pairing --popup /run/current-system/sw/bin/fake-popup"
+            )
+            machine.wait_for_file(f"${dir}/skagent/{unit}/control.sock")
+            prefix = f"SKAGENT_INSTANCE={unit}"
+            assert "No age identities known" in alice_ok(f"{prefix} skagent age list")
+            before = touches(key)
+            assert "Found 1 age identity" in alice_ok(f"{prefix} skagent load")
+            assert not alice_ok(f"{prefix} skagent age list 2>/dev/null").strip()
+            assert touches(key) == before
+            status, out, given = touched_as_asked(f"{prefix} age -d -i ~/{key}.txt -o ~/{unit}.out ~/both.age")
+            assert status == 0 and given == [key], (key, out, given)
+            assert alice_ok(f"cat ~/{unit}.out") == "for-both\n"
+            assert alice_ok(f"{prefix} skagent age list 2>/dev/null").strip() == recipients[key]
+            closed()
+            machine.succeed(f"systemctl stop {unit}")
+            plug_in(other)
+
     with subtest("no PIN reaches the journal"):
-        assert "${pin}" not in journal("skagent")
+        for unit in ("skagent", "restore-backup", "restore-work"):
+            assert "${pin}" not in journal(unit)
   '';
 }
