@@ -412,6 +412,7 @@
                   "skagent-age"
                   "skagent-age-plugin"
                   "skagent-age-standalone"
+                  "skagent-control"
                   "skagent-core"
                   "skagent-fido"
                   "skagent-fds"

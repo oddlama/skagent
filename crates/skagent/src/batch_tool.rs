@@ -22,7 +22,7 @@ use anyhow::{Context as _, Result, bail};
 use rustix::process::{
     Pid, Signal, WaitOptions, WaitStatus, getpid, kill_process, set_child_subreaper, wait,
 };
-use skagent_age::wire::MAX_COMMAND_BYTES;
+use skagent_control::batch::MAX_COMMAND_BYTES;
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::{client, output};

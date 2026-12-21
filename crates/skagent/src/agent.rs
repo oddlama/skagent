@@ -34,10 +34,11 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use async_trait::async_trait;
 use skagent_age::wire::{
-    self, BATCH_EXTENSION, BatchReply, BatchRequest, LIST_EXTENSION, ListReply, NEW_EXTENSION,
-    NewReply, Refusal, UNWRAP_EXTENSION, UnwrapReply, UnwrapRequest,
+    self, BATCH_EXTENSION, LIST_EXTENSION, ListReply, NEW_EXTENSION, NewReply, Refusal,
+    UNWRAP_EXTENSION, UnwrapReply, UnwrapRequest,
 };
 use skagent_age::{FileKey, Recipient, RecipientHash};
+use skagent_control::batch::{BatchReply, BatchRequest};
 use skagent_fido::{AGE_USER_ID_BYTES, AgeCredential};
 use skagent_popup::{Failure, Forwarded, Requester};
 use skagent_secret::SecretBuffer;

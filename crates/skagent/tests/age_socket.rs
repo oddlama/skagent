@@ -18,10 +18,11 @@ use skagent::peer::{FileId, OwnPrograms};
 use skagent::serve::{Listening, serve_sockets_until};
 use skagent::signer::Signer;
 use skagent_age::wire::{
-    self, BATCH_EXTENSION, BatchReply, BatchRequest, LIST_EXTENSION, ListReply, NEW_EXTENSION,
-    Refusal, UNWRAP_EXTENSION, UnwrapReply, UnwrapRequest,
+    self, BATCH_EXTENSION, LIST_EXTENSION, ListReply, NEW_EXTENSION, Refusal, UNWRAP_EXTENSION,
+    UnwrapReply, UnwrapRequest,
 };
 use skagent_age::{FileKey, Identity, Recipient, RecipientHash, Seed};
+use skagent_control::batch::{BatchReply, BatchRequest};
 use skagent_fido::AgeCredential;
 use ssh_agent_lib::agent::Session as _;
 use ssh_agent_lib::client::Client;

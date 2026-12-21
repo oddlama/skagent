@@ -1,0 +1,17 @@
+[package]
+name = "skagent-control"
+description = "skagent instance names and local protocol, shared with the age plugins"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

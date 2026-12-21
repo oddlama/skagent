@@ -43,6 +43,7 @@ sha2.workspace = true
 signature.workspace = true
 skagent-age.workspace = true
 skagent-age-plugin.workspace = true
+skagent-control.workspace = true
 skagent-core.workspace = true
 skagent-fds.workspace = true
 skagent-fido.workspace = true

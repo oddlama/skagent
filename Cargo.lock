@@ -2150,6 +2150,7 @@ dependencies = [
  "signature",
  "skagent-age",
  "skagent-age-plugin",
+ "skagent-control",
  "skagent-core",
  "skagent-fds",
  "skagent-fido",
@@ -2213,6 +2214,14 @@ dependencies = [
  "skagent-secret",
  "tempfile",
  "zeroize",
+]
+
+[[package]]
+name = "skagent-control"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "proptest",
 ]
 
 [[package]]

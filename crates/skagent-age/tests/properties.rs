@@ -7,8 +7,7 @@
 use proptest::prelude::*;
 use proptest::test_runner::Config;
 use skagent_age::wire::{
-    BatchReply, BatchRequest, ListReply, NewReply, UnwrapReply, UnwrapRequest,
-    check_simple_request, decode_new_request,
+    ListReply, NewReply, UnwrapReply, UnwrapRequest, check_simple_request, decode_new_request,
 };
 use skagent_age::{Identity, Recipient, STANZA_BYTES, Seed, Stanza};
 
@@ -31,8 +30,6 @@ proptest! {
     fn requests_and_replies_never_panic(details in bytes(4096)) {
         let _simple = check_simple_request(&details);
         let _new = decode_new_request(&details);
-        let _batch = BatchRequest::decode(&details);
-        let _batch_reply = BatchReply::decode(&details);
         let _unwrap = UnwrapRequest::decode(&details);
         let _unwrap_reply = UnwrapReply::decode(&details);
         let _new_reply = NewReply::decode(&details);

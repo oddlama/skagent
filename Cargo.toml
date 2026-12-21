@@ -57,6 +57,7 @@ signal-hook = { version = "0.4", default-features = false }
 signature = "3"
 skagent-age = { path = "crates/skagent-age" }
 skagent-age-plugin = { path = "crates/skagent-age-plugin" }
+skagent-control = { path = "crates/skagent-control" }
 skagent-core = { path = "crates/skagent-core" }
 skagent-fds = { path = "crates/skagent-fds" }
 skagent-fido = { path = "crates/skagent-fido" }

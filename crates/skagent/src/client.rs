@@ -7,10 +7,10 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use skagent_age::wire::{
-    self, BATCH_EXTENSION, BatchReply, BatchRequest, LIST_EXTENSION, ListReply, NEW_EXTENSION,
-    NewReply,
+    self, BATCH_EXTENSION, LIST_EXTENSION, ListReply, NEW_EXTENSION, NewReply,
 };
 use skagent_age::{Entry, Identity, Recipient, RecipientHash};
+use skagent_control::batch::{BatchReply, BatchRequest};
 use ssh_agent_lib::agent::Session as _;
 use ssh_agent_lib::client::Client;
 use ssh_agent_lib::error::AgentError;

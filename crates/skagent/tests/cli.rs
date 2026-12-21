@@ -12,7 +12,7 @@ use skagent::cli::{AgeCommand, BatchArgs, Cli, Command, ServeArgs, parse_duratio
 use skagent::prompt::PinPrompt;
 use skagent::serve::pin_prompt;
 use skagent::signer::DEFAULT_BATCH_LIFETIME;
-use skagent_age::wire::MAX_COMMAND_BYTES;
+use skagent_control::batch::MAX_COMMAND_BYTES;
 
 fn serve(args: &[&str]) -> Result<ServeArgs> {
     let cli =
