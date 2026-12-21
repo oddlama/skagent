@@ -80,10 +80,15 @@ the first failed scenario, without replaying it.
   request must work. Timing is an observation, not an exact comparison.
   Replug must preserve the pairing, not the cached PIN. The retry count may
   rise after a successful PIN, never fall. `vm-popup` and `vm-plugging` cover
-  replacement, temporary PIN block and cancellation races separately.
+  replacement, temporary and persistent PIN blocks and cancellation races
+  separately. `vm-fido-check` also verifies that a fresh agent with
+  `--no-pairing` recognizes the fixture and that the runner stops at three
+  remaining tries without asking for a PIN.
 - `pass`, `fail`, `unsupported` and `not-run` aren't interchangeable. A
   skipped observation isn't counted as a match. Deliberate lockout is never
-  performed by this runner. A missing prerequisite stops the test; don't
+  performed by this runner. `lockout: not-run` is the expected result even
+  when the separate virtual-only block test passes. A missing prerequisite
+  stops the test; don't
   enroll more keys in response. Reports omit serials, credential IDs, PINs,
   fingerprints, raw traffic and user data. Firmware profiles may still be
   identifying; review before sharing.
