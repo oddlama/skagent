@@ -38,7 +38,7 @@ use skagent_age::wire::{
     NewReply, Refusal, UNWRAP_EXTENSION, UnwrapReply, UnwrapRequest,
 };
 use skagent_age::{FileKey, Recipient, RecipientHash};
-use skagent_fido::{AGE_USER_ID_BYTES, AgeCredential, ErrorKind, error_kind};
+use skagent_fido::{AGE_USER_ID_BYTES, AgeCredential};
 use skagent_popup::{Failure, Forwarded, Requester};
 use skagent_secret::SecretBuffer;
 use ssh_agent_lib::agent::{Agent, Session};
@@ -56,7 +56,7 @@ use zeroize::Zeroize as _;
 
 use crate::age::{AgeIdentities, AgeIdentity, AnswerMismatch, MAX_IDENTITIES, NotChosen};
 use crate::at_hand::{KEY_AT_HAND_EXTENSION, KeyAtHandReply, KeyAtHandRequest};
-use crate::bindings::{NotPluggedIn, Presence};
+use crate::bindings::Presence;
 use crate::cancel::Hangup;
 use crate::derived;
 use crate::derived::control::RecoveryRefusal;
@@ -76,13 +76,12 @@ use crate::loading::PreparedLoad;
 use crate::peer::{self, Client, OwnPrograms, Peer, Program};
 use crate::permits::Permits;
 use crate::popup::cancelled_in_popup;
-use crate::prompt::declined;
 use crate::signer::{
     self, BatchOutcome, Candidate, Connection, Create, Derived, LastWord, MadeAs, Making, NewGrant,
     NoCredentialOn, Offer, SeedForBatch, Signer, Signing, SigningTicket, decryption_purpose,
 };
 use crate::socket::PeerCheckedListener;
-use skagent_core::batch::{BatchId, Command, Counted, Member, Membership, Numbers, Served, UsedUp};
+use skagent_core::batch::{BatchId, Command, Counted, Member, Membership, Numbers, Served};
 use skagent_core::display::{self, MAX_COMMAND_CHARS};
 use skagent_core::offered::Offered;
 use skagent_core::pin_cache::CachePolicy;

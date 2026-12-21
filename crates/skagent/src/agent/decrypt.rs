@@ -172,7 +172,7 @@ impl AgentSession {
                     return UnwrapReply::NoMatch;
                 }
                 Err(error) => {
-                    let refusal = refusal_of(&error, &ticket);
+                    let refusal = signer::shown::Diagnostic::of(&error, &ticket).refusal;
                     tracing::warn!(
                         reason = %format!("{error:#}"),
                         ?refusal,
@@ -710,7 +710,9 @@ enum Kept {
 /// A decryption refused for `error`, logged; `ticket`: the request's, if it
 /// has one, which tells a cancel from a failure.
 fn refused(error: &anyhow::Error, ticket: Option<&SigningTicket>) -> UnwrapReply {
-    let refusal = ticket.map_or(Refusal::Failed, |ticket| refusal_of(error, ticket));
+    let refusal = ticket.map_or(Refusal::Failed, |ticket| {
+        signer::shown::Diagnostic::of(error, ticket).refusal
+    });
     tracing::warn!(reason = %format!("{error:#}"), ?refusal, "refused to decrypt");
     UnwrapReply::Refused(refusal)
 }
@@ -733,22 +735,4 @@ struct Starting<'a> {
     member: &'a Member,
     /// The user saw that the touch starts the batch.
     granted: bool,
-}
-
-/// Why a decryption that failed with `error` is refused, as far as the
-/// requester is told.
-fn refusal_of(error: &anyhow::Error, ticket: &SigningTicket) -> Refusal {
-    if cancelled_in_popup(error) || declined(error) || ticket.check().is_err() {
-        return Refusal::Cancelled;
-    }
-    let not_plugged_in = errors::has::<NotPluggedIn>(error);
-    if errors::has::<UsedUp>(error) {
-        return Refusal::UsedUp;
-    }
-    match error_kind(error) {
-        Some(ErrorKind::Cancelled) => Refusal::Cancelled,
-        Some(ErrorKind::TouchTimeout) => Refusal::TimedOut,
-        _ if not_plugged_in => Refusal::TimedOut,
-        _ => Refusal::Failed,
-    }
 }

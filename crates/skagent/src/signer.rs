@@ -24,7 +24,7 @@ mod indicator;
 mod load;
 mod pairing;
 mod pin;
-mod shown;
+pub(crate) mod shown;
 mod sk;
 mod ssh;
 mod unlocked;

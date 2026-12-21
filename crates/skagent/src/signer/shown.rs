@@ -25,6 +25,42 @@ pub(super) fn show_best_effort(session: &mut PopupSession, state: Shown) {
     }
 }
 
+/// Failure of a device request. The local explanation may name the device
+/// or boot state; the remote reason must never reveal those details.
+pub(crate) struct Diagnostic {
+    kind: Option<ErrorKind>,
+    reason: Failure,
+    silent: bool,
+    pub(crate) refusal: skagent_age::wire::Refusal,
+}
+
+impl Diagnostic {
+    pub(crate) fn of(error: &anyhow::Error, ticket: &SigningTicket) -> Self {
+        use skagent_age::wire::Refusal;
+        let kind = error_kind(error);
+        let silent = ticket.check().is_err() || cancelled_in_popup(error);
+        let absent = errors::has::<NotPluggedIn>(error);
+        let refusal = if silent || crate::prompt::declined(error) {
+            Refusal::Cancelled
+        } else if errors::has::<skagent_core::batch::UsedUp>(error) {
+            Refusal::UsedUp
+        } else {
+            match kind {
+                Some(ErrorKind::Cancelled) => Refusal::Cancelled,
+                Some(ErrorKind::TouchTimeout) => Refusal::TimedOut,
+                _ if absent => Refusal::TimedOut,
+                _ => Refusal::Failed,
+            }
+        };
+        Self {
+            kind,
+            reason: failure(error, kind, absent),
+            silent: silent || said_already(error),
+            refusal,
+        }
+    }
+}
+
 /// What the popup shows after a request failed with `error`: nothing if it
 /// was revoked or cancelled in the popup (it closes or moves on).
 pub(super) fn final_state(
@@ -34,11 +70,12 @@ pub(super) fn final_state(
     security_key: Option<SecurityKey>,
     request: Option<Request>,
 ) -> Option<Shown> {
-    if ticket.check().is_err() || cancelled_in_popup(error) || said_already(error) {
+    let diagnostic = Diagnostic::of(error, ticket);
+    if diagnostic.silent {
         return None;
     }
     let tries_left = errors::find::<TriesLeft>(error).map(|tries| tries.0);
-    Some(match (error_kind(error), tries_left) {
+    Some(match (diagnostic.kind, tries_left) {
         (Some(ErrorKind::PinBlocked), _) | (_, Some(0)) => Shown::Locked {
             key,
             security_key,
@@ -62,10 +99,10 @@ pub(super) fn final_state(
             security_key,
             request,
         },
-        (kind, _) => Shown::Failed {
+        _ => Shown::Failed {
             key,
             security_key,
-            reason: failure(error, kind),
+            reason: diagnostic.reason,
             request,
             // The security key the user agreed to, where another came.
             named: errors::find::<self::ssh::OtherThanNamed>(error)
@@ -86,14 +123,14 @@ pub(super) fn said_already(error: &anyhow::Error) -> bool {
 
 /// Why a request failed, as far as the popup can tell the user. The first
 /// that applies, in this order.
-pub(super) fn failure(error: &anyhow::Error, kind: Option<ErrorKind>) -> Failure {
+fn failure(error: &anyhow::Error, kind: Option<ErrorKind>, absent: bool) -> Failure {
     if errors::has::<NotReplugged>(error) {
         return Failure::NotReplugged;
     }
     if errors::has::<DeviceGone>(error) {
         return Failure::Unplugged;
     }
-    if errors::has::<NotPluggedIn>(error) {
+    if absent {
         return Failure::NotPluggedIn;
     }
     if errors::has::<SerialClaimedTwice>(error) {
