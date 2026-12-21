@@ -53,7 +53,7 @@ protocol is the `skagent-popup` crate, shared with the popup.
 - **Agent = controller, popup = view.** The agent owns the flow, because it
   sees the devices, the PIN retries and the requests. It sends the complete
   state to show; the popup only reports what the user did.
-- **Handshake.** The popup's first line is `READY 4` (protocol version), within
+- **Handshake.** The popup's first line is `READY 5` (protocol version), within
   10 s of starting. The agent answers with `{"type":"style","style":…}`: the
   colours of both themes (presets with the `[popup]` overrides of the
   configuration, mixed as `skagent_popup::style` says), fonts, OpenType

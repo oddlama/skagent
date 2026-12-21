@@ -35,6 +35,7 @@ use crate::fit::{
     RING_STROKE, Row, Run, SLOT_HEIGHT, SLOT_TOP, SMALL_TILE, TILE, TILE_GAP, TILE_RADIUS, WIDTH,
 };
 use crate::fuse::{self, Outline};
+use crate::interaction::{Control, FEEDBACK, Interaction};
 use crate::motion::{CROSSFADE, Pose, Tween, ease_out, fraction, phase};
 use crate::pin::PinInput;
 use crate::screen::{
@@ -107,11 +108,7 @@ struct Shown {
     before: Option<Screen>,
     /// What fits of `screen`.
     fitted: Option<Fitted>,
-    /// How long its countdown stood still while the pointer rested on its
-    /// card, so far.
-    paused: Duration,
-    /// Since when it stands still, while it does.
-    paused_since: Option<Instant>,
+    interaction: Interaction,
     /// Whether cancelling it ends its request
     /// ([`State::cancel_ends_request`]).
     cancel_ends: bool,
@@ -119,20 +116,6 @@ struct Shown {
     /// line: drawn whole at once, no crossfade, and keys are ignored for
     /// [`KEYS_AFTER_SWAP`], so a repeated Esc or Enter can't land on it.
     swapped: bool,
-}
-
-impl Shown {
-    /// How long it has been shown, less the time its countdown stood
-    /// still: what the closing ring and a final screen's moment count.
-    fn counted(&self) -> Duration {
-        let standing = self
-            .paused_since
-            .map_or(Duration::ZERO, |since| since.elapsed());
-        self.since
-            .elapsed()
-            .saturating_sub(self.paused)
-            .saturating_sub(standing)
-    }
 }
 
 /// What follows a final screen's moment.
@@ -175,8 +158,6 @@ pub struct Popup {
     focused: Option<Focus>,
     /// The window's height asked for, in design pixels, and when.
     height: (f32, Instant),
-    /// When something was copied: the copy button says so for a moment.
-    copied: Option<Instant>,
     /// A wait's fuse is to be drawn anew soon.
     ticking: bool,
     /// When states arrive, for a preview; else the time they do.
@@ -227,7 +208,6 @@ impl Popup {
             details: Details::default(),
             focused: None,
             height: (HEIGHT, Instant::now()),
-            copied: None,
             ticking: false,
             clock: None,
             hours: Hours::of_locale(|name| std::env::var(name).ok()),
@@ -289,20 +269,20 @@ impl Popup {
     pub fn show(&mut self, seq: u64, state: State, waiting: Vec<Queued>, cx: &mut Context<Self>) {
         self.waiting = waiting;
         let received = Instant::now();
-        match self.remaining_linger() {
-            Some(remaining) => {
-                tracing::debug!(
-                    seq,
-                    remaining_ms = u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX),
-                    "held back while the final screen has its moment"
-                );
-                let first = self.pending.is_none();
-                self.pending = Some((seq, state, received));
-                if first {
-                    self.after_linger(AfterLinger::Pending, cx);
-                }
+        if let Some(remaining) = self.remaining_linger(true) {
+            tracing::debug!(
+                seq,
+                remaining_ms = u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX),
+                "held back while the final screen has its moment"
+            );
+            let first = self.pending.is_none();
+            self.pending = Some((seq, state, received));
+            if first {
+                self.after_linger(AfterLinger::Pending, cx);
             }
-            None => self.apply(seq, &state, received),
+        } else {
+            self.pending = None;
+            self.apply(seq, &state, received);
         }
         cx.notify();
     }
@@ -385,8 +365,7 @@ impl Popup {
             received,
             before,
             fitted: None,
-            paused: Duration::ZERO,
-            paused_since: None,
+            interaction: Interaction::default(),
             cancel_ends: state.cancel_ends_request(),
             swapped,
         });
@@ -396,10 +375,15 @@ impl Popup {
     /// Runs `then` once the final screen shown had its moment: again later
     /// if its countdown stood still meanwhile.
     fn after_linger(&mut self, then: AfterLinger, cx: &mut Context<Self>) {
-        match self.remaining_linger() {
-            Some(remaining) => Self::after(remaining, cx, move |this, cx| {
-                this.after_linger(then, cx);
-            }),
+        match self.remaining_linger(matches!(then, AfterLinger::Pending)) {
+            Some(remaining) => {
+                let seq = self.shown.as_ref().map(|shown| shown.seq);
+                Self::after(remaining, cx, move |this, cx| {
+                    if this.shown.as_ref().map(|shown| shown.seq) == seq {
+                        this.after_linger(then, cx);
+                    }
+                });
+            }
             None => match then {
                 AfterLinger::Pending => {
                     if let Some((seq, state, received)) = self.pending.take() {
@@ -436,27 +420,16 @@ impl Popup {
         if shown.screen.lingers.is_none() {
             return;
         }
-        match (over, shown.paused_since) {
-            (true, None) => shown.paused_since = Some(Instant::now()),
-            (false, Some(since)) => {
-                shown.paused = shown.paused.saturating_add(since.elapsed());
-                shown.paused_since = None;
-            }
-            _ => {}
-        }
+        shown.interaction.hover(over, shown.since.elapsed());
         cx.notify();
     }
 
     /// How long the final screen shown still has to stay, if any.
-    fn remaining_linger(&self) -> Option<Duration> {
+    fn remaining_linger(&self, pending: bool) -> Option<Duration> {
         let shown = self.shown.as_ref()?;
-        let lingers = shown.screen.lingers?;
-        let remaining = lingers.saturating_sub(shown.counted());
-        // While it stands still, look again a moment later.
-        if shown.paused_since.is_some() {
-            return Some(remaining.max(Duration::from_millis(100)));
-        }
-        (!remaining.is_zero()).then_some(remaining)
+        shown
+            .interaction
+            .remaining(shown.since.elapsed(), shown.screen.lingers?, pending)
     }
 
     fn after(
@@ -592,9 +565,13 @@ impl Popup {
         }
     }
 
-    fn copy(&mut self, text: &str, cx: &mut Context<Self>) {
+    fn copy(&mut self, control: Control, text: &str, cx: &mut Context<Self>) {
+        let Some(shown) = self.shown.as_mut() else {
+            return;
+        };
         cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
-        self.copied = Some(Instant::now());
+        shown.interaction.copied(control, shown.since.elapsed());
+        Self::after(FEEDBACK, cx, |_, cx| cx.notify());
         cx.notify();
     }
 
@@ -751,7 +728,7 @@ impl Render for Popup {
         let grown = viewport + 0.5 >= wanted;
         let gave_up = self.height.1.elapsed() >= GROWING;
         let elapsed = shown.since.elapsed();
-        let counted = shown.counted();
+        let counted = shown.interaction.counted(elapsed, self.pending.is_some());
         if moves(&fitted.screen) || elapsed < INTRO || !(grown || gave_up) {
             window.request_animation_frame();
         }
@@ -774,9 +751,7 @@ impl Render for Popup {
             focused: self.focused,
             details_key: self.style.details_key,
             details_open: self.details.open,
-            copied: self
-                .copied
-                .is_some_and(|copied| copied.elapsed() < Duration::from_millis(1500)),
+            copied: shown.interaction.feedback(elapsed),
             waiting: &self.waiting,
             received,
             counted,
@@ -961,7 +936,7 @@ struct Drawn<'frame> {
     focused: Option<Focus>,
     details_key: DetailsKey,
     details_open: bool,
-    copied: bool,
+    copied: Option<Control>,
     waiting: &'frame [Queued],
     /// Since the state came: what a wait has left counts from there.
     received: Duration,
@@ -1760,7 +1735,13 @@ impl Drawn<'_> {
         }
         let (top, side, bottom) = CARD_PAD;
         let blocks = screen.card.iter().enumerate().map(|(index, fingerprint)| {
-            fingerprint_block(fingerprint, index, self.copied, theme, cx)
+            fingerprint_block(
+                fingerprint,
+                index,
+                self.copied == Some(Control::Fingerprint(index)),
+                theme,
+                cx,
+            )
         });
         div()
             .flex_none()
@@ -1875,8 +1856,14 @@ impl Drawn<'_> {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .on_click(cx.listener(move |this, _, _, cx| this.copy(&command, cx)))
-                    .child(copy_icon(self.copied, theme.text_muted, theme)),
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.copy(Control::Command, &command, cx);
+                    }))
+                    .child(copy_icon(
+                        self.copied == Some(Control::Command),
+                        theme.text_muted,
+                        theme,
+                    )),
             )
     }
 }
@@ -2152,7 +2139,9 @@ fn fingerprint_block(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .on_click(cx.listener(move |this, _, _, cx| this.copy(&whole, cx)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.copy(Control::Fingerprint(index), &whole, cx);
+                        }))
                         .child(copy_icon(copied, theme.warning_text, theme)),
                 ),
         )

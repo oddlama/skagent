@@ -24,7 +24,8 @@
 # doesn't blink, which the popup follows, and the popup alone, fed by a
 # script: a prompt held back behind a failure dropped once the input ends and
 # the popup gone after the failure's moment, a failure held back shown after
-# it. The popup logs its states, and what it holds back and drops, at debug
+# it. A pointer on a grant receipt doesn't block the next prompt. The
+# popup logs its states, and what it holds back and drops, at debug
 # level to the agent's journal. Screenshots of the steps end up in
 # `result/*.png`; look at them after changing the popup.
 {
@@ -506,13 +507,20 @@ pkgs.testers.runNixOSTest {
         assert "the popup didn't exit after its last request" not in journal("skagent")
         alice_ok("SSH_AUTH_SOCK=${socket} ssh-add -d ~/missing.pub")
 
-    def alone(unit: str, messages: list[tuple[float, dict]]) -> float:
+    def alone(unit: str, messages: list[tuple[float, dict]], hover: bool = False) -> float:
         """Runs the popup on its own, as the agent starts it, on the states in `messages`, each after its pause; then its input ends. Returns how long it ran, in seconds."""
-        lines = "".join(
-            f"sleep {pause}; printf '%s\\n' {shlex.quote(json.dumps({'type': 'show', 'seq': seq, 'waiting': [], 'state': state}))}\n"
-            for seq, (pause, state) in enumerate(messages, start=1)
-        )
-        alice_ok(f"cat > ~/{unit}.sh <<'EOF'\n{lines}sleep 1\nEOF")
+        lines = "set -e\n"
+        for seq, (pause, state) in enumerate(messages, start=1):
+            lines += f"sleep {pause}\n"
+            if hover and seq == 2:
+                # The receipt's note occupies the lower part of the 500 px output.
+                # Leave the cursor there past handoff. Fail if sway didn't move it.
+                lines += "${pkgs.sway-unwrapped}/bin/swaymsg -s ${runtime}/sway-ipc.*.sock seat seat0 cursor set 245 450 >&2\n"
+                lines += "echo cursor-on-receipt >&2; sleep 0.3\n"
+            message = json.dumps({"type": "show", "seq": seq, "waiting": [], "state": state})
+            lines += f"printf '%s\\n' {shlex.quote(message)}\n"
+        hold = 6 if hover else 1
+        alice_ok(f"cat > ~/{unit}.sh <<'EOF'\n{lines}sleep {hold}\nEOF")
         alice_ok(
             f"printf '%s\\n' 'start=$(date +%s%N)' '${pkgs.bash}/bin/bash ~/{unit}.sh | ${pinentry}/bin/skagent-pinentry --renderer cpu > /dev/null'"
             f" 'echo $(( ($(date +%s%N) - start) / 1000000 )) > ~/{unit}.ms' > ~/{unit}.run"
@@ -546,6 +554,17 @@ pkgs.testers.runNixOSTest {
         popup_said = journal("held-failure")
         assert "shown seq=2" in popup_said and "dropped" not in popup_said, popup_said
         assert 9 < took < 13, (took, popup_said)
+
+    with subtest("a receipt under the pointer hands off to the next visible prompt"):
+        receipt = {
+            "name": "signed", "key": octopus, "request": github, "security_key": None,
+            "grant": {"what": {"kind": "no-touch", "scope": {"logins": True}}, "lasts_ms": 60000},
+        }
+        alone("hovered-receipt", [(0, receipt), (2, prompt)], hover=True)
+        seen = journal("hovered-receipt")
+        assert "cursor-on-receipt" in seen, seen
+        assert "held back while the final screen has its moment" in seen, seen
+        assert "shown seq=1" in seen and "shown seq=2" in seen, seen
 
     with subtest("the popup takes colours, size and fonts from [popup]"):
         machine.succeed("systemctl stop skagent")
