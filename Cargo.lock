@@ -2265,6 +2265,7 @@ dependencies = [
  "libfido2-sys",
  "proptest",
  "rustix",
+ "serde",
  "skagent-secret",
  "tempfile",
 ]

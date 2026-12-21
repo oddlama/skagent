@@ -180,15 +180,22 @@ unsafe impl Send for Device {}
 
 impl Device {
     pub(crate) fn open(path: &CStr) -> Result<Self, FidoError> {
+        Self::open_with_timeout(path, None)
+    }
+
+    fn open_with_timeout(path: &CStr, timeout: Option<c_int>) -> Result<Self, FidoError> {
         init();
         // SAFETY: allocates a closed device handle, or returns null.
         let raw = NonNull::new(unsafe { sys::fido_dev_new() })
             .ok_or_else(|| FidoError::new("fido_dev_new", sys::FIDO_ERR_INTERNAL))?;
-        let device = Self {
+        let mut device = Self {
             raw,
             touch_pending: false,
             cancel: Arc::new(CancelSlot(Mutex::new(Some(SharedHandle(raw))))),
         };
+        if let Some(timeout) = timeout {
+            device.set_timeout(timeout)?;
+        }
         // SAFETY: `raw` is a fresh handle and `path` is NUL-terminated.
         check("fido_dev_open", unsafe {
             sys::fido_dev_open(device.raw.as_ptr(), path.as_ptr())
@@ -203,7 +210,7 @@ impl Device {
     }
 
     pub(crate) fn set_timeout(&mut self, milliseconds: c_int) -> Result<(), FidoError> {
-        // SAFETY: `raw` is an open device owned by `self`.
+        // SAFETY: `raw` is our allocated device, not yet shared with a canceller.
         check("fido_dev_set_timeout", unsafe {
             sys::fido_dev_set_timeout(self.raw.as_ptr(), milliseconds)
         })
@@ -221,8 +228,7 @@ impl Device {
         unsafe { sys::fido_dev_has_pin(self.raw.as_ptr()) }
     }
 
-    /// The extensions the device lists in `authenticatorGetInfo`.
-    pub(crate) fn extensions(&mut self) -> Result<Vec<String>, FidoError> {
+    fn info(&mut self) -> Result<Info, FidoError> {
         // SAFETY: creates an empty owned info object, or null on failure.
         let info = Info(
             NonNull::new(unsafe { sys::fido_cbor_info_new() })
@@ -234,28 +240,58 @@ impl Device {
         check("fido_dev_get_cbor_info", unsafe {
             sys::fido_dev_get_cbor_info(self.raw.as_ptr(), info.0.as_ptr())
         })?;
-        // SAFETY: populated info; returns an array owned by it, or null.
-        let pointer = unsafe { sys::fido_cbor_info_extensions_ptr(info.0.as_ptr()) };
-        // SAFETY: as above; only reads.
-        let length = unsafe { sys::fido_cbor_info_extensions_len(info.0.as_ptr()) };
-        if pointer.is_null() || length == 0 {
-            return Ok(Vec::new());
+        Ok(info)
+    }
+
+    /// The extensions the device lists in `authenticatorGetInfo`.
+    pub(crate) fn extensions(&mut self) -> Result<Vec<String>, FidoError> {
+        self.info()?.extensions()
+    }
+
+    /// A separate short-lived handle, never used for a PIN or assertion.
+    pub(crate) fn inspect(path: &CStr) -> Result<Option<crate::Capabilities>, FidoError> {
+        let mut device = Self::open_with_timeout(path, Some(1000))?;
+        if !device.is_fido2() {
+            return Ok(None);
         }
-        if length > 64 {
-            return Err(FidoError::new(
-                "extension count exceeds 64",
-                sys::FIDO_ERR_INTERNAL,
-            ));
-        }
-        // SAFETY: libfido2's pointer and length for the array of string
-        // pointers, valid while `info` lives, which is past this function's
-        // last use of them.
-        let entries = unsafe { std::slice::from_raw_parts(pointer, length) };
-        Ok(entries
-            .iter()
-            // SAFETY: null or a NUL-terminated string owned by the live info.
-            .map(|&entry| unsafe { owned_string(entry) })
-            .collect())
+        let info = device.info()?;
+        let raw = info.0.as_ptr();
+        // SAFETY: read-only access to the live, populated info object.
+        let version = unsafe { sys::fido_cbor_info_fwversion(raw) };
+        // SAFETY: only reads the algorithm array length from the same object.
+        let count = bounded(unsafe { sys::fido_cbor_info_algorithm_count(raw) })?;
+        let algorithms = (0..count)
+            .map(|index| {
+                // SAFETY: index below the algorithm count of this live object.
+                unsafe { sys::fido_cbor_info_algorithm_cose(raw, index) }
+            })
+            .collect();
+        // SAFETY: the live info owns the version strings.
+        let names = unsafe { sys::fido_cbor_info_versions_ptr(raw) };
+        // SAFETY: length of that same array.
+        let length = unsafe { sys::fido_cbor_info_versions_len(raw) };
+        // SAFETY: both values from this info, which lives through the copy.
+        let versions = unsafe { strings(names, length) }?;
+        // SAFETY: the live info owns the PIN protocol byte array.
+        let protocols = unsafe { sys::fido_cbor_info_protocols_ptr(raw) };
+        // SAFETY: length of that same array.
+        let length = bounded(unsafe { sys::fido_cbor_info_protocols_len(raw) })?;
+        let pin_protocols = if length == 0 || protocols.is_null() {
+            Vec::new()
+        } else {
+            // SAFETY: non-null array of length bytes from the same live info.
+            unsafe { std::slice::from_raw_parts(protocols, length) }.to_vec()
+        };
+        Ok(Some(crate::Capabilities {
+            firmware: (version != 0).then_some(version),
+            versions,
+            algorithms,
+            extensions: info.extensions()?,
+            pin_protocols,
+            pin_set: device.has_pin(),
+            credential_management: device.supports_credman(),
+            resident_keys: info.resident_keys()?,
+        }))
     }
 
     pub(crate) fn resident_rps(&mut self, pin: &CStr) -> Result<Vec<String>, FidoError> {
@@ -477,7 +513,70 @@ pub(crate) struct ResidentKey {
     pub user_name: String,
 }
 
+/// The `authenticatorGetInfo` response owns all arrays borrowed from it.
 struct Info(NonNull<sys::fido_cbor_info_t>);
+
+fn bounded(n: usize) -> Result<usize, FidoError> {
+    if n > 64 {
+        return Err(FidoError::new(
+            "getInfo count exceeds 64",
+            sys::FIDO_ERR_INTERNAL,
+        ));
+    }
+    Ok(n)
+}
+
+/// # Safety
+/// `names` is null or an array of `length` NUL-terminated string pointers
+/// (possibly null), owned by an info object alive throughout this call.
+unsafe fn strings(
+    names: *mut *mut std::ffi::c_char,
+    length: usize,
+) -> Result<Vec<String>, FidoError> {
+    let length = bounded(length)?;
+    if names.is_null() || length == 0 {
+        return Ok(Vec::new());
+    }
+    // SAFETY: non-null array from the caller, copied while its owner lives.
+    let entries = unsafe { std::slice::from_raw_parts(names, length) };
+    Ok(entries
+        .iter()
+        // SAFETY: null or NUL-terminated by the caller's contract.
+        .map(|&entry| unsafe { owned_string(entry) })
+        .collect())
+}
+
+impl Info {
+    fn extensions(&self) -> Result<Vec<String>, FidoError> {
+        // SAFETY: populated info; returns an array owned by it, or null.
+        let names = unsafe { sys::fido_cbor_info_extensions_ptr(self.0.as_ptr()) };
+        // SAFETY: length of the same array of pointers.
+        let length = unsafe { sys::fido_cbor_info_extensions_len(self.0.as_ptr()) };
+        // SAFETY: the live info owns all these extension strings.
+        unsafe { strings(names, length) }
+    }
+
+    fn resident_keys(&self) -> Result<Option<bool>, FidoError> {
+        // SAFETY: read-only access to the live info's options.
+        let names = unsafe { sys::fido_cbor_info_options_name_ptr(self.0.as_ptr()) };
+        // SAFETY: values parallel to those names, owned by this info.
+        let values = unsafe { sys::fido_cbor_info_options_value_ptr(self.0.as_ptr()) };
+        // SAFETY: number of elements in both arrays above.
+        let length = unsafe { sys::fido_cbor_info_options_len(self.0.as_ptr()) };
+        // SAFETY: same owner and length, alive throughout this call.
+        let names = unsafe { strings(names, length) }?;
+        if names.is_empty() || values.is_null() {
+            return Ok(None);
+        }
+        // SAFETY: non-null populated C bool array of the checked length.
+        let values = unsafe { std::slice::from_raw_parts(values, length) };
+        Ok(names
+            .iter()
+            .position(|name| name == "rk")
+            .and_then(|i| values.get(i).copied()))
+    }
+}
+
 struct Metadata(NonNull<sys::fido_credman_metadata_t>);
 struct ResidentParties(NonNull<sys::fido_credman_rp_t>);
 struct ResidentKeys(NonNull<sys::fido_credman_rk_t>);

@@ -238,6 +238,40 @@ impl std::fmt::Debug for Device {
     }
 }
 
+/// Public claims from CTAP getInfo, not a proof of device identity or of
+/// a particular credential's usability. Empty lists may mean not reported.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Capabilities {
+    /// Opaque vendor firmware number. Older devices can omit it.
+    pub firmware: Option<u64>,
+    /// CTAP versions advertised by the authenticator.
+    pub versions: Vec<String>,
+    /// COSE signing algorithm identifiers, not SSH algorithms.
+    pub algorithms: Vec<i32>,
+    /// Extension names as reported, not safe to display verbatim.
+    pub extensions: Vec<String>,
+    /// PIN/UV protocols, not a record of what was negotiated.
+    pub pin_protocols: Vec<u8>,
+    /// Whether a client PIN is configured.
+    pub pin_set: bool,
+    /// Credential management, including the preview variant.
+    pub credential_management: bool,
+    /// Discoverable credentials, if the device reports the option.
+    pub resident_keys: Option<bool>,
+}
+
+/// Query public capabilities without requesting a PIN, touch or credentials.
+/// `None` means the device doesn't support CTAP2.
+///
+/// # Errors
+/// Refuses debug logging and reports failure to open or query this device.
+pub fn capabilities(path: &str) -> Result<Option<Capabilities>> {
+    ensure_debug_off()?;
+    let c_path = CString::new(path).context("device path contains a NUL byte")?;
+    raw::Device::inspect(&c_path).with_context(|| format!("reading capabilities of {path}"))
+}
+
 impl Device {
     /// Opens the device at `path`.
     ///
