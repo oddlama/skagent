@@ -2,7 +2,7 @@
 
 Built: steps 1 to 10; what is open is under open questions. SSH keys derived from a security key's hmac-secret, the way age
 identities are ([`age.md`](age.md)): `ssh-ed25519`, and OpenSSH's
-post-quantum `ssh-mldsa44-ed25519`. Depending on the key, the agent holds one
+post-quantum `ssh-mldsa44-ed25519` and [experimental `ssh-mldsa87-p384`](briefs/mldsa87-derivation.md). Depending on the key, the agent holds one
 for a single signature, for a batch, or while it is unlocked; a key can also
 be derived with one machine's TPM. Before any of that, skagent honours
 `sk-ssh-ed25519` keys made with `no-touch-required`. Written down before any
@@ -265,8 +265,9 @@ public key is remembered from its creation.
 id   = 16 random bytes, drawn when the key is made
 salt = SHA-256("skagent/ssh/v1/<policy>/" ‖ hex(id))                     ssh-ed25519
 salt = SHA-256("skagent/ssh/v1/<policy>/mldsa44-ed25519/" ‖ hex(id))     ssh-mldsa44-ed25519
+salt = SHA-256("skagent/ssh/v1/<policy>/mldsa87-p384/" ‖ hex(id))        ssh-mldsa87-p384
 out  = hmac-secret(salt)                              PIN and a touch, always
-seed = HKDF-SHA-256(ikm = out, salt = "", info = "skagent/ssh/v1/<algorithm>")   32 or 64 bytes
+seed = HKDF-SHA-256(ikm = out, salt = "", info = "skagent/ssh/v1/<algorithm>")   32, 64 or 80 bytes
 ```
 
 - **`ssh-ed25519`:** `info = "skagent/ssh/v1/ed25519"`, the seed is the
@@ -274,7 +275,7 @@ seed = HKDF-SHA-256(ikm = out, salt = "", info = "skagent/ssh/v1/<algorithm>")  
 - **`ssh-mldsa44-ed25519`:** reviewed
   ([`briefs/mldsa-derivation.md`](briefs/mldsa-derivation.md)): the
   algorithm in the authenticator's salt as well as in HKDF's `info`, so
-  the two types never share `out`, also for an id a recovery supplies;
+  the types have separate `out` values, also for an id a recovery supplies;
   HKDF expands to 64 bytes, ML-DSA-44's key generation seed and an Ed25519
   seed, which is OpenSSH's private key as it is (OpenSSH draws the two
   independently, `crypto_sign_mldsa44_ed25519_keygen`). The recovery
@@ -282,6 +283,9 @@ seed = HKDF-SHA-256(ikm = out, salt = "", info = "skagent/ssh/v1/<algorithm>")  
   `skagent:v1:<mode>:<policy>:mldsa44-ed25519:<id>`. The public key is 1344
   bytes, ML-DSA-44's 1312 and Ed25519's 32 (`string "ssh-mldsa44-ed25519"`
   and a `string` of 1344 bytes, as `ssh-keygen` writes it).
+- **`ssh-mldsa87-p384`:** experimental, [review pending](briefs/mldsa87-derivation.md).
+  The 80-byte expansion holds the ML-DSA-87 seed and a validated P-384
+  scalar. Both the descriptor and HKDF info name `mldsa87-p384`.
 - **Policies** (below): `touch`, `unlocked`, `unlocked-detached`.
 - **A random id, not a counter.** Making a key draws a new id, so it is never
   a key made before, whatever state was lost: a counter would make a key
@@ -292,7 +296,8 @@ seed = HKDF-SHA-256(ikm = out, salt = "", info = "skagent/ssh/v1/<algorithm>")  
   and enrolled.
 - **The recovery descriptor** is the comment of the public key
   `skagent ssh new` prints, versioned:
-  `skagent:v1:<mode>:<policy>:<id>`, the mode `portable`, `host` (bound to
+  `skagent:v1:<mode>:<policy>:[<type>:]<id>` (type omitted only for plain
+  Ed25519), the mode `portable`, `host` (bound to
   PCR 7) or `host-any-boot` (a per-host key
   in any boot state), the id in 32 lowercase hex digits; the algorithm is the key line's. A comment of the user's follows it
   after a space and never replaces it. Recovering from a key line derives
