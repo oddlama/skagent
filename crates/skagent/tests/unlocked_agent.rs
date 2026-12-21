@@ -9,13 +9,13 @@ use anyhow::{Result, bail, ensure};
 use skagent::age::AgeIdentities;
 use skagent::agent::SkAgent;
 use skagent::config::Config;
-use skagent::derived::{
-    DerivationId, DerivedKey, DerivedKeys, DerivedSeed, Descriptor, KeyType, Mode, Policy,
-};
+use skagent::derived::descriptor::{DerivationId, Descriptor, Mode, Policy};
+use skagent::derived::store::{DerivedKey, DerivedKeys};
 use skagent::destination::SESSION_BIND_EXTENSION;
 use skagent::identities::IdentityStore;
 use skagent::signer::{Signer, SigningTicket};
 use skagent_core::device::DeviceIdentity;
+use skagent_core::seed::{DerivedSeed, KeyType};
 use skagent_core::touchless::Scope;
 use skagent_core::unlocked::Signed;
 use skagent_fido::SshCredential;

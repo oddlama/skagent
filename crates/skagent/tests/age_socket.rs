@@ -95,7 +95,7 @@ impl Running {
             signer,
             IdentityStore::in_memory(),
             known,
-            derived::DerivedKeys::in_memory_for_tests(),
+            derived::store::DerivedKeys::in_memory_for_tests(),
             Some(own),
         );
         // Caching is the test's to say, not the machine's logind's.
@@ -305,10 +305,10 @@ async fn the_plugin_may_ask_for_file_keys_and_nothing_else() -> Result<()> {
     ensure!(
         Running::ask(
             &agent.age,
-            derived::NEW_EXTENSION,
-            derived::new_request(&derived::NewKey::portable(
-                derived::KeyType::Ed25519,
-                derived::Policy::Touch,
+            derived::control::NEW_EXTENSION,
+            derived::control::new_request(&derived::control::NewKey::portable(
+                skagent_core::seed::KeyType::Ed25519,
+                derived::descriptor::Policy::Touch,
                 None
             ))?
         )
@@ -319,8 +319,11 @@ async fn the_plugin_may_ask_for_file_keys_and_nothing_else() -> Result<()> {
     ensure!(
         Running::ask(
             &agent.age,
-            derived::RECOVER_EXTENSION,
-            derived::recover_request(&format!("skagent:v1:portable:touch:{}", "00".repeat(16)))?
+            derived::control::RECOVER_EXTENSION,
+            derived::control::recover_request(&format!(
+                "skagent:v1:portable:touch:{}",
+                "00".repeat(16)
+            ))?
         )
         .await?
         .is_none(),
@@ -329,8 +332,8 @@ async fn the_plugin_may_ask_for_file_keys_and_nothing_else() -> Result<()> {
     ensure!(
         Running::ask(
             &agent.age,
-            derived::UNLOCK_EXTENSION,
-            derived::unlock_request(None)?
+            derived::control::UNLOCK_EXTENSION,
+            derived::control::unlock_request(None)?
         )
         .await?
         .is_none(),
@@ -444,10 +447,10 @@ async fn a_stranger_is_answered_nothing() -> Result<()> {
     ensure!(
         Running::ask(
             &agent.age,
-            derived::NEW_EXTENSION,
-            derived::new_request(&derived::NewKey::portable(
-                derived::KeyType::Ed25519,
-                derived::Policy::Touch,
+            derived::control::NEW_EXTENSION,
+            derived::control::new_request(&derived::control::NewKey::portable(
+                skagent_core::seed::KeyType::Ed25519,
+                derived::descriptor::Policy::Touch,
                 None
             ))?
         )
@@ -562,18 +565,24 @@ async fn the_ssh_agent_socket_answers_no_age_request() -> Result<()> {
         (BATCH_EXTENSION, batch_request(0, None)?),
         (listing::EXTENSION, wire::simple_request()),
         (
-            derived::NEW_EXTENSION,
-            derived::new_request(&derived::NewKey::portable(
-                derived::KeyType::Ed25519,
-                derived::Policy::Touch,
+            derived::control::NEW_EXTENSION,
+            derived::control::new_request(&derived::control::NewKey::portable(
+                skagent_core::seed::KeyType::Ed25519,
+                derived::descriptor::Policy::Touch,
                 None,
             ))?,
         ),
         (
-            derived::RECOVER_EXTENSION,
-            derived::recover_request(&format!("skagent:v1:portable:touch:{}", "00".repeat(16)))?,
+            derived::control::RECOVER_EXTENSION,
+            derived::control::recover_request(&format!(
+                "skagent:v1:portable:touch:{}",
+                "00".repeat(16)
+            ))?,
         ),
-        (derived::UNLOCK_EXTENSION, derived::unlock_request(None)?),
+        (
+            derived::control::UNLOCK_EXTENSION,
+            derived::control::unlock_request(None)?,
+        ),
     ] {
         ensure!(
             Running::ask(&agent.ssh, name, details).await?.is_none(),
@@ -619,18 +628,24 @@ async fn with_age_forwarding_the_ssh_agent_socket_decrypts_and_nothing_more() ->
         (BATCH_EXTENSION, batch_request(0, None)?),
         (listing::EXTENSION, wire::simple_request()),
         (
-            derived::NEW_EXTENSION,
-            derived::new_request(&derived::NewKey::portable(
-                derived::KeyType::Ed25519,
-                derived::Policy::Touch,
+            derived::control::NEW_EXTENSION,
+            derived::control::new_request(&derived::control::NewKey::portable(
+                skagent_core::seed::KeyType::Ed25519,
+                derived::descriptor::Policy::Touch,
                 None,
             ))?,
         ),
         (
-            derived::RECOVER_EXTENSION,
-            derived::recover_request(&format!("skagent:v1:portable:touch:{}", "00".repeat(16)))?,
+            derived::control::RECOVER_EXTENSION,
+            derived::control::recover_request(&format!(
+                "skagent:v1:portable:touch:{}",
+                "00".repeat(16)
+            ))?,
         ),
-        (derived::UNLOCK_EXTENSION, derived::unlock_request(None)?),
+        (
+            derived::control::UNLOCK_EXTENSION,
+            derived::control::unlock_request(None)?,
+        ),
     ] {
         ensure!(
             Running::ask(&agent.ssh, name, details).await?.is_none(),
@@ -953,21 +968,24 @@ async fn each_socket_names_its_own_extensions() -> Result<()> {
             LIST_EXTENSION,
             BATCH_EXTENSION,
             listing::EXTENSION,
-            derived::NEW_EXTENSION,
-            derived::RECOVER_EXTENSION,
-            derived::UNLOCK_EXTENSION
+            derived::control::NEW_EXTENSION,
+            derived::control::RECOVER_EXTENSION,
+            derived::control::UNLOCK_EXTENSION
         ],
         "{age:?}"
     );
     let ssh = query(agent.ssh.clone()).await?;
     ensure!(ssh.iter().all(|name| !name.starts_with("age-")), "{ssh:?}");
-    ensure!(!ssh.contains(&derived::NEW_EXTENSION.to_owned()), "{ssh:?}");
     ensure!(
-        !ssh.contains(&derived::RECOVER_EXTENSION.to_owned()),
+        !ssh.contains(&derived::control::NEW_EXTENSION.to_owned()),
         "{ssh:?}"
     );
     ensure!(
-        !ssh.contains(&derived::UNLOCK_EXTENSION.to_owned()),
+        !ssh.contains(&derived::control::RECOVER_EXTENSION.to_owned()),
+        "{ssh:?}"
+    );
+    ensure!(
+        !ssh.contains(&derived::control::UNLOCK_EXTENSION.to_owned()),
         "{ssh:?}"
     );
     ensure!(!ssh.contains(&listing::EXTENSION.to_owned()), "{ssh:?}");

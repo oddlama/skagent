@@ -324,17 +324,22 @@ emoji = "🐸"
 /// A derived key's line, as `skagent ssh new` prints it, and its
 /// fingerprint: the key of seed `byte`, derived by descriptor `id`.
 fn derived_line(byte: u8, id: u8) -> Result<(String, String)> {
-    derived_line_of(byte, id, skagent::derived::Policy::Unlocked)
+    derived_line_of(byte, id, skagent::derived::descriptor::Policy::Unlocked)
 }
 
 /// [`derived_line`] for a key of `policy`.
-fn derived_line_of(byte: u8, id: u8, policy: skagent::derived::Policy) -> Result<(String, String)> {
-    use skagent::derived::{DerivationId, DerivedKey, Descriptor, Mode};
+fn derived_line_of(
+    byte: u8,
+    id: u8,
+    policy: skagent::derived::descriptor::Policy,
+) -> Result<(String, String)> {
+    use skagent::derived::descriptor::{DerivationId, Descriptor, Mode};
+    use skagent::derived::store::DerivedKey;
     let key = DerivedKey::new(
         skagent_fido::SshCredential::new(vec![9; 32])?,
         [8; 32],
         Descriptor {
-            key_type: skagent::derived::KeyType::Ed25519,
+            key_type: skagent_core::seed::KeyType::Ed25519,
             mode: Mode::Portable,
             policy,
             id: DerivationId::from([id; 16]),
@@ -492,7 +497,7 @@ fn a_key_signs_in_batches_without_a_touch_if_configured() -> Result<()> {
 /// policy can't follow is refused, not quietly dropped.
 #[test]
 fn a_derived_key_takes_only_the_settings_its_policy_can_follow() -> Result<()> {
-    use skagent::derived::Policy;
+    use skagent::derived::descriptor::Policy;
     for (policy, setting, accepted) in [
         (Policy::Unlocked, "touch-logins = \"local\"", true),
         (Policy::Unlocked, "touch-signatures = \"local\"", true),

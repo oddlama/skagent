@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
-use skagent::derived::Permit;
+use skagent::derived::control::Permit;
 use skagent::permits::{MAX_PERMITS, PERMIT_LIFETIME, Permits};
 use skagent_core::device::DeviceIdentity;
 

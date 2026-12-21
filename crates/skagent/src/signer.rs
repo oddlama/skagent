@@ -109,7 +109,7 @@ pub struct Signer {
     pairing_skipped: std::sync::Mutex<HashSet<DeviceIdentity>>,
     /// This machine's TPM, which per-host derived keys take; none unless
     /// given, and they are refused then.
-    machine: Option<Arc<dyn crate::derived::MachineKey>>,
+    machine: Option<Arc<dyn crate::derived::machine::MachineKey>>,
 }
 
 /// How the user is asked for PINs and told to touch: skagent's popup, which
@@ -626,7 +626,10 @@ impl Signer {
     /// The same signer, deriving per-host keys with `machine`: this
     /// machine's TPM.
     #[must_use]
-    pub fn with_machine_key(mut self, machine: Arc<dyn crate::derived::MachineKey>) -> Self {
+    pub fn with_machine_key(
+        mut self,
+        machine: Arc<dyn crate::derived::machine::MachineKey>,
+    ) -> Self {
         self.machine = Some(machine);
         self
     }

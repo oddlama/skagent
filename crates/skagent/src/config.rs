@@ -143,7 +143,7 @@ pub struct ConfiguredDerived {
     /// Its fingerprint, `SHA256:…`.
     pub fingerprint: String,
     /// What derives it.
-    pub descriptor: crate::derived::Descriptor,
+    pub descriptor: crate::derived::descriptor::Descriptor,
     /// Its public key, of the descriptor's type.
     pub public: ssh_agent_lib::ssh_key::public::KeyData,
     /// The comment after the descriptor, if any.
@@ -159,7 +159,7 @@ pub struct ConfiguredDerived {
 /// no part for it; a key of the policy `touch` goes without a touch only in
 /// batches. The settings that say otherwise would be dropped.
 #[must_use]
-pub fn inapplicable(policy: crate::derived::Policy, key: &KeyConfig) -> Option<String> {
+pub fn inapplicable(policy: crate::derived::descriptor::Policy, key: &KeyConfig) -> Option<String> {
     if policy.unlocks() {
         if matches!(key.touch_logins, Some(Touch::Always | Touch::Batch)) {
             return Some(format!(
@@ -185,8 +185,8 @@ pub fn inapplicable(policy: crate::derived::Policy, key: &KeyConfig) -> Option<S
 /// The derived key `line` names, if it is one derived key's line as skagent
 /// writes it, on `security_key` if named.
 fn configured_derived(line: &str, security_key: Option<&str>) -> Result<ConfiguredDerived> {
-    crate::derived::check_line(line)?;
-    let recovery: crate::derived::Recovery = line.parse()?;
+    crate::derived::descriptor::check_line(line)?;
+    let recovery: crate::derived::descriptor::Recovery = line.parse()?;
     let public = recovery
         .public
         .context("a public key line without its key")?;
@@ -387,7 +387,7 @@ impl Config {
     #[must_use]
     pub fn derived_key(
         &self,
-        descriptor: &crate::derived::Descriptor,
+        descriptor: &crate::derived::descriptor::Descriptor,
     ) -> Option<ConfiguredDerived> {
         self.derived_keys()
             .into_iter()

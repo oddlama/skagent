@@ -190,15 +190,15 @@ fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
             create_credential,
         } => {
             let mode = match (host_secure_boot, host_any_boot) {
-                (true, _) => skagent::derived::Mode::Host,
-                (false, true) => skagent::derived::Mode::HostAnyBoot,
-                (false, false) => skagent::derived::Mode::Portable,
+                (true, _) => skagent::derived::descriptor::Mode::Host,
+                (false, true) => skagent::derived::descriptor::Mode::HostAnyBoot,
+                (false, false) => skagent::derived::descriptor::Mode::Portable,
             };
             if let Some(warning) = mode.creation_warning() {
                 writeln!(io::stderr(), "{} {warning}", output::warning_label())
                     .context("writing the per-host warning")?;
             }
-            let key = skagent::derived::NewKey {
+            let key = skagent::derived::control::NewKey {
                 mode,
                 key_type,
                 policy,
@@ -208,11 +208,11 @@ fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
             };
             let line = match runtime.block_on(client::ssh_new(&age_socket(socket)?, &key))? {
                 Ok(line) => line,
-                Err(skagent::derived::NotMade::Boot(reason)) => bail!(
+                Err(skagent::derived::control::NotMade::Boot(reason)) => bail!(
                     "{reason}. Nothing was made: --host-secure-boot requires verified Secure Boot \
                      and a measured PCR. Check the firmware settings and access to EFI variables."
                 ),
-                Err(skagent::derived::NotMade::NoCredential(missing)) => bail!(
+                Err(skagent::derived::control::NotMade::NoCredential(missing)) => bail!(
                     "{} holds no credential SSH keys are derived from, so nothing was made. \
                      To create one on this security key, repeat the same command with \
                      `--create-credential` added. This takes one extra touch.",
@@ -233,7 +233,7 @@ fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
             .context("writing the hints")
         }
         SshCommand::CheckHost => {
-            let file = skagent::derived::default_ssh_path(
+            let file = skagent::derived::store::default_ssh_path(
                 std::env::var_os("XDG_STATE_HOME").as_deref(),
                 std::env::var_os("HOME").as_deref(),
             )?;
@@ -286,7 +286,7 @@ fn ssh_list(runtime: &tokio::runtime::Runtime, socket: AgeSocketArgs, removed: b
     let mut stdout = io::stdout().lock();
     for key in shown {
         // Printed whole, to be pasted: only what is one key line.
-        match skagent::derived::check_line(&key.line) {
+        match skagent::derived::descriptor::check_line(&key.line) {
             Ok(()) => writeln!(stdout, "{}", key.line).context("writing a key line")?,
             Err(error) => writeln!(
                 io::stderr(),

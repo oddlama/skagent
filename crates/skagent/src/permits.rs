@@ -7,7 +7,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::derived::Permit;
+use crate::derived::control::Permit;
 use skagent_core::device::DeviceIdentity;
 
 /// How long a permit lasts: as long as a question waits for its answer.

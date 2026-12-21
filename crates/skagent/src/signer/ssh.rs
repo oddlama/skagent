@@ -28,9 +28,10 @@ use super::{
     final_state, log_started, popup_request, show_best_effort, still_plugged_in,
 };
 use crate::age::{AnswerMismatch, confirmed_by, signed_by};
-use crate::derived::{
-    self, BootState, DerivedKey, DerivedKeys, DerivedSeed, Descriptor, Inputs, Mode,
-};
+use crate::derived;
+use crate::derived::descriptor::{Descriptor, Mode};
+use crate::derived::machine::{BootState, Inputs};
+use crate::derived::store::{DerivedKey, DerivedKeys};
 use crate::destination::{Purpose, Reach};
 use crate::device::Present as _;
 use crate::errors;
@@ -41,6 +42,7 @@ use skagent_core::batch::{Keeping, Member, Signed as BatchSigned};
 use skagent_core::device::DeviceIdentity;
 use skagent_core::display::{self, MAX_COMMENT_CHARS};
 use skagent_core::pin_cache::{CachePolicy, CredentialKey, policy_for};
+use skagent_core::seed::DerivedSeed;
 use skagent_core::touchless::{self, Decision, Scope, Settings, Touch};
 use skagent_core::unlocked::{Ended as UnlockEnded, Signed, Unlocked};
 
@@ -765,7 +767,7 @@ impl Signer {
     /// The derived key the configuration names with `descriptor`, if any.
     pub(crate) fn configured_derived_key(
         &self,
-        descriptor: &derived::Descriptor,
+        descriptor: &derived::descriptor::Descriptor,
     ) -> Option<crate::config::ConfiguredDerived> {
         self.config.derived_key(descriptor)
     }
@@ -856,7 +858,7 @@ impl Signer {
     /// saw that: then it is held. The PIN of its credential is cached under
     /// the strictest of its keys' policies, whatever this one's is.
     /// `may_hold`: whether this agent may hold seeds, see
-    /// [`crate::derived::DerivedKeys::owns_file`]. `connection`: the client
+    /// [`crate::derived::store::DerivedKeys::owns_file`]. `connection`: the client
     /// (its pid, and a pidfd of it), whose batch a key of the policy `touch`
     /// signs for ([`Signer::sign`]), and the batch keeps the key's seed; for
     /// a login, the keys ssh offers next, which a wait takes too.
@@ -1048,7 +1050,7 @@ impl Signer {
             let boot = errors::has::<skagent_tpm::BootStateChanged>(&error)
                 || errors::has::<skagent_tpm::NoSecureBoot>(&error)
                 || errors::has::<skagent_tpm::NoSha256Bank>(&error)
-                || errors::has::<derived::OtherBootPcr>(&error);
+                || errors::has::<derived::machine::OtherBootPcr>(&error);
             if boot {
                 error
             } else {
@@ -1429,7 +1431,7 @@ impl Signer {
                 only,
                 Arc::new(move |device, pin| {
                     let listed = device.ssh_credentials(pin)?;
-                    derived::listed_credential(listed, &known)
+                    derived::store::listed_credential(listed, &known)
                 }),
                 // Without the credential, and without creating it, the
                 // request is refused next.
@@ -1626,9 +1628,12 @@ fn made_key(
     if let Making::Recover(Some(expected)) = making
         && public != *expected
     {
-        return Err(anyhow::Error::new(derived::RecoveryRefusal::DifferentKey)).with_context(
-            || format!("this security key derives another key than the line's for {descriptor}"),
-        );
+        return Err(anyhow::Error::new(
+            derived::control::RecoveryRefusal::DifferentKey,
+        ))
+        .with_context(|| {
+            format!("this security key derives another key than the line's for {descriptor}")
+        });
     }
     Ok(public)
 }

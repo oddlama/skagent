@@ -8,16 +8,21 @@ use std::os::unix::fs::PermissionsExt as _;
 
 use anyhow::{Context as _, Result, ensure};
 use signature::Verifier as _;
-use skagent::derived::{
-    BootState, DerivationId, DerivedKey, DerivedKeys, DerivedSeed, Descriptor, KeyType,
-    MAX_COMMENT_BYTES, MAX_DESCRIPTOR_BYTES, MAX_IDENTITY_BYTES, MAX_KEYS, MAX_LISTED_BYTES,
-    MAX_RECOVERY_BYTES, MachineKey, Mode, NewKey, NoCredential, NotMade, OtherBootPcr, Permit,
-    Policy, Recovery, UnlockReply, decode_new_key_reply, decode_new_reply, decode_new_request,
-    decode_recover_reply, decode_recover_request, decode_unlock_reply, decode_unlock_request,
-    listed_credential, new_reply, new_request, no_credential_reply, no_secure_boot_reply,
-    recover_request, unlock_reply, unlock_request,
+use skagent::derived::control::{
+    MAX_RECOVERY_BYTES, NewKey, NoCredential, NotMade, Permit, UnlockReply, decode_new_key_reply,
+    decode_new_reply, decode_new_request, decode_recover_reply, decode_recover_request,
+    decode_unlock_reply, decode_unlock_request, new_reply, new_request, no_credential_reply,
+    no_secure_boot_reply, recover_request, unlock_reply, unlock_request,
+};
+use skagent::derived::descriptor::{
+    DerivationId, Descriptor, MAX_COMMENT_BYTES, MAX_DESCRIPTOR_BYTES, Mode, Policy, Recovery,
+};
+use skagent::derived::machine::{BootState, MachineKey, OtherBootPcr};
+use skagent::derived::store::{
+    DerivedKey, DerivedKeys, MAX_IDENTITY_BYTES, MAX_KEYS, MAX_LISTED_BYTES, listed_credential,
 };
 use skagent_core::pin_cache::{CredentialKey, KeyId};
+use skagent_core::seed::{DerivedSeed, KeyType};
 use skagent_fido::SshCredential;
 use skagent_secret::SecretBuffer;
 use skagent_tpm::{Answers, Binding, BootStateChanged};
@@ -1202,7 +1207,10 @@ fn a_post_quantum_key_line_reads_back() -> Result<()> {
         ),
     ];
     for wrong in &swapped {
-        ensure!(skagent::derived::check_line(wrong).is_err(), "took {wrong}");
+        ensure!(
+            skagent::derived::descriptor::check_line(wrong).is_err(),
+            "took {wrong}"
+        );
         ensure!(wrong.parse::<Recovery>().is_err(), "recovers {wrong}");
     }
     ensure!(
@@ -1520,7 +1528,7 @@ fn the_file_is_never_replaced_and_a_key_not_written_down_is_not_made() -> Result
 #[test]
 fn a_full_store_says_so_before_a_key_is_made() -> Result<()> {
     let mut known = DerivedKeys::in_memory_for_tests();
-    for index in 0..skagent::derived::MAX_KEYS {
+    for index in 0..skagent::derived::store::MAX_KEYS {
         let [low, high, ..] = u32::try_from(index)?.to_le_bytes();
         let mut seed = [0; 32];
         seed[..2].copy_from_slice(&[low, high.saturating_add(1)]);

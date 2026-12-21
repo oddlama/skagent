@@ -12,11 +12,13 @@ use std::task::{Context, Poll, Waker};
 
 use proptest::prelude::*;
 use proptest::test_runner::Config;
-use skagent::derived::{
-    self, Descriptor, UnlockReply, decode_new_key_reply, decode_new_request, decode_recover_reply,
+use skagent::derived;
+use skagent::derived::control::{
+    UnlockReply, decode_new_key_reply, decode_new_request, decode_recover_reply,
     decode_recover_request, decode_unlock_reply, decode_unlock_request, unlock_reply,
     unlock_request,
 };
+use skagent::derived::descriptor::Descriptor;
 use skagent::destination::{
     SessionBindings, parse_destination_constraints, parse_sshsig_request, parse_userauth_request,
 };
@@ -229,7 +231,7 @@ proptest! {
         post_quantum in any::<bool>(),
         id in prop::array::uniform16(any::<u8>()),
     ) {
-        let id = derived::DerivationId::from(id).to_string();
+        let id = derived::descriptor::DerivationId::from(id).to_string();
         let key_type = if post_quantum { "mldsa44-ed25519:" } else { "" };
         let text = format!(
             "skagent:v1:{}:{}:{key_type}{id}",
@@ -344,9 +346,12 @@ fn destination_max_user() -> usize {
 #[test]
 fn the_generated_modes_and_policies_are_all() {
     for mode in MODES {
-        assert!(mode.parse::<derived::Mode>().is_ok(), "{mode}");
+        assert!(mode.parse::<derived::descriptor::Mode>().is_ok(), "{mode}");
     }
     for policy in POLICIES {
-        assert!(policy.parse::<derived::Policy>().is_ok(), "{policy}");
+        assert!(
+            policy.parse::<derived::descriptor::Policy>().is_ok(),
+            "{policy}"
+        );
     }
 }

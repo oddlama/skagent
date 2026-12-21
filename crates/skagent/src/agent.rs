@@ -53,7 +53,10 @@ use crate::age::{AgeIdentities, AgeIdentity, AnswerMismatch, MAX_IDENTITIES, Not
 use crate::at_hand::{KEY_AT_HAND_EXTENSION, KeyAtHandReply, KeyAtHandRequest};
 use crate::bindings::{NotPluggedIn, Presence};
 use crate::cancel::Hangup;
-use crate::derived::{self, DerivationId, DerivedKey, DerivedKeys, Descriptor, RecoveryRefusal};
+use crate::derived;
+use crate::derived::control::RecoveryRefusal;
+use crate::derived::descriptor::{DerivationId, Descriptor};
+use crate::derived::store::{DerivedKey, DerivedKeys};
 use crate::destination::{
     self, Bound, DestinationConstraint, Purpose, Remote, SESSION_BIND_EXTENSION, SessionBindings,
 };
@@ -109,9 +112,9 @@ const AGE_EXTENSIONS: [&str; 9] = [
     LIST_EXTENSION,
     BATCH_EXTENSION,
     listing::EXTENSION,
-    derived::NEW_EXTENSION,
-    derived::RECOVER_EXTENSION,
-    derived::UNLOCK_EXTENSION,
+    derived::control::NEW_EXTENSION,
+    derived::control::RECOVER_EXTENSION,
+    derived::control::UNLOCK_EXTENSION,
 ];
 
 /// How long reading the `known_hosts` files may take. A request then goes
@@ -581,7 +584,7 @@ fn boot_refusal(error: anyhow::Error) -> Result<Vec<u8>> {
         return Err(error);
     };
     tracing::info!(reason = %format!("{error:#}"), "made no key bound to the boot state");
-    derived::no_secure_boot_reply(*reason)
+    derived::control::no_secure_boot_reply(*reason)
 }
 
 /// Logs why a request is refused and turns it into a protocol `FAILURE`.
@@ -930,14 +933,14 @@ impl AgentSession {
     /// and returns its public key line.
     async fn ssh_new(&self, details: &[u8]) -> Result<Extension> {
         self.age_peer(Program::Agent)?;
-        let derived::NewKey {
+        let derived::control::NewKey {
             mode,
             key_type,
             policy,
             comment,
             create_credential,
             permit,
-        } = derived::decode_new_request(details)?;
+        } = derived::control::decode_new_request(details)?;
         let create = match (create_credential, permit) {
             (false, _) => Create::Not,
             (true, None) => Create::Anywhere,
@@ -966,11 +969,11 @@ impl AgentSession {
         };
         let making = Making::New { user_id, create };
         let reply = match Box::pin(self.derive_and_note(making, descriptor, comment)).await {
-            Ok(line) => derived::new_reply(&line)?,
+            Ok(line) => derived::control::new_reply(&line)?,
             Err(error) => match errors::find::<NoCredentialOn>(&error) {
                 Some(missing) => {
                     // Creating it later goes to this plug-in alone.
-                    let permit = derived::Permit::random()?;
+                    let permit = derived::control::Permit::random()?;
                     self.shared
                         .permits
                         .lock()
@@ -980,7 +983,7 @@ impl AgentSession {
                             (missing.device.clone(), missing.security_key.clone()),
                             Instant::now(),
                         );
-                    derived::no_credential_reply(&derived::NoCredential {
+                    derived::control::no_credential_reply(&derived::control::NoCredential {
                         security_key: missing.security_key.clone(),
                         permit,
                     })?
@@ -989,7 +992,7 @@ impl AgentSession {
             },
         };
         Ok(Extension {
-            name: derived::NEW_EXTENSION.to_owned(),
+            name: derived::control::NEW_EXTENSION.to_owned(),
             details: Unparsed::from(reply),
         })
     }
@@ -1041,7 +1044,7 @@ impl AgentSession {
         let line = key.line()?;
         // The line as the client reads it: if it wouldn't take it, nothing
         // is committed.
-        derived::decode_new_reply(&derived::new_reply(&line)?)
+        derived::control::decode_new_reply(&derived::control::new_reply(&line)?)
             .context("the key's line wouldn't read back")?;
         let (mut state, _now) = self.shared.state_now().await;
         ensure!(
@@ -1102,7 +1105,7 @@ impl AgentSession {
             return Ok(DerivedOnLoad::default());
         }
         let Some((credential, credential_key)) =
-            derived::listed_credential(loaded.ssh.clone(), &known.credentials())?
+            derived::store::listed_credential(loaded.ssh.clone(), &known.credentials())?
         else {
             return Ok(DerivedOnLoad::default());
         };
@@ -1203,7 +1206,7 @@ impl AgentSession {
     /// unlock grants.
     async fn ssh_unlock(&self, details: &[u8]) -> Result<Extension> {
         self.age_peer(Program::Agent)?;
-        let named = derived::decode_unlock_request(details)?;
+        let named = derived::control::decode_unlock_request(details)?;
         let (key, ticket, may_hold) = {
             let (state, _now) = self.shared.state_now().await;
             ensure!(state.lock.is_none(), "the agent is locked");
@@ -1231,11 +1234,10 @@ impl AgentSession {
         let (ends, now) = unlocking?;
         let seconds = ends.saturating_duration_since(Instant::now()).as_secs();
         Ok(Extension {
-            name: derived::UNLOCK_EXTENSION.to_owned(),
-            details: Unparsed::from(derived::unlock_reply(derived::UnlockReply {
-                seconds,
-                now,
-            })?),
+            name: derived::control::UNLOCK_EXTENSION.to_owned(),
+            details: Unparsed::from(derived::control::unlock_reply(
+                derived::control::UnlockReply { seconds, now },
+            )?),
         })
     }
 
@@ -1243,9 +1245,9 @@ impl AgentSession {
     /// their own replies; no diagnostic text goes over the socket.
     async fn ssh_recover(&self, details: &[u8]) -> Result<Extension> {
         self.age_peer(Program::Agent)?;
-        let recovery = derived::decode_recover_request(details)?;
+        let recovery = derived::control::decode_recover_request(details)?;
         let reply = match self.recover_key(recovery).await {
-            Ok(line) => derived::new_reply(&line)?,
+            Ok(line) => derived::control::new_reply(&line)?,
             Err(error) => match errors::find::<RecoveryRefusal>(&error) {
                 Some(reason) => {
                     tracing::info!(reason = %format!("{error:#}"), "recovered no SSH key");
@@ -1255,14 +1257,14 @@ impl AgentSession {
             },
         };
         Ok(Extension {
-            name: derived::RECOVER_EXTENSION.to_owned(),
+            name: derived::control::RECOVER_EXTENSION.to_owned(),
             details: Unparsed::from(reply),
         })
     }
 
     /// `ssh.toml` already holds the original public key of a known or
     /// removed identity. Restoring its listing is not a test of usability.
-    async fn recover_key(&self, recovery: derived::Recovery) -> Result<String> {
+    async fn recover_key(&self, recovery: derived::descriptor::Recovery) -> Result<String> {
         let (mut state, _now) = self.shared.state_now().await;
         ensure!(state.lock.is_none(), "the agent is locked");
         if let Some(known) = state
@@ -2530,9 +2532,9 @@ impl AgentSession {
             NEW_EXTENSION => self.age_new(details).await,
             LIST_EXTENSION => self.age_list(details).await,
             BATCH_EXTENSION => self.age_batch(details).await,
-            derived::NEW_EXTENSION => self.ssh_new(details).await,
-            derived::RECOVER_EXTENSION => self.ssh_recover(details).await,
-            derived::UNLOCK_EXTENSION => Box::pin(self.ssh_unlock(details)).await,
+            derived::control::NEW_EXTENSION => self.ssh_new(details).await,
+            derived::control::RECOVER_EXTENSION => self.ssh_recover(details).await,
+            derived::control::UNLOCK_EXTENSION => Box::pin(self.ssh_unlock(details)).await,
             listing::EXTENSION => self.list(details).await,
             SESSION_BIND_EXTENSION => {
                 // ssh binds the connections it forwards. None of skagent's

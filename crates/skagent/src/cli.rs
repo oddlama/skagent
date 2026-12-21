@@ -190,7 +190,7 @@ pub enum SshCommand {
         /// (`ssh-ed25519`, which every server takes) or `mldsa44-ed25519`
         /// (`ssh-mldsa44-ed25519`, post-quantum, which OpenSSH 10.6 takes).
         #[arg(long = "type", value_name = "TYPE", default_value = "ed25519", value_parser = parse_key_type)]
-        key_type: crate::derived::KeyType,
+        key_type: skagent_core::seed::KeyType,
 
         /// What the key may do, which is part of the key: `touch` (a touch
         /// for every signature), `unlocked` (the first use unlocks it, and
@@ -199,7 +199,7 @@ pub enum SshCommand {
         /// or `unlocked-detached` (the same, but not ended when the
         /// security key is unplugged).
         #[arg(long, default_value = "touch", value_parser = parse_policy)]
-        policy: crate::derived::Policy,
+        policy: crate::derived::descriptor::Policy,
 
         /// Require this TPM and today's Secure Boot measurements (PCR 7).
         /// Another OS may match. Secure Boot updates or a TPM clear can
@@ -477,12 +477,12 @@ pub enum SecretMemory {
 /// # Errors
 ///
 /// Returns the policies there are for anything else.
-pub fn parse_policy(text: &str) -> Result<crate::derived::Policy, String> {
+pub fn parse_policy(text: &str) -> Result<crate::derived::descriptor::Policy, String> {
     text.parse().map_err(|_unknown| {
         format!(
             "{text:?} is no policy; there are {}",
-            crate::derived::Policy::ALL
-                .map(crate::derived::Policy::label)
+            crate::derived::descriptor::Policy::ALL
+                .map(crate::derived::descriptor::Policy::label)
                 .join(", ")
         )
     })
@@ -493,12 +493,12 @@ pub fn parse_policy(text: &str) -> Result<crate::derived::Policy, String> {
 /// # Errors
 ///
 /// Returns the types there are for anything else.
-pub fn parse_key_type(text: &str) -> Result<crate::derived::KeyType, String> {
+pub fn parse_key_type(text: &str) -> Result<skagent_core::seed::KeyType, String> {
     text.parse().map_err(|_unknown| {
         format!(
             "{text:?} is no type of a derived key; there are {}",
-            crate::derived::KeyType::ALL
-                .map(crate::derived::KeyType::label)
+            skagent_core::seed::KeyType::ALL
+                .map(skagent_core::seed::KeyType::label)
                 .join(", ")
         )
     })

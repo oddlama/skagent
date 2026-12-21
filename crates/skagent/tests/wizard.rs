@@ -8,11 +8,13 @@ use std::path::Path;
 use anyhow::{Result, bail, ensure};
 use clap::Parser as _;
 use skagent::cli::{Cli, Command, SshCommand};
-use skagent::derived::{KeyType, Mode, NewKey, Policy};
+use skagent::derived::control::NewKey;
+use skagent::derived::descriptor::{Mode, Policy};
 use skagent::listing::{AgeIdentity, DerivedKey, Keys, Listing, SecurityKey};
 use skagent::wizard::{
     age_command, first_ssh_key, knows_age_identity, named_socket, shell_word, ssh_command,
 };
+use skagent_core::seed::KeyType;
 
 fn derived() -> DerivedKey {
     DerivedKey {

@@ -202,15 +202,15 @@ pub async fn age_new(socket: &Path, another: bool) -> Result<NewReply> {
 /// something else than a public key line.
 pub async fn ssh_new(
     socket: &Path,
-    key: &crate::derived::NewKey,
-) -> Result<std::result::Result<String, crate::derived::NotMade>> {
+    key: &crate::derived::control::NewKey,
+) -> Result<std::result::Result<String, crate::derived::control::NotMade>> {
     let details = age_request(
         socket,
-        crate::derived::NEW_EXTENSION,
-        crate::derived::new_request(key)?,
+        crate::derived::control::NEW_EXTENSION,
+        crate::derived::control::new_request(key)?,
     )
     .await?;
-    crate::derived::decode_new_key_reply(&details)
+    crate::derived::control::decode_new_key_reply(&details)
 }
 
 /// Unlocks the derived key `key` names (by fingerprint, descriptor or
@@ -220,14 +220,17 @@ pub async fn ssh_new(
 ///
 /// Returns an error if the agent can't be reached or refuses, or answers
 /// something else than an unlock's reply.
-pub async fn ssh_unlock(socket: &Path, key: Option<&str>) -> Result<crate::derived::UnlockReply> {
+pub async fn ssh_unlock(
+    socket: &Path,
+    key: Option<&str>,
+) -> Result<crate::derived::control::UnlockReply> {
     let details = age_request(
         socket,
-        crate::derived::UNLOCK_EXTENSION,
-        crate::derived::unlock_request(key)?,
+        crate::derived::control::UNLOCK_EXTENSION,
+        crate::derived::control::unlock_request(key)?,
     )
     .await?;
-    crate::derived::decode_unlock_reply(&details)
+    crate::derived::control::decode_unlock_reply(&details)
 }
 
 /// Brings back the removed derived key `text` names (a descriptor, or a
@@ -241,11 +244,11 @@ pub async fn ssh_unlock(socket: &Path, key: Option<&str>) -> Result<crate::deriv
 pub async fn ssh_recover(socket: &Path, text: &str) -> Result<String> {
     let details = age_request(
         socket,
-        crate::derived::RECOVER_EXTENSION,
-        crate::derived::recover_request(text)?,
+        crate::derived::control::RECOVER_EXTENSION,
+        crate::derived::control::recover_request(text)?,
     )
     .await?;
-    crate::derived::decode_recover_reply(&details)
+    crate::derived::control::decode_recover_reply(&details)
 }
 
 /// The age identities the agent knows: the recipient of each, where the

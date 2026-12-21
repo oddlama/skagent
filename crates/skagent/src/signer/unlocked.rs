@@ -9,12 +9,13 @@ use tokio::sync::watch;
 
 use super::indicator::{Indicator, STOP, Showing, Words};
 use super::{Caching, Signer, SigningTicket, State, still_plugged_in};
-use crate::derived::{DerivedKey, DerivedSeed};
+use crate::derived::store::DerivedKey;
 use crate::destination::Reach;
 use crate::notify::Answer;
 use skagent_core::device::DeviceIdentity;
 use skagent_core::display::{self, MAX_COMMENT_CHARS};
 use skagent_core::pin_cache::KeyId;
+use skagent_core::seed::DerivedSeed;
 use skagent_core::touchless::Scope;
 use skagent_core::unlocked::{Ended, Needs, Notice, Progress, Signed, Unlocked, Unlocking};
 

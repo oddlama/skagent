@@ -7,7 +7,8 @@ use std::path::Path;
 use anyhow::{Context as _, Result};
 use skagent_tpm::{Pcr, SecureBoot};
 
-use super::{DerivedKey, Mode, read_remembered};
+use super::descriptor::Mode;
+use super::store::{DerivedKey, read_remembered};
 use crate::state_files::{hex, parse_fixed};
 use skagent_core::display::{MAX_COMMENT_CHARS, plain};
 

@@ -14,7 +14,7 @@ use crate::agent::SkAgent;
 use crate::bindings::{Bindings, default_bindings_path};
 use crate::cli::{SecretMemory, ServeArgs, SocketArgs};
 use crate::config::{self, Config};
-use crate::derived::{DerivedKeys, default_ssh_path};
+use crate::derived::store::{DerivedKeys, default_ssh_path};
 use crate::hotplug;
 use crate::identities::{IdentityStore, default_keys_path};
 use crate::known_hosts;

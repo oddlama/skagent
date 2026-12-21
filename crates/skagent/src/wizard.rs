@@ -17,9 +17,11 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
 
-use crate::derived::{KeyType, Mode, NewKey, NotMade, Policy, check_comment};
+use crate::derived::control::{NewKey, NotMade};
+use crate::derived::descriptor::{Mode, Policy, check_comment};
 use crate::listing::Listing;
 use skagent_core::display::{MAX_COMMENT_CHARS, plain};
+use skagent_core::seed::KeyType;
 
 /// Whether `listing` says this machine knows no derived SSH key, removed
 /// ones included: a new key is the first one here, and may create the
