@@ -521,6 +521,8 @@ pkgs.testers.runNixOSTest {
             assert status == 0 and "logged-in" in out, out
         assert counts() == before, (before, counts())
         assert "the key signs this without a touch until its PIN is forgotten" in journal("skagent-touchless")
+        activity = alice_ok("XDG_RUNTIME_DIR=${socketDir} skagent status")
+        assert "No touch: logins (" in activity and "local only, until PIN expiry" in activity, activity
 
     with subtest("signed data and a login through a forwarded agent still take a touch"):
         # ssh-keygen -Y verify doesn't look at the flag: data is touched for.
@@ -539,6 +541,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("with the PIN cached and nothing granted, askpass confirms first, and a no ends the request"):
         alice_ok("XDG_RUNTIME_DIR=${socketDir} skagent forget")
+        assert "No touch:" not in alice_ok("XDG_RUNTIME_DIR=${socketDir} skagent status")
         # Signed data asks for the PIN, which grants nothing.
         before = counts()
         touch()

@@ -161,7 +161,8 @@ fn status(
         ));
         write!(stdout, "{text}").context("writing the listing")?;
     }
-    if listed.security_keys.is_empty()
+    if listed.removed.is_empty()
+        && listed.security_keys.is_empty()
         && listed.unbound.ssh_keys.is_empty()
         && listed.unbound.derived_keys.is_empty()
         && listed.unbound.age_identities.is_empty()

@@ -747,9 +747,9 @@ impl Signer {
     /// as a request would, without waiting long for a busy one.
     pub(crate) async fn listing(
         &self,
-        keys: Vec<(CredentialKey, crate::listing::Held)>,
+        keys: Vec<(KeyId, crate::listing::Held)>,
     ) -> crate::listing::Listing {
-        use crate::listing::{Holder, Plugged};
+        use crate::listing::{Batch, Grant, Held, Holder, Plugged, unix_at};
         let (devices, plugged): (Vec<DeviceIdentity>, Vec<Plugged>) = self
             .router
             .plugged_in()
@@ -766,38 +766,71 @@ impl Signer {
                 )
             })
             .unzip();
-        let placed: Vec<(CredentialKey, crate::listing::Held)> = {
+        let placed: Vec<(KeyId, Held)> = {
             let bindings = self.router.bindings().await;
             keys.into_iter()
-                .map(|(key, held)| {
+                .map(|(id, held)| {
+                    let key = id.credential();
                     let holder = Holder {
-                        plugged: bindings.device_of(&key).and_then(|device| {
+                        plugged: bindings.device_of(key).and_then(|device| {
                             devices.iter().position(|plugged| plugged == device)
                         }),
-                        serial: bindings.serial_of(&key),
-                        pairing: bindings.pairing_of(&key).map(|pairing| pairing.public_key),
+                        serial: bindings.serial_of(key),
+                        pairing: bindings.pairing_of(key).map(|pairing| pairing.public_key),
                     };
-                    (key, held.held_by(holder))
+                    (id, held.held_by(holder))
                 })
                 .collect()
         };
-        let held = {
-            let state = self.state.lock().await;
+        let (held, batches) = {
+            let mut state = self.state.lock().await;
             let (now, wall) = (Instant::now(), std::time::SystemTime::now());
-            placed
+            let until = |end: Instant| unix_at(wall, end.saturating_duration_since(now));
+            state.batches.sweep(now, still_plugged_in);
+            let mut batches: Vec<_> = state
+                .batches
+                .activity()
+                .map(|(end, counts)| Batch {
+                    ends_at: until(end),
+                    files: counts.files,
+                    signatures: counts.signatures,
+                    file_limit: counts.numbers.files,
+                    signature_limit: counts.numbers.signatures,
+                })
+                .collect();
+            batches.sort_by_key(|batch| batch.ends_at);
+            let held = placed
                 .into_iter()
-                .map(|(key, held)| {
-                    let kept = state
-                        .cache
-                        .kept(&key, now)
-                        .map(|kept| crate::listing::unix_at(wall, kept));
+                .map(|(id, mut held)| {
+                    let key = id.credential();
+                    let kept = state.cache.kept(key, now).map(|kept| unix_at(wall, kept));
+                    match &mut held {
+                        Held::Ssh(_, ssh) => {
+                            ssh.grant = state.cache.activity(key, now).map(|g| Grant {
+                                logins: g.covers.logins,
+                                data: g.covers.data,
+                                forwarded: g.covers.forwarded,
+                                login_count: g.logins,
+                                data_count: g.data,
+                            });
+                        }
+                        Held::Derived(_, derived)
+                            if state.unlocks.is_held(&id, now, still_plugged_in) =>
+                        {
+                            derived.unlocked_until = state.unlocks.ends_at(&id).map(until);
+                        }
+                        _ => {}
+                    }
                     held.pin_kept_until(kept)
                 })
-                .collect()
+                .collect();
+            (held, batches)
         };
-        crate::listing::group(&self.config, &plugged, held, |serial| {
+        let mut listing = crate::listing::group(&self.config, &plugged, held, |serial| {
             self.router.model_of(serial)
-        })
+        });
+        listing.batches = batches;
+        listing
     }
 
     /// The security keys holding `keys`, as far as their bindings know them.

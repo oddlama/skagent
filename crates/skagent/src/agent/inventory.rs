@@ -1,5 +1,6 @@
 //! Imports and status snapshots.
 use super::*;
+use skagent_core::pin_cache::KeyId;
 
 impl AgentSession {
     pub(super) async fn load_resident(&self, details: &[u8]) -> Result<Vec<u8>> {
@@ -252,7 +253,7 @@ impl AgentSession {
             let (mut state, now) = self.shared.state_now().await;
             ensure!(state.lock.is_none(), "the agent is locked");
             let wall = SystemTime::now();
-            let mut keys: Vec<(CredentialKey, Held)> = state
+            let mut keys: Vec<(KeyId, Held)> = state
                 .identities
                 .identities(now)
                 .iter()
@@ -264,6 +265,7 @@ impl AgentSession {
                         comment: identity.comment().to_owned(),
                         fingerprint: shown.fingerprint,
                         pin_kept_until: None,
+                        grant: None,
                         expires_at: identity
                             .expires_at()
                             .map(|at| listing::unix_at(wall, at.saturating_duration_since(now))),
@@ -274,20 +276,18 @@ impl AgentSession {
                             .collect(),
                     };
                     (
-                        signer::credential_key(identity),
+                        KeyId::of(signer::credential_key(identity)),
                         Held::Ssh(Holder::default(), key),
                     )
                 })
                 .collect();
-            let mut derived = Vec::new();
+            let active = state.derived.all().len();
             for key in state.derived.all() {
-                derived.push((key.clone(), self.derived_listed(key, wall).await?));
+                keys.push((
+                    key.key_id(),
+                    Held::Derived(Holder::default(), self.derived_listed(key)?),
+                ));
             }
-            keys.extend(
-                derived
-                    .into_iter()
-                    .map(|(key, listed)| (key.key(), Held::Derived(Holder::default(), listed))),
-            );
             keys.extend(state.age.all().iter().map(|identity| {
                 let listed = listing::AgeIdentity {
                     recipient: identity.recipient().map(ToString::to_string),
@@ -296,35 +296,28 @@ impl AgentSession {
                         .map(|recipient| listing::hex(RecipientHash::of(recipient).as_bytes())),
                     pin_kept_until: None,
                 };
-                (identity.key(), Held::Age(Holder::default(), listed))
+                (
+                    KeyId::of(identity.key()),
+                    Held::Age(Holder::default(), listed),
+                )
             }));
             let mut removed = Vec::new();
             for key in state.derived.removed() {
-                removed.push(self.derived_listed(key, wall).await?);
+                removed.push(self.derived_listed(key)?);
             }
-            (keys, removed)
+            (keys, active, removed)
         };
-        let (keys, removed) = keys;
+        let (keys, active, removed) = keys;
         let mut listed = self.shared.signer.listing(keys).await;
+        listed.capacity = listing::Capacity::new(active, removed.len());
         listed.removed = removed;
         let details = serde_json::to_vec(&listed).context("encoding the listing")?;
         Ok(details)
     }
 
-    /// The derived key `key` as `skagent status` shows it, at wall time
-    /// `wall`: unlocked until when, if it is.
-    async fn derived_listed(
-        &self,
-        key: &DerivedKey,
-        wall: SystemTime,
-    ) -> Result<listing::DerivedKey> {
+    /// Static fields only. The signer snapshots live state once for all active keys.
+    fn derived_listed(&self, key: &DerivedKey) -> Result<listing::DerivedKey> {
         let shown = self.shared.signer.derived_popup_key(key);
-        let unlocked_until = self
-            .shared
-            .signer
-            .unlock_ends(&key.key_id())
-            .await
-            .map(|ends| listing::unix_at(wall, ends.saturating_duration_since(Instant::now())));
         Ok(listing::DerivedKey {
             label: shown.label,
             emoji: shown.emoji,
@@ -333,7 +326,7 @@ impl AgentSession {
             descriptor: key.descriptor().to_string(),
             line: key.line()?,
             pin_kept_until: None,
-            unlocked_until,
+            unlocked_until: None,
             unchecked: !key.verified(),
             destinations: constraints_of(&self.shared.derived_destinations(), key)
                 .iter()

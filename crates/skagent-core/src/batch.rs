@@ -1017,6 +1017,14 @@ impl<T: Processes> Batches<T> {
         self.by_id.is_empty()
     }
 
+    /// Deadlines and usage after `sweep`, without command lines, PIDs or keys.
+    pub fn activity(&self) -> impl Iterator<Item = (Instant, Counts)> + '_ {
+        self.by_id
+            .values()
+            .filter(|batch| batch.ended.is_none())
+            .map(|batch| (batch.deadline, batch.counts))
+    }
+
     /// How many batches run.
     pub fn running(&self) -> usize {
         self.by_id

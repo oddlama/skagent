@@ -27,6 +27,7 @@ fn key(label: &str) -> SshKey {
         comment: label.to_owned(),
         fingerprint: "SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ".to_owned(),
         pin_kept_until: None,
+        grant: None,
         expires_at: None,
         destinations: Vec::new(),
     }
@@ -222,6 +223,10 @@ Not on a known security key yet:
   🔑 backup:
        Fingerprint: SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ
                PIN: not cached
+
+Agent:
+       Derived SSH: 0 active, 0 removed, 256 slots remaining
+                    `skagent forget` drops PINs and ends grants, unlocks and batches
 "
     );
     ensure!(text == expected, "{text}");
@@ -285,6 +290,25 @@ fn what_came_from_elsewhere_is_shown_safely() -> Result<()> {
         "{text:?}"
     );
     ensure!(text.contains("Evil?[2Jkey"), "{text:?}");
+    Ok(())
+}
+
+#[test]
+fn documented_status_is_the_current_schema() -> Result<()> {
+    let empty = group(&Config::default(), &[], Vec::new(), |_| None);
+    ensure!(serde_json::to_string_pretty(&empty)? == include_str!("data/status.json").trim());
+    let mut snapshot = listing()?;
+    snapshot.batches.push(skagent::listing::Batch {
+        ends_at: NOW + 60,
+        files: 1,
+        signatures: 0,
+        file_limit: Some(3),
+        signature_limit: None,
+    });
+    snapshot.capacity = skagent::listing::Capacity::new(1, 255);
+    let text = render(&snapshot, NOW, false);
+    ensure!(text.contains("files 1/3, signatures off, ends in 1 min"));
+    ensure!(text.contains("1 active, 255 removed, 0 slots remaining"));
     Ok(())
 }
 
@@ -418,10 +442,6 @@ fn derived_keys_say_what_derives_them_and_whether_they_are_unlocked() -> Result<
             == Some("old laptop")
     );
     ensure!(serde_json::from_value::<Listing>(json)? == listing);
-    // A listing from before derived keys reads.
-    let old: Listing = serde_json::from_str(
-        r#"{"security_keys":[],"unbound":{"ssh_keys":[],"age_identities":[]}}"#,
-    )?;
-    ensure!(old.removed.is_empty() && old.unbound.derived_keys.is_empty());
+    ensure!(serde_json::from_str::<Listing>(r#"{"security_keys":[]}"#).is_err());
     Ok(())
 }

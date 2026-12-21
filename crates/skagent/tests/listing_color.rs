@@ -17,6 +17,7 @@ fn key(label: &str, pin_kept_until: Option<u64>) -> SshKey {
         comment: label.to_owned(),
         fingerprint: "SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ".to_owned(),
         pin_kept_until,
+        grant: None,
         expires_at: None,
         destinations: vec!["jump".to_owned(), "jump>alice@target".to_owned()],
     }

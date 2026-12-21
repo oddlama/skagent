@@ -36,8 +36,67 @@ pub struct Listing {
     pub unbound: Keys,
     /// Derived SSH keys that were removed (`ssh-add -d`, `-D`), kept to
     /// recover them with `skagent ssh recover`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub removed: Vec<DerivedKey>,
+    /// Recovery records share one limit across active and removed keys.
+    pub capacity: Capacity,
+    /// Live batches. No command lines or file names.
+    pub batches: Vec<Batch>,
+}
+
+/// Derived SSH inventory counts, not a promise that every key fits an SSH listing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Capacity {
+    /// Active records.
+    pub active: usize,
+    /// Records retained for recovery.
+    pub removed: usize,
+    /// Free slots before the historical limit.
+    pub remaining: usize,
+}
+
+impl Capacity {
+    /// Both sets count against the same recovery budget.
+    #[must_use]
+    pub fn new(active: usize, removed: usize) -> Self {
+        Self {
+            active,
+            removed,
+            remaining: crate::derived::store::MAX_KEYS
+                .saturating_sub(active)
+                .saturating_sub(removed),
+        }
+    }
+}
+
+/// A grant lives on the PIN, whose `pin_kept_until` includes idle expiry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Grant {
+    /// Which requests the user agreed to.
+    pub logins: bool,
+    /// Whether signed data is included.
+    pub data: bool,
+    /// Whether those requests can be forwarded.
+    pub forwarded: bool,
+    /// Completed logins.
+    pub login_count: u64,
+    /// Completed data signatures.
+    pub data_count: u64,
+}
+
+/// A running batch, including each requested limit. When only one limit is
+/// set the other operation is outside the batch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Batch {
+    /// Latest end, in Unix seconds.
+    pub ends_at: u64,
+    /// Decryptions counted so far.
+    pub files: u64,
+    /// Signatures counted so far.
+    pub signatures: u64,
+    /// Requested number of files.
+    pub file_limit: Option<u64>,
+    /// Requested number of signatures.
+    pub signature_limit: Option<u64>,
 }
 
 /// A security key.
@@ -73,7 +132,6 @@ pub struct Keys {
     pub ssh_keys: Vec<SshKey>,
     /// SSH keys derived from the security key, in the order they were
     /// made.
-    #[serde(default)]
     pub derived_keys: Vec<DerivedKey>,
     /// age identities, in the agent's order.
     pub age_identities: Vec<AgeIdentity>,
@@ -119,6 +177,8 @@ pub struct DerivedKey {
 /// An SSH key.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SshKey {
+    /// The current no-touch grant, if any, expiring with the cached PIN.
+    pub grant: Option<Grant>,
     /// Its configured label, else its comment.
     pub label: String,
     /// Its configured emoji.
@@ -316,6 +376,8 @@ pub fn group(
         security_keys,
         unbound,
         removed: Vec::new(),
+        capacity: Capacity::new(0, 0),
+        batches: Vec::new(),
     }
 }
 
@@ -401,7 +463,42 @@ pub fn render(listing: &Listing, now: u64, all: bool) -> String {
             entries.push(Entry::Fact("Descriptor", vec![safe(&key.descriptor)]));
         }
     }
+    activity(&mut entries, listing, now);
     lay_out(&entries)
+}
+
+fn activity(entries: &mut Vec<Entry>, listing: &Listing, now: u64) {
+    if !entries.is_empty() {
+        entries.push(Entry::Gap);
+    }
+    entries.push(Entry::Section("Agent:".underline().to_string()));
+    let capacity = &listing.capacity;
+    entries.push(Entry::Fact(
+        "Derived SSH",
+        vec![format!(
+            "{} active, {} removed, {} slots remaining",
+            capacity.active, capacity.removed, capacity.remaining
+        )],
+    ));
+    for batch in &listing.batches {
+        let count = |used: u64, limit: Option<u64>, other: Option<u64>| match (limit, other) {
+            (Some(max), _) => format!("{used}/{max}"),
+            (None, Some(_)) => "off".to_owned(),
+            (None, None) => used.to_string(),
+        };
+        entries.push(Entry::Fact(
+            "Batch",
+            vec![format!(
+                "files {}, signatures {}, ends in {} at most",
+                count(batch.files, batch.file_limit, batch.signature_limit),
+                count(batch.signatures, batch.signature_limit, batch.file_limit),
+                lasting(batch.ends_at, now)
+            )],
+        ));
+    }
+    entries.push(Entry::Note(
+        "`skagent forget` drops PINs and ends grants, unlocks and batches".to_owned(),
+    ));
 }
 
 /// A line of the listing, before its labels are lined up.
@@ -520,6 +617,22 @@ fn security_key_entries(entries: &mut Vec<Entry>, security_key: &SecurityKey, no
     key_entries(entries, &security_key.keys, now, all);
 }
 
+fn grant_text(grant: &Grant) -> String {
+    let mut scope = Vec::new();
+    if grant.logins {
+        scope.push(format!("logins ({})", grant.login_count));
+    }
+    if grant.data {
+        scope.push(format!("signed data ({})", grant.data_count));
+    }
+    let reach = if grant.forwarded {
+        "including forwarded"
+    } else {
+        "local only"
+    };
+    format!("{}, {reach}, until PIN expiry", scope.join(", "))
+}
+
 fn key_entries(entries: &mut Vec<Entry>, keys: &Keys, now: u64, all: bool) {
     for key in &keys.ssh_keys {
         let emoji = key.emoji.as_deref().map_or_else(|| "🔑".to_owned(), safe);
@@ -533,6 +646,9 @@ fn key_entries(entries: &mut Vec<Entry>, keys: &Keys, now: u64, all: bool) {
             vec![fingerprint(&key.fingerprint)],
         ));
         entries.push(Entry::Fact("PIN", vec![pin_kept(key.pin_kept_until, now)]));
+        if let Some(grant) = &key.grant {
+            entries.push(Entry::Fact("No touch", vec![grant_text(grant)]));
+        }
         if let Some(expires_at) = key.expires_at {
             entries.push(Entry::Fact(
                 "Lifetime",

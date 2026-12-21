@@ -1,0 +1,15 @@
+{
+  "security_keys": [],
+  "unbound": {
+    "ssh_keys": [],
+    "derived_keys": [],
+    "age_identities": []
+  },
+  "removed": [],
+  "capacity": {
+    "active": 0,
+    "removed": 0,
+    "remaining": 256
+  },
+  "batches": []
+}

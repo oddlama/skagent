@@ -409,6 +409,14 @@ pub struct PinCache {
 }
 
 impl PinCache {
+    /// A snapshot of a live no-touch grant. Does not refresh the idle timeout.
+    #[must_use]
+    pub fn activity(&self, key: &CredentialKey, now: Instant) -> Option<GrantProgress> {
+        let entry = self.entries.get(key)?;
+        let progress = *entry.grant.as_ref()?.borrow();
+        (entry.ended(now).is_none() && progress.ended.is_none()).then_some(progress)
+    }
+
     /// An empty cache; `policy` is the default for keys without their own.
     #[must_use]
     pub fn new(policy: CachePolicy) -> Self {

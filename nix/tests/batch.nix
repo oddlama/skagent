@@ -400,6 +400,8 @@ pkgs.testers.runNixOSTest {
         touch()
         machine.wait_for_file("/home/alice/first")
         assert kept_keys("skagent") == 1
+        activity = alice_ok("skagent status")
+        assert "Batch: files 1, signatures 0" in activity and "gated" not in activity, activity
         # Another program of alice's, started by something else.
         untouched("f4.age", "outside a running batch")
         number = notification_of("./gated")

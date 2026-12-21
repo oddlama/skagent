@@ -647,6 +647,47 @@ fn stored(cache: &mut PinCache, start: Instant) -> Result<()> {
     Ok(())
 }
 
+/// A small reference model independent of watch channels. Neither status
+/// nor a stopped grant should affect later uses of the same credential.
+fn activity_sequence(events: &[u8]) -> Result<()> {
+    let now = Instant::now();
+    let mut cache = PinCache::new(policy(3600, None));
+    stored(&mut cache, now)?;
+    let mut granted: Option<u64> = None;
+    for event in events {
+        match event {
+            0 => {
+                ensure!(cache.grant(&work(), &device(), LOGINS, now).granted());
+                granted.get_or_insert(0);
+            }
+            1 => {
+                cache.stop_grant(&work());
+                granted = None;
+            }
+            2 => {
+                stored(&mut cache, now)?;
+                granted = None;
+            }
+            _ => {
+                if let Some(count) = &mut granted {
+                    cache.signed_touchless(&work(), Kind::Login);
+                    *count = count.saturating_add(1);
+                }
+            }
+        }
+        ensure!(cache.activity(&work(), now).map(|status| status.logins) == granted);
+    }
+    ensure!(cache.activity(&work(), at(now, 600)?).is_none());
+    Ok(())
+}
+
+proptest::proptest! {
+    #[test]
+    fn live_grants_match_their_history(events in proptest::collection::vec(0_u8..4, 0..40)) {
+        proptest::prop_assert!(activity_sequence(&events).is_ok());
+    }
+}
+
 /// A grant's notification hears what it signed, and why it ended: the
 /// first grant on a PIN starts it, a wider one only widens it.
 #[test]
