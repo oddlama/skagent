@@ -17,7 +17,7 @@
 # Security keys plugged in and unplugged at every moment of a request, in one
 # VM: the key a request waits for and an unrelated one (both
 # `--unplugged-file`), two sk keys and a derived one on the first, a backup sk
-# key on the second, a 6 s plug-in timeout, and the fake popup with `linger`
+# key on the second, a short plug-in timeout, and the fake popup with `linger`
 # (final screens hold what follows back, as the real one does). The key coming
 # during the wait; an unrelated one coming and going (`wrong-key`, then
 # `no-key`, one countdown); the wait running out and a plug-in during the
@@ -45,6 +45,9 @@ let
   common = import ./common.nix { inherit pkgs; };
   pin = "246810";
   dir = "/run/skagent-alice";
+  # Three plug changes and their journal reads have to fit in one wait,
+  # including when the build host is also compiling Rust.
+  waitSeconds = 12;
   socket = "${dir}/agent.sock";
   # While /run/<key>-unplugged exists, that key is unplugged; this one is
   # named before the agent runs, the others through `unplug` and `plug_in`.
@@ -292,7 +295,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed(
             "systemd-run --unit skagent --uid alice --setenv SKAGENT_TEST_POPUP_DIR=${dir}"
             " ${package}/bin/skagent serve --log skagent=debug --socket ${socket}"
-            " --config ${dir}/config.toml --no-pairing --plug-in-timeout 6s"
+            " --config ${dir}/config.toml --no-pairing --plug-in-timeout ${toString waitSeconds}s"
             " --popup /run/current-system/sw/bin/fake-popup"
         )
         machine.wait_for_file("${socket}")
@@ -407,8 +410,8 @@ pkgs.testers.runNixOSTest {
         assert count(since, "ran out a moment ago and it still isn't plugged in: not waiting again serial=12345678") == 1, timeline(since)
         assert not popup_did(since, "held back"), timeline(since)
         assert touches(since, "desk") == 0, timeline(since)
-        # One wait (6 s), not one for each key.
-        assert took < 11, (took, timeline(since))
+        # One wait, not one for each key.
+        assert took < ${toString waitSeconds} + 5, (took, timeline(since))
 
     with subtest("two requests at once for a missing security key: the one in line neither waits again nor says it again"):
         unplug("desk")
@@ -533,7 +536,7 @@ pkgs.testers.runNixOSTest {
         assert count(since, "fake-popup: started") == 1, timeline(since)
         assert "failed" not in [state["name"] for state in sent(since)], timeline(since)
         assert shown(since)[-1] == "signed", timeline(since)
-        assert took < 6, (took, timeline(since))
+        assert took < ${toString waitSeconds}, (took, timeline(since))
         assert touches(since, "other") == 0, timeline(since)
 
     with subtest("Esc in that wait ends the login: ssh's next keys don't wait"):
@@ -549,7 +552,7 @@ pkgs.testers.runNixOSTest {
         assert count(since, "waiting for the security key to be plugged in") == 1, timeline(since)
         assert count(since, "fake-popup: started") == 1, timeline(since)
         assert count(since, "ended in the popup on this connection: not waiting again") >= 1, timeline(since)
-        assert took < 5, (took, timeline(since))
+        assert took < ${toString waitSeconds} - 1, (took, timeline(since))
 
     with subtest("the wait for ssh's keys runs out once, for all of them"):
         no_popup()
@@ -561,8 +564,8 @@ pkgs.testers.runNixOSTest {
         assert count(since, "waiting for the security key to be plugged in") == 1, timeline(since)
         assert count(since, "not waiting again serial=12345678") >= 1, timeline(since)
         assert count(since, "fake-popup: started") == 1, timeline(since)
-        # One wait (6 s), not one for each security key.
-        assert took < 11, (took, timeline(since))
+        # One wait, not one for each security key.
+        assert took < ${toString waitSeconds} + 5, (took, timeline(since))
         plug_in("desk")
 
     with subtest("PINs never reach the journal"):
