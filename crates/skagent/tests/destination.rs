@@ -823,6 +823,55 @@ fn bindings_to_post_quantum_host_keys_are_verified() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn mixed_composite_hops_are_named_only_when_every_bind_verified() -> Result<()> {
+    let small = Host::post_quantum("first", 1, &Algorithm::MlDsa44Ed25519)?;
+    let large = Host::post_quantum("second", 2, &Algorithm::MlDsa87P384)?;
+    let key = user_key();
+    for (jump, target) in [(&small, &large), (&large, &small)] {
+        let hosts = KnownHosts::parse(&format!(
+            "{}{}",
+            known_as(jump, "jump.example")?,
+            known_as(target, "target.example")?,
+        ));
+        let chain = constraints(&[(None, jump, ""), (Some(jump), target, "alice")])?;
+        let request = userauth(b"login", "alice", &key, Some(&target.key()))?;
+        let start = jump.bind(b"forward", true)?;
+        let end = target.bind(b"login", false)?;
+        let mut verified = SessionBindings::default();
+        verified.bind(&start)?;
+        verified.bind(&end)?;
+        ensure!(verified.reach() == Reach::Forwarded);
+        authorize_signature(&key, "ssh:example", &chain, &verified, &request)?;
+        let named = authorize_signature(&key, "ssh:example", &[], &verified, &request)?
+            .named_by(&hosts, None);
+        ensure!(
+            named.to_string()
+                == "log in as \"alice\" to target.example (through your agent forwarded to jump.example)",
+            "{named}"
+        );
+
+        let mut broken = SessionBindings::default();
+        broken.bind(&start)?;
+        let mut trailing = end.clone();
+        trailing.push(0);
+        ensure!(broken.bind(&trailing).is_err());
+        broken.bind(&end)?;
+        ensure!(broken.reach() == Reach::Unverified);
+        ensure!(permitted(&chain, &broken, None).is_err());
+        ensure!(authorize_signature(&key, "ssh:example", &chain, &broken, &request).is_err());
+        ensure!(matches!(
+            authorize_signature(&key, "ssh:example", &[], &broken, &request)?
+                .named_by(&hosts, None),
+            Purpose::Login {
+                destination: Destination::Unverified,
+                ..
+            }
+        ));
+    }
+    Ok(())
+}
+
 fn verify_composite_binding(jump: &Host, other: &Host) -> Result<()> {
     let key = jump.key();
     let signature: Signature = jump.keypair.try_sign(b"session")?;
