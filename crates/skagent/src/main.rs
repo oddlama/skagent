@@ -43,6 +43,7 @@ fn run(cli: Cli, color: bool) -> Result<ExitCode> {
         Command::New
         | Command::Forget
         | Command::Load(_)
+        | Command::Devices { .. }
         | Command::Age(_)
         | Command::Ssh(_)
         | Command::GitSigningKey(_)
@@ -63,6 +64,7 @@ fn run(cli: Cli, color: bool) -> Result<ExitCode> {
         )?,
         Command::Forget
         | Command::Load(_)
+        | Command::Devices { .. }
         | Command::CheckConfig(_)
         | Command::New
         | Command::Age(_)
@@ -112,6 +114,10 @@ fn run(cli: Cli, color: bool) -> Result<ExitCode> {
                 .context("writing the resident-loading result")?;
             }
             Ok(())
+        }
+        Command::Devices { json } => {
+            let devices = runtime.block_on(skagent::devices::list(&socket()?))?;
+            skagent::devices::write(&mut io::stdout().lock(), &devices, json)
         }
         Command::CheckConfig(args) => check_config(&args),
         Command::GitSigningKey(args) => {

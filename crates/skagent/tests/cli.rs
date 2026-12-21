@@ -27,6 +27,7 @@ fn serve(args: &[&str]) -> Result<ServeArgs> {
         | Command::Ssh(_)
         | Command::Batch(_)
         | Command::GitSigningKey(_)
+        | Command::Devices { .. }
         | Command::Status(_) => {
             bail!("not parsed as serve")
         }

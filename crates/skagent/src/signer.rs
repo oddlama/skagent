@@ -628,6 +628,10 @@ impl Signer {
         }
     }
 
+    pub(crate) async fn devices(&self) -> Result<Vec<crate::devices::Report>> {
+        self.router.reports().await
+    }
+
     /// The same signer, deriving per-host keys with `machine`: this
     /// machine's TPM.
     #[must_use]

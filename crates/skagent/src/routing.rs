@@ -366,6 +366,58 @@ impl Router {
             .await
     }
 
+    /// Diagnostics never contest a pending selection or wait behind a PIN
+    /// prompt. The locks stay in the worker even if the client hangs up.
+    pub async fn reports(&self) -> Result<Vec<crate::devices::Report>> {
+        let devices = self.connected().await?;
+        let queries = devices.into_iter().map(|identity| async move {
+            crate::devices::Report {
+                path: identity.path().to_owned(),
+                product: self.make_of(&identity),
+                observation: self.inspect(identity).await,
+            }
+        });
+        Ok(futures_util::future::join_all(queries).await)
+    }
+
+    async fn inspect(&self, identity: DeviceIdentity) -> crate::devices::Observation {
+        use crate::devices::Observation;
+        let Ok(access) = Arc::clone(&self.access).try_read_owned() else {
+            return Observation::Busy;
+        };
+        let Ok(operation) = self
+            .devices
+            .lock_within(identity.clone(), SERIAL_LOCK_WAIT)
+            .await
+        else {
+            return Observation::Busy;
+        };
+        let job = tokio::task::spawn_blocking(move || {
+            let _guards = (access, operation);
+            if identity.ensure_present().is_err() {
+                return Observation::Missing;
+            }
+            let result = skagent_fido::capabilities(identity.path());
+            if identity.ensure_present().is_err() {
+                return Observation::Missing;
+            }
+            match result {
+                Ok(Some(mut info)) => {
+                    for text in info.versions.iter_mut().chain(&mut info.extensions) {
+                        *text = display::plain(text, 96);
+                    }
+                    Observation::Reported(info)
+                }
+                Ok(None) => Observation::Unsupported,
+                Err(_) => Observation::Unknown,
+            }
+        });
+        match tokio::time::timeout(LEARN_WAIT, job).await {
+            Ok(Ok(observation)) => observation,
+            _ => Observation::Unknown,
+        }
+    }
+
     /// Whether any security key is plugged in.
     pub async fn any_connected(&self) -> bool {
         self.connected()

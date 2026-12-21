@@ -72,6 +72,7 @@ pkgs.testers.runNixOSTest {
 
   testScript = ''
     import base64
+    import json
     import re
     import shlex
 
@@ -191,6 +192,19 @@ pkgs.testers.runNixOSTest {
     machine.succeed("install -m 0600 -o alice -g users /dev/null ${answerFile}")
     machine.succeed("echo ${pin} > ${answerFile}")
     start_agent("skagent")
+
+    with subtest("public device capabilities never prompt or create credentials"):
+        before = counts()
+        report = json.loads(alice_ok("skagent devices --json"))
+        assert len(report) == 1, report
+        assert set(report[0]) == {"product", "path", "observation"}, report
+        assert report[0]["observation"]["state"] == "reported", report
+        info = report[0]["observation"]["info"]
+        assert set(info) == {"versions", "algorithms", "pin_protocols", "firmware", "extensions",
+                             "credential_management", "resident_keys", "pin_set"}, info
+        assert "hmac-secret" in info["extensions"] and info["pin_set"], info
+        assert "COSE algorithms" in alice_ok("skagent devices")
+        assert counts() == before
 
     with subtest("a new post-quantum key takes the PIN and two touches, and its descriptor names its type"):
         before = counts()

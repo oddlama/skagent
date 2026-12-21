@@ -114,6 +114,8 @@ pub enum Operation {
     AgeList,
     /// Unwrap one file key.
     Unwrap,
+    /// Public capabilities of attached authenticators, CLI only.
+    Devices,
 }
 
 /// Administrative outcomes carry no diagnostics from the daemon.
@@ -151,7 +153,7 @@ pub fn length(header: [u8; 4], maximum: usize) -> Result<usize> {
 
 impl Operation {
     /// The complete set of operations of this protocol version.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Status,
         Self::Load,
         Self::Forget,
@@ -163,6 +165,7 @@ impl Operation {
         Self::AgeNew,
         Self::AgeList,
         Self::Unwrap,
+        Self::Devices,
     ];
 
     /// Builds a request, or a reply if an outcome is present.

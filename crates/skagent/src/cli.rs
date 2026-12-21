@@ -51,6 +51,12 @@ pub enum Command {
     /// Load resident Ed25519 SSH keys from one security key. With multiple
     /// devices, touch the one to load. The running agent asks for its PIN.
     Load(LoadArgs),
+    /// Read public FIDO2 capabilities of attached devices. No PIN or touch.
+    Devices {
+        /// Machine-readable report; COSE numbers describe FIDO, not SSH.
+        #[arg(long)]
+        json: bool,
+    },
     /// Check the configuration file: fails if `serve` would refuse it or
     /// skip any of its settings, and says which.
     CheckConfig(CheckConfigArgs),

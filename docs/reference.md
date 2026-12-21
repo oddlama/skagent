@@ -133,7 +133,7 @@ requests are never SSH extensions.
 
 The local endpoint verifies the executable as well as the peer UID. Only the
 co-installed plugin may request `Unwrap`. Only the agent executable may use
-`Status`, `Load`, `Forget`, `GitKey`, `Batch`, `SshNew`, `SshRecover`,
+`Status`, `Devices`, `Load`, `Forget`, `GitKey`, `Batch`, `SshNew`, `SshRecover`,
 `SshUnlock`, `AgeNew` and `AgeList`. A batch belongs to its connection.
 `Load` returns three big-endian u32 counts: resident SSH, age, configured
 SSH additions. It never carries a PIN.

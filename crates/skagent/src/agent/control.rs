@@ -117,6 +117,17 @@ impl AgentSession {
         }
         match op {
             Operation::Status => self.list(payload).await,
+            Operation::Devices => {
+                ensure!(payload.is_empty(), "devices takes no arguments");
+                {
+                    let (state, _) = self.shared.state_now().await;
+                    ensure!(state.lock.is_none(), "the agent is locked");
+                }
+                let devices =
+                    Hangup::unless_closed(self.hangup.as_ref(), self.shared.signer.devices())
+                        .await?;
+                serde_json::to_vec(&devices).context("encoding device capabilities")
+            }
             Operation::Load => self.load_resident(payload).await,
             Operation::Forget => {
                 ensure!(payload.is_empty(), "forget takes no arguments");

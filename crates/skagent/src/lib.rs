@@ -86,6 +86,7 @@ pub mod config;
 pub mod derived;
 pub mod destination;
 pub mod device;
+pub mod devices;
 pub mod errors;
 pub mod frames;
 pub mod git_signing;

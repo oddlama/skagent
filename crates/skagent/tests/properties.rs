@@ -252,6 +252,7 @@ proptest! {
 
     #[test]
     fn requests_and_replies_of_skagents_commands_never_panic(details in bytes(2048)) {
+        let _devices = skagent::devices::decode(&details);
         let _new = decode_new_request(&details);
         let _new_reply = decode_new_key_reply(&details);
         let _recover = decode_recover_request(&details);
