@@ -43,6 +43,16 @@ struct Cli {
     #[arg(long, env = "SKAGENT_TESTKEY_PIN")]
     pin: String,
 
+    /// Retry budget of this virtual fixture. Use one to test the transition
+    /// to a permanent PIN block without a sequence of wrong PINs.
+    #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u8).range(1..=8))]
+    pin_retries: u8,
+
+    /// Refuse silent pairing challenges while this file exists, even on an
+    /// attachment that proved its pairing earlier.
+    #[arg(long)]
+    deny_pairing_file: Option<PathBuf>,
+
     /// How touch requests are answered.
     #[arg(long, value_enum, default_value_t = TouchMode::Auto)]
     touch: TouchMode,
@@ -148,7 +158,7 @@ fn run(cli: Cli) -> Result<()> {
     // next authenticator that gets created.
     let pin_hash = Sha256::digest(cli.pin.as_bytes());
     Authenticator::<Callbacks>::set_pin_hash(&pin_hash);
-    let config = authenticator_config(&cli.name);
+    let config = authenticator_config(&cli.name, cli.pin_retries);
     let saved = match &cli.state_file {
         Some(file) => state::read(file)?.unwrap_or_default(),
         None => State::default(),
@@ -172,6 +182,7 @@ fn run(cli: Cli) -> Result<()> {
         catalog: Catalog::from_entries(saved.catalog),
         device: Rc::clone(&port),
         unplugged_file: cli.unplugged_file.clone(),
+        deny_pairing_file: cli.deny_pairing_file,
         tamper_file: cli.tamper_file.clone(),
         state_file: cli.state_file.clone(),
     });
@@ -238,7 +249,7 @@ fn run(cli: Cli) -> Result<()> {
 }
 
 /// What the key is: its options, algorithms and limits, named `name`.
-fn authenticator_config(name: &str) -> AuthenticatorConfig {
+fn authenticator_config(name: &str, pin_retries: u8) -> AuthenticatorConfig {
     AuthenticatorConfig::builder()
         .aaguid(*b"skagent-testkey!")
         .options(
@@ -257,7 +268,7 @@ fn authenticator_config(name: &str) -> AuthenticatorConfig {
         .algorithms(ALGORITHMS.to_vec())
         .force_resident_keys(false)
         .max_credentials(25)
-        .max_pin_retries(8)
+        .max_pin_retries(pin_retries)
         .device_name(name.to_owned())
         .build()
 }
@@ -328,6 +339,8 @@ struct CborHandler {
     device: Rc<Port>,
     /// `--unplugged-file`: looked at while waiting for a touch too.
     unplugged_file: Option<PathBuf>,
+    /// `--deny-pairing-file` doesn't affect assertions for any other RP.
+    deny_pairing_file: Option<PathBuf>,
     /// `--tamper-file`.
     tamper_file: Option<PathBuf>,
     /// `--state-file`.
@@ -456,7 +469,13 @@ impl CborHandler {
             }
         };
         match requirement {
-            TouchRequirement::None => self.forward(data),
+            TouchRequirement::Pairing
+                if self.deny_pairing_file.as_deref().is_some_and(Path::exists) =>
+            {
+                tracing::info!("refused silent pairing proof");
+                Ok(vec![STATUS_OPERATION_DENIED])
+            }
+            TouchRequirement::Pairing | TouchRequirement::None => self.forward(data),
             TouchRequirement::UpRequired => {
                 tracing::info!("refused hmac-secret without a touch");
                 Ok(vec![STATUS_UP_REQUIRED])

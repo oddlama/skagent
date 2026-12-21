@@ -57,6 +57,30 @@ fn assertions_need_a_touch_after_success_unless_up_is_false() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn only_silent_pairing_assertions_are_subject_to_the_pairing_fault() -> Result<()> {
+    let pairing = |up| {
+        request(
+            0x02,
+            vec![
+                (
+                    Value::Integer(1.into()),
+                    Value::Text("skagent:pairing".to_owned()),
+                ),
+                (Value::Integer(5.into()), options(Some(up))),
+            ],
+        )
+    };
+    ensure!(touch_requirement(&pairing(false)?)? == TouchRequirement::Pairing);
+    ensure!(matches!(
+        touch_requirement(&pairing(true)?)?,
+        TouchRequirement::AfterSuccess { .. }
+    ));
+    ensure!(touch_requirement(&get_assertion(Some(false))?)? == TouchRequirement::None);
+    ensure!(touch_requirement(&derivation(Some(false))?)? == TouchRequirement::UpRequired);
+    Ok(())
+}
+
 /// A `getAssertion` that asks for the hmac-secret extension.
 fn derivation(up: Option<bool>) -> Result<Vec<u8>> {
     let extensions = Value::Map(vec![(

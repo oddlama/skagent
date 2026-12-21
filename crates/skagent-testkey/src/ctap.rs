@@ -62,6 +62,9 @@ pub const STATUS_UP_REQUIRED: u8 = 0x3b;
 pub enum TouchRequirement {
     /// No touch.
     None,
+    /// A silent pairing proof. The VM can refuse just these requests
+    /// without changing the attachment or its PIN state.
+    Pairing,
     /// hmac-secret with `up=false`: refused with [`STATUS_UP_REQUIRED`],
     /// without running the request.
     UpRequired,
@@ -119,6 +122,10 @@ pub fn touch_requirement(request: &[u8]) -> Result<TouchRequirement> {
                     });
                 return Ok(if derives {
                     TouchRequirement::UpRequired
+                } else if lookup(&parameters, GET_ASSERTION_RP_ID).and_then(Value::as_text)
+                    == Some("skagent:pairing")
+                {
+                    TouchRequirement::Pairing
                 } else {
                     TouchRequirement::None
                 });
