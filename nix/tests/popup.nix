@@ -31,7 +31,11 @@
 # (`replug`'s steps on one fuse), the PIN asked again with the tries left
 # (`mistake` with `replugged`). The fake popup says `LEAVE` when it leaves
 # after a cancel, `CANCEL` with requests in line, and holds a touch's cancel
-# while `hold-touch` exists.
+# while `hold-touch` exists. A refused pairing proof on an unchanged
+# attachment, proof after PIN expiry, retry after a transient placement failure, duplicate proofs
+# from a second virtual key restored from the first one's state, and a
+# permanently blocked PIN on a disposable one-retry fixture. No physical
+# devices or PIN lockout experiments in the hardware check.
 {
   pkgs,
   package,
@@ -48,6 +52,8 @@ let
   unpluggedFile = "/run/testkey-unplugged";
   otherUnpluggedFile = "/run/testkey-other-unplugged";
   popupLog = "${dir}/log";
+  keyState = "/run/popup-virtual-key.state";
+  denyProof = "/run/popup-deny-pairing";
   agent =
     unit: popup:
     "systemd-run --unit ${unit} --uid alice --setenv SKAGENT_TEST_POPUP_DIR=${dir}"
@@ -101,6 +107,9 @@ pkgs.testers.runNixOSTest {
 
     def touch() -> None:
         machine.succeed("touch ${touchFile}")
+
+    def proofs() -> int:
+        return journal("skagent").count("verified a fresh pairing challenge before PIN use")
 
     def tries() -> str:
         device = machine.succeed("fido2-token -L | grep -F 'popup key' | cut -d: -f1").strip()
@@ -163,8 +172,10 @@ pkgs.testers.runNixOSTest {
         "systemd-run --unit testkey --setenv SKAGENT_TESTKEY_PIN=${pin}"
         " ${testkey}/bin/skagent-testkey --touch file --touch-file ${touchFile}"
         " --name 'popup key' --serial 12345678 --unplugged-file ${unpluggedFile}"
+        " --state-file ${keyState} --deny-pairing-file ${denyProof}"
     )
-    machine.wait_until_succeeds("fido2-token -L | grep -F 'popup key' >/dev/null")
+    # The node may be visible to root before udev makes it usable by alice.
+    retry(lambda _last_try: "popup key" in alice("fido2-token -L")[1], timeout_seconds=30)
 
     with subtest("set up a key, its names and the agent with a popup"):
         touch()
@@ -242,13 +253,33 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a cached PIN goes straight to the touch after a fresh proof"):
         mark = len(popup_log())
-        proof = "verified a fresh pairing challenge before PIN use"
-        prior = journal("skagent").count(proof)
+        prior = proofs()
         touch()
         sign_ok()
         closed()
-        assert journal("skagent").count(proof) == prior + 1
+        assert proofs() == prior + 1
         assert names(mark) == ["finding", "touch", "signed"], names(mark)
+
+    with subtest("cached placement and a cached PIN do not excuse a refused proof on the same handle"):
+        # No replug. This would sign if routing's remembered placement alone sufficed.
+        mark = len(popup_log())
+        prior, requested = proofs(), touches()
+        reads = journal("skagent").count("read the PIN retry counter")
+        machine.succeed("touch ${denyProof}")
+        status, out = sign()
+        assert status != 0, out
+        closed()
+        assert names(mark) == ["finding", "failed"], names(mark)
+        assert shown(mark)[-1]["reason"] == "unrecognized", shown(mark)
+        assert "refused silent pairing proof" in journal("testkey")
+        assert journal("skagent").count("read the PIN retry counter") == reads
+        assert (proofs(), touches()) == (prior, requested)
+        machine.fail("test -e /home/alice/msg.sig")
+        machine.succeed("rm ${denyProof}")
+        touch()
+        sign_ok()
+        closed()
+        assert proofs() == prior + 1 and touches() == requested + 1
 
     with subtest("a popup that shows nothing: the key isn't asked, the request fails, the popup is replaced"):
         # It takes the states and nobody sees them, like a popup whose window
@@ -281,9 +312,11 @@ pkgs.testers.runNixOSTest {
         alice_ok("XDG_RUNTIME_DIR=${dir} skagent forget")
         alice_ok("echo 000000 > ${dir}/answers")
         mark = len(popup_log())
+        prior = proofs()
         touch()
         sign_ok()
         closed()
+        assert proofs() == prior + 2, "the second PIN attempt didn't get its own proof"
         assert names(mark) == ["finding", "pin", "pin", "touch", "signed"], names(mark)
         first, again = shown(mark)[1:3]
         assert first["mistake"] is None and again["mistake"] == {"tries_left": 7}, (first, again)
@@ -294,6 +327,7 @@ pkgs.testers.runNixOSTest {
         alice_ok("XDG_RUNTIME_DIR=${dir} skagent forget")
         alice_ok("printf '000000\\n000000\\n000000\\n' > ${dir}/answers")
         mark = len(popup_log())
+        prior = proofs()
         touch()
         start_sign("reinserted")
 
@@ -307,6 +341,7 @@ pkgs.testers.runNixOSTest {
         plug_in("popup key", "${unpluggedFile}")
         finished("reinserted")
         closed()
+        assert proofs() == prior + 4, "one proof per PIN attempt, including the reinserted key"
         assert names(mark) == ["finding", "pin", "pin", "pin", "replug", "replug", "pin", "touch", "signed"], names(mark)
         steps = [(state["step"], state["wait"]["total_ms"]) for state in replugs()]
         assert [step for step, _ in steps] == ["unplug", "plug-in"], steps
@@ -322,9 +357,11 @@ pkgs.testers.runNixOSTest {
         alice_ok("XDG_RUNTIME_DIR=${dir} skagent forget")
         alice_ok("touch ${dir}/cancel-pin")
         mark = len(popup_log())
+        prior = proofs()
         status, out = sign()
         assert status != 0, out
         closed()
+        assert proofs() == prior + 1
         assert names(mark) == ["finding", "pin"], names(mark)
         assert "cancelled in the popup" in journal("skagent")
         assert "pin retries: 8" in tries()
@@ -534,10 +571,12 @@ pkgs.testers.runNixOSTest {
         assert alice_ok("stat -c %a ~/.local/state/skagent/default/bindings.toml").strip() == "600"
         machine.succeed("systemctl stop skagent")
         machine.wait_until_fails("test -e ${socket}")
-        machine.succeed("${agent "skagent" "/run/current-system/sw/bin/fake-popup"}")
+        # --no-pairing suppresses new enrollment, never existing proof checks.
+        machine.succeed("${agent "skagent" "/run/current-system/sw/bin/fake-popup"} --no-pairing --pin-lifetime 5s")
         machine.wait_for_file("${socket}")
         alice_ok("SSH_AUTH_SOCK=${socket} ssh-add ~/id_sk")
         mark = len(popup_log())
+        prior = proofs()
         start_sign("remembered")
         retry(lambda _last_try: "no-key" in names(mark), timeout_seconds=10)
         assert shown(mark)[1]["security_key"] == desk, shown(mark)
@@ -546,6 +585,69 @@ pkgs.testers.runNixOSTest {
         finished("remembered")
         closed()
         assert names(mark) == ["finding", "no-key", "pin", "touch", "signed"], names(mark)
+        assert proofs() == prior + 1
+
+    with subtest("expiring the PIN keeps the pairing but doesn't authorize the next attempt"):
+        def desk_has_pin() -> bool:
+            inventory = json.loads(alice_ok("XDG_RUNTIME_DIR=${dir} skagent status --json 2>/dev/null"))
+            record, = [item for device in inventory["security_keys"] for item in device["ssh_keys"]
+                       if item["fingerprint"] == fingerprint]
+            return record["pin_kept_until"] is not None
+
+        assert desk_has_pin()
+        retry(lambda _last_try: not desk_has_pin(), timeout_seconds=15)
+        mark, prior = len(popup_log()), proofs()
+        touch()
+        sign_ok()
+        closed()
+        assert names(mark) == ["finding", "pin", "touch", "signed"], names(mark)
+        assert proofs() == prior + 1
+
+    with subtest("a transient proof failure neither authorizes the PIN nor poisons the next placement"):
+        unplug("popup key", "${unpluggedFile}")
+        refused = journal("testkey").count("refused silent pairing proof")
+        machine.succeed("touch ${denyProof}")
+        plug_in("popup key", "${unpluggedFile}")
+        mark = len(popup_log())
+        alice_ok("touch ${dir}/cancel-wait")
+        status, out = sign()
+        assert status != 0, out
+        closed()
+        assert names(mark) == ["finding", "wrong-key"], names(mark)
+        assert journal("testkey").count("refused silent pairing proof") > refused
+        alice_ok("rm ${dir}/cancel-wait")
+        machine.succeed("rm ${denyProof}")
+        mark = len(popup_log())
+        touch()
+        sign_ok()
+        closed()
+        assert names(mark) == ["finding", "pin", "touch", "signed"], names(mark)
+
+    with subtest("two attachments proving the remembered pairing are ambiguous, not a selection prompt"):
+        unplug("popup key", "${unpluggedFile}")
+        # Copy while unplugged. This is a deliberate duplicate of the VM fixture,
+        # not the independent credentials used for recovery tests.
+        machine.succeed("cp ${keyState} /run/twin.state")
+        machine.succeed(
+            "systemd-run --unit twin --setenv SKAGENT_TESTKEY_PIN=${pin}"
+            " ${testkey}/bin/skagent-testkey --state-file /run/twin.state --name twin --serial 12345678"
+        )
+        machine.wait_until_succeeds("fido2-token -L | grep -F twin >/dev/null")
+        plug_in("popup key", "${unpluggedFile}")
+        mark = len(popup_log())
+        prior, requested = proofs(), touches()
+        status, out = sign()
+        assert status != 0, out
+        closed()
+        assert names(mark) == ["finding", "failed"], names(mark)
+        assert shown(mark)[-1]["reason"] == "duplicate", shown(mark)
+        assert (proofs(), touches()) == (prior, requested)
+        assert "touch requested" not in journal("twin")
+        machine.succeed("systemctl stop twin")
+        machine.wait_until_fails("fido2-token -L | grep -F twin >/dev/null")
+        touch()
+        sign_ok()
+        closed()
         plug_in("other key", "${otherUnpluggedFile}")
 
     with subtest("on another machine, the pairing is found without a touch"):
@@ -756,6 +858,38 @@ pkgs.testers.runNixOSTest {
         closed()
         assert names(mark) == ["finding", "pin", "failed"], names(mark)
         assert shown(mark)[-1]["reason"] == "unplugged", shown(mark)
+
+    with subtest("a permanent PIN block survives reinsertion and never prompts for another PIN"):
+        # Only the disposable virtual key starts with one try. Reuse its saved
+        # credentials, so the agent still has to verify the known pairing.
+        machine.succeed(
+            "systemd-run --unit last-try --setenv SKAGENT_TESTKEY_PIN=${pin}"
+            " ${testkey}/bin/skagent-testkey --name 'popup key' --serial 12345678 --pin-retries 1"
+            " --state-file ${keyState} --unplugged-file ${unpluggedFile}"
+        )
+        machine.wait_until_succeeds("fido2-token -L | grep -F 'popup key' >/dev/null")
+        assert "pin retries: 1" in tries()
+        alice_ok("echo 000000 > ${dir}/answers")
+        mark = len(popup_log())
+        status, out = sign()
+        assert status != 0, out
+        retry(lambda _last_try: "locked" in names(mark), timeout_seconds=10)
+        assert names(mark) == ["finding", "pin", "locked"], names(mark)
+        assert shown(mark)[-1]["security_key"] == desk, shown(mark)
+        assert "pin retries: 0" in tries()
+        unplug("popup key", "${unpluggedFile}")
+        plug_in("popup key", "${unpluggedFile}")
+        assert "pin retries: 0" in tries()
+        for action in ("sign", "load", "ssh new", "age new"):
+            mark = len(popup_log())
+            status, out = sign() if action == "sign" else alice(f"XDG_RUNTIME_DIR=${dir} skagent {action}")
+            assert status != 0, (action, out)
+            retry(lambda _last_try: "locked" in names(mark), timeout_seconds=10)
+            assert set(names(mark)) <= {"finding", "locked"}, (action, names(mark))
+        assert "touch requested" not in journal("last-try")
+        machine.fail("test -e /home/alice/msg.sig")
+        machine.succeed("systemctl stop last-try")
+        machine.wait_until_fails("fido2-token -L | grep -F 'popup key' >/dev/null")
 
     with subtest("a popup that fails to start fails the request, not the agent"):
         machine.succeed("systemctl stop skagent")

@@ -41,6 +41,10 @@ While a request waits for a touch, the test key keeps reading its uhid device: `
 
 A real key that refused three wrong PINs in a row (`PIN_AUTH_BLOCKED`) takes PINs again once it was unplugged and plugged back in: the count in a row lives in RAM, the tries left (`pinRetries`) persist. soft-fido2 0.17 keeps the count in a private field of its authenticator (`pin_consecutive_failures`) and offers no way to clear it alone; `set_pin` would also refill the tries. So the test key keeps its PIN state in memory (`PinStorageCallbacks`), and when `--unplugged-file` goes it builds a new authenticator on the same credentials that loads that state: the tries left as they were, the count in a row at zero. Until the first PIN attempt nothing is saved yet, and the new authenticator takes the PIN from the command line as the first did. A restart of the process still starts with all tries.
 
+### Refusing a pairing proof
+
+`--deny-pairing-file` makes the virtual key answer a silent assertion of `skagent:pairing` with `OPERATION_DENIED` while that file exists. It doesn't unplug, change credentials or touch the PIN state. This distinguishes a cached placement from authorization on the current handle. An error during placement is retryable; an error at the PIN boundary must end the attempt. `vm-popup` also puts two copies of one fixture on the bus to test ambiguity. The SSH and age recovery tests use independent fixtures, not copies.
+
 ### credential management listing workaround
 
 soft-fido2 0.17's `enumerateCredentialsBegin/GetNextCredential` responses carry user and credential id, but not `publicKey` (0x08) or `credProtect` (0x0A), although both keys are defined in `credential_management.rs`. libfido2 then reports key type 0, and OpenSSH skips the credential:
@@ -70,4 +74,4 @@ It keeps one `cred_random` per credential, where CTAP 2.1 has one for requests w
 
 ### PIN
 
-`Authenticator::set_pin_hash(sha256(pin))` presets the PIN for the next authenticator created, so the key starts with a known PIN (`--pin` / `SKAGENT_TESTKEY_PIN`). Retries are 8, like a YubiKey. State lives in memory; restarting the key resets everything.
+`Authenticator::set_pin_hash(sha256(pin))` presets the PIN for the next authenticator created, so the key starts with a known PIN (`--pin` / `SKAGENT_TESTKEY_PIN`). The default budget is eight. `--pin-retries` sets the virtual fixture's maximum (1–8), not the budget of a physical key. A restart resets the PIN state, even with `--state-file`; a replug does not. `vm-popup` uses a one-try fixture to observe `PIN_BLOCKED` after one simulated typo, then verifies that zero tries survive reinsertion. This differs from the temporary block above. `vm-fido-check` starts a fixture at three and requires the runner to refuse it without asking for the PIN or using a try.
