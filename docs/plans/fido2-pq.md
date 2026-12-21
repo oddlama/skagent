@@ -7,8 +7,14 @@ The original goals below are checked off only where supported by evidence.
 
 - **Pairing**: [decision and limits](../research/fido-pq.md#pin-attempts).
   Fresh silent proof per known PIN attempt, not per CTAP exchange. Rust
-  binding tests and `vm-popup` cover conflicts, proof on cache hit, refusal
-  and replug. Real-device latency remains unmeasured.
+  binding tests and `vm-popup` cover conflicts, duplicate and transient
+  proofs, cache hits, expiry, retry, cancellation, replug and restart with
+  `--no-pairing`. `vm-ssh-derived` exercises refusal on the same attachment
+  across derived signatures, confirmation, load, creation, recovery and age
+  decryption. As a negative control, `6eaff89` failed the cached-PIN refusal
+  scenario even without the proof-count assertion: it reached `touch` and
+  timed out instead of stopping at `failed`. Real-device latency remains
+  unmeasured.
 - **Hardware PQ**: [profile matrix and recheck triggers](../research/fido-pq.md).
   No hardware PQ operation is enabled. No new physical run. Revisit with
   documented FIDO operations, stock verifier support and a test device.
@@ -23,10 +29,22 @@ The original goals below are checked off only where supported by evidence.
   `tests/inventory_tools.rs`. `vm-fido-check` runs the [conformance tool](../research/conformance.md)
   including manual scenarios and an injected discrepancy. Physical comparisons
   and additional firmware profiles remain open. No lockout test on hardware.
-- **Remaining coverage**: real hardware, latency, non-YubiKey profiles, full
-  pairing failure matrix, permanent PIN-block simulation, separate 87 visual
-  and automation coverage, and a recovery rehearsal with independent tokens.
-  The tests don't constitute a cryptographic or hardware review.
+- **Virtual-only faults**: `vm-popup` distinguishes temporary and persistent
+  PIN blocks. `vm-fido-check` refuses a low retry count before any prompt;
+  its public report still says `lockout: not-run`.
+- **Automation**: `vm-ssh-batch-mldsa87` repeats the batch scenarios with
+  upstream OpenSSH. `vm-ssh-mldsa87` also checks Git-signed commits, a
+  detached unlock and a configured key's transition from unchecked to
+  verified. `home-manager-options` checks a full public line. Popup card
+  tests and the light/dark `key-87` and `key-87-details` variants cover
+  the badge and algorithm name.
+- **Independent recovery**: `vm-ssh-mldsa87` and `vm-age-any-of` rehearse
+  recovery from empty state with two independent virtual devices, only one
+  connected at a time. A copy of one device's state is used for the duplicate
+  pairing refusal only, not as evidence of a working backup.
+- **Remaining validation**: real hardware, latency, non-YubiKey profiles,
+  physical recovery and independent review. The automated checks don't
+  constitute a cryptographic or hardware review.
 
 A user should be able to choose a key for a particular service, tell what
 stays on the security key, try the new login without falling back to an old
@@ -98,7 +116,7 @@ SSHSIG verification (including Git) is not sshd's presence policy.
   Checking the signed derivation and expected public key protects integrity,
   not confidentiality of an earlier PIN exchange. See [USB](../ssh-derived.md#usb).
 
-- [ ] Trace typed and cached PIN use through signing, confirmation, load,
+- [x] Trace typed and cached PIN use through signing, confirmation, load,
   enrollment, recovery, age and standalone use. Pin the above behavior in
   `tests/bindings.rs` and VM tests, including proof counts, restart, replug,
   cache expiry, unknown/duplicate devices and cancellation. Correct overly
@@ -154,7 +172,7 @@ SSHSIG verification (including Git) is not sshd's presence policy.
   `crypto` enables `p384`. A temporary adaptation of the destination test
   verified a synthetic 87 binding and constrained login. It wasn't a stock
   OpenSSH interoperability test and isn't committed coverage.
-- [ ] Parameterize `crates/skagent/tests/destination.rs` for both algorithms:
+- [x] Parameterize `crates/skagent/tests/destination.rs` for both algorithms:
   valid binds, wrong session/key, each component required, malformed and
   trailing data, mixed hops, sticky failure, `known_hosts`, naming and
   destination constraints. Keep the existing ML-DSA-44 coverage.
@@ -193,11 +211,12 @@ slot per derived key and no change to earlier keys.
   `MAX_IDENTITY_BYTES` and preflight accounting, test mixed listings at the
   224 KiB derived and 256 KiB agent boundaries, and keep the 256-record
   recovery limit including removals. Check status, files and control frames.
-- [ ] Cover CLI, wizard and printed command, configuration and Home Manager,
+- [x] Cover CLI, wizard and printed command, configuration and Home Manager,
   `skagent load`, Git selection, `status --json`, popup kind and Details.
-  Replace 44-only PQ checks with a property of the type. Both new and old
-  keys work with destinations, batches, unlocks, detached mode, explicit
-  forwarding policies, portable recovery and both TPM modes.
+  Replace 44-only PQ checks with a property of the type. Exercise destinations,
+  batches, unlocks, detached mode, forwarding and portable recovery. The
+  explicit forwarding policy tests exercise the shared implementation;
+  both TPM modes for 87 use stand-in TPM vectors, not physical hardware.
 - [x] Exercise `ssh-add -l/-L`, actual login, `ssh-keygen -Y sign/verify`,
   forwarded login, wrong key, missing touch, removal, restart and fresh
   recovery in `vm-ssh-post-quantum` and the related VM suites. Vary user and
@@ -318,7 +337,7 @@ slot per derived key and no change to earlier keys.
   Mark it as recovery metadata, **not** an `authorized_keys` bundle. Treat
   labels and machine associations as private. Preserve trustworthy copies
   off-host; never overwrite an existing backup silently. No bulk reactivation.
-- [ ] Test recovery on an empty instance and after removal, corrupted or
+- [x] Test recovery on an empty instance and after removal, corrupted or
   unreadable state, wrong token, changed PCR, cleared TPM and missing public
   reference. Check the original fingerprint and a real signature. Restore
   destination policy before use. Verify a backup age recipient separately
