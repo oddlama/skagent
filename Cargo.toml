@@ -72,9 +72,10 @@ soft-fido2-transport = "0.17"
 # Back to a release once there is one after 0.6.0.
 ssh-agent-lib = { git = "https://github.com/wiktor-k/ssh-agent-lib", rev = "5553eaa37e4a801fddd5ad629a833326407066fd" }
 # The ssh-key ssh-agent-lib uses, named for its features alone: OpenSSH's
-# ssh-mldsa44-ed25519 keys, signatures and host keys.
+# composite keys, signatures and host keys (both algorithms explicitly).
 ssh-key = { version = "0.7", default-features = false, features = [
   "mldsa44-ed25519",
+  "mldsa87-p384",
 ] }
 subtle = "2"
 tempfile = "3"

@@ -39,8 +39,25 @@ impl Host {
         }
     }
 
-    /// With OpenSSH 10's post-quantum host key, `ssh-mldsa44-ed25519`.
-    fn post_quantum(name: &'static str, seed: u8) -> Result<Self> {
+    /// A synthetic host for either composite algorithm.
+    fn post_quantum(name: &'static str, seed: u8, algo: &Algorithm) -> Result<Self> {
+        if *algo == Algorithm::MlDsa87P384 {
+            use ssh_agent_lib::ssh_encoding::{Decode, Decoder};
+            use ssh_agent_lib::ssh_key::private::{MlDsa87P384Keypair, MlDsa87P384PrivateKey};
+            let mut wire = Vec::new();
+            84_u32.encode(&mut wire)?;
+            wire.extend_from_slice(&[seed; 32]);
+            vec![seed; 48].encode(&mut wire)?;
+            let pair = MlDsa87P384Keypair::from(MlDsa87P384PrivateKey::decode(
+                &mut Decoder::from_bytes(&wire)?,
+            )?);
+            return Ok(Self {
+                name,
+                key: KeyData::MlDsa87P384(pair.as_ref().clone()),
+                keypair: KeypairData::MlDsa87P384(pair),
+            });
+        }
+        ensure!(*algo == Algorithm::MlDsa44Ed25519);
         let keypair = MlDsa44Ed25519Keypair::from_seed(&[seed; 64])?;
         Ok(Self {
             name,
@@ -795,25 +812,27 @@ fn bind_with(
     Ok(details)
 }
 
-/// OpenSSH 10's post-quantum host key (`ssh-mldsa44-ed25519`): a session
-/// bound to one is verified like any other, and both halves of the
-/// composite signature have to hold.
 #[test]
 fn bindings_to_post_quantum_host_keys_are_verified() -> Result<()> {
-    let (jump, other) = (
-        Host::post_quantum("jump", 1)?,
-        Host::post_quantum("other", 2)?,
-    );
+    for algo in [Algorithm::MlDsa44Ed25519, Algorithm::MlDsa87P384] {
+        let jump = Host::post_quantum("jump", 1, &algo)?;
+        let other = Host::post_quantum("other", 2, &algo)?;
+        verify_composite_binding(&jump, &other)?;
+        constrained_login(&jump, &other)?;
+    }
+    Ok(())
+}
+
+fn verify_composite_binding(jump: &Host, other: &Host) -> Result<()> {
     let key = jump.key();
     let signature: Signature = jump.keypair.try_sign(b"session")?;
-    ensure!(signature.algorithm() == Algorithm::MlDsa44Ed25519);
+    let algorithm = key.algorithm();
+    ensure!(signature.algorithm() == algorithm);
+    let name = algorithm.as_str();
     let whole = signature.as_bytes();
     ensure!(
-        SessionBindings::default().bind(&bind_with(
-            &key,
-            b"session",
-            ("ssh-mldsa44-ed25519", whole)
-        )?)? == Bound::New { forwarding: false },
+        SessionBindings::default().bind(&bind_with(&key, b"session", (name, whole))?)?
+            == Bound::New { forwarding: false },
         "the same request, encoded by hand"
     );
 
@@ -827,7 +846,10 @@ fn bindings_to_post_quantum_host_keys_are_verified() -> Result<()> {
     };
     for (what, bytes) in [
         ("its ML-DSA half", flipped(100)),
-        ("its Ed25519 half", flipped(whole.len().saturating_sub(10))),
+        (
+            "its classical half",
+            flipped(whole.len().saturating_sub(10)),
+        ),
         (
             "cut short",
             whole
@@ -838,39 +860,34 @@ fn bindings_to_post_quantum_host_keys_are_verified() -> Result<()> {
     ] {
         ensure!(
             SessionBindings::default()
-                .bind(&bind_with(
-                    &key,
-                    b"session",
-                    ("ssh-mldsa44-ed25519", &bytes)
-                )?)
+                .bind(&bind_with(&key, b"session", (name, &bytes))?)
                 .is_err(),
             "a signature with {what} accepted"
         );
     }
-    // The Ed25519 half alone, as an ssh-ed25519 signature: it signs the
-    // composite's message, not the session ID, and isn't the key's type.
-    let ed25519_half = whole.get(2420..).context("no Ed25519 half")?;
+    let (length, classical) = if algorithm == Algorithm::MlDsa87P384 {
+        (4627, "ecdsa-sha2-nistp384")
+    } else {
+        (2420, "ssh-ed25519")
+    };
+    let half = whole.get(length..).context("no classical half")?;
     ensure!(
         SessionBindings::default()
-            .bind(&bind_with(&key, b"session", ("ssh-ed25519", ed25519_half))?)
+            .bind(&bind_with(&key, b"session", (classical, half))?)
             .is_err(),
-        "the Ed25519 half alone accepted"
+        "the classical half alone accepted"
     );
     // Another post-quantum host's signature, and one over another session.
     let theirs: Signature = other.keypair.try_sign(b"session")?;
     ensure!(
         SessionBindings::default()
-            .bind(&bind_with(
-                &key,
-                b"session",
-                ("ssh-mldsa44-ed25519", theirs.as_bytes())
-            )?)
+            .bind(&bind_with(&key, b"session", (name, theirs.as_bytes()))?)
             .is_err(),
         "another host's signature accepted"
     );
     ensure!(
         SessionBindings::default()
-            .bind(&bind_with(&key, b"other", ("ssh-mldsa44-ed25519", whole))?)
+            .bind(&bind_with(&key, b"other", (name, whole))?)
             .is_err(),
         "a signature over another session accepted"
     );
@@ -879,14 +896,9 @@ fn bindings_to_post_quantum_host_keys_are_verified() -> Result<()> {
 
 /// A key constrained to a host with a post-quantum host key signs logins
 /// into it, and nowhere else.
-#[test]
-fn a_key_constrained_to_a_post_quantum_host_signs_its_logins() -> Result<()> {
-    let (jump, other) = (
-        Host::post_quantum("jump", 1)?,
-        Host::post_quantum("other", 2)?,
-    );
+fn constrained_login(jump: &Host, other: &Host) -> Result<()> {
     let user = user_key();
-    let only_jump = constraints(&[(None, &jump, "")])?;
+    let only_jump = constraints(&[(None, jump, "")])?;
     let mut direct = SessionBindings::default();
     direct.bind(&jump.bind(b"s1", false)?)?;
     let purpose = authorize_signature(
