@@ -476,6 +476,17 @@
                   toolchain = (inputs.nci.inputs.rust-overlay.lib.mkRustBin { } pkgs).stable.${release}.minimal;
                   command = "cargo check --workspace --all-targets --locked --offline";
                 };
+              # Check features in isolation: the agent enables Tokio I/O; core must not.
+              core-features = cargoCommand {
+                name = "core-features";
+                toolchain = config.nci.toolchains.mkBuild pkgs;
+                command = ''
+                  cargo tree -p skagent-core --edges normal,features --prefix none --locked --offline > graph
+                  grep -Fx 'tokio feature "sync"' graph
+                  if grep '^tokio feature ' graph | grep -v '^tokio feature "sync"'; then exit 1; fi
+                  if grep -E '^(skagent|skagent-(fido|fds|tpm)|ssh-agent-lib|zbus) v' graph; then exit 1; fi
+                '';
+              };
               # The documentation `cargo doc` makes of every crate, without a
               # warning: no link that is broken or leads to a private item.
               docs = cargoCommand {

@@ -2231,6 +2231,7 @@ dependencies = [
  "skagent-age",
  "skagent-secret",
  "ssh-key",
+ "syn 2.0.119",
  "tokio",
  "tracing",
  "zeroize",
