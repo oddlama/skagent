@@ -303,7 +303,7 @@ pkgs.testers.runNixOSTest {
         status, out = decrypt("age", "~/age.age", "-j skagent")
         assert (status, out.strip()) == (0, "from-age"), out
         expect(before, 0, 1, "the identity at hand")
-        assert journal("skagent").count("agent: decrypted") == 7
+        assert journal("skagent").count("decrypted identity=") == 7
 
     with subtest("a request through agenix-rekey's wrapper is shown to come from what ran the wrapper"):
         # As agenix-rekey has it: rage is started by a script called
