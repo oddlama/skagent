@@ -409,15 +409,14 @@ fn age(runtime: &tokio::runtime::Runtime, command: AgeCommand) -> Result<()> {
 /// stdout.
 fn check_config(args: &CheckConfigArgs) -> Result<()> {
     let (path, required) = serve::config_path(args.config.as_deref())?;
-    if !required && !path.exists() {
+    let Some(config) = Config::read(&path, required)? else {
         return writeln!(
             io::stdout(),
             "No configuration at {}; skagent uses its defaults.",
             path.display()
         )
         .context("writing the check's result");
-    }
-    let config = Config::load(&path, true)?;
+    };
     let mut stderr = io::stderr().lock();
     for warning in config.warnings() {
         writeln!(stderr, "{} {warning}", output::warning_label())

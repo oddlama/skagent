@@ -73,6 +73,7 @@ const PAIRING_NAME_BYTES: usize = 8;
 /// The parsed configuration.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Config {
+    derived: Vec<ConfiguredDerived>,
     keys: BTreeMap<String, KeyConfig>,
     security_keys: BTreeMap<u32, SecurityKeyConfig>,
     /// By the name of their pairing (`pairing-…`).
@@ -226,20 +227,13 @@ impl Config {
     /// or out of range.
     pub fn parse(text: &str) -> Result<Self> {
         let raw: RawConfig = toml::from_str(text).context("parsing the configuration")?;
-        let mut descriptors = Vec::new();
+        let mut derived: Vec<ConfiguredDerived> = Vec::new();
         let mut destinations = BTreeMap::new();
         for (fingerprint, key) in &raw.keys {
             check_fingerprint(fingerprint)?;
-            if let Some(emoji) = &key.emoji {
-                check_text(emoji, MAX_EMOJI_CHARS)
-                    .with_context(|| format!("the emoji of key {fingerprint}"))?;
-            }
-            if let Some(label) = &key.label {
-                check_text(label, MAX_NAME_CHARS)
-                    .with_context(|| format!("the label of key {fingerprint}"))?;
-            }
+            Self::check_key_text(fingerprint, key)?;
             if let Some(line) = &key.derived {
-                let named = configured_derived(line, None)
+                let named = configured_derived(line, key.security_key.as_deref())
                     .with_context(|| format!("the derived key of {fingerprint}"))?;
                 ensure!(
                     named.fingerprint == *fingerprint,
@@ -247,14 +241,16 @@ impl Config {
                     named.fingerprint
                 );
                 ensure!(
-                    !descriptors.contains(&named.descriptor),
+                    !derived
+                        .iter()
+                        .any(|entry| entry.descriptor == named.descriptor),
                     "two derived keys are derived by {}",
                     named.descriptor
                 );
                 if let Some(problem) = inapplicable(named.descriptor.policy, key) {
                     bail!("key {fingerprint}: {problem}");
                 }
-                descriptors.push(named.descriptor);
+                derived.push(named);
             }
             if let Some(named) = &key.destinations {
                 ensure!(
@@ -315,6 +311,7 @@ impl Config {
         }
         let (style, warnings) = Style::from_table(&raw.popup);
         Ok(Self {
+            derived,
             keys: raw.keys,
             security_keys,
             paired,
@@ -322,6 +319,18 @@ impl Config {
             style,
             warnings,
         })
+    }
+
+    fn check_key_text(fingerprint: &str, key: &KeyConfig) -> Result<()> {
+        if let Some(emoji) = &key.emoji {
+            check_text(emoji, MAX_EMOJI_CHARS)
+                .with_context(|| format!("the emoji of key {fingerprint}"))?;
+        }
+        if let Some(label) = &key.label {
+            check_text(label, MAX_NAME_CHARS)
+                .with_context(|| format!("the label of key {fingerprint}"))?;
+        }
+        Ok(())
     }
 
     /// How the popup looks.
@@ -345,17 +354,27 @@ impl Config {
     /// Returns an error if the file can't be read (or is missing and
     /// `required`), or doesn't parse.
     pub fn load(path: &Path, required: bool) -> Result<Self> {
+        Ok(Self::read(path, required)?.unwrap_or_default())
+    }
+
+    /// Reads once, distinguishing absence of an optional file from an I/O error.
+    ///
+    /// # Errors
+    /// Fails for missing required files, unreadable files and invalid settings.
+    pub fn read(path: &Path, required: bool) -> Result<Option<Self>> {
         let text = match fs::read_to_string(path) {
             Ok(text) => text,
             Err(error) if error.kind() == io::ErrorKind::NotFound && !required => {
-                return Ok(Self::default());
+                return Ok(None);
             }
             Err(error) => {
                 return Err(error)
                     .with_context(|| format!("reading the configuration {}", path.display()));
             }
         };
-        Self::parse(&text).with_context(|| format!("in the configuration {}", path.display()))
+        Self::parse(&text)
+            .map(Some)
+            .with_context(|| format!("in the configuration {}", path.display()))
     }
 
     /// How the key with `fingerprint` (`SHA256:…`) is shown, if configured.
@@ -368,12 +387,7 @@ impl Config {
     /// fingerprints. Each was checked when the file was read.
     #[must_use]
     pub fn derived_keys(&self) -> Vec<ConfiguredDerived> {
-        self.keys
-            .values()
-            .filter_map(|key| {
-                configured_derived(key.derived.as_deref()?, key.security_key.as_deref()).ok()
-            })
-            .collect()
+        self.derived.clone()
     }
 
     /// The destinations of the derived keys the configuration constrains,
@@ -389,9 +403,10 @@ impl Config {
         &self,
         descriptor: &crate::derived::descriptor::Descriptor,
     ) -> Option<ConfiguredDerived> {
-        self.derived_keys()
-            .into_iter()
+        self.derived
+            .iter()
             .find(|named| named.descriptor == *descriptor)
+            .cloned()
     }
 
     /// The label of the key with `fingerprint`, if configured.
