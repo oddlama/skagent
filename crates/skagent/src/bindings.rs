@@ -491,6 +491,38 @@ impl Bindings {
             .find_map(|binding| binding.pairing.as_ref())
     }
 
+    /// The proof required before a PIN attempt. A serial may require a proof
+    /// even during discovery, but cannot supply it. Neither an unbound request
+    /// nor a cached placement proof can waive an existing pairing.
+    ///
+    /// # Errors
+    /// Refuses conflicting expectations rather than choosing a pairing.
+    pub fn expected_pairing(
+        &self,
+        key: Option<&CredentialKey>,
+        device: &DeviceIdentity,
+        serial: Option<u32>,
+        placed: Option<[u8; 32]>,
+    ) -> Result<Option<&PairingCredential>> {
+        let mut expected = key.and_then(|key| self.pairing_of(key));
+        for binding in self.entries.values() {
+            let Some(pairing) = binding.pairing.as_ref() else {
+                continue;
+            };
+            if binding.device.as_ref() == Some(device)
+                || serial.is_some_and(|id| binding.serial == Some(id))
+                || placed == Some(pairing.public_key)
+            {
+                ensure!(
+                    expected.is_none_or(|p| p == pairing),
+                    "conflicting pairings for this security key; refusing the PIN"
+                );
+                expected = Some(pairing);
+            }
+        }
+        Ok(expected)
+    }
+
     /// Whether resolving `key` needs the serials of `devices`: its YubiKey
     /// is known, but its plug-in isn't among them.
     #[must_use]

@@ -63,7 +63,7 @@ use crate::notify::{Notification, Notifier};
 use crate::popup::{CancelledInPopup, Popup, PopupSession};
 use crate::prompt::{ConfirmRequest, PinPrompt};
 use crate::routing::{DeviceSource, QUEUE_TIMEOUT, RoutedDevice, Router};
-use pin::{PopupPin, TriesLeft, check_typed_pin, read_retries, with_tries_left};
+use pin::{PopupPin, TriesLeft, check_typed_pin, with_tries_left};
 use shown::{NotReplugged, TpmUnavailable, final_state, show_best_effort, to_act_on};
 pub use shown::{popup_host, popup_remote, popup_request};
 use sk::log_started;
@@ -1554,13 +1554,14 @@ impl Signer {
             kept,
             replugged,
         } = round;
-        let (mut routed, retries) = read_retries(routed, job.needs_pin()).await?;
-        if retries.is_some() {
-            tracing::debug!(
-                elapsed_ms = ticket.elapsed_ms(),
-                "read the PIN retry counter"
-            );
-        }
+        let (mut routed, retries) = if job.needs_pin() {
+            let (routed, retries) = self
+                .before_pin(routed, Some(&running.key), ticket, session.as_deref_mut())
+                .await?;
+            (routed, Some(retries))
+        } else {
+            (routed, None)
+        };
         let source = match (kept, retries) {
             (Some(kept), _) => kept,
             (None, Some(retries)) => {

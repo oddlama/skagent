@@ -16,7 +16,8 @@
 # without a touch by a fresh agent, a security key without a serial named by
 # its pairing (the name the log gives) on every state after a restart,
 # `skagent status` as text and as JSON (and refused on the ssh-agent socket), a
-# key claiming the paired serial refused and the real one used next to it,
+# fresh pairing proof before a cached PIN; a key claiming the paired serial
+# refused (including on load and creation) and the real one used next to it,
 # bindings remembered across an agent restart, the failure reasons for a key
 # the only security key doesn't hold and for one unplugged while its PIN is
 # asked for (`hold-pin`), a popup that fails to start, a popup that takes the
@@ -239,11 +240,14 @@ pkgs.testers.runNixOSTest {
         # A setting it can't use is skipped with a warning, not fatal.
         assert "skipped a setting: popup.surprise: no such setting" in journal("skagent")
 
-    with subtest("a cached PIN goes straight to the touch"):
+    with subtest("a cached PIN goes straight to the touch after a fresh proof"):
         mark = len(popup_log())
+        proof = "verified a fresh pairing challenge before PIN use"
+        prior = journal("skagent").count(proof)
         touch()
         sign_ok()
         closed()
+        assert journal("skagent").count(proof) == prior + 1
         assert names(mark) == ["finding", "touch", "signed"], names(mark)
 
     with subtest("a popup that shows nothing: the key isn't asked, the request fails, the popup is replaced"):
@@ -590,6 +594,14 @@ pkgs.testers.runNixOSTest {
         assert failed["reason"] == "unrecognized", failed
         assert failed["security_key"] == desk, failed
         assert "can't prove skagent's pairing" in journal("skagent")
+        unplug("other key", "${otherUnpluggedFile}")
+        for action in ("load", "ssh new", "age new"):
+            mark = len(popup_log())
+            assert alice(f"XDG_RUNTIME_DIR=${dir} skagent {action}")[0] != 0
+            closed()
+            assert shown(mark)[-1].get("reason") == "unrecognized", shown(mark)
+            assert not any("pin" in name for name in names(mark)), names(mark)
+        plug_in("other key", "${otherUnpluggedFile}")
         assert "touch requested" not in journal("impostor"), journal("impostor")
         machine.succeed("systemctl stop impostor")
         machine.wait_until_fails("fido2-token -L | grep -F 'impostor key' >/dev/null", timeout=10)

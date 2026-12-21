@@ -21,6 +21,59 @@ use super::{Signer, SigningTicket, TOUCH_TIMEOUT_HINT};
 use crate::device::Present as _;
 
 impl Signer {
+    /// Placement proofs are cached. Authorization isn't: recheck the pairing
+    /// for each PIN attempt, including a cache hit, on the handle that will
+    /// use the PIN. This is not authentication of the CTAP encryption channel.
+    pub(super) async fn before_pin(
+        &self,
+        mut routed: RoutedDevice,
+        key: Option<&CredentialKey>,
+        ticket: &SigningTicket,
+        session: Option<&mut PopupSession>,
+    ) -> Result<(RoutedDevice, u32)> {
+        let expected = self
+            .router
+            .bindings()
+            .await
+            .expected_pairing(key, &routed.identity, routed.serial, routed.pairing)?
+            .cloned();
+        ticket.check()?;
+        let (interrupt, finished) = DeviceInterrupt::new(routed.device.canceller());
+        let worker = tokio::task::spawn_blocking(move || {
+            let _finished = finished;
+            routed.identity.ensure_present()?;
+            if let Some(pairing) = expected {
+                let challenge = crate::pairing::challenge()?;
+                let proof = routed.device.sign_challenge(&pairing, challenge);
+                routed.identity.ensure_present()?;
+                if !proof.is_ok_and(|answer| crate::pairing::verify(&pairing, &challenge, &answer))
+                {
+                    if let Some(serial) = routed.serial {
+                        return Err(anyhow::Error::new(crate::bindings::Unrecognized { serial }));
+                    }
+                    anyhow::bail!("the security key didn't prove its pairing; refusing the PIN");
+                }
+                routed.pairing = Some(pairing.public_key);
+                tracing::debug!("verified a fresh pairing challenge before PIN use");
+            }
+            let retries = routed.device.pin_retries()?;
+            Ok((routed, retries))
+        });
+        let (result, ended) = interrupt
+            .run(worker, ticket, popup_cancelled(session))
+            .await?;
+        if ended == Ended::Stopped {
+            return Err(anyhow::Error::new(crate::popup::CancelledInPopup));
+        }
+        ticket.check()?;
+        let checked = result?;
+        tracing::debug!(
+            elapsed_ms = ticket.elapsed_ms(),
+            "read the PIN retry counter"
+        );
+        Ok(checked)
+    }
+
     /// Pairs with the security key `routed`, right after a PIN the user
     /// typed worked on it (trust on first use, see `pairing.rs`): finds
     /// skagent's pairing credential there, or creates one, which takes one

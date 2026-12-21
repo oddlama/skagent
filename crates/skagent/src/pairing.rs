@@ -4,10 +4,10 @@
 //! signs with an SSH key it holds, skagent trusts it (trust on first use):
 //! it finds its own pairing credential there (credential management with the
 //! PIN, no touch), or creates one (a touch). The key's binding keeps that
-//! credential's id and public key. Later, before a typed PIN goes to a device
-//! that isn't the plug-in that last signed, the device has to sign a random
-//! challenge with it, silently. A device that can't is refused, so a fake
-//! claiming the YubiKey's serial never gets the PIN.
+//! credential's id and public key. Placement proofs can be cached, but each
+//! PIN attempt with an expected pairing (including a cache hit) requires a
+//! fresh silent proof on the selected handle. This does not authenticate
+//! CTAP's key agreement, or protect initial discovery on an unknown device.
 //!
 //! One pairing credential protects every SSH key on its security key, and
 //! it's discoverable: on another machine the first PIN finds it without a

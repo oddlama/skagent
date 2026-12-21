@@ -17,7 +17,7 @@ use crate::prompt::PinRequest;
 use crate::routing::RoutedDevice;
 use skagent_core::pin_cache::{CachePolicy, CredentialKey};
 
-use super::pin::{TriesLeft, read_retries, with_tries_left};
+use super::pin::{TriesLeft, with_tries_left};
 use super::shown::{final_state, show_best_effort};
 use super::waits::{popup_cancelled, select_in_popup};
 use super::{Caching, Signer, SigningTicket, WaitingFor, credential_key};
@@ -72,9 +72,10 @@ impl Signer {
         *security_key = self.security_key(&routed);
         let mut wrong_pin = false;
         loop {
-            let (back, retries) = read_retries(routed, true).await?;
+            let (back, retries) = self
+                .before_pin(routed, None, ticket, session.as_deref_mut())
+                .await?;
             routed = back;
-            let retries = retries.context("missing PIN retry counter")?;
             if retries == 0 {
                 return Err(anyhow::Error::new(TriesLeft(0))
                     .context("the selected security key's PIN is blocked"));

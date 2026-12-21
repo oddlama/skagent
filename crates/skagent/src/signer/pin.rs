@@ -254,24 +254,6 @@ impl fmt::Display for TriesLeft {
 
 impl std::error::Error for TriesLeft {}
 
-/// Reads the routed device's PIN retry counter if `needs_pin`, in the
-/// device thread.
-pub(super) async fn read_retries(
-    mut routed: RoutedDevice,
-    needs_pin: bool,
-) -> Result<(RoutedDevice, Option<u32>)> {
-    tokio::task::spawn_blocking(move || {
-        let retries = if needs_pin {
-            Some(routed.device.pin_retries()?)
-        } else {
-            None
-        };
-        Ok::<_, anyhow::Error>((routed, retries))
-    })
-    .await
-    .context("reading the routed security key's PIN retry counter")?
-}
-
 /// Checks a PIN the user just typed on the routed device, where that works
 /// without a touch. Only PIN errors fail the check: otherwise the assertion
 /// checks the PIN anyway. The device and the PIN source come back either way.

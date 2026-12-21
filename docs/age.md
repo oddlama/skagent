@@ -347,7 +347,8 @@ one request still yield one key.
   first derivation on this machine.
 - **Routed like an SSH key's credential:** one binding (plug-in, serial,
   pairing), one PIN cache entry per credential and device, the same locks,
-  retry guards, pairing challenge before a typed PIN, and waiting for a
+  retry guards, fresh proof before typed and cached PIN attempts when a
+  pairing is known, and waiting for a
   plug-in. Nothing new here.
 - **Created by `skagent age new`,** inside the agent like a load: pick the
   device, PIN (asked for afresh, like a load's), a touch to create, a touch

@@ -512,6 +512,35 @@ fn proofs_are_only_needed_when_the_plug_in_is_gone() {
 }
 
 #[test]
+fn pin_attempts_require_known_pairings_even_during_discovery() -> Result<()> {
+    let mut bindings = Bindings::default();
+    let known = pairing();
+    bindings.bind(&work(), device(1), Some(DESK), Some(known.clone()));
+    ensure!(bindings.expected_pairing(Some(&work()), &device(11), None, None)? == Some(&known));
+    ensure!(bindings.expected_pairing(None, &device(1), None, None)? == Some(&known));
+    ensure!(bindings.expected_pairing(None, &device(11), Some(DESK), None)? == Some(&known));
+    ensure!(
+        bindings.expected_pairing(None, &device(3), None, Some(known.public_key))? == Some(&known)
+    );
+    ensure!(
+        bindings
+            .expected_pairing(None, &device(3), None, None)?
+            .is_none()
+    );
+    let different = PairingCredential {
+        public_key: [42; 32],
+        ..known
+    };
+    bindings.bind(&personal(), device(2), Some(DESK), Some(different));
+    ensure!(
+        bindings
+            .expected_pairing(None, &device(11), Some(DESK), None)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn a_pairing_stays_once_known() {
     let mut bindings = paired(Some(DESK), 1);
     bindings.bind(&work(), device(11), Some(DESK), None);

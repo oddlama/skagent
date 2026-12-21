@@ -16,7 +16,7 @@ use skagent_secret::SecretBuffer;
 
 use super::{
     Signer, SigningTicket, TOUCH_TIMEOUT_HINT, TriesLeft, WaitingFor, error_kind, popup_cancelled,
-    read_retries, select_in_popup, with_tries_left,
+    select_in_popup, with_tries_left,
 };
 use crate::cancel::{DeviceInterrupt, Ended};
 use crate::device::Present as _;
@@ -98,9 +98,10 @@ impl Signer {
         self.stays_on(&routed, only, creating)?;
         let mut wrong_pin = false;
         let (routed, pin, listed) = loop {
-            let (back, retries) = read_retries(routed, true).await?;
+            let (back, retries) = self
+                .before_pin(routed, None, ticket, session.as_deref_mut())
+                .await?;
             routed = back;
-            let retries = retries.context("missing PIN retry counter")?;
             if retries == 0 {
                 return Err(anyhow::Error::new(TriesLeft(0))
                     .context("the selected security key's PIN is blocked"));
