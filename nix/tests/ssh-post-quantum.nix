@@ -25,7 +25,12 @@
 # unloaded key file, then returns the large derived key in full. Also
 # checks device capabilities without interaction and exports removed keys.
 # `next` runs the same client keys against an upstream 87-only host, then
-# migrates a login to a derived 87 key and recovers it from the exported line.
+# exercises a detached unlock with a full composite line, migrates a login
+# to a derived 87 key, verifies a real Git commit and
+# enrolls an independent spare before retiring the old authorization. From
+# empty state the wrong device can't restore the first key. Restore the
+# spare by configuration and load, the first by its exported line. Check
+# each by a new login to the constrained destination, not just a listing.
 {
   pkgs,
   package,
@@ -37,6 +42,7 @@ let
   hostType = if next then "mldsa87-p384" else "mldsa44-ed25519";
   common = import ./common.nix { inherit pkgs; };
   pin = "246810";
+  sparePin = "864209";
   socketDir = "/run/skagent-alice";
   socket = "${socketDir}/skagent/default/ssh.sock";
   controlSocket = "${socketDir}/skagent/default/control.sock";
@@ -57,7 +63,8 @@ pkgs.testers.runNixOSTest {
       common.testAskpass
       pkgs.libfido2
       ssh
-    ];
+    ]
+    ++ pkgs.lib.optional next pkgs.gitMinimal;
     programs.ssh.package = ssh;
     services.openssh = {
       enable = true;
@@ -193,7 +200,7 @@ pkgs.testers.runNixOSTest {
     machine.succeed(
         "systemd-run --unit testkey --setenv SKAGENT_TESTKEY_PIN=${pin}"
         " ${testkey}/bin/skagent-testkey --touch file --touch-file ${touchFile}"
-        " --touch-timeout 3 --name 'test key one'"
+        " --touch-timeout 3 --name 'test key one' --serial 11111111 --unplugged-file /run/primary-away"
     )
     machine.wait_until_succeeds("fido2-token -L | grep -F 'test key one' >/dev/null")
     machine.succeed("install -d -m 0700 -o alice -g users ${socketDir}")
@@ -320,6 +327,25 @@ pkgs.testers.runNixOSTest {
         quietly("held.pub")
         quietly("held.pub")
 
+    if "${hostType}" == "mldsa87-p384":
+        with subtest("a full 87 line selects a detached unlock that lasts unplugged but not past forget"):
+            status, out = touching("skagent ssh new --type mldsa87-p384 --policy unlocked-detached --comment " + "d" * 256, 1)
+            assert status == 0, out
+            detached = out.splitlines()[0]
+            assert len(detached) > 3900 and ":unlocked-detached:mldsa87-p384:" in detached
+            alice_ok(f"echo {shlex.quote(detached)} > ~/detached.pub && cat ~/detached.pub >> ~/.ssh/authorized_keys")
+            status, out = touching(f"skagent ssh unlock {shlex.quote(detached)}", 1)
+            assert status == 0, out
+            machine.succeed("touch /run/primary-away")
+            machine.wait_until_fails("fido2-token -L | grep -F 'test key one' >/dev/null")
+            quietly("detached.pub")
+            alice_ok("skagent forget")
+            machine.succeed("rm /run/primary-away")
+            machine.wait_until_succeeds("fido2-token -L | grep -F 'test key one' >/dev/null")
+            before = counts()
+            logged_in("detached.pub")
+            assert counts() == (before[0] + 1, before[1] + 1)
+
     with subtest("a removed key comes back from its line, which ssh.toml checks"):
         alice_ok("ssh-add -d ~/pq.pub")
         assert line not in listed()
@@ -382,23 +408,97 @@ pkgs.testers.runNixOSTest {
             alice_ok("ssh-keygen -Y sign -f ~/next.pub -n test < ~/msg > ~/next.sig")
             alice_ok("ssh-keygen -Y verify -f ~/allowed -I alice -n test -s ~/next.sig < ~/msg")
             assert alice("ssh-keygen -Y verify -f ~/allowed -I alice -n test -s ~/one.sig < ~/msg")[0] != 0
-            alice_ok("cp ~/next.pub ~/.ssh/authorized_keys")
-            assert alice(login_command("pq.pub"))[0] != 0
             assert alice(trial)[0] != 0, "login without user presence"
+
+        with subtest("Git selects the full composite key through defaultKeyCommand and verifies the commit"):
+            primary = fingerprint("next.pub")
+            alice_ok(
+                "git init -q ~/repo && cd ~/repo && git config user.name alice"
+                " && git config user.email alice@example.com && git config gpg.format ssh"
+                " && git config gpg.ssh.program ${ssh}/bin/ssh-keygen"
+                " && git config gpg.ssh.defaultKeyCommand 'skagent git-signing-key'"
+                f" && git config skagent.signingKey {primary}"
+                " && git config gpg.ssh.allowedSignersFile ~/allowed"
+            )
+            touch()
+            alice_ok("git -C ~/repo commit -q -S --allow-empty -m signed")
+            assert primary in alice_ok("git -C ~/repo verify-commit HEAD")
+
+        with subtest("authorize a second authenticator before retiring the old login"):
+            # Never copy the first key's state. Only one device is present at
+            # a time, so each trial has to use that device and its own PIN.
+            machine.succeed("touch /run/primary-away")
+            machine.wait_until_fails("fido2-token -L | grep -F 'test key one' >/dev/null")
+            machine.succeed(
+                "systemd-run --unit spare --setenv SKAGENT_TESTKEY_PIN=${sparePin}"
+                " ${testkey}/bin/skagent-testkey --touch file --touch-file ${touchFile}"
+                " --touch-timeout 5 --name 'independent spare' --serial 22222222"
+            )
+            machine.wait_until_succeeds("fido2-token -L | grep -F 'independent spare' >/dev/null")
+            machine.succeed("echo ${sparePin} > ${answerFile}")
+            status, out = touching("skagent ssh new --create-credential --type mldsa87-p384 --comment spare", 2)
+            assert status == 0, out
+            spare_line = out.splitlines()[0]
+            alice_ok(f"echo {shlex.quote(spare_line)} > ~/spare.pub && cat ~/spare.pub >> ~/.ssh/authorized_keys")
+            spare = fingerprint("spare.pub")
+            assert spare != primary
+            spare_trial = trial.replace("next.pub", "spare.pub")
+            touch()
+            alice_ok(spare_trial)
+            assert f"MLDSA87-P384 {spare}" in machine.succeed("journalctl --no-pager -o cat | grep 'Accepted publickey for alice'")
+            alice_ok("cat ~/next.pub ~/spare.pub > ~/.ssh/authorized_keys")
+            assert alice(login_command("pq.pub"))[0] != 0
             alice_ok("skagent ssh export ~/next.json")
             exported = json.loads(alice_ok("cat ~/next.json"))
-            backup = next(k["line"] for k in exported["keys"] if k["algorithm"] == "ssh-mldsa87-p384")
-            assert backup == new_line
+            saved_lines = {k["fingerprint"]: k["line"] for k in exported["keys"]
+                           if k["algorithm"] == "ssh-mldsa87-p384" and k["verified"] and not k["removed"]}
+            assert saved_lines == {primary: new_line, spare: spare_line}
             alice_ok("ssh-add -d ~/next.pub")
             assert new_line not in listed() and new_line in alice_ok("skagent ssh list --removed")
             stop_agent("skagent-fresh")
-            machine.succeed(f"mv {state} {state}.next")
-            policy = f'[keys."{fingerprint("next.pub")}"]\nderived = "{backup}"\ndestinations = ["localhost"]\n'
+
+        def restored_keys() -> dict[str, dict]:
+            inventory = json.loads(alice_ok("skagent status --json 2>/dev/null"))
+            return {k["fingerprint"]: k for device in inventory["security_keys"] for k in device["derived_keys"]}
+
+        with subtest("empty state: the spare can't recover the primary and must prove its own configured key"):
+            alice_ok("mv ~/.local/state/skagent/default ~/previous-instance")
+            policy = "".join(
+                f'[keys."{fp}"]\nderived = "{saved_lines[fp]}"\nsecurity-key = "{serial}"\ndestinations = ["localhost"]\n'
+                for fp, serial in [(primary, 11111111), (spare, 22222222)]
+            )
             alice_ok(f"printf %s {shlex.quote(policy)} > ${socketDir}/restored.toml")
             start_agent("skagent-fresh", "--config ${socketDir}/restored.toml")
-            status, out = touching(f"skagent ssh recover {shlex.quote(backup)}", 1)
-            assert status == 0 and new_line in listed(), out
-            logged_in("next.pub")
+            assert "ssh-mldsa87-p384" not in listed()
+            restore = f"skagent ssh recover {shlex.quote(saved_lines[primary])}"
+            status, out = touching(restore, 1)
+            assert status != 0 and "derives another key than the line's" in journal("skagent-fresh"), out
+            assert "ssh-mldsa87-p384" not in listed()
+            assert "Added 1 derived SSH key" in alice_ok("skagent load")
+            restored = restored_keys()
+            assert set(restored) == {spare} and restored[spare]["unchecked"]
+            spare_touches = journal("spare").count("touch requested")
+            touch()
+            alice_ok(spare_trial)
+            assert journal("spare").count("touch requested") == spare_touches + 1
+            assert not restored_keys()[spare]["unchecked"]
+            assert alice("ssh-keygen -Y sign -f ~/spare.pub -n test < ~/msg")[0] != 0
+            assert journal("spare").count("touch requested") == spare_touches + 1
+
+        with subtest("the original authenticator restores its own fingerprint and the same destination policy"):
+            machine.succeed("systemctl stop spare")
+            machine.wait_until_fails("fido2-token -L | grep -F 'independent spare' >/dev/null")
+            machine.succeed("echo ${pin} > ${answerFile} && rm /run/primary-away")
+            machine.wait_until_succeeds("fido2-token -L | grep -F 'test key one' >/dev/null")
+            status, out = touching(restore, 1)
+            assert status == 0 and new_line in out.splitlines(), out
+            restored = restored_keys()
+            assert set(restored) == {primary, spare} and restored[primary]["line"] == new_line
+            assert all(not k["unchecked"] and k["destinations"] == ["localhost"] for k in restored.values())
+            before = touches()
+            touch()
+            alice_ok(trial)
+            assert touches() == before + 1
             before = counts()
             assert alice("ssh-keygen -Y sign -f ~/next.pub -n test < ~/msg")[0] != 0
             assert counts() == before
@@ -436,6 +536,6 @@ pkgs.testers.runNixOSTest {
 
     with subtest("PINs never reach the journal"):
         for unit in units:
-            assert "${pin}" not in messages(unit), unit
+            assert "${pin}" not in messages(unit) and "${sparePin}" not in messages(unit), unit
   '';
 }
