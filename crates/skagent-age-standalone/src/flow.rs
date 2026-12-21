@@ -105,7 +105,7 @@ fn prompt(name: &str, tries: u32, notice: Notice) -> String {
         Notice::None => format!("PIN of {name} ({left}), then touch it"),
         Notice::WrongPin => format!("Wrong PIN. PIN of {name} ({left}), then touch it"),
         Notice::WrongLength => format!(
-            "A PIN has {PIN_MIN_BYTES} to {PIN_MAX_BYTES} characters. PIN of {name} ({left}), \
+            "A PIN has {PIN_MIN_BYTES} to {PIN_MAX_BYTES} UTF-8 bytes. PIN of {name} ({left}), \
              then touch it"
         ),
         Notice::NotTouched => {
@@ -172,7 +172,7 @@ fn verified_pin<K: SecurityKey>(
                 if length_mistakes >= LENGTH_MISTAKES {
                     return Err(Stop::Told(format!(
                         "no PIN was given for {}: a PIN has {PIN_MIN_BYTES} to {PIN_MAX_BYTES} \
-                         characters",
+                         UTF-8 bytes",
                         key.name()
                     )));
                 }

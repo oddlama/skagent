@@ -273,7 +273,7 @@ pkgs.testers.runNixOSTest {
     with subtest("an answer no PIN has the length of costs no try"):
         status, out, _, said = standalone("rage -d -i ~/mine.txt ~/mine.age", "123", "${pin}")
         assert (status, opened(out)) == (0, "for-me"), out
-        assert said[1:] == ["A PIN has 4 to 63 characters. PIN of ${key} (8 tries left), then touch it"], said
+        assert said[1:] == ["A PIN has 4 to 63 UTF-8 bytes. PIN of ${key} (8 tries left), then touch it"], said
 
     with subtest("a missed touch asks for the PIN again, and the touch after that opens the file"):
         typing("${pin}", "${pin}")

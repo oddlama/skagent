@@ -240,7 +240,7 @@ fn an_answer_of_a_length_no_pin_has_never_reaches_the_key() -> Result<()> {
     for prompt in prompts.iter().skip(1) {
         ensure!(
             prompt
-                == "A PIN has 4 to 63 characters. PIN of YubiKey 12345678 (8 tries left), then touch it",
+                == "A PIN has 4 to 63 UTF-8 bytes. PIN of YubiKey 12345678 (8 tries left), then touch it",
             "{prompt}"
         );
     }
