@@ -45,8 +45,12 @@ jobs:
         run: nix flake check --no-build --all-systems
       - name: Build the checks, but the popup's
         run: |
-          mapfile -t checks < <(
-            nix eval --json .#checks.x86_64-linux --apply builtins.attrNames |
-              jq -r '.[] | select(endswith("-pinentry") | not) | ".#checks.x86_64-linux." + .'
-          )
+          set -euo pipefail
+          list="$RUNNER_TEMP/checks"
+          nix eval --json .#checks.x86_64-linux --apply builtins.attrNames |
+            jq -er '.[] | select(endswith("-pinentry") | not) | ".#checks.x86_64-linux." + .' > "$list"
+          grep -Fx '.#checks.x86_64-linux.tests-skagent' "$list"
+          grep -Fx '.#checks.x86_64-linux.vm-agent' "$list"
+          mapfile -t checks < "$list"
+          echo "Building ${#checks[@]} checks"
           nix build -L --no-link "${checks[@]}"
