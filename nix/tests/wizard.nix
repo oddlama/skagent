@@ -150,8 +150,9 @@ pkgs.testers.runNixOSTest {
         assert "The first SSH key made on it takes one more touch" in out, out
         # No TPM here: no question about one.
         assert "which you can't open" in out and "Which machines" not in out, out
-        assert "The same without questions: skagent ssh new --create-credential --comment=first" in out, out
-        line = re.search(r"ssh-ed25519 AAAA\S+ skagent:v1:portable:touch:[0-9a-f]{32} first", out)
+        assert "The same without questions: skagent ssh new --type mldsa44-ed25519 --create-credential --comment=first" in out, out
+        assert "ssh-copy-id" in out and "ssh export" in out and "PubkeyAcceptedAlgorithms=ssh-mldsa44-ed25519" in out, out
+        line = re.search(r"ssh-mldsa44-ed25519 AAAA\S+ skagent:v1:portable:touch:mldsa44-ed25519:[0-9a-f]{32} first", out)
         assert line, out
         assert (prompts(), touches()) == (before[0] + 1, before[1] + 2), (before, prompts(), touches())
         assert line.group(0) in alice("ssh-add -L")[1]
@@ -162,13 +163,13 @@ pkgs.testers.runNixOSTest {
         status, out = wizard([(what, "\\r"), (when, f"{down}\\r"), (kind, f"{down}\\r"), (comment, "\\r")], 1)
         assert status == 0, out
         assert "The first SSH key made on it" not in out and "has no credential" not in out, out
-        assert "The same without questions: skagent ssh new --type mldsa44-ed25519 --policy unlocked\r\n" in out, out
-        assert re.search(r"ssh-mldsa44-ed25519 AAAA\S+ skagent:v1:portable:unlocked:mldsa44-ed25519:[0-9a-f]{32}", out), out
+        assert "The same without questions: skagent ssh new --type mldsa87-p384 --policy unlocked\r\n" in out, out
+        assert re.search(r"ssh-mldsa87-p384 AAAA\S+ skagent:v1:portable:unlocked:mldsa87-p384:[0-9a-f]{32}", out), out
         assert touches() == before_touches + 1
 
     with subtest("the command it names makes the same: an instance given, a comment like an option"):
         start_wizard(
-            [(what, "\\r"), (when, "\\r"), (kind, "\\r"), (comment, "-prod\\r")],
+            [(what, "\\r"), (when, "\\r"), (kind, f"{down}{down}\\r"), (comment, "-prod\\r")],
             command="sh -c 'SKAGENT_INSTANCE=absent skagent new --instance default'",
         )
         touched()
@@ -178,7 +179,7 @@ pkgs.testers.runNixOSTest {
         named = re.search(r"The same without questions: (.*?)\r?\n", out)
         assert named, out
         command = named.group(1)
-        assert command == "skagent ssh new --instance default --comment=-prod", command
+        assert command == "skagent ssh new --instance default --type ed25519 --comment=-prod", command
         # It selects the same instance even when the shell names another.
         machine.succeed("rm -f /home/alice/job.status")
         script = f"export ${environment} SKAGENT_INSTANCE=absent; {command} > ~/job.out 2>&1; echo $? > ~/job.status"
@@ -216,8 +217,8 @@ pkgs.testers.runNixOSTest {
         before = (prompts(), touches())
         status, out = wizard([(what, "\\r"), (when, "\\r"), (kind, "\\r"), (comment, "second key\\r"), (no_credential, "\\r")], 2)
         assert status == 0, out
-        assert "skagent ssh new --create-credential --comment='second key'" in out, out
-        assert re.search(r"ssh-ed25519 AAAA\S+ skagent:v1:portable:touch:[0-9a-f]{32} second key", out), out
+        assert "skagent ssh new --type mldsa44-ed25519 --create-credential --comment='second key'" in out, out
+        assert re.search(r"ssh-mldsa44-ed25519 AAAA\S+ skagent:v1:portable:touch:mldsa44-ed25519:[0-9a-f]{32} second key", out), out
         # The PIN for the listing, and again for the request that creates.
         assert (prompts(), touches()) == (before[0] + 2, before[1] + 2), (before, prompts(), touches())
 

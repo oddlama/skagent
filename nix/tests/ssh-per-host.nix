@@ -285,7 +285,7 @@ pkgs.testers.runNixOSTest {
         status, out = touching(here, "skagent ssh new --host-any-boot --comment anyboot", 1)
         assert status == 0, out
         assert out.startswith("warning: This key isn't bound to this machine's Secure Boot state"), out
-        assert "portable key on a second security key" in out, out
+        assert "separate portable backup if policy allows" in out, out
         any_boot = [printed for printed in out.splitlines() if re.fullmatch(rf"{any_boot_touch} anyboot", printed)]
         assert len(any_boot) == 1, out
         # Making a key asks for the PIN, cached or not.
@@ -377,7 +377,7 @@ pkgs.testers.runNixOSTest {
             ("Make this key?", f"{down}\\r"),
             ("Which machines can use it?", f"{down}\\r"),
             ("Make this key?", "\\r"),
-            ("Which kind of SSH key?", "\\r"),
+            ("Which kind of SSH key?", f"{down}{down}\\r"),
             ("A name for it, to recognize it in lists", "wizard-any-boot\\r"),
         ]
         keys = " ".join(shlex.quote(part) for answer in answers for part in answer)

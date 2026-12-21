@@ -80,6 +80,7 @@ fn the_command_without_questions_makes_the_same_key() -> Result<()> {
     let socket = "elsewhere";
     let keys = [
         NewKey::portable(KeyType::Ed25519, Policy::Touch, None),
+        NewKey::portable(KeyType::MlDsa87P384, Policy::Unlocked, Some("build")),
         NewKey {
             mode: Mode::Host,
             create_credential: true,
@@ -145,13 +146,13 @@ fn the_command_without_questions_makes_the_same_key() -> Result<()> {
         ssh_command(
             &NewKey::portable(KeyType::Ed25519, Policy::Touch, None),
             None
-        ) == "skagent ssh new"
+        ) == "skagent ssh new --type ed25519"
     );
     ensure!(
         ssh_command(
             &NewKey::portable(KeyType::Ed25519, Policy::Touch, Some("work laptop")),
             None
-        ) == "skagent ssh new --comment='work laptop'"
+        ) == "skagent ssh new --type ed25519 --comment='work laptop'"
     );
     ensure!(age_command(false, None) == "skagent age new");
     ensure!(age_command(true, Some(socket)) == "skagent age new --instance elsewhere --another");

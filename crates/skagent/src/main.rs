@@ -234,10 +234,10 @@ fn ssh(
             writeln!(io::stdout(), "{line}").context("writing the new key's public key line")?;
             writeln!(
                 io::stderr(),
-                "Derived an SSH key. Put the line above into `authorized_keys`; ssh finds the \
-                 key in the agent.\nKeep the complete public key line, including its recovery \
-                 descriptor, somewhere safe off this machine.\n{}",
-                mode.backup_advice()
+                "{}\n{}\n{}",
+                skagent::wizard::ENROLLMENT,
+                mode.backup_advice(),
+                skagent::wizard::trial(key_type)
             )
             .context("writing the hints")
         }

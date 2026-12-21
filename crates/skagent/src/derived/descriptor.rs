@@ -153,11 +153,11 @@ impl Mode {
     pub fn backup_advice(self) -> &'static str {
         match self {
             Self::Portable => {
-                "For backup, add a key from a second security key to your servers and test it."
+                "Test an equally protected backup login on a separate security key before retiring an old key."
             }
             Self::Host | Self::HostAnyBoot => {
                 "Keep a tested way in that doesn't depend on this TPM or this security key. \
-                Use a portable key on a second security key if allowed, or a second authorized machine with its own security key."
+                Use an equally protected key on a second authorized machine with its own security key, or a separate portable backup if policy allows."
             }
         }
     }

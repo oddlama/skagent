@@ -52,10 +52,8 @@ pub fn knows_age_identity(listing: &Listing) -> bool {
 pub fn ssh_command(key: &NewKey, named: Option<&str>) -> String {
     let mut command = "skagent ssh new".to_owned();
     push_instance(&mut command, named);
-    if key.key_type != KeyType::Ed25519 {
-        command.push_str(" --type ");
-        command.push_str(key.key_type.label());
-    }
+    command.push_str(" --type ");
+    command.push_str(key.key_type.label());
     if key.policy != Policy::Touch {
         command.push_str(" --policy ");
         command.push_str(key.policy.label());
@@ -284,16 +282,28 @@ fn new_ssh_key(
         "The same without questions: {}",
         ssh_command(&key, named)
     ))?;
-    cliclack::log::remark(
-        "Add this line to ~/.ssh/authorized_keys on your servers, or paste it into GitHub's SSH \
-         keys. Save the complete public key line off this machine, including the recovery \
-         descriptor in its comment. `skagent ssh recover` checks the key against that line.",
-    )?;
+    cliclack::log::remark(ENROLLMENT)?;
     cliclack::log::remark(key.mode.backup_advice())?;
-    cliclack::outro("To try it with GitHub: ssh -T git@github.com")?;
+    cliclack::outro(trial(key.key_type))?;
     writeln!(io::stdout(), "{line}").context(
         "the key was made, and skagent knows it, but its line couldn't be written: `skagent ssh \
          list` prints it",
+    )
+}
+
+/// How to enroll a single key without unintentionally authorizing weaker ones.
+pub const ENROLLMENT: &str = "Register just this line. Bare `ssh-copy-id` can install all keys from `ssh-add -L`. \
+    Save the complete public key line with its recovery comment off-host. \
+    `skagent ssh export backup.json` saves all derived lines for `skagent ssh recover`.";
+
+/// Test a new SSH identity in a fresh connection, without fallback to passwords.
+#[must_use]
+pub fn trial(kind: KeyType) -> String {
+    format!(
+        "Save the line as key.pub. Test in another terminal and check the accepted fingerprint: \
+        ssh -v -S none -o IdentitiesOnly=yes -o PreferredAuthentications=publickey \
+        -o PubkeyAcceptedAlgorithms={} -i key.pub user@host",
+        kind.ssh_name()
     )
 }
 
@@ -364,12 +374,24 @@ fn ssh_key_questions() -> Result<NewKey> {
             "",
         ))?;
     let mode = ask_mode()?;
+    cliclack::log::remark(
+        "The security key authorizes derivation. Both signing and any approved unlock happen in agent memory. For on-device signing use `skagent load` with a resident ed25519-sk key.",
+    )?;
     let key_type = ask(cliclack::select("Which kind of SSH key?")
-        .item(KeyType::Ed25519, "ssh-ed25519", "every server accepts it")
         .item(
             KeyType::MlDsa44Ed25519,
             "ssh-mldsa44-ed25519",
-            "post-quantum; servers need OpenSSH 10.6 or newer",
+            "recommended: post-quantum, OpenSSH 10.6+ on both ends",
+        )
+        .item(
+            KeyType::MlDsa87P384,
+            "ssh-mldsa87-p384",
+            "experimental: larger post-quantum keys, needs newer SSH on both ends",
+        )
+        .item(
+            KeyType::Ed25519,
+            "ssh-ed25519",
+            "compatibility only; not post-quantum",
         ))?;
     let comment: String = cliclack::input("A name for it, to recognize it in lists")
         .placeholder("work laptop")
