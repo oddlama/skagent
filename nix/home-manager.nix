@@ -41,19 +41,6 @@ let
       "application"
       "fingerprint"
     ];
-  rule =
-    policy:
-    lib.concatStringsSep "," (
-      map (name: "${name}=${policy.${name}}") (
-        lib.filter (name: policy.${name} != null) [
-          "application"
-          "fingerprint"
-          "lifetime"
-          "idle"
-        ]
-      )
-    );
-
   # The colours of `[popup.light]` and `[popup.dark]`, as skagent_popup's
   # `Token::name` spells them; `skagent check-config` below fails the build
   # if they ever drift apart.
@@ -146,6 +133,19 @@ let
   # Only what's set: the agent refuses unknown or empty settings.
   generatedConfig = (pkgs.formats.toml { }).generate "skagent-config.toml" (
     {
+      agent = {
+        secret-memory = cfg.secretMemory;
+        plug-in-timeout = cfg.plugInTimeout;
+        touch-notification = cfg.touchNotification;
+        inherit (cfg) pairing;
+        known-hosts = cfg.knownHosts;
+      };
+      cache = {
+        inherit (cfg.cache) lifetime;
+        rules = map (policy: lib.filterAttrs (_: value: value != null) policy) cfg.cache.rules;
+      }
+      // lib.optionalAttrs (cfg.cache.idle != null) { inherit (cfg.cache) idle; };
+      inherit (cfg) batch age;
       keys = lib.mapAttrs (
         _: key:
         lib.filterAttrs (_: value: value != null) {
@@ -197,37 +197,17 @@ let
         (lib.getExe cfg.pinentry.package)
       ]
   )
-  ++ [
-    "--pin-lifetime"
-    cfg.pinLifetime
-  ]
-  ++ lib.optionals (cfg.pinIdle != null) [
-    "--pin-idle"
-    cfg.pinIdle
-  ]
-  ++ lib.concatMap (policy: [
-    "--pin-policy"
-    (rule policy)
-  ]) cfg.pinPolicies
-  ++ [
-    "--secret-memory"
-    cfg.secretMemory
-  ]
-  ++ lib.optional (!cfg.touchNotification) "--no-touch-notification"
-  ++ lib.optional (!cfg.pairing) "--no-pairing"
-  ++ [
-    "--plug-in-timeout"
-    cfg.plugInTimeout
-    "--batch-lifetime"
-    cfg.age.batchLifetime
-  ]
-  ++ lib.optional cfg.age.forwarding "--age-forwarding"
   ++ cfg.extraArgs;
 in
 {
   options.services.skagent = {
     enable = lib.mkEnableOption "skagent, an ssh-agent for FIDO2 security keys that caches the PIN and still requires a touch per signature";
 
+    knownHosts = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      description = "Host files for destination resolution; empty uses OpenSSH defaults.";
+    };
     package = mkOption {
       type = types.package;
       description = "The skagent package.";
@@ -361,7 +341,7 @@ in
       '';
     };
 
-    pinLifetime = mkOption {
+    cache.lifetime = mkOption {
       type = duration;
       default = "8h";
       example = "2h";
@@ -371,14 +351,14 @@ in
       '';
     };
 
-    pinIdle = mkOption {
+    cache.idle = mkOption {
       type = types.nullOr duration;
       default = null;
       example = "30m";
       description = "Also drop a cached PIN that wasn't used for this long; `0` means no idle timeout.";
     };
 
-    pinPolicies = mkOption {
+    cache.rules = mkOption {
       type = types.listOf (
         types.submodule {
           options = {
@@ -650,12 +630,12 @@ in
       '';
     };
 
-    age.batchLifetime = mkOption {
+    batch.lifetime = mkOption {
       type = duration;
       default = "10m";
       example = "2m";
       description = ''
-        The longest a batch of decryptions lasts (`skagent batch -- command`).
+        The longest a batch of decryptions and SSH signatures lasts (`skagent batch -- command`).
         After one PIN and one touch, the key of an age identity stays in the
         agent's memory for the command's further files, until the command is
         done or this time is up. `0` turns batches off.
@@ -710,13 +690,13 @@ in
     ++ lib.concatMap (policy: [
       {
         assertion = lib.length (selectors policy) == 1;
-        message = "services.skagent.pinPolicies: each rule needs exactly one of application and fingerprint.";
+        message = "services.skagent.cache.rules: each rule needs exactly one of application and fingerprint.";
       }
       {
         assertion = policy.lifetime != null || policy.idle != null;
-        message = "services.skagent.pinPolicies: each rule needs lifetime and/or idle.";
+        message = "services.skagent.cache.rules: each rule needs lifetime and/or idle.";
       }
-    ]) cfg.pinPolicies
+    ]) cfg.cache.rules
     ++ map (fingerprint: {
       assertion = builtins.match "SHA256:[A-Za-z0-9+/]{43}" fingerprint != null;
       message = "services.skagent.keys: \"${fingerprint}\" is not a SHA256:… fingerprint as `ssh-add -l` shows it.";

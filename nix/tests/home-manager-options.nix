@@ -137,6 +137,18 @@ let
       ] (_: "#88c0d0");
     };
   };
+  operations =
+    (home {
+      age.enable = false;
+      cache.rules = [
+        {
+          application = "ssh:lab,work";
+          lifetime = "5m";
+        }
+      ];
+      batch.lifetime = "3m";
+      plugInTimeout = "9s";
+    }).xdg.configFile."skagent/config.toml".source;
   styledConfig = (home styled).xdg.configFile."skagent/config.toml".source;
 
   popupExe = builtins.unsafeDiscardStringContext (
@@ -183,12 +195,8 @@ let
       && !lib.hasInfix ''"--pinentry"'' (execStart settings);
     "the popup defaults to this flake's skagent-pinentry" =
       lib.hasSuffix "/bin/skagent-pinentry" popupExe;
-    "requests wait 2 min for their security key by default" =
-      lib.hasInfix ''"--plug-in-timeout" "2m"''
-        (execStart { });
-    "the plug-in timeout reaches the agent" = lib.hasInfix ''"--plug-in-timeout" "0"'' (execStart {
-      plugInTimeout = "0";
-    });
+    "persistent settings are not launch arguments" =
+      !lib.hasInfix "--pin-policy" (execStart { }) && !lib.hasInfix "--batch-lifetime" (execStart { });
     "askpass asks instead of the popup and pinentry" =
       let
         command = execStart {
@@ -231,17 +239,6 @@ let
         units = (home { age.enable = false; }).systemd.user;
       in
       !(units.sockets ? skagent-age) && units.services.skagent.Unit.Requires == [ "skagent.socket" ];
-    "batches last ten minutes unless told otherwise, and nothing is decrypted for forwarded agents" =
-      lib.hasInfix ''"--batch-lifetime" "10m"'' (execStart { })
-      && !lib.hasInfix "--age-forwarding" (execStart { });
-    "the batch lifetime and age forwarding reach the agent" =
-      let
-        command = execStart {
-          age.batchLifetime = "0";
-          age.forwarding = true;
-        };
-      in
-      lib.hasInfix ''"--batch-lifetime" "0"'' command && lib.hasInfix ''"--age-forwarding"'' command;
     "age forwarding is refused without the age socket" =
       !evaluates {
         age.enable = false;
@@ -259,6 +256,10 @@ in
 pkgs.runCommand "home-manager-options" { } (
   if failed == [ ] then
     ''
+      grep -qx 'enable = false' ${operations}
+      grep -qx 'lifetime = "3m"' ${operations}
+      grep -qx 'application = "ssh:lab,work"' ${operations}
+      grep -qx 'plug-in-timeout = "9s"' ${operations}
       # Building ${styledConfig} ran `skagent check-config` on it.
       grep -qx 'scale = 1.25' ${styledConfig}
       grep -qx 'appearance = "dark"' ${styledConfig}

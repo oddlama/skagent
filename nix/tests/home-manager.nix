@@ -77,7 +77,7 @@ pkgs.testers.runNixOSTest {
         pairing = false;
         pinentry.package = envPinentry;
         loadAtLogin = true;
-        pinPolicies = [
+        cache.rules = [
           {
             application = "ssh:example";
             lifetime = "4h";
