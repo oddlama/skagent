@@ -242,7 +242,10 @@ impl SkAgent {
     /// Whether the ssh-agent socket decrypts age files (`--age-forwarding`):
     /// for other machines, through a forwarded agent. Off unless allowed.
     pub fn allow_age_forwarding(&self, allowed: bool) {
-        self.shared.age_forwarding.store(allowed, Ordering::SeqCst);
+        self.shared.age_forwarding.store(
+            allowed && self.shared.signer.age_enabled(),
+            Ordering::SeqCst,
+        );
     }
 
     /// Names hosts by what these `known_hosts` files call their keys
@@ -709,6 +712,11 @@ impl AgentSession {
                 })
                 .map(Some)
                 .map_err(|error| refuse("answering a query", &anyhow!("{error}")));
+            }
+            UNWRAP_EXTENSION | NEW_EXTENSION | LIST_EXTENSION
+                if !self.shared.signer.age_enabled() =>
+            {
+                Err(anyhow!("age is disabled for this instance"))
             }
             UNWRAP_EXTENSION => self.age_unwrap(details).await,
             NEW_EXTENSION => self.age_new(details).await,

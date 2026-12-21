@@ -841,6 +841,10 @@ impl Signer {
     }
 
     /// The configured label of `identity`, if any.
+    pub(crate) fn age_enabled(&self) -> bool {
+        self.config.settings.age != crate::config::settings::AgeAccess::Disabled
+    }
+
     fn label(&self, identity: &SkIdentity) -> Option<&str> {
         self.config.label(&identity.fingerprint())
     }

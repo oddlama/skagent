@@ -88,10 +88,14 @@ fn pinentry_is_the_default_prompt_and_askpass_replaces_it() -> Result<()> {
 #[test]
 fn pins_are_cached_for_eight_hours_by_default() -> Result<()> {
     let args = serve(&[])?;
-    ensure!(args.pin_lifetime == Duration::from_hours(8));
+    ensure!(
+        args.pin_lifetime.is_none()
+            && skagent::config::Config::default().settings.cache.lifetime
+                == Duration::from_hours(8)
+    );
     ensure!(args.pin_idle.is_none());
     let args = serve(&["--pin-lifetime", "0", "--pin-idle", "30m"])?;
-    ensure!(args.pin_lifetime.is_zero());
+    ensure!(args.pin_lifetime == Some(Duration::ZERO));
     ensure!(args.pin_idle == Some(Duration::from_mins(30)));
     Ok(())
 }
@@ -186,9 +190,13 @@ fn pin_policies_need_one_selector_and_an_override() -> Result<()> {
 fn secret_memory_is_locked_unless_memfd_secret_is_asked_for() -> Result<()> {
     use skagent::cli::SecretMemory;
 
-    ensure!(serve(&[])?.secret_memory == SecretMemory::Locked);
     ensure!(
-        serve(&["--secret-memory", "memfd-secret"])?.secret_memory == SecretMemory::MemfdSecret
+        serve(&[])?.secret_memory.is_none()
+            && skagent::config::Config::default().settings.memory == SecretMemory::Locked
+    );
+    ensure!(
+        serve(&["--secret-memory", "memfd-secret"])?.secret_memory
+            == Some(SecretMemory::MemfdSecret)
     );
     ensure!(serve(&["--secret-memory", "swap"]).is_err());
     Ok(())
@@ -327,9 +335,12 @@ fn a_batch_may_be_for_a_number_of_files() -> Result<()> {
 #[test]
 fn batches_last_ten_minutes_unless_the_agent_is_told_otherwise() -> Result<()> {
     ensure!(DEFAULT_BATCH_LIFETIME == Duration::from_mins(10));
-    ensure!(serve(&[])?.batch_lifetime == DEFAULT_BATCH_LIFETIME);
-    ensure!(serve(&["--batch-lifetime", "2m"])?.batch_lifetime == Duration::from_mins(2));
-    ensure!(serve(&["--batch-lifetime", "0"])?.batch_lifetime.is_zero());
+    ensure!(
+        serve(&[])?.batch_lifetime.is_none()
+            && skagent::config::Config::default().settings.batch_lifetime == DEFAULT_BATCH_LIFETIME
+    );
+    ensure!(serve(&["--batch-lifetime", "2m"])?.batch_lifetime == Some(Duration::from_mins(2)));
+    ensure!(serve(&["--batch-lifetime", "0"])?.batch_lifetime == Some(Duration::ZERO));
     Ok(())
 }
 

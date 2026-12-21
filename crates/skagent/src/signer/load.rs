@@ -92,7 +92,8 @@ impl Signer {
                 )
                 .await?;
             ticket.check()?;
-            let (back, pin, outcome) = list_resident(routed, pin, ticket.clone()).await?;
+            let (back, pin, outcome) =
+                list_resident(routed, pin, ticket.clone(), self.age_enabled()).await?;
             routed = back;
             if outcome
                 .as_ref()
@@ -301,6 +302,7 @@ pub(super) async fn list_resident(
     mut routed: RoutedDevice,
     pin: SecretBuffer,
     ticket: SigningTicket,
+    age_enabled: bool,
 ) -> Result<(RoutedDevice, SecretBuffer, Listing)> {
     tokio::task::spawn_blocking(move || {
         let outcome = (|| {
@@ -311,7 +313,11 @@ pub(super) async fn list_resident(
                 .context("during the loading prompt")?;
             let credentials =
                 with_tries_left(&mut routed.device, |device| device.resident_ssh_keys(&pin))?;
-            let age = with_tries_left(&mut routed.device, |device| device.age_credentials(&pin))?;
+            let age = if age_enabled {
+                with_tries_left(&mut routed.device, |device| device.age_credentials(&pin))?
+            } else {
+                Vec::new()
+            };
             let ssh = with_tries_left(&mut routed.device, |device| device.ssh_credentials(&pin))?;
             let retries = routed.device.pin_retries()?;
             Ok((credentials, age, ssh, retries))

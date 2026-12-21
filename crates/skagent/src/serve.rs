@@ -282,11 +282,11 @@ fn announce(popup: Option<&Popup>, prompt: &PinPrompt, policy: CachePolicy, batc
         tracing::info!("PIN caching disabled, asking for every signature");
     }
     if batches.is_zero() {
-        tracing::info!("batches of decryptions are turned off");
+        tracing::info!("batches are turned off");
     } else {
         tracing::info!(
             seconds = batches.as_secs(),
-            "batches of decryptions (skagent batch) last this long at most"
+            "batches (skagent batch) last this long at most"
         );
     }
 }
@@ -303,33 +303,32 @@ fn announce(popup: Option<&Popup>, prompt: &PinPrompt, policy: CachePolicy, batc
 pub async fn run(args: ServeArgs, activated: Activated) -> Result<()> {
     skagent_fido::ensure_debug_off().context("refusing to serve")?;
     // Before any secret exists: the first buffer fixes where all of them live.
-    if args.secret_memory == SecretMemory::MemfdSecret {
+    let mut config = load_config(args.config.as_deref())?;
+    config.settings.apply(&args)?;
+    let settings = config.settings.clone();
+    if settings.memory == SecretMemory::MemfdSecret {
         skagent_secret::use_secretmem().context("--secret-memory memfd-secret")?;
         tracing::info!(
             "keeping secrets in memfd_secret memory; the system can't hibernate while the agent holds any"
         );
     }
-    let config = load_config(args.config.as_deref())?;
     let prompt = pin_prompt(&args);
-    let policy = CachePolicy {
-        lifetime: args.pin_lifetime,
-        idle_timeout: args.pin_idle,
-    };
+    let policy = settings.cache;
     let popup = args
         .popup
         .as_ref()
         .map(|program| Arc::new(Popup::new(program.clone(), config.style().clone())));
-    announce(popup.as_deref(), &prompt, policy, args.batch_lifetime);
+    announce(popup.as_deref(), &prompt, policy, settings.batch_lifetime);
     let (listening, age_listening) = sockets(activated, args.socket, args.age_socket)?;
-    for rule in &args.pin_policies {
+    for rule in &settings.rules {
         tracing::info!(?rule, "caching the PINs of matching keys differently");
     }
     let mut signer = Signer::new(popup.is_none().then_some(prompt), policy)
-        .with_pin_policies(args.pin_policies)
+        .with_pin_policies(settings.rules)
         .with_config(Arc::new(config))
-        .with_plug_in_timeout(args.plug_in_timeout)
-        .with_batch_lifetime(args.batch_lifetime)
-        .with_pairing(!args.no_pairing)
+        .with_plug_in_timeout(settings.plug_in_timeout)
+        .with_batch_lifetime(settings.batch_lifetime)
+        .with_pairing(settings.pairing)
         // Opened only when a per-host key is made or used.
         .with_machine_key(Arc::new(machine_key(args.tpm_boot_pcr_for_tests)?));
     match default_bindings_path(
@@ -351,12 +350,17 @@ pub async fn run(args: ServeArgs, activated: Activated) -> Result<()> {
     if let Some(popup) = popup {
         // The popup shows the touch itself.
         signer = signer.with_popup(popup);
-    } else if args.no_touch_notification {
+    } else if !settings.touch_notification {
         tracing::info!("not showing touch notifications");
     } else {
         signer = signer.with_notifier(notifier);
     }
     let (identities, age, derived) = remembered();
+    let age = if signer.age_enabled() {
+        age
+    } else {
+        AgeIdentities::in_memory()
+    };
     // The socket for age requests only answers skagent's own programs, and
     // without knowing them it answers nobody.
     let (own, age_listening) = match OwnPrograms::locate() {
@@ -379,14 +383,14 @@ pub async fn run(args: ServeArgs, activated: Activated) -> Result<()> {
     };
     let agent = SkAgent::with_stores(signer, identities, age, derived, own);
     agent.watch_grants(new_grants);
-    let host_files = if args.known_hosts.is_empty() {
+    let host_files = if settings.known_hosts.is_empty() {
         known_hosts::default_files(std::env::var_os("HOME").map(PathBuf::from).as_deref())
     } else {
-        args.known_hosts.clone()
+        settings.known_hosts.clone()
     };
     tracing::debug!(files = ?host_files, "naming hosts by their keys in these files");
     agent.name_hosts_from(host_files).await;
-    if args.age_forwarding {
+    if settings.age == config::settings::AgeAccess::Forwarding {
         agent.allow_age_forwarding(true);
         tracing::info!(
             "decrypting age files for forwarded agents too (--age-forwarding), a touch per file"

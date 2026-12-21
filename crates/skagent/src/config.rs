@@ -38,6 +38,8 @@
 //! `services.skagent.keys`, `services.skagent.securityKeys` and
 //! `services.skagent.popup`.
 
+pub mod settings;
+use settings::Settings;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
@@ -73,6 +75,8 @@ const PAIRING_NAME_BYTES: usize = 8;
 /// The parsed configuration.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Config {
+    /// Effective daemon settings.
+    pub settings: Settings,
     derived: Vec<ConfiguredDerived>,
     keys: BTreeMap<String, KeyConfig>,
     security_keys: BTreeMap<u32, SecurityKeyConfig>,
@@ -210,6 +214,14 @@ fn configured_derived(line: &str, security_key: Option<&str>) -> Result<Configur
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct RawConfig {
     #[serde(default)]
+    cache: settings::Cache,
+    #[serde(default)]
+    batch: settings::Batch,
+    #[serde(default)]
+    age: settings::Age,
+    #[serde(default)]
+    agent: settings::Agent,
+    #[serde(default)]
     keys: BTreeMap<String, KeyConfig>,
     #[serde(default)]
     security_keys: BTreeMap<String, SecurityKeyConfig>,
@@ -227,6 +239,7 @@ impl Config {
     /// or out of range.
     pub fn parse(text: &str) -> Result<Self> {
         let raw: RawConfig = toml::from_str(text).context("parsing the configuration")?;
+        let settings = Settings::from_tables(raw.cache, &raw.batch, &raw.age, raw.agent)?;
         let mut derived: Vec<ConfiguredDerived> = Vec::new();
         let mut destinations = BTreeMap::new();
         for (fingerprint, key) in &raw.keys {
@@ -311,6 +324,7 @@ impl Config {
         }
         let (style, warnings) = Style::from_table(&raw.popup);
         Ok(Self {
+            settings,
             derived,
             keys: raw.keys,
             security_keys,

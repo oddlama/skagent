@@ -4,8 +4,10 @@
 
 use std::fs;
 use std::process::Command;
+use std::time::Duration;
 
 use anyhow::{Result, ensure};
+use skagent::config::settings::AgeAccess;
 use skagent::serve::load_config;
 
 #[test]
@@ -44,5 +46,14 @@ fn only_the_optional_missing_path_is_a_default() -> Result<()> {
     }
     fs::write(&path, "[popup]\nunknown=true")?;
     ensure!(!check(false)? && !load_config(Some(&path))?.warnings().is_empty());
+    fs::write(
+        &path,
+        "[agent]\npairing=false\n[age]\nenable=false\n[cache]\nlifetime='8h'\n[[cache.rules]]\napplication='ssh:one,two'\nidle='5m'\n[batch]\nlifetime='3m'",
+    )?;
+    ensure!(check(true)? && check(false)?);
+    let settings = load_config(Some(&path))?.settings;
+    ensure!(settings.age == AgeAccess::Disabled && !settings.pairing);
+    ensure!(settings.batch_lifetime == Duration::from_secs(180));
+    ensure!(settings.rules.len() == 1);
     Ok(())
 }

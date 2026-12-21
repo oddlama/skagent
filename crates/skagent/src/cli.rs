@@ -8,7 +8,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use skagent_core::pin_cache::{KeyPinPolicy, KeySelector};
 
-/// ssh-agent for FIDO2 (sk) keys: caches the PIN, still requires a touch per signature.
+/// ssh-agent for FIDO2 (sk) keys: caches the PIN, requires a touch per signature by default.
 #[derive(Debug, Parser)]
 #[command(name = "skagent", version, about)]
 pub struct Cli {
@@ -388,8 +388,8 @@ pub struct ServeArgs {
 
     /// How long a PIN stays cached after it was entered, e.g. `8h`, `30m`,
     /// `90s`. Using the PIN doesn't extend it. `0` disables caching.
-    #[arg(long, value_parser = parse_duration, default_value = "8h")]
-    pub pin_lifetime: Duration,
+    #[arg(long, value_parser = parse_duration)]
+    pub pin_lifetime: Option<Duration>,
 
     /// Also drop a cached PIN that wasn't used for this long, e.g. `1h`.
     /// `0` means no idle timeout, the default.
@@ -408,8 +408,8 @@ pub struct ServeArgs {
     /// Where cached PINs and other secrets live. `memfd-secret` uses
     /// `memfd_secret(2)` memory, which is also removed from the kernel's direct
     /// map; the system can't hibernate while any exists.
-    #[arg(long, value_enum, default_value_t = SecretMemory::Locked)]
-    pub secret_memory: SecretMemory,
+    #[arg(long, value_enum)]
+    pub secret_memory: Option<SecretMemory>,
 
     /// Don't show a desktop notification while a security key waits for a
     /// touch (`org.freedesktop.Notifications` on the session bus).
@@ -420,15 +420,15 @@ pub struct ServeArgs {
     /// `30s` or `5m`, asking for it by name once skagent knows which YubiKey
     /// holds the key. The client hanging up (Ctrl-C) or Esc in the popup ends
     /// the wait too. `0` fails right away.
-    #[arg(long, value_parser = parse_duration, default_value = "2m")]
-    pub plug_in_timeout: Duration,
+    #[arg(long, value_parser = parse_duration)]
+    pub plug_in_timeout: Option<Duration>,
 
     /// The longest a batch of decryptions (`skagent batch`) lasts, e.g.
     /// `10m`. The key of an age identity stays in the agent's memory for
     /// that long at most, and files are decrypted without a touch. `0`
     /// turns batches off.
-    #[arg(long, value_parser = parse_duration, default_value = "10m")]
-    pub batch_lifetime: Duration,
+    #[arg(long, value_parser = parse_duration)]
+    pub batch_lifetime: Option<Duration>,
 
     /// Decrypt age files for other machines too: for whatever asks through
     /// the ssh-agent socket, i.e. through a forwarded agent (`ssh -A`).
@@ -463,7 +463,8 @@ pub struct ServeArgs {
 }
 
 /// Where secrets live (`--secret-memory`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum SecretMemory {
     /// Locked anonymous memory, not dumped, wiped in forked children.
     Locked,
