@@ -66,6 +66,8 @@ It keeps one `cred_random` per credential, where CTAP 2.1 has one for requests w
 
 `checks.vm-testkey` runs the check that was run against the real keys, `hmac-secret-check.sh`, and compares its answers and the touches it took.
 
+`checks.vm-fido-check` runs the [shared conformance scenarios](conformance.md) on a dedicated fixture, including verified UP/UV flags for an ordinary assertion, cancellation, timeout and replug. This doesn't test the `up=false` behavior above. Compare normalized observations, not raw signatures, paths or model names. The driver deliberately alters a derivation count and requires the comparison to fail.
+
 ### PIN
 
 `Authenticator::set_pin_hash(sha256(pin))` presets the PIN for the next authenticator created, so the key starts with a known PIN (`--pin` / `SKAGENT_TESTKEY_PIN`). Retries are 8, like a YubiKey. State lives in memory; restarting the key resets everything.

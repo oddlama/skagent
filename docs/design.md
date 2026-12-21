@@ -9,7 +9,7 @@ Target design; the milestones below distinguish implemented and pending pieces. 
 - The PIN is typed once and cached in the agent for a bounded time. It's evicted on lock, suspend, explicit request or errors.
 - Drop-in: speaks the ssh-agent protocol on a unix socket. Works with ssh, git, agent forwarding and `ssh-add -K`.
 
-Non-goals: OpenPGP/PIV and non-sk keys. Those are **refused** (decided). The one exception is keys the agent derives from a security key itself, for post-quantum keys no security key can hold ([`ssh-derived.md`](ssh-derived.md), built): never taken from a file, never given out. To mix agents, point ssh at skagent per host with `IdentityAgent` (e.g. only for `github.com`) and keep a normal agent for the rest. skagent runs on Linux; macOS is planned (milestone 10, [`macos.md`](plans/macos.md)), other systems aren't.
+FIDO2 only: OpenPGP and PIV are permanent non-goals. Non-sk keys are **refused** except for keys the agent derives from a security key itself ([`ssh-derived.md`](ssh-derived.md), built): never taken from a file, never given out. To mix agents, point ssh at skagent per host with `IdentityAgent` (e.g. only for `github.com`) and keep a normal agent for the rest. skagent runs on Linux; macOS is planned (milestone 10, [`macos.md`](plans/macos.md)), other systems aren't.
 
 Beside SSH, skagent decrypts [age](https://age-encryption.org) files with a key derived from a security key. That has a design document of its own, [`age.md`](age.md); what it adds to the points below is noted there and under "age" here.
 
@@ -22,14 +22,14 @@ Protected:
 - **Stolen laptop + key while no PIN remains in memory** (evicted, expired, rebooted): PIN needed. An assertion still waiting for a touch when the PINs are evicted is cancelled on the key, which ends its temporary PIN copy; see concurrency.
 - **Other local users:** socket is `0600` in `$XDG_RUNTIME_DIR`, and the peer uid is checked on accept (own uid or root, same as OpenSSH).
 - **Forwarded agent on a hostile remote host:** every signature still needs a touch on your machine, so no silent use, unless a key's configuration says `forwarded = "allow"` and the user granted it; a connection whose session bind failed gets a touch whatever it says. Keys added with `ssh-add -h` are additionally limited to the listed hops, verified through `session-bind@openssh.com` (see destinations). A key the remote host adds with a leaked key handle can't borrow a loaded key's cached PIN or binding: it's refused, and a signature that doesn't verify with the requesting identity's public key is never returned or cached. A forwarded agent can't make this machine load resident keys or evict its cached PINs: a remote host can only cause a PIN prompt with a signature request while no PIN is cached, and that prompt names what is signed.
-- **A fake security key swapped in for a paired one, or plugged in next to it:** it can't sign skagent's pairing challenge, so it gets no PIN, whatever serial it reports (see multiple keys).
+- **Substitution when a pairing is known:** a device that can't prove the expected pairing gets no PIN. This doesn't protect first use, discovery without an expected pairing or an active relay (see multiple keys).
 - **Core dumps / ptrace by other processes of the same user:** `RLIMIT_CORE=0`, `PR_SET_DUMPABLE=0`, in the agent and in the popup (`skagent_secret::harden_process`). The PIN sits in a zeroizing, mlocked buffer. While it is typed into the popup, each key passes through the toolkit's ordinary memory, the whole PIN never does; see [`pinentry.md`](pinentry.md), the typed PIN's way. A stock pinentry or askpass program is its own process with its own care.
 
 Not protected:
 
 - **Malware running as you in an unlocked session.** It can ask the agent for signatures and gets them whenever you touch. That's true for every ssh-agent. It can also keylog the PIN when you enter it.
 - **root.**
-- **A rogue USB device used before pairing,** e.g. on a key's first use, with `--no-pairing`, or one that relays to the real key. It receives the PIN through the PIN protocol, the same exposure as OpenSSH today. Pairing trusts the first use.
+- **An untrusted authenticator on first use or an active relay.** PIN verification sends an encrypted truncated hash, not the cleartext PIN. Pairing doesn't authenticate CTAP's P-256 key agreement. Neither it nor a post-quantum SSH signature gives post-quantum USB transport. [PIN and hardware boundaries](research/fido-pq.md).
 
 ## architecture
 

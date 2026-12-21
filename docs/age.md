@@ -154,7 +154,8 @@ Agreed before any code.
   age-plugin-fido2-hmac aren't read. Moving over is decrypting with the old
   plugin once and encrypting to the new recipient.
 - **The private key is derived at decryption time, in the agent.** FIDO2 has
-  no decryption, and no security key does ML-KEM. The agent decapsulates and
+  no decryption. Our FIDO2 interface has no [X-Wing decapsulation](research/fido-pq.md).
+  The agent decapsulates and
   hands out the file key, nothing else. The plugin never holds a secret: the
   only cryptography it does is encrypting to an identity's public key. The
   one exception is a plugin of its own for systems without an agent, which

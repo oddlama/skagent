@@ -47,6 +47,14 @@ and paths must match. See [the unit definitions](../nix/home-manager.nix).
   never commands. With neither limit set both kinds of work are eligible;
   setting just one limit excludes the other kind. The deadline is an upper
   bound, not a promise the tool stays alive. See [checked empty snapshot](../crates/skagent/tests/data/status.json).
+* `devices [--json]` queries public CTAP capabilities locally. It never
+  enumerates credentials, prompts or asks for a touch. JSON is an array
+  (empty if no device) of `path`, `product` and `observation`. Its `state`
+  is `reported` with `info`, `busy` (another operation), `missing` (changed
+  during inspection), `unsupported` (not CTAP2) or `unknown` (query failed
+  or timed out). Missing firmware and resident-key support are `null`;
+  empty lists mean not reported. COSE numbers aren't SSH algorithms. See
+  [hardware limits](research/fido-pq.md). `status` doesn't run this query.
 * `load [--if-connected]` discovers resident keys; `forget` keeps the public
   inventory but drops PINs, grants, unlocks and batches.
 * `new` is interactive. `ssh new`, `ssh recover`, `ssh unlock`, `age new`

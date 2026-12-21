@@ -11,7 +11,8 @@ and libfido2 1.17.0.
 
 ## what it is for
 
-- **Post-quantum SSH keys.** No security key signs with ML-DSA. OpenSSH 10.6
+- **Post-quantum SSH keys.** The current FIDO2 path authorizes a derivation;
+  the host signs both components ([hardware limits](research/fido-pq.md)). OpenSSH 10.6
   has `ssh-mldsa44-ed25519` user keys (`ssh-keygen -t mldsa44-ed25519`); this
   is a key of that type whose secret comes from the security key.
 - **Keys unlocked once,** with the PIN and a touch, and then used without a
@@ -49,8 +50,8 @@ Agreed in the design discussion and its review.
 - **A credential and a key are two things to the agent.** Routing, the PIN
   and the device belong to the credential; seeds, grants, lifetimes and
   removal to the key.
-- **The agent makes these keys and never takes or gives one.** No security
-  key does ML-DSA or ML-KEM, so keys derived in the agent are the one
+- **The agent makes these keys and never takes or gives one.** Keys
+  derived in the agent are the one
   exception to "non-sk keys are refused" in [`design.md`](design.md).
   `ssh-add` of a key file stays refused, and a derived key is never written
   to a file or exported.
@@ -541,14 +542,13 @@ post-quantum protection ([`briefs/mldsa-derivation.md`](briefs/mldsa-derivation.
   depend on it less: `m` never crosses USB. On a discrete TPM it crosses
   the TPM's bus in a session salted with P-256 as well, so a recording of
   both buses has the key once P-256 falls; a firmware TPM has no bus.
-- **A fake security key** gets no PIN and so no salt: the salt only goes
-  where the PIN goes, a cached PIN only to the plug-in it was verified on, a
-  typed one only to a key that proved its pairing. Not on a key's first use,
-  with `--no-pairing`, or on a fresh machine before the pairing is found;
-  all accepted.
+- **A known pairing** requires a fresh proof before each typed or cached PIN
+  attempt. A cached PIN is also tied to the plug-in where it was verified.
+  Unknown devices in discovery, first use and a machine with no binding are
+  different: see [the exact boundaries](research/fido-pq.md#pin-attempts).
 - **A relay** between the machine and the real key (a hub, a cable) passes
-  the pairing challenge on, so pairing doesn't stop it. Accepted for keys
-  that aren't per host.
+  the pairing challenge on. Pairing doesn't stop it in any mode; a per-host
+  key still needs the TPM's contribution.
 
 ### checking a derivation against what is trusted
 

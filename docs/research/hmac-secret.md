@@ -12,7 +12,7 @@ A credential's key pair signs, and that's all it does. The `hmac-secret` extensi
 - The output is the same every time. Whoever gets it once has it for good.
 - `hmac-secret-mc` (CTAP 2.2, §12.8) returns an output from `makeCredential` already, which saves the first assertion.
 
-A public-key scheme on top therefore derives its private key from that output on the host, every time it decrypts. No YubiKey decapsulates ML-KEM itself, so any post-quantum scheme has its private key in host memory at that moment, whatever it is built on.
+skagent derives the private key from that output on the host. The devices tested below in November 2026 provided an `hmac-secret` output, not a FIDO2 operation to decapsulate ML-KEM. [What a hardware PQ implementation would need](fido-pq.md).
 
 The key agreement that protects salt and output on the wire is P-256 ECDH. Recorded USB traffic is not protected against a future quantum computer, whatever is done with the output afterwards.
 
