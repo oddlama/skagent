@@ -1009,6 +1009,14 @@ impl Signer {
         }
     }
 
+    /// A sleep or loss of an established watch is an eviction event even if
+    /// caching is already off. Transition and revoke under one lock.
+    pub(crate) async fn suspend_caching(&self) -> usize {
+        let mut state = self.state.lock().await;
+        state.caching = Caching::Unavailable;
+        self.evict(&mut state)
+    }
+
     /// Disables caching until logind is watched, for agent startup: requests
     /// meanwhile run uncached, and the first [`Self::set_caching_available`]
     /// doesn't revoke them. Leaving another state revokes and evicts like

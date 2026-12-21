@@ -91,10 +91,10 @@ where
             Ok(never) => match never {},
             Err(error) => error,
         };
-        agent.set_caching_available(false).await;
         let forgotten = if connected {
-            agent.forget_pins("logind connection lost").await
+            agent.signer().suspend_caching().await
         } else {
+            agent.set_caching_available(false).await;
             0
         };
         if connected || warn_on_failure {
@@ -201,8 +201,8 @@ async fn run(
                 let message = message.context("the PrepareForSleep subscription ended")?.context("receiving PrepareForSleep")?;
                 let suspending: bool = message.body().deserialize().context("decoding PrepareForSleep")?;
                 if suspending {
-                    agent.set_caching_available(false).await;
-                    agent.forget_pins("suspending").await;
+                    let forgotten = agent.signer().suspend_caching().await;
+                    tracing::info!(forgotten, reason = "suspending", "dropped cached PINs");
                     // logind waits for this fd to close (up to its delay limit).
                     drop(inhibitor.take());
                 } else {

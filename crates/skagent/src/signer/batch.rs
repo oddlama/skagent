@@ -602,8 +602,8 @@ impl Signer {
                     files = now.counts.files,
                     signatures = now.counts.signatures,
                     %reason,
-                    "the batch ended; its command's further decryptions and signatures take a \
-                     touch each"
+                    further = if reason == Ended::UsedUp { "refused" } else { "touch required" },
+                    "the batch ended"
                 );
             }
             indicator
