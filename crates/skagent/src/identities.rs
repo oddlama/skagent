@@ -405,9 +405,25 @@ impl IdentityStore {
     ///
     /// Returns whether an existing entry was replaced.
     pub fn add(&mut self, identity: SkIdentity, origin: Origin) -> bool {
-        if origin == Origin::Local {
-            self.remember(&identity);
+        if origin == Origin::Local && self.remember(&identity) {
+            self.save();
         }
+        self.insert(identity)
+    }
+
+    /// Commits a validated resident import with one snapshot of all remembered keys.
+    pub fn add_resident(&mut self, imports: Vec<SkIdentity>) {
+        let mut changed = false;
+        for identity in imports {
+            changed |= self.remember(&identity);
+            self.insert(identity);
+        }
+        if changed {
+            self.save();
+        }
+    }
+
+    fn insert(&mut self, identity: SkIdentity) -> bool {
         if let Some(existing) = self
             .identities
             .iter_mut()
@@ -496,13 +512,13 @@ impl IdentityStore {
     /// Remembers `identity` (added on this machine) if it qualifies, or
     /// forgets an older entry with its public key if it doesn't: a key added
     /// again with a lifetime or destinations mustn't come back without them.
-    fn remember(&mut self, identity: &SkIdentity) {
+    fn remember(&mut self, identity: &SkIdentity) -> bool {
         let qualifies = identity.expires_at.is_none() && identity.destinations.is_empty();
         let known = self
             .remembered
             .iter()
             .any(|remembered| remembered.public == identity.public);
-        let changed = if qualifies {
+        if qualifies {
             if self.remembered.contains(identity) {
                 false
             } else if known {
@@ -522,9 +538,6 @@ impl IdentityStore {
             true
         } else {
             false
-        };
-        if changed {
-            self.save();
         }
     }
 

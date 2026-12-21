@@ -981,8 +981,8 @@ impl Signer {
         let mut bindings = self.router.bindings().await;
         // No awaits from here on: a cancelled caller can't stop halfway.
         let now = Instant::now();
+        bindings.forget_many(credentials);
         for credential in credentials {
-            bindings.forget(credential);
             state.limit_credential(credential, None, now);
         }
         state.last_failure.clear();

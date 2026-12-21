@@ -358,6 +358,35 @@ impl Bindings {
         serial: Option<u32>,
         pairing: Option<PairingCredential>,
     ) {
+        if self.observe(key, device, serial, pairing) {
+            self.save();
+        }
+    }
+
+    /// Commits the credentials observed together in one file replacement.
+    pub fn bind_many<'a>(
+        &mut self,
+        keys: impl IntoIterator<Item = &'a CredentialKey>,
+        device: &DeviceIdentity,
+        serial: Option<u32>,
+        pairing: Option<&PairingCredential>,
+    ) {
+        let mut changed = false;
+        for key in keys {
+            changed |= self.observe(key, device.clone(), serial, pairing.cloned());
+        }
+        if changed {
+            self.save();
+        }
+    }
+
+    fn observe(
+        &mut self,
+        key: &CredentialKey,
+        device: DeviceIdentity,
+        serial: Option<u32>,
+        pairing: Option<PairingCredential>,
+    ) -> bool {
         let digest = key.digest();
         let before = self.entries.get(&digest).cloned();
         let binding = Binding {
@@ -365,19 +394,29 @@ impl Bindings {
             serial: serial.or(before.as_ref().and_then(|before| before.serial)),
             pairing: pairing.or_else(|| before.as_ref().and_then(|before| before.pairing.clone())),
         };
-        let changed = before.is_none_or(|before| {
-            before.serial != binding.serial || before.pairing != binding.pairing
-        });
+        let changed = binding.remembered()
+            && before.is_none_or(|before| {
+                before.serial != binding.serial || before.pairing != binding.pairing
+            });
         self.entries.insert(digest, binding);
-        if changed {
-            self.save();
-        }
+        changed
     }
 
     /// Removes an identity's binding, not merely its PIN.
     pub fn forget(&mut self, key: &CredentialKey) {
-        let removed = self.entries.remove(&key.digest());
-        if removed.is_some_and(|binding| binding.remembered()) {
+        self.forget_many(std::slice::from_ref(key));
+    }
+
+    /// Removes only the named credentials, writing at most once.
+    pub fn forget_many(&mut self, keys: &[CredentialKey]) {
+        let mut changed = false;
+        for key in keys {
+            changed |= self
+                .entries
+                .remove(&key.digest())
+                .is_some_and(|binding| binding.remembered());
+        }
+        if changed {
             self.save();
         }
     }

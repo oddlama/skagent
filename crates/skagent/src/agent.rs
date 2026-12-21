@@ -371,8 +371,10 @@ impl Shared {
     /// the returned `now`, dropping their PINs and bindings like `ssh-add -d`.
     /// Callers use the same `now` for every lookup under this lock.
     async fn state_now(&self) -> (MutexGuard<'_, State>, Instant) {
+        let waiting = Instant::now();
         let mut state = self.state.lock().await;
         let now = Instant::now();
+        tracing::trace!(wait_us = ?now.saturating_duration_since(waiting).as_micros(), "acquired agent state");
         for identity in state.identities.take_expired(now) {
             let pin_dropped = self.signer.forget(&identity).await;
             tracing::info!(
@@ -1488,11 +1490,10 @@ impl AgentSession {
             .map(|identity| self.shared.signer.popup_key(identity))
             .collect();
         // No awaits from cache commit through identity insertion.
-        for identity in imports {
+        for identity in &imports {
             tracing::info!(fingerprint = %identity.fingerprint(), comment = %identity.comment(), "loaded resident SSH key");
-            // Loading is refused through a forwarded agent.
-            state.identities.add(identity, Origin::Local);
         }
+        state.identities.add_resident(imports);
         let new_identities = state.age.found(&loaded.age);
         if age_count > 0 {
             tracing::info!(

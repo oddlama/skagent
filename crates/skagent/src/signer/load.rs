@@ -257,19 +257,13 @@ impl Signer {
         if let Some((key, limit)) = &derived_key {
             state.limit_credential(key, Some(*limit), Instant::now());
         }
-        for key in identities
+        let keys: Vec<_> = identities
             .iter()
             .map(credential_key)
             .chain(age_keys)
             .chain(derived_key.map(|(key, _)| key))
-        {
-            bindings.bind(
-                &key,
-                device.clone(),
-                loaded.routed.serial,
-                loaded.pairing.clone(),
-            );
-        }
+            .collect();
+        bindings.bind_many(&keys, device, loaded.routed.serial, loaded.pairing.as_ref());
         loaded.pin.clear();
         for (key, pin, policy) in pins {
             state.last_failure.remove(&key);
