@@ -25,7 +25,8 @@
 # `skagent load` adding the keys the configuration names for this security key
 # (not one for another, not a removed one) and their first uses checking them
 # (a stranger's let go of), a configured destination allowing a login to
-# localhost and one without a host key allowing nothing, signed data refused
+# localhost and one without a host key allowing nothing, a stalled host file
+# skipped unless needed and bounded even on shutdown, signed data refused
 # for a key with destinations. Unlocked keys: the unlock offered in the first
 # use's prompt, confirmed with a cached PIN and a no ending the request,
 # `skagent ssh unlock`, signed data and forwarded logins taking a confirming
@@ -701,6 +702,18 @@ pkgs.testers.runNixOSTest {
             f'[keys."{fingerprint("second.pub")}"]\nderived = "{second}"\ndestinations = ["nowhere.example"]\n'
         )
         alice_ok(f"printf %s {shlex.quote(configuration)} > ${socketDir}/destinations.toml")
+        # No writer opens this FIFO: even a blocked kernel read must not
+        # block startup or shutdown. An unresolved destination stays a constraint.
+        alice_ok("mkfifo ${socketDir}/slow-hosts")
+        start_agent("skagent-no-destinations", "--known-hosts ${socketDir}/slow-hosts")
+        assert "known_hosts unavailable" not in journal("skagent-no-destinations")
+        stop_agent("skagent-no-destinations")
+        start_agent("skagent-slow-hosts", "--config ${socketDir}/destinations.toml", "--known-hosts ${socketDir}/slow-hosts")
+        assert "known_hosts unavailable" in journal("skagent-slow-hosts")
+        before = counts()
+        status, out = alice(login_command("derived.pub"))
+        assert status != 0 and "logged-in" not in out and counts() == before, out
+        stop_agent("skagent-slow-hosts")
         start_agent("skagent-destinations", "--config ${socketDir}/destinations.toml")
         assert "hold no host key skagent knows for this destination" in journal("skagent-destinations")
         # Unbound, on this machine: both.

@@ -385,7 +385,7 @@ pub async fn run(args: ServeArgs, activated: Activated) -> Result<()> {
         args.known_hosts.clone()
     };
     tracing::debug!(files = ?host_files, "naming hosts by their keys in these files");
-    agent.name_hosts_from(host_files);
+    agent.name_hosts_from(host_files).await;
     if args.age_forwarding {
         agent.allow_age_forwarding(true);
         tracing::info!(

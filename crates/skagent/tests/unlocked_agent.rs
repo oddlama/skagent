@@ -472,7 +472,7 @@ async fn a_derived_key_keeps_to_the_destinations_its_configuration_names() -> Re
             ssh_agent_lib::ssh_key::PublicKey::from(jump_key.clone()).to_openssh()?
         ),
     )?;
-    agent.name_hosts_from(vec![known_hosts]);
+    agent.name_hosts_from(vec![known_hosts]).await;
     let mut jump = running.client().await?;
     jump.extension(on_jump).await?;
     ensure!(listed(jump.request_identities().await?).len() == 2);

@@ -117,11 +117,6 @@ const AGE_EXTENSIONS: [&str; 9] = [
     derived::control::UNLOCK_EXTENSION,
 ];
 
-/// How long reading the `known_hosts` files may take. A request then goes
-/// on with the hosts' keys for names: a home directory that hangs (a mount
-/// that went away) mustn't hold up a signature.
-const HOST_NAMES_WAIT: Duration = Duration::from_secs(1);
-
 /// Extra wait per consecutive failed unlock attempt.
 pub const UNLOCK_DELAY_STEP: Duration = Duration::from_millis(100);
 
@@ -254,8 +249,13 @@ impl SkAgent {
     /// their host keys from these files, read now, as `ssh-add -h` reads
     /// them when it adds a key. Before, they have none, and a derived key
     /// with destinations is used on no connection bound to a session.
-    pub fn name_hosts_from(&self, files: Vec<PathBuf>) {
-        let hosts = KnownHosts::read(&files);
+    pub async fn name_hosts_from(&self, files: Vec<PathBuf>) {
+        let files = known_hosts::HostFiles::new(files);
+        let hosts = if self.shared.signer.configured_destinations().is_empty() {
+            KnownHosts::default()
+        } else {
+            files.read().await
+        };
         let destinations = resolve_destinations(&self.shared.signer, &hosts);
         for (fingerprint, constraints) in &destinations {
             for constraint in constraints
@@ -346,7 +346,7 @@ struct Shared {
     without_logind: AtomicBool,
     /// The `known_hosts` files hosts are named from, read for each request
     /// that has a host to name: ssh adds to them as it goes.
-    host_files: std::sync::Mutex<Arc<Vec<PathBuf>>>,
+    host_files: std::sync::Mutex<Arc<known_hosts::HostFiles>>,
     /// The destination constraints of derived keys, by their fingerprints:
     /// the configuration's destinations with the host keys of the
     /// `known_hosts` files ([`SkAgent::name_hosts_from`]).
@@ -1351,23 +1351,7 @@ impl AgentSession {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner),
         );
-        if files.is_empty() {
-            return KnownHosts::default();
-        }
-        let reading = tokio::task::spawn_blocking(move || KnownHosts::read(&files));
-        match tokio::time::timeout(HOST_NAMES_WAIT, reading).await {
-            Ok(Ok(hosts)) => hosts,
-            Ok(Err(error)) => {
-                tracing::debug!(%error, "reading known_hosts failed: hosts keep their keys for names");
-                KnownHosts::default()
-            }
-            Err(_elapsed) => {
-                tracing::debug!(
-                    "reading known_hosts takes too long: hosts keep their keys for names"
-                );
-                KnownHosts::default()
-            }
-        }
+        files.read().await
     }
 
     /// Answers `key-at-hand@skagent`: which of the keys asked about is on a

@@ -23,6 +23,9 @@ use std::fs;
 use std::io::{self, Read as _};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+use tokio::sync::watch;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
@@ -31,6 +34,66 @@ use sha1::Sha1;
 use sha2::{Digest as _, Sha256};
 
 use crate::destination::glob_matches;
+
+/// One in-flight read for a set of files. A stuck mount must not consume
+/// Tokio's blocking pool or prevent shutdown. A late answer isn't cached:
+/// the next request starts a new read once the worker has finished.
+#[derive(Debug, Default)]
+pub struct HostFiles {
+    paths: Arc<Vec<PathBuf>>,
+    reading: Mutex<Option<watch::Receiver<Option<KnownHosts>>>>,
+}
+
+impl HostFiles {
+    /// A snapshot of paths, not their contents.
+    #[must_use]
+    pub fn new(paths: Vec<PathBuf>) -> Self {
+        Self {
+            paths: Arc::new(paths),
+            ..Self::default()
+        }
+    }
+
+    fn subscribe(&self) -> Option<watch::Receiver<Option<KnownHosts>>> {
+        let mut reading = self.reading.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(active) = reading
+            .as_ref()
+            .filter(|rx| matches!(rx.has_changed(), Ok(false)))
+        {
+            return Some(active.clone());
+        }
+        let (send, receive) = watch::channel(None);
+        let files = Arc::clone(&self.paths);
+        if let Err(error) = std::thread::Builder::new()
+            .name("known-hosts".into())
+            .spawn(move || {
+                let _ = send.send(Some(KnownHosts::read(&files)));
+            })
+        {
+            tracing::warn!(%error, "could not start known_hosts reader");
+            return None;
+        }
+        *reading = Some(receive.clone());
+        Some(receive)
+    }
+
+    /// Wait at most one second. Missing keys cannot resolve destinations.
+    pub async fn read(&self) -> KnownHosts {
+        if self.paths.is_empty() {
+            return KnownHosts::default();
+        }
+        let Some(mut receive) = self.subscribe() else {
+            return KnownHosts::default();
+        };
+        if let Ok(Ok(())) = tokio::time::timeout(Duration::from_secs(1), receive.changed()).await {
+            return receive.borrow().clone().unwrap_or_default();
+        }
+        tracing::warn!(
+            "known_hosts unavailable within one second; no names or host keys from files"
+        );
+        KnownHosts::default()
+    }
+}
 
 /// Largest file read. One with every host of a large organisation is a few
 /// hundred kilobytes.

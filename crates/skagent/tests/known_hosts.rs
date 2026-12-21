@@ -9,6 +9,46 @@ use anyhow::{Context as _, Result, ensure};
 use skagent::known_hosts::{KnownHosts, Name, default_files, fingerprint, host_of};
 use ssh_agent_lib::ssh_key::{HashAlg, PublicKey};
 
+/// A reader wedged on a home volume must not hold up the runtime at exit.
+/// The test opens a real FIFO, never a user's host file.
+#[tokio::test]
+async fn a_delayed_read_is_bounded_and_never_used_for_later_requests() -> Result<()> {
+    use rustix::fs::{CWD, FileType, Mode, mknodat};
+    use skagent::known_hosts::HostFiles;
+    use std::time::Duration;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("known_hosts");
+    mknodat(CWD, &path, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0)?;
+    let files = HostFiles::new(vec![path.clone()]);
+    let (a, b) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(files.read(), files.read())
+    })
+    .await?;
+    ensure!(a.is_empty() && b.is_empty());
+    // Release the worker. A read finishing after its deadline cannot seed a cache.
+    let old = dir.path().join("old");
+    fs::rename(&path, &old)?;
+    fs::write(&path, format!("new {OTHER}\n"))?;
+    let writer = rustix::fs::open(
+        &old,
+        rustix::fs::OFlags::WRONLY | rustix::fs::OFlags::NONBLOCK,
+        Mode::empty(),
+    )?;
+    rustix::io::write(&writer, format!("old {KEY}\n").as_bytes())?;
+    drop(writer);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let hosts = files.read().await;
+            if !hosts.keys_for("new").is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    Ok(())
+}
+
 /// Two host keys from `ssh-keygen -t ed25519`, and what `ssh-keygen -lf`
 /// prints for them.
 const KEY: &str =
