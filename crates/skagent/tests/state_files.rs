@@ -102,7 +102,6 @@ fn concurrent_writers_never_mix() -> Result<()> {
 #[derive(Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Entries {
-    #[serde(default = "first")]
     version: u32,
     #[serde(default)]
     entry: Vec<Entry>,
@@ -114,15 +113,10 @@ struct Entry {
     comment: String,
 }
 
-fn first() -> u32 {
-    FORMAT_VERSION
-}
-
 #[test]
-fn a_file_from_before_versions_is_of_the_first() -> Result<()> {
+fn only_an_explicit_version_is_read() -> Result<()> {
     let file = Path::new("keys.toml");
-    let read: Entries = parse(file, "# skagent\n\n[[entry]]\ncomment = \"a\"\n")?;
-    ensure!(read.version == 1 && read.entry.len() == 1);
+    ensure!(parse::<Entries>(file, "# skagent\n\n[[entry]]\ncomment = \"a\"\n").is_err());
     let read: Entries = parse(file, "version = 1\n")?;
     ensure!(read.entry.is_empty());
     Ok(())

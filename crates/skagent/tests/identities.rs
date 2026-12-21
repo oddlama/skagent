@@ -378,10 +378,11 @@ fn remembered_keys_keep_their_handle_flags_and_any_comment() -> Result<()> {
 }
 
 #[test]
-fn an_unreadable_keys_file_is_ignored_and_replaced() -> Result<()> {
+fn an_unreadable_keys_file_is_preserved() -> Result<()> {
     let dir = tempfile::tempdir().context("creating a temporary directory")?;
     let file = dir.path().join("keys.toml");
     for broken in [
+        "version = 2\n",
         "not toml [",
         "[[key]]\npublic-key = \"ssh-ed25519 AAAA\"\nflags = 5\nkey-handle = \"00\"\n",
         "[[key]]\nunknown = 1\n",
@@ -390,7 +391,7 @@ fn an_unreadable_keys_file_is_ignored_and_replaced() -> Result<()> {
         let mut store = IdentityStore::remembered_in(file.clone());
         ensure!(store.identities(Instant::now()).is_empty());
         store.add(identity(1, "work", None)?, Origin::Local);
-        ensure!(offered_after_restart(&file) == ["work"]);
+        ensure!(std::fs::read_to_string(&file)? == broken);
     }
     Ok(())
 }

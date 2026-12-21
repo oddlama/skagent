@@ -374,17 +374,16 @@ impl IdentityStore {
 
     /// The identities remembered in `file`, remembering further ones there.
     /// A missing file holds none; one that can't be read is ignored with a
-    /// warning, and replaced on the next change.
+    /// warning and never overwritten.
     #[must_use]
     pub fn remembered_in(file: PathBuf) -> Self {
-        let remembered = read_keys(&file).unwrap_or_else(|error| {
-            tracing::warn!(
-                file = %file.display(),
-                error = %format!("{error:#}"),
-                "ignoring the remembered keys"
-            );
-            Vec::new()
-        });
+        let remembered = match read_keys(&file) {
+            Ok(keys) => keys,
+            Err(error) => {
+                tracing::warn!(file = %file.display(), error = %format!("{error:#}"), "leaving unreadable remembered keys untouched");
+                return Self::in_memory();
+            }
+        };
         if !remembered.is_empty() {
             tracing::info!(
                 file = %file.display(),
@@ -594,7 +593,6 @@ pub fn default_keys_path(xdg_state_home: Option<&OsStr>, home: Option<&OsStr>) -
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct KeysFile {
-    #[serde(default = "state_files::format_version")]
     version: u32,
     #[serde(default)]
     key: Vec<RememberedKey>,

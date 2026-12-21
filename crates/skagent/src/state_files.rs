@@ -16,15 +16,55 @@ use anyhow::{Context as _, Result, anyhow, ensure};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-/// The format of every state file, in its `version` key. A file without one
-/// is of this format: all were before it was written down. A file of
-/// another is refused like one that can't be read: what this skagent
-/// doesn't know of it, it would drop.
+/// The only supported on-disk schema. The version is mandatory.
 pub const FORMAT_VERSION: u32 = 1;
 
-/// [`FORMAT_VERSION`], for serde's `default` of a file's `version`.
-pub(crate) fn format_version() -> u32 {
-    FORMAT_VERSION
+/// A visible replacement whose durability could not be established.
+#[derive(Debug)]
+pub struct DurabilityUnknown;
+
+impl std::fmt::Display for DurabilityUnknown {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("file replaced, durability uncertain; inspect the file before restarting")
+    }
+}
+
+impl std::error::Error for DurabilityUnknown {}
+
+/// Sync the parent of each newly created directory, including the first
+/// instance directory created for the lock before a store is written.
+pub(crate) fn create_directory(path: &Path) -> Result<()> {
+    let mut missing = Vec::new();
+    for directory in path.ancestors().take_while(|p| !p.as_os_str().is_empty()) {
+        if directory
+            .try_exists()
+            .with_context(|| format!("checking {}", directory.display()))?
+        {
+            break;
+        }
+        missing.push(directory);
+    }
+    for directory in missing.into_iter().rev() {
+        let parent = directory
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let opened =
+            fs::File::open(parent).with_context(|| format!("opening {}", parent.display()))?;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(directory)
+            .with_context(|| format!("creating {}", directory.display()))?;
+        opened.sync_all().with_context(|| {
+            format!(
+                "syncing {} after creating {}",
+                parent.display(),
+                directory.display()
+            )
+        })?;
+    }
+    Ok(())
 }
 
 /// `text`, what `file` holds, as `T`, if it is of [`FORMAT_VERSION`].
@@ -37,7 +77,6 @@ pub fn parse<T: DeserializeOwned>(file: &Path, text: &str) -> Result<T> {
     /// The version alone, whatever else the file holds.
     #[derive(serde::Deserialize)]
     struct Format {
-        #[serde(default = "format_version")]
         version: u32,
     }
     let Format { version } =
@@ -110,11 +149,7 @@ pub(crate) fn lock(file: &Path) -> Result<Option<fs::File>> {
     let directory = file
         .parent()
         .with_context(|| format!("{} has no parent directory", file.display()))?;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(directory)
-        .with_context(|| format!("creating {}", directory.display()))?;
+    create_directory(directory)?;
     let mut name = file
         .file_name()
         .with_context(|| format!("{} has no file name", file.display()))?
@@ -144,16 +179,22 @@ pub(crate) fn lock(file: &Path) -> Result<Option<fs::File>> {
 /// # Errors
 ///
 /// Returns an error if the directory can't be made, or writing, syncing or
-/// renaming fails; `file` is then unchanged.
+/// renaming fails. Only [`DurabilityUnknown`] means the new file is visible.
 pub fn write(file: &Path, text: &str) -> Result<()> {
+    write_with(file, text, fs::File::sync_all)
+}
+
+pub(crate) fn write_with(
+    file: &Path,
+    text: &str,
+    sync: fn(&fs::File) -> std::io::Result<()>,
+) -> Result<()> {
     let directory = file
         .parent()
         .with_context(|| format!("{} has no parent directory", file.display()))?;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(directory)
-        .with_context(|| format!("creating {}", directory.display()))?;
+    create_directory(directory)?;
+    let opened =
+        fs::File::open(directory).with_context(|| format!("opening {}", directory.display()))?;
     let mut prefix = std::ffi::OsString::from(".");
     prefix.push(
         file.file_name()
@@ -172,9 +213,15 @@ pub fn write(file: &Path, text: &str) -> Result<()> {
     new.persist(file)
         .map_err(|error| error.error)
         .with_context(|| format!("renaming the new file over {}", file.display()))?;
-    fs::File::open(directory)
-        .and_then(|opened| opened.sync_all())
-        .with_context(|| format!("syncing {} after renaming into it", directory.display()))
+    sync(&opened)
+        .with_context(|| {
+            format!(
+                "syncing {} after replacing {}",
+                directory.display(),
+                file.display()
+            )
+        })
+        .context(DurabilityUnknown)
 }
 
 /// `bytes` as lowercase hex.

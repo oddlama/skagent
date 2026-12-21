@@ -541,7 +541,7 @@ pkgs.testers.runNixOSTest {
         alice_ok(f"chmod 700 {directory}")
         assert status != 0, out
         assert counts() == (before[0] + 1, before[1] + 1), (before, counts())
-        assert "remembering the new derived key; it isn't made" in journal("skagent-keys-again")
+        assert "recording the new derived key" in journal("skagent-keys-again")
         assert listed() == keys
         stop_agent("skagent-keys-again")
         alice_ok(f"cp {state} ~/ssh.toml.saved && echo 'not = [toml' >> {state}")

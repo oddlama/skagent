@@ -259,6 +259,8 @@ enum Store {
         path: PathBuf,
         _lock: std::fs::File,
         text: Option<String>,
+        sync: fn(&std::fs::File) -> std::io::Result<()>,
+        uncertain: bool,
     },
     /// Nowhere, and nothing changes: `reason` says why.
     Unusable { reason: String },
@@ -272,7 +274,18 @@ impl Store {
         match self {
             Self::Memory => Ok(()),
             Self::Unusable { reason } => bail!("{reason}"),
-            Self::File { path, text, .. } => {
+            Self::File {
+                path,
+                text,
+                sync,
+                uncertain,
+                ..
+            } => {
+                ensure!(
+                    !*uncertain,
+                    "{} was replaced but its durability is unknown; inspect it and restart skagent",
+                    path.display()
+                );
                 let now = state_files::read(path)?;
                 ensure!(
                     now == *text,
@@ -281,8 +294,10 @@ impl Store {
                     path.display()
                 );
                 let written = remembered_text(known, removed)?;
-                state_files::write(path, &written)
-                    .with_context(|| format!("writing {}", path.display()))?;
+                if let Err(error) = state_files::write_with(path, &written, *sync) {
+                    *uncertain = crate::errors::has::<state_files::DurabilityUnknown>(&error);
+                    return Err(error).with_context(|| format!("writing {}", path.display()));
+                }
                 *text = Some(written);
                 Ok(())
             }
@@ -342,6 +357,8 @@ impl DerivedKeys {
                 path: file,
                 _lock: lock,
                 text,
+                sync: std::fs::File::sync_all,
+                uncertain: false,
             },
             Ok(None) => {
                 tracing::warn!(
@@ -378,6 +395,14 @@ impl DerivedKeys {
         }
     }
 
+    /// Simulates a failure of the directory sync after a successful rename.
+    #[doc(hidden)]
+    pub fn fail_directory_sync_for_tests(&mut self) {
+        if let Store::File { sync, .. } = &mut self.store {
+            *sync = |_| Err(std::io::Error::other("injected directory sync failure"));
+        }
+    }
+
     /// No derived keys, and none can be made or changed, for `reason`: an
     /// agent with no place for their file.
     #[must_use]
@@ -403,6 +428,17 @@ impl DerivedKeys {
     /// [`DerivedKeys::check_room`] for a key that takes `listed` bytes of a
     /// listing.
     fn check_room_for(&self, listed: usize) -> Result<()> {
+        if let Store::File {
+            uncertain: true,
+            path,
+            ..
+        } = &self.store
+        {
+            bail!(
+                "{} was replaced but its durability is unknown; inspect it and restart skagent",
+                path.display()
+            );
+        }
         if let Store::Unusable { reason } = &self.store {
             bail!("{reason}");
         }
@@ -439,7 +475,14 @@ impl DerivedKeys {
     /// agent holds the lock of.
     #[must_use]
     pub fn owns_file(&self) -> bool {
-        !matches!(self.store, Store::Unusable { .. })
+        !matches!(
+            self.store,
+            Store::Unusable { .. }
+                | Store::File {
+                    uncertain: true,
+                    ..
+                }
+        )
     }
 
     /// Every key in the file: the known ones, then the removed ones.
@@ -584,7 +627,7 @@ impl DerivedKeys {
         staged.push(key);
         self.store
             .write(&staged, &self.removed)
-            .context("remembering the new derived key; it isn't made")?;
+            .context("recording the new derived key")?;
         self.known = staged;
         Ok(())
     }
@@ -611,7 +654,7 @@ impl DerivedKeys {
         }
         self.store
             .write(&staged.known, &self.removed)
-            .context("remembering the derived keys; none is added")?;
+            .context("recording the imported derived keys")?;
         self.known = staged.known;
         Ok(())
     }
@@ -746,7 +789,7 @@ impl DerivedKeys {
         staged.push(removed.clone());
         self.store
             .write(&known, &staged)
-            .context("remembering that the derived key was removed; it stays")?;
+            .context("recording removal of the derived key")?;
         self.known = known;
         self.removed = staged;
         Ok(Some(removed))
@@ -764,7 +807,7 @@ impl DerivedKeys {
         let staged: Vec<DerivedKey> = self.removed.iter().chain(&self.known).cloned().collect();
         self.store
             .write(&[], &staged)
-            .context("remembering that the derived keys were removed; they stay")?;
+            .context("recording removal of the derived keys")?;
         self.removed = staged;
         Ok(std::mem::take(&mut self.known))
     }
@@ -802,7 +845,7 @@ impl DerivedKeys {
         known.push(recovered.clone());
         self.store
             .write(&known, &removed)
-            .context("remembering the recovered derived key; it stays removed")?;
+            .context("recording recovery of the derived key")?;
         self.known = known;
         self.removed = removed;
         Ok(Some(recovered))
@@ -855,7 +898,6 @@ pub fn default_ssh_path(xdg_state_home: Option<&OsStr>, home: Option<&OsStr>) ->
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct RememberedFile {
-    #[serde(default = "state_files::format_version")]
     version: u32,
     #[serde(default)]
     key: Vec<Remembered>,

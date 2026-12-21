@@ -232,17 +232,16 @@ impl AgeIdentities {
 
     /// The identities remembered in `file`, and remembered there from now
     /// on. A file that can't be read is ignored, with a warning, and
-    /// replaced by the next change.
+    /// left untouched; new identities live only in memory.
     #[must_use]
     pub fn remembered_in(file: PathBuf) -> Self {
-        let known = read_remembered(&file).unwrap_or_else(|error| {
-            tracing::warn!(
-                file = %file.display(),
-                error = %format!("{error:#}"),
-                "ignoring the remembered age identities"
-            );
-            Vec::new()
-        });
+        let known = match read_remembered(&file) {
+            Ok(known) => known,
+            Err(error) => {
+                tracing::warn!(file = %file.display(), error = %format!("{error:#}"), "leaving unreadable age identities untouched");
+                return Self::in_memory();
+            }
+        };
         Self {
             known,
             file: Some(file),
@@ -556,7 +555,6 @@ pub fn default_age_path(xdg_state_home: Option<&OsStr>, home: Option<&OsStr>) ->
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct RememberedFile {
-    #[serde(default = "state_files::format_version")]
     version: u32,
     #[serde(default)]
     identity: Vec<Remembered>,

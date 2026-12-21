@@ -326,17 +326,16 @@ pub struct Bindings {
 impl Bindings {
     /// The bindings remembered in `file`, remembering further ones there. A
     /// missing file holds none; one that can't be read is ignored with a
-    /// warning, and replaced on the next change.
+    /// warning and left untouched for the rest of the session.
     #[must_use]
     pub fn remembered_in(file: PathBuf) -> Self {
-        let entries = read_remembered(&file).unwrap_or_else(|error| {
-            tracing::warn!(
-                file = %file.display(),
-                error = %format!("{error:#}"),
-                "ignoring the remembered bindings"
-            );
-            HashMap::new()
-        });
+        let entries = match read_remembered(&file) {
+            Ok(entries) => entries,
+            Err(error) => {
+                tracing::warn!(file = %file.display(), error = %format!("{error:#}"), "leaving unreadable bindings untouched");
+                return Self::default();
+            }
+        };
         tracing::debug!(
             file = %file.display(),
             remembered = entries.len(),
@@ -632,7 +631,6 @@ pub fn default_bindings_path(
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct RememberedFile {
-    #[serde(default = "state_files::format_version")]
     version: u32,
     #[serde(default)]
     binding: Vec<Remembered>,

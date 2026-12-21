@@ -333,7 +333,7 @@ pkgs.testers.runNixOSTest {
         publics = lines.split()
         publics = [" ".join(publics[i:i + 2]) for i in range(0, len(publics), 2)]
         assert len(publics) == 181, len(publics)
-        machine.succeed(f"truncate -s 0 {state}")
+        machine.succeed(f"echo 'version = 1' > {state}")
         for start in range(0, 181, 20):
             chunk = "".join(
                 f'[[key]]{entry}public-key = "{public}"\ncomment = "skagent:v1:portable:touch:mldsa44-ed25519:{index:032x}"\n'

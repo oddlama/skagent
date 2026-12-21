@@ -321,10 +321,11 @@ fn removing_identities_forgets_what_was_remembered() -> Result<()> {
 }
 
 #[test]
-fn an_unreadable_file_is_ignored_and_replaced() -> Result<()> {
+fn an_unreadable_file_is_preserved() -> Result<()> {
     let dir = tempfile::tempdir().context("creating a temporary directory")?;
     let file = dir.path().join("bindings.toml");
     for broken in [
+        "version = 2\n",
         "not toml at all [",
         "[[binding]]\ncredential = \"abc\"\nserial = 1\n",
         "[[binding]]\ncredential = \"00\"\nserial = 1\nextra = true\n",
@@ -336,7 +337,7 @@ fn an_unreadable_file_is_ignored_and_replaced() -> Result<()> {
             Resolution::Direct(device(3))
         );
         bindings.bind(&work(), device(1), Some(DESK), None);
-        ensure!(remembered(&file)?.contains("serial = 12345678"));
+        ensure!(std::fs::read_to_string(&file)? == broken);
     }
     Ok(())
 }

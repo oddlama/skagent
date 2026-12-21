@@ -287,7 +287,7 @@ fn a_remembered_credential_key_has_32_bytes() -> Result<()> {
     std::fs::write(
         &file,
         format!(
-            "[[identity]]\ncredential = \"{id}\"\ncredential-key = \"{}\"\n",
+            "version = 1\n[[identity]]\ncredential = \"{id}\"\ncredential-key = \"{}\"\n",
             "02".repeat(31)
         ),
     )?;
@@ -298,7 +298,7 @@ fn a_remembered_credential_key_has_32_bytes() -> Result<()> {
     std::fs::write(
         &file,
         format!(
-            "[[identity]]\ncredential = \"{id}\"\ncredential-key = \"{}\"\n",
+            "version = 1\n[[identity]]\ncredential = \"{id}\"\ncredential-key = \"{}\"\n",
             "02".repeat(32)
         ),
     )?;
@@ -369,7 +369,7 @@ fn an_answer_is_checked_against_the_credential_and_the_recipient_known() -> Resu
 }
 
 #[test]
-fn a_file_that_cant_be_used_is_ignored_and_replaced() -> Result<()> {
+fn a_file_that_cant_be_used_is_preserved() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let good = format!("[[identity]]\ncredential = \"{}\"\n", "01".repeat(32));
     let cases = [
@@ -392,12 +392,15 @@ fn a_file_that_cant_be_used_is_ignored_and_replaced() -> Result<()> {
     ];
     for (what, content) in cases {
         let file = directory.path().join("age.toml");
-        std::fs::write(&file, content)?;
+        let content = format!("version = 1\n{content}");
+        std::fs::write(&file, &content)?;
         let mut known = AgeIdentities::remembered_in(file.clone());
         ensure!(known.all().is_empty(), "{what} was used");
         known.found(&[listed(5)?]);
-        let known = AgeIdentities::remembered_in(file);
-        ensure!(known.all().len() == 1, "{what} wasn't replaced");
+        ensure!(
+            std::fs::read_to_string(file)? == content,
+            "{what} was replaced"
+        );
     }
     Ok(())
 }

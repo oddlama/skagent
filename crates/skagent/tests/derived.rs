@@ -1516,7 +1516,8 @@ fn the_file_is_never_replaced_and_a_key_not_written_down_is_not_made() -> Result
     std::fs::create_dir(&unwritable)?;
     let failed = known.add(key(1, None)?).err().context("added unwritten")?;
     ensure!(
-        format!("{failed:#}").contains("it isn't made"),
+        format!("{failed:#}").contains("recording the new derived key")
+            && !skagent::errors::has::<skagent::state_files::DurabilityUnknown>(&failed),
         "{failed:#}"
     );
     ensure!(known.all().is_empty());
@@ -1699,6 +1700,34 @@ fn a_removed_key_is_kept_until_it_is_recovered() -> Result<()> {
     ensure!(known.remove(&key(1, None)?.key_data()).is_err());
     ensure!(known.remove_all().is_err());
     ensure!(known.all() == [key(1, None)?] && known.removed().is_empty());
+    Ok(())
+}
+
+/// A failed directory sync is not a rollback: don't publish or overwrite
+/// the unacknowledged addition, and reconcile from the file at restart.
+#[test]
+fn a_visible_but_unsynced_change_freezes_writes() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let file = directory.path().join("ssh.toml");
+    let mut store = DerivedKeys::remembered_in(file.clone());
+    store.add(key(1, None)?)?;
+    store.fail_directory_sync_for_tests();
+    let error = store
+        .add(key(2, None)?)
+        .err()
+        .context("missing sync error")?;
+    ensure!(skagent::errors::has::<
+        skagent::state_files::DurabilityUnknown,
+    >(&error));
+    ensure!(store.all() == [key(1, None)?]);
+    ensure!(!store.owns_file() && store.check_room().is_err());
+    let visible = std::fs::read(&file)?;
+    ensure!(store.remove_all().is_err());
+    ensure!(std::fs::read(&file)? == visible);
+    drop(store);
+    let mut restarted = DerivedKeys::remembered_in(file);
+    ensure!(restarted.all() == [key(1, None)?, key(2, None)?]);
+    restarted.add(key(3, None)?)?;
     Ok(())
 }
 
