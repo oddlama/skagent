@@ -24,6 +24,11 @@ popups when your key needs your attention.
 - 🗝️ **Multiple security keys** with separate PIN caches, recognized by their serial number
 - 💬 **Custom pinentry** based on GPUI which is aware of the operation and state of your security key
 
+**Quick start:** [install](#-installation), run `skagent new` or `skagent load`,
+then `skagent status`. Use `skagent forget` to end active grants without
+removing keys. See the [instance and configuration reference](docs/reference.md)
+and [recovery checklist](docs/reference.md#recovery-checklist) before rotating keys.
+
 ## 📦 Installation
 
 skagent requires kernel version 5.11 or newer. The recommended way to install is via nix and home-manager which
@@ -44,8 +49,8 @@ it manually of course.
      services.skagent = {
        enable = true;
        loadAtLogin = true; # runs `skagent load` when your graphical session starts
-       pinPolicies = [ { application = "ssh:personal"; lifetime = "1h"; } ];
-       age.batchLifetime = "5m"; # default: 10m, see age below
+       cache.rules = [ { application = "ssh:personal"; lifetime = "1h"; } ];
+       batch.lifetime = "5m"; # default: 10m, see age below
      };
    }
    ```
@@ -59,7 +64,7 @@ use skagent:
 ```ssh-config
 # ~/.ssh/config
 Host github.com
-  IdentityAgent ${XDG_RUNTIME_DIR}/skagent.sock
+  IdentityAgent ${XDG_RUNTIME_DIR}/skagent/default/ssh.sock
 ```
 
 </details>
@@ -72,22 +77,25 @@ nix build github:oddlama/skagent#pinentry # the popup, in result/bin/skagent-pin
 ```
 
 Without nix, `cargo install --locked --git https://github.com/oddlama/skagent skagent`
-builds the agent. It needs the libfido2 and OpenSSL headers, pkg-config and
-libclang, and asks for PINs with a graphical pinentry from your PATH instead of
-the popup: leave out `--popup` below.
+builds the agent (Rust 1.94 or newer). Install the development files for
+libfido2 (tested with 1.17.x), OpenSSL and tpm2-tss, plus pkg-config and
+libclang. The TPM library is required to build; TPM **hardware** is needed
+only for per-host keys. The separate popup workspace requires Rust 1.100.
+Without it, leave out `--popup` below to use pinentry from your PATH.
 
 ```sh
 skagent serve --popup result/bin/skagent-pinentry
 # In another terminal:
-export SSH_AUTH_SOCK=$XDG_RUNTIME_DIR/skagent.sock
+export SSH_AUTH_SOCK=$XDG_RUNTIME_DIR/skagent/default/ssh.sock
 skagent load # loads the resident keys of your security key, asks for the PIN once
 ssh -T git@github.com # just touch the key, no PIN prompt
 skagent forget # drops all cached PINs and keeps the keys
 ```
 
-Under systemd, `skagent serve` also takes its sockets through socket
-activation: the ssh-agent socket, and for [age](#age) a second socket unit with
-`FileDescriptorName=age`.
+Systemd passes two named sockets, `ssh` and `control`. They are both
+required even with `age.enable = false`. Choose another instance with
+`--instance NAME` or `SKAGENT_INSTANCE`; set `SSH_AUTH_SOCK` for OpenSSH
+separately. [Paths, units and precedence](docs/reference.md#instance-and-endpoints).
 
 ## 🧭 Usage
 
@@ -137,17 +145,17 @@ it for these keys. With several security keys connected, touch the one to load.
   prompt of its own ([below](#keys-that-sign-without-a-touch)).
 - **Keys are remembered** across logouts and restarts, until `ssh-add -d` or
   `ssh-add -D`. Nothing secret is stored, only public keys and what a stub file
-  holds, in `~/.local/state/skagent/keys.toml`. Keys added with a lifetime
+  holds, in `~/.local/state/skagent/default/keys.toml`. Keys added with a lifetime
   (`ssh-add -t`), with destinations (`ssh-add -h`) or through a forwarded agent
   aren't remembered.
 
 ### What the agent holds
 
-`skagent list` shows the keys the agent holds, under the security keys that
+`skagent status` shows the keys the agent holds, under the security keys that
 hold them:
 
 ```console
-$ skagent list
+$ skagent status
 🦊 Desk 5C NFC:
             Status: ● plugged in
              Model: YubiKey 5C NFC
@@ -194,15 +202,13 @@ Not on a known security key yet:
   about 2000 characters, is shown by its hash, the one
   `skagent age identity --short` names it by. **`--all`** shows the
   recipients in full.
-- **`--json`** prints the same as JSON, times as Unix seconds:
-  `security_keys` (`name`, `emoji`, `model`, `make`, `serial`, `pairing`,
-  `plugged_in`, `ssh_keys`, `age_identities`) and `unbound` (`ssh_keys`,
-  `age_identities`). An SSH key has `label`, `emoji`, `comment`,
-  `fingerprint`, `pin_kept_until`, `expires_at` and `destinations`, an age
-  identity `recipient`, `recipient_hash` and `pin_kept_until`.
-- **Only skagent's own command line** gets an answer, on the agent's socket
-  for age requests. Nothing is answered through a forwarded agent or while
-  the agent is locked.
+- **`--json`** prints [a checked snapshot](crates/skagent/tests/data/status.json)
+  with times in Unix seconds. Check each key's grant or unlock separately
+  from its PIN. `batches` reports current usage without command lines.
+  `capacity` counts both active and removed derived keys against 256;
+  removing a key frees listing space, not a recovery slot.
+- **Only the local command line** can request status, on the control socket.
+  A forwarded or locked agent cannot supply it.
 
 ### PIN caching
 
@@ -212,9 +218,9 @@ a wrong PIN on that key in the meantime, skagent asks again.
 
 | `skagent serve` | home-manager | Default | Description |
 | --- | --- | --- | --- |
-| `--pin-lifetime 2h` | `pinLifetime` | `8h` | How long a PIN stays cached. `0` disables caching. |
-| `--pin-idle 30m` | `pinIdle` | off | Also drop a PIN that wasn't used for this long. |
-| `--pin-policy RULE` | `pinPolicies` | | Lifetime and idle timeout for some keys, see below. |
+| `--pin-lifetime 2h` | `cache.lifetime` | `8h` | How long a PIN stays cached. `0` disables caching. |
+| `--pin-idle 30m` | `cache.idle` | off | Also drop a PIN that wasn't used for this long. |
+| `--pin-policy RULE` | `cache.rules` | | Lifetime and idle timeout for some keys, see below. |
 | `--popup PATH` | `popup.enable` | home-manager: on | Ask in skagent's own [popup](#the-popup). |
 | `--pinentry PATH` | `pinentry.package` | `pinentry`, home-manager: `pinentry-qt` | Ask with this pinentry program instead. |
 | `--askpass PATH` | `askpass` | | Ask with an askpass program instead. |
@@ -315,7 +321,7 @@ the popup. A YubiKey without a name is called by its model and serial number
 calls itself (`Nitrokey 3`).
 
 A YubiKey is named by its serial. Any security key, YubiKey or not, can also
-be named by skagent's pairing with it: [`skagent list`](#what-the-agent-holds)
+be named by skagent's pairing with it: [`skagent status`](#what-the-agent-holds)
 shows its name, and the agent logs it
 (`pairing=pairing-9f86d081884c7d65`) when it pairs with the key, on the first
 signature with a typed PIN, and when it finds the pairing there on another
@@ -488,7 +494,7 @@ Work and personal keys work side by side, each with its own PIN cache.
   different security keys can sign at the same time.
 - **Replugging:** skagent recognizes a YubiKey by its serial number and any
   paired security key by its [pairing](#pairing), also after a restart (it
-  keeps this in `~/.local/state/skagent/bindings.toml`). An unpaired key
+  keeps this in `~/.local/state/skagent/default/bindings.toml`). An unpaired key
   without a serial you pick by touch again. skagent never silently switches to
   another security key.
 - **Not plugged in:** keys on a plugged-in security key are listed first, so of
@@ -555,7 +561,9 @@ two security keys (a backup, say), let skagent pick the one that is plugged in:
 and no `user.signingKey`. git then signs with the first of these keys whose
 security key is plugged in. With neither plugged in, skagent asks you to plug
 in one of them, and git waits. A key is its fingerprint as `ssh-add -l` shows
-it, `key::` and the public key, or a `.pub` file.
+it, `key::` and the public key, or a `.pub` file. Valid but unloaded
+candidates are skipped. This includes derived keys of either supported type.
+Malformed candidates are errors.
 
 A repository can list keys of its own, in its `.git/config` or through an
 `includeIf`. git adds those to the ones in `~/.gitconfig`; an empty value
@@ -641,7 +649,7 @@ doesn't: the answer the key is derived from crosses USB encrypted with a key
 agreed over P-256, so a recording of it, broken later, gives the key. The
 type is part of the key: the same descriptor without it is another key.
 
-skagent remembers the keys in `~/.local/state/skagent/ssh.toml`. Keep that
+skagent remembers the keys in `~/.local/state/skagent/default/ssh.toml`. Keep that
 file: a key's descriptor is random, and the security key can't tell it. If
 skagent can't read the file, it leaves it alone and makes no new key until
 you fix it. Only one agent at a time changes it: a second one signs with the
@@ -660,7 +668,7 @@ alone, but without a public key to compare skagent can't tell if you used
 the right security key. For **either per-host mode**, the original public
 key must be in `ssh.toml`, in the configuration, or supplied with the
 request. A different key is never a replacement for the one your servers
-trust. `skagent ssh list` prints the lines; `skagent list` shows them under
+trust. `skagent ssh list` prints the lines; `skagent status` shows them under
 their security key.
 
 #### On a new machine
@@ -676,7 +684,7 @@ services.skagent.keys."SHA256:jSwJaTiklUj9JDnFzK8xaMOv46T0JMjXk0xTEeBC/0I" = {
 ```
 
 In `config.toml` these are `derived` and `security-key`. A key added this
-way is checked by its first use: `skagent list` says "Checked: not yet"
+way is checked by its first use: `skagent status` says "Checked: not yet"
 until then. If its security key derives another key, the key is dropped,
 and a load of the right security key adds it again. A key you removed
 isn't added again.
@@ -750,8 +758,7 @@ $ skagent ssh new --host-secure-boot --policy unlocked --comment "build server"
 ssh-ed25519 AAAAC3Nz… skagent:v1:host:unlocked:3f9c… build server
 ```
 
-The old `--host` option is now `--host-secure-boot`. The `host` descriptor
-and existing keys haven't changed. If the security key has no SSH credential
+If the security key has no SSH credential
 yet, add `--create-credential` to the **same command**.
 
 Both options let servers authorize and revoke machines independently. One
@@ -992,8 +999,9 @@ nix develop
 # Format all files
 nix fmt
 # Run the tests and clippy
-cargo test
-cargo clippy --all-targets
+cargo test --workspace
+cargo clippy --workspace --all-targets
+(cd pinentry && cargo test && cargo clippy --all-targets)
 # Run everything, including the NixOS VM tests against stock OpenSSH
 nix flake check -L
 ```

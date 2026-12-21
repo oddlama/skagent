@@ -297,7 +297,7 @@ changes.
 - **Which keys blink** (implemented). Before a selection by touch, the agent
   reads the serials of every plugged-in key (silently), and `select` names
   each, `null` for one nothing names.
-- **Bindings by serial,** persisted in `$XDG_STATE_HOME/skagent/bindings.toml`
+- **Bindings by serial,** persisted in `$XDG_STATE_HOME/skagent/<instance>/bindings.toml`
   (a hash of application and key handle, mapped to a serial; nothing secret).
   A connected device reporting the bound serial is that YubiKey. If it isn't
   plugged in, the request waits for it (`wrong-key`, `no-key`) instead of
@@ -526,7 +526,7 @@ be done ("Couldn't log in to **github.com**").
 5. ~~**Bindings by serial,** persistence, the waiting states (`wrong-key`,
    `no-key`, waiting for the re-plug in `replug`).~~ Done: bindings carry
    the YubiKey's serial and are remembered in
-   `$XDG_STATE_HOME/skagent/bindings.toml`; a request waits for its key
+   `$XDG_STATE_HOME/skagent/<instance>/bindings.toml`; a request waits for its key
    (`--plug-in-timeout`, 2 min) and fails with `not-plugged-in`; `replug`
    waits for the reinsertion (design v7.3).
 6. **Host names** from `known_hosts`, the touch timeout measured on a

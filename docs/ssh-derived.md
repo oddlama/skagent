@@ -64,7 +64,7 @@ Agreed in the design discussion and its review.
 - **Portable by default; per-host always names a boot policy.**
   `--host-secure-boot` (`host`) requires the same measured Secure Boot
   state. `--host-any-boot` (`host-any-boot`) does not. Each warns before
-  creation. The old `--host` is rejected with a hint to use the former.
+  creation.
   [Decision and evidence](research/boot-policy.md).
 - **Accepted:** a recording of the USB traffic broken later by a quantum
   computer, and a relay on the USB path, for keys that aren't per host.
@@ -169,7 +169,7 @@ messages (`destination.rs`):
   nothing. The agent already marks every attempt, failed ones too.
   `"refuse"` holds wherever it applies.
 - **Limit:** a client that never attempts a bind (OpenSSH before 8.9, other
-  implementations) looks local. The age socket's rule, everything on the
+  implementations) looks local. The age forwarding rule, everything on the
   ssh-agent socket counts as forwarded, can't apply: local ssh uses that
   socket. A socket of its own for forwarding is open.
 
@@ -653,7 +653,7 @@ other data its touch.
 
 - **A third kind of identity** next to `SkIdentity` and the age identities:
   credential, id, policy, algorithm, per host or not, public key, comment.
-- **State:** `$XDG_STATE_HOME/skagent/ssh.toml` (private, atomic): per key the
+- **State:** `$XDG_STATE_HOME/skagent/<instance>/ssh.toml` (private, atomic): per key the
   credential's id and public key, the derivation id, the policy, algorithm,
   per host or not, the public key, whether it was removed, and for a key
   bound to the Secure Boot state the PCR's value it was made in. Nothing
@@ -688,7 +688,7 @@ other data its touch.
   refusal hands out a permit for the plug-in it named (`permits.rs`, ten
   minutes, used once), the wizard's request brings it back, and another
   security key chosen meanwhile is refused before its PIN is asked.
-  `skagent ssh recover` takes a public line or descriptor (above); `skagent ssh list`; `skagent ssh unlock`. `skagent list` shows them
+  `skagent ssh recover` takes a public line or descriptor (above); `skagent ssh list`; `skagent ssh unlock`. `skagent status` shows them
   under their security key.
 - **A fresh machine:** `skagent load` finds `skagent:ssh` with the PIN and no
   touch, but which keys exist isn't on the security key. The configuration
@@ -885,7 +885,7 @@ watch the test fail, restore.
      ([`pinentry.md`](pinentry.md)); forwarded requests of unlocked keys
      with step 7.
    - ~~**5c.**~~ Done, in four parts:
-     - `skagent list` shows derived keys under their security key, with the
+     - `skagent status` shows derived keys under their security key, with the
        descriptor, the cached PIN and the unlock, and removed keys apart;
        `skagent ssh list` prints the lines (`--removed`: the removed ones).
      - `skagent ssh recover` for a key this machine never knew: derived

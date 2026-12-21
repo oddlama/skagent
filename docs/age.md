@@ -238,7 +238,7 @@ sequenceDiagram
     participant S as skagent (agent)
     participant P as popup
     participant Y as security key
-    C->>S: age-new@skagent (age socket, skagent's own executable)
+    C->>S: AgeNew (control socket, skagent's own executable)
     Note over S: a random 16-byte user id
     S->>P: finding
     opt several security keys plugged in
@@ -278,7 +278,7 @@ sequenceDiagram
     participant P as popup
     participant Y as security key
     A->>G: identity line + the header's stanzas
-    G->>S: age-unwrap@skagent (age socket)
+    G->>S: Unwrap (control socket)
     Note over S: plugin checked by its executable<br/>who asks, from /proc (command, file)<br/>which identity, which security key
     S->>P: finding (Decrypt wifi.age, the command)
     alt PIN cached
@@ -334,7 +334,7 @@ one request still yield one key.
 
 ## identities
 
-- **State:** `$XDG_STATE_HOME/skagent/age.toml` (private, atomic, like the
+- **State:** `$XDG_STATE_HOME/skagent/<instance>/age.toml` (private, atomic, like the
   other state files): per identity its credential's id, the credential's
   public key as its creation or a listing gave it, and its recipient once
   known. Nothing secret: with the id alone the security key still denies that
@@ -430,9 +430,9 @@ one request still yield one key.
 - It keeps `mlkem768x25519` stanzas, ignores other types and rejects malformed
   ones the way the age specification asks: two arguments, an `enc` that is the
   canonical base64 of 1120 bytes, a body of exactly 32 bytes.
-- It finds the agent at `$SKAGENT_AGE_SOCKET`, else
-  `$XDG_RUNTIME_DIR/skagent-age.sock`, else `$SSH_AUTH_SOCK`. The last is the
-  forwarded case, on a remote host.
+- It asks the [selected instance](reference.md#instance-and-endpoints) on
+  `control.sock`. Only without an explicit instance or local default socket
+  does it ask a forwarded `$SSH_AUTH_SOCK` instead.
 - If the agent takes more than a moment, it sends age a `msg`, once, so
   someone at a terminal sees why age hangs. PIN and touch are asked for by
   the agent. A cached PIN with the touch at hand, and later a batch, say
@@ -484,8 +484,8 @@ runs `rage -d` with those lines, and whoever is there plugs in a security key.
 
 What it does for a file, in one run (`flow.rs`):
 
-1. **Refuses next to an agent.** With `$SKAGENT_AGE_SOCKET` set or the
-   agent's socket in `$XDG_RUNTIME_DIR`, it tells the age client that the
+1. **Refuses next to an agent.** With `SKAGENT_INSTANCE` set or a
+   default control socket in `$XDG_RUNTIME_DIR`, it tells the age client that the
    agent's plugin has to answer, whatever it was asked. That is against a
    wrong order in `PATH`, not against anyone: whoever can open the key's
    device and knows the PIN needs no plugin.
@@ -557,14 +557,14 @@ What it does for a file, in one run (`flow.rs`):
 
 ## agent protocol
 
-Extension messages of the ssh-agent protocol, so forwarding carries them:
+The [local protocol](reference.md#protocol-boundaries) is separate from SSH.
 
-| extension | does | where |
+| operation | does | where |
 |---|---|---|
-| `age-unwrap@skagent` | identity and the stanzas of one file in, the file key or a reason out | local socket; ssh-agent socket with `--age-forwarding` |
-| `age-batch@skagent` | starts a batch that lasts as long as the connection | local socket, from `skagent batch` |
-| `age-new@skagent` | creates an identity | local socket |
-| `age-list@skagent` | lists identities and recipients | local socket |
+| `Unwrap` | opens a file key | local plugin; only `age-unwrap@skagent` on SSH with `--age-forwarding` |
+| `Batch` | starts a batch that lasts at most as long as the connection | local CLI |
+| `AgeNew` | creates or finishes an identity | local CLI |
+| `AgeList` | lists identities and recipients | local CLI |
 
 - Decoded strictly, like `session-bind`: a version, exact lengths, nothing
   trailing, 1 to 64 stanzas (`skagent_age::wire`).
@@ -581,13 +581,9 @@ Extension messages of the ssh-agent protocol, so forwarding carries them:
 
 ## sockets and forwarding
 
-- **A second socket,** `$XDG_RUNTIME_DIR/skagent-age.sock` (`0600`, peer uid
-  checked, bound like the first). By default it is named after the ssh-agent
-  socket (`name.sock` gives `name-age.sock`); `--age-socket` and
-  `SKAGENT_AGE_SOCKET` say otherwise. systemd passes both, the one for age
-  requests with `FileDescriptorName=age`.
-- **It answers nothing of the ssh-agent protocol,** and the ssh-agent socket
-  answers no age request.
+- **Two endpoints.** The selected instance always has an SSH and a control
+  socket. Disabling age disables operations and discovery, not either socket.
+  Both use mode 0600 and peer UID checks. The control socket speaks no SSH.
 - **Local means proven local.** On it, the peer's executable has to be one of
   skagent's own: the plugin next to the agent's binary for decryptions, the
   agent's binary for `skagent batch` and `skagent age`. Any `session-bind`
@@ -598,7 +594,7 @@ Extension messages of the ssh-agent protocol, so forwarding carries them:
   a session bind. Clients that forward without binding (their own SSH
   implementations) then show up as an unverified host, not as local.
 - **Off by default.** Without `--age-forwarding` the ssh-agent socket doesn't
-  know the extensions.
+  know the unwrap extension.
 - **A forwarded request** always asks for the touch, is never served from a
   batch (also not one whose own command asks through the ssh-agent socket),
   and can't create or list identities or open a batch.
@@ -627,7 +623,7 @@ Extension messages of the ssh-agent protocol, so forwarding carries them:
 `skagent batch [--for 5m] [--files N] -- command…`
 
 1. The command line tool connects to the local socket and sends
-   `age-batch@skagent`. The agent keeps a pidfd of that peer (`SO_PEERPIDFD`,
+   `Batch`. The agent keeps a pidfd of that peer (`SO_PEERPIDFD`,
    Linux 6.5; without it there are no batches) and checks that it runs the
    agent's executable.
 2. The tool marks itself as child subreaper, so orphaned descendants are
@@ -676,7 +672,7 @@ Extension messages of the ssh-agent protocol, so forwarding carries them:
    whether the seed is kept or not). Files asked for at once can't go past
    N: one that took a touch while another member's took the last is
    refused. A stanza that opens nothing doesn't count. The number goes to
-   the agent at the end of `age-batch@skagent`, only when given, so an
+   the agent at the end of `Batch`, only when given, so an
    agent that doesn't know it refuses the request for the bytes after its
    end instead of opening a batch without it; the agent says it back, and
    the tool insists.
@@ -829,7 +825,7 @@ break it, watch the test fail, restore.
    forwarded request inside a running batch takes its own touch, and
    `skagent age` and `skagent batch` are refused through the forwarded agent.
 6. ~~**home-manager and docs.**~~ Done, but for one thing. The module's
-   `age.enable`, `age.batchLifetime` and `age.forwarding`; README,
+   `age.enable`, `batch.lifetime` and `age.forwarding`; README,
    `design.md` and `AGENTS.md`. The agenix-rekey setup is read against its
    source, its calls are run in `vm-age`, and agenix-rekey itself was run
    with a plugin identity standing in (see the top); running it with the
