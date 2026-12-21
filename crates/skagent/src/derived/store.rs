@@ -1,12 +1,11 @@
 //! Durable active and removed key records. Publish only after committing recovery data.
-use super::descriptor::{
-    Descriptor, MAX_COMMENT_BYTES, MAX_DESCRIPTOR_BYTES, Mode, Recovery, check_comment, check_type,
-};
+use super::descriptor::{Descriptor, MAX_COMMENT_BYTES, Mode, Recovery, check_comment, check_type};
 use super::machine::BootState;
 use crate::state_files::{self, hex, parse_hex};
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 use skagent_core::pin_cache::{CredentialKey, KeyId};
+use skagent_core::seed::KeyType;
 use skagent_fido::{AGE_PUBLIC_KEY_BYTES, SSH_DERIVED_RP_ID, SshCredential};
 use ssh_agent_lib::proto::{Identity, PublicCredential};
 use ssh_agent_lib::ssh_key::public::KeyData;
@@ -25,10 +24,10 @@ pub const MAX_KEYS: usize = 256;
 /// would take more isn't made, recovered or added.
 pub const MAX_LISTED_BYTES: usize = 224 * 1024;
 
-/// The most one derived key takes of a listing: an `ssh-mldsa44-ed25519`
-/// key (its blob, 1371 bytes, as a string) with the longest descriptor
-/// ([`MAX_DESCRIPTOR_BYTES`]) and comment, after a space, as a string.
-pub const MAX_IDENTITY_BYTES: usize = 4 + 1371 + 4 + MAX_DESCRIPTOR_BYTES + 1 + MAX_COMMENT_BYTES;
+/// Two SSH strings: the largest blob (ML-DSA-87/P-384) and its longest
+/// descriptor plus a space and user comment. ML-DSA-44's descriptor alone
+/// is three bytes longer, but its blob is much smaller.
+pub const MAX_IDENTITY_BYTES: usize = 4 + 2717 + 4 + 88 + 1 + MAX_COMMENT_BYTES;
 
 const HEADER: &str = "\
 # skagent: the SSH keys it derived from security keys. Nothing here is
@@ -413,9 +412,7 @@ impl DerivedKeys {
         }
     }
 
-    /// Whether a key can be added at all: the file is this agent's to
-    /// change, and there is room. For a request to check before anything is
-    /// asked of a security key.
+    /// Whether the store can take even the largest possible key.
     ///
     /// # Errors
     ///
@@ -424,9 +421,25 @@ impl DerivedKeys {
         self.check_room_for(MAX_IDENTITY_BYTES)
     }
 
-    /// [`DerivedKeys::check_room`] for a key that takes `listed` bytes of a
-    /// listing.
-    fn check_room_for(&self, listed: usize) -> Result<()> {
+    /// Preflight a creation or recovery before asking the security key. All
+    /// three public blobs have fixed widths. Check the actual encoded size
+    /// again at commit, including any concurrent additions.
+    ///
+    /// # Errors
+    /// Refuses a store that can't record or list this key.
+    pub fn check_new(&self, descriptor: &Descriptor, comment: Option<&str>) -> Result<()> {
+        let blob: usize = match descriptor.key_type {
+            KeyType::Ed25519 => 51,
+            KeyType::MlDsa44Ed25519 => 1371,
+            KeyType::MlDsa87P384 => 2717,
+        };
+        let listed = blob
+            .saturating_add(8)
+            .saturating_add(descriptor.comment(comment).len());
+        self.check_room_for(listed)
+    }
+
+    pub(crate) fn check_room_for(&self, listed: usize) -> Result<()> {
         if let Store::File {
             uncertain: true,
             path,
@@ -641,7 +654,7 @@ impl DerivedKeys {
         if keys.is_empty() {
             return Ok(());
         }
-        self.check_room()?;
+        self.check_room_for(0)?;
         let mut staged = Self {
             known: self.known.clone(),
             removed: self.removed.clone(),
@@ -722,7 +735,7 @@ impl DerivedKeys {
     /// security key's), and none whose descriptor is known on this
     /// credential with another key: the security key derives that one, and
     /// the configured key isn't on it. As many as there is room for, and
-    /// none where [`DerivedKeys::check_room`] says no key can be added.
+    /// none when the store can't be changed.
     ///
     /// # Errors
     ///
@@ -735,7 +748,7 @@ impl DerivedKeys {
         credential_key: [u8; AGE_PUBLIC_KEY_BYTES],
         holds: impl Fn(&str) -> bool,
     ) -> Result<Vec<DerivedKey>> {
-        if self.check_room().is_err() {
+        if self.check_room_for(0).is_err() {
             return Ok(Vec::new());
         }
         let room = MAX_KEYS.saturating_sub(self.every().count());

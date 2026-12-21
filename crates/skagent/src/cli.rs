@@ -68,10 +68,8 @@ pub enum Command {
     /// are encrypted to an identity's recipient with stock age, and decrypted
     /// through `age-plugin-skagent`, which asks the running agent.
     Age(AgeArgs),
-    /// SSH keys derived from a security key: plain `ssh-ed25519` keys, or
-    /// post-quantum `ssh-mldsa44-ed25519` ones, whose private key the agent
-    /// derives from the security key's answer for every signature, with the
-    /// PIN and a touch.
+    /// SSH keys derived from a security key: post-quantum composites or
+    /// compatibility Ed25519. The agent signs in memory, not on the token.
     Ssh(SshArgs),
     /// Run a command whose age decryptions and SSH signatures take one
     /// touch for each key: the first file its processes decrypt through
@@ -178,9 +176,9 @@ pub enum SshCommand {
         #[arg(long)]
         comment: Option<String>,
 
-        /// The key's type, which is part of the key: `ed25519`
-        /// (`ssh-ed25519`, which every server takes) or `mldsa44-ed25519`
-        /// (`ssh-mldsa44-ed25519`, post-quantum, which OpenSSH 10.6 takes).
+        /// `mldsa44-ed25519` (recommended, OpenSSH 10.6+), `mldsa87-p384`
+        /// (experimental, needs newer client and server support), or
+        /// `ed25519` (compatibility default for scripts). No automatic fallback.
         #[arg(long = "type", value_name = "TYPE", default_value = "ed25519", value_parser = parse_key_type)]
         key_type: skagent_core::seed::KeyType,
 

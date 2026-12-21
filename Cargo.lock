@@ -2234,6 +2234,7 @@ dependencies = [
  "getrandom",
  "hkdf",
  "ml-dsa",
+ "p384",
  "proptest",
  "serde",
  "sha2",

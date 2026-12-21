@@ -81,7 +81,7 @@ impl AgentSession {
         let (ticket, known) = {
             let (state, _now) = self.shared.state_now().await;
             ensure!(state.lock.is_none(), "the agent is locked");
-            state.derived.check_room()?;
+            state.derived.check_new(&descriptor, comment.as_deref())?;
             (self.shared.signer.ticket(), state.derived.credentials())
         };
         // Selection, the prompt and the touches end when the client leaves.
@@ -185,7 +185,7 @@ impl AgentSession {
         };
         let configured = self.shared.signer.configured_derived();
         if !configured.is_empty()
-            && let Err(error) = known.check_room()
+            && let Err(error) = known.check_room_for(0)
         {
             tracing::warn!(
                 error = %format!("{error:#}"),

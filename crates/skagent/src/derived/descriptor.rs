@@ -89,7 +89,7 @@ impl Descriptor {
     pub fn shown_kind(&self) -> skagent_popup::KeyKind {
         skagent_popup::KeyKind {
             algorithm: self.key_type.ssh_name().to_owned(),
-            post_quantum: self.key_type == KeyType::MlDsa44Ed25519,
+            post_quantum: self.key_type.post_quantum(),
             this_machine: self.mode.per_host(),
             any_boot: self.mode == Mode::HostAnyBoot,
             touch: Some(match self.policy {

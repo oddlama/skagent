@@ -6,7 +6,7 @@
 //! ```text
 //! id   = 16 random bytes, drawn when the key is made
 //! salt = SHA-256("skagent/ssh/v1/<policy>/" ‖ hex(id))                   ssh-ed25519
-//! salt = SHA-256("skagent/ssh/v1/<policy>/mldsa44-ed25519/" ‖ hex(id))   ssh-mldsa44-ed25519
+//! salt = SHA-256("skagent/ssh/v1/<policy>/<type>/" ‖ hex(id))            composites
 //! out  = hmac-secret(salt)                  the PIN and a touch
 //! seed = HKDF-SHA-256(ikm = out, salt = "", info = "skagent/ssh/v1/<type>")
 //! ```
@@ -26,10 +26,9 @@
 //! Secure Boot state (PCR 7), whose value when the key was made is kept
 //! with it; one of `host-any-boot` the TPM's key for any boot.
 //!
-//! The seed is the private key as OpenSSH keeps it: an Ed25519 seed (32
-//! bytes), or ML-DSA-44's key generation seed and an Ed25519 seed (64 bytes,
-//! one expansion). The labels decide every public key: once a key exists on
-//! a real security key they never change (`docs/briefs/mldsa-derivation.md`).
+//! One expansion: 32 bytes for Ed25519, 64 for ML-DSA-44 and Ed25519, or
+//! 80 for ML-DSA-87 and a fixed-width P-384 scalar. The labels decide every
+//! public key and never change. See `docs/briefs/` for the derivations.
 //!
 //! Known keys are remembered in `$XDG_STATE_HOME/skagent/<instance>/ssh.toml`: the
 //! credential's id and public key, the key's recovery descriptor, its public

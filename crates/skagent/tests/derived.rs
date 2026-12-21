@@ -1310,29 +1310,91 @@ fn post_quantum_keys_are_remembered() -> Result<()> {
     Ok(())
 }
 
-/// What a derived key takes of a listing is bounded: the largest one, a
-/// post-quantum key with the longest descriptor and comment, takes all of
-/// `MAX_IDENTITY_BYTES`.
+/// Fingerprints computed separately with Python HMAC and OpenSSL 3.5.9
+/// from the stand-in TPM, an all-zero id and a test `CredRandom` of 32 ones.
+#[test]
+fn mldsa87_keys_match_independent_public_keys() -> Result<()> {
+    use hmac::{KeyInit as _, Mac as _};
+    for (mode, expected) in [
+        (
+            Mode::Portable,
+            [
+                "bPJvip1EfZWuiH3Sa1prozr1NRIkQ+Ro/JqaLmejqI8",
+                "jI3tTJ6qDBiBme/oFPRjDVmINOH6k13Etwz/pEIVses",
+                "CKo46o4ygGDb1b+TZ/m4Y1XZFTWIC9ZiLGwX4gq7K/c",
+            ],
+        ),
+        (
+            Mode::Host,
+            [
+                "FJ2WmO+jQF+8XyQExTzzrs8LcILMTTtZvGHFL3Op6TU",
+                "kd+NSyzLvlueN1rlGF5ZiH255rjsDGNIY/dCgoGWQh4",
+                "F2ElQSQAh7IKU0D2sCzjNVDRBKYTOPjxAz5N1OOabIA",
+            ],
+        ),
+        (
+            Mode::HostAnyBoot,
+            [
+                "MKXQ5VS12ElUVaPkqoYEK0sv5wj0jB6QijkukqOoJ0I",
+                "YKaWybYX7XO2i0LQxINVtgEomFEZXj0q/6alI9WNHNs",
+                "72qmuZTFWNwRoPNk9nKjLcBFpuKNoZimoiHYww4Qhrk",
+            ],
+        ),
+    ] {
+        for (policy, fingerprint) in Policy::ALL.into_iter().zip(expected) {
+            let descriptor = Descriptor {
+                mode,
+                ..host(KeyType::MlDsa87P384, policy)
+            };
+            let inputs = descriptor.inputs(Some(&StandIn), None)?;
+            let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(&[1; 32])?;
+            mac.update(inputs.salt.as_slice());
+            let answer = SecretBuffer::from_slice(&mac.finalize().into_bytes())?;
+            let seed = DerivedSeed::derive(descriptor.key_type, &answer, inputs.mix.as_ref())?;
+            let public = seed.public_key()?;
+            ensure!(descriptor.shown_kind().post_quantum);
+            ensure!(
+                public.fingerprint(HashAlg::Sha256).to_string() == format!("SHA256:{fingerprint}"),
+                "{descriptor}"
+            );
+            let signature = seed.sign(b"test")?;
+            public.verify(b"test", &signature)?;
+            ensure!(signature != seed.sign(b"test")?);
+        }
+    }
+    Ok(())
+}
+
+fn large_key(byte: u8, mode: Mode) -> Result<DerivedKey> {
+    let kind = KeyType::MlDsa87P384;
+    let seed = DerivedSeed::from_device_output(kind, &SecretBuffer::from_slice(&[byte; 32])?)?;
+    DerivedKey::new(
+        SshCredential::new(vec![9; 32])?,
+        [8; 32],
+        Descriptor {
+            mode,
+            key_type: kind,
+            policy: Policy::UnlockedDetached,
+            ..descriptor(byte)
+        },
+        seed.public_key()?,
+        Some("x".repeat(MAX_COMMENT_BYTES)),
+    )
+}
+
 #[test]
 fn the_largest_key_takes_all_a_key_may_of_a_listing() -> Result<()> {
-    let longest = Descriptor {
-        mode: Mode::HostAnyBoot,
-        ..post_quantum_key(1, Policy::UnlockedDetached, None)?
-            .descriptor()
-            .to_owned()
-    };
-    let largest = post_quantum_key(
-        1,
-        Policy::UnlockedDetached,
-        Some(&"x".repeat(MAX_COMMENT_BYTES)),
-    )?;
-    let largest = DerivedKey::new(
-        largest.credential().clone(),
-        *largest.credential_key(),
-        longest,
-        largest.public().clone(),
-        Some("x".repeat(MAX_COMMENT_BYTES)),
-    )?;
+    let largest = large_key(1, Mode::HostAnyBoot)?;
+    let line = largest.line()?;
+    ensure!(line.len() == 3987);
+    ensure!(
+        decode_recover_request(&recover_request(&line)?)?
+            .public
+            .as_ref()
+            == Some(largest.public())
+    );
+    ensure!(decode_new_reply(&new_reply(&line)?)? == line);
+    ensure!(decode_unlock_request(&unlock_request(Some(&line))?)? == line);
     ensure!(
         largest.listed_bytes() == MAX_IDENTITY_BYTES,
         "{} bytes",
@@ -1350,14 +1412,8 @@ fn derived_keys_keep_to_what_a_listing_can_hold() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let file = directory.path().join("ssh.toml");
     let mut known = DerivedKeys::remembered_in(file.clone());
-    // Keys of the largest size, so that the room is exact.
-    let largest = |byte: u8| {
-        post_quantum_key(
-            byte,
-            Policy::UnlockedDetached,
-            Some(&"x".repeat(MAX_COMMENT_BYTES)),
-        )
-    };
+    // The largest portable keys: only these can be loaded by configuration.
+    let largest = |byte| large_key(byte, Mode::Portable);
     let mut byte = 0_u8;
     while known.check_room().is_ok() {
         byte = byte.checked_add(1).context("room for every byte")?;
@@ -1370,7 +1426,17 @@ fn derived_keys_keep_to_what_a_listing_can_hold() -> Result<()> {
         "room was left"
     );
     let next = byte.checked_add(1).context("a byte for the next key")?;
-    let refused = known.add(largest(next)?);
+    let over = largest(next)?;
+    ensure!(
+        known
+            .check_new(over.descriptor(), over.user_comment())
+            .is_err()
+    );
+    let small = key(next, None)?;
+    known.check_new(small.descriptor(), small.user_comment())?;
+    known.add_all(vec![small.clone()])?;
+    ensure!(known.remove(&small.key_data())?.is_some());
+    let refused = known.add(over);
     ensure!(
         refused.is_err_and(|error| format!("{error:#}").contains("wouldn't fit into the listing")),
         "a key over the listing's room"

@@ -228,11 +228,10 @@ proptest! {
     fn a_descriptor_reads_back_as_written(
         mode in 0_usize..MODES.len(),
         policy in 0_usize..POLICIES.len(),
-        post_quantum in any::<bool>(),
+        key_type in prop::sample::select(vec!["", "mldsa44-ed25519:", "mldsa87-p384:"]),
         id in prop::array::uniform16(any::<u8>()),
     ) {
         let id = derived::descriptor::DerivationId::from(id).to_string();
-        let key_type = if post_quantum { "mldsa44-ed25519:" } else { "" };
         let text = format!(
             "skagent:v1:{}:{}:{key_type}{id}",
             MODES.get(mode).copied().unwrap_or_default(),

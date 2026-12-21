@@ -12,7 +12,9 @@ use signature::RandomizedSigner as _;
 use signature::Signer as _;
 use skagent_secret::SecretBuffer;
 use ssh_key::Signature;
-use ssh_key::private::{Ed25519Keypair, MlDsa44Ed25519Keypair};
+use ssh_key::private::{
+    Ed25519Keypair, MlDsa44Ed25519Keypair, MlDsa87P384Keypair, MlDsa87P384PrivateKey,
+};
 use ssh_key::public::KeyData;
 use zeroize::Zeroizing;
 
@@ -33,23 +35,32 @@ const ED25519_INFO: &[u8] = b"skagent/ssh/v1/ed25519";
 /// key's 64 bytes: ML-DSA-44's key generation seed, then an Ed25519 seed.
 const MLDSA44_ED25519_INFO: &[u8] = b"skagent/ssh/v1/mldsa44-ed25519";
 
-/// The most bytes a seed has: an `ssh-mldsa44-ed25519` key's.
-const MAX_SEED_BYTES: usize = 64;
+/// The ML-DSA-87 seed followed by a fixed-width, big-endian P-384 scalar.
+const MLDSA87_P384_INFO: &[u8] = b"skagent/ssh/v1/mldsa87-p384";
+const MAX_SEED_BYTES: usize = 80;
 
 /// What a derived key is on the wire, which is part of the key: another type
 /// is another salt, and so another key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum KeyType {
-    /// `ssh-ed25519`, which every server takes.
+    /// Plain `ssh-ed25519` for compatibility.
     Ed25519,
     /// `ssh-mldsa44-ed25519`, OpenSSH's post-quantum composite of ML-DSA-44
     /// and Ed25519.
     MlDsa44Ed25519,
+    /// OpenSSH's composite of ML-DSA-87 and ECDSA on P-384.
+    MlDsa87P384,
 }
 
 impl KeyType {
-    /// Every type, in the order they are offered.
-    pub const ALL: [Self; 2] = [Self::Ed25519, Self::MlDsa44Ed25519];
+    /// Every derived key type.
+    pub const ALL: [Self; 3] = [Self::Ed25519, Self::MlDsa44Ed25519, Self::MlDsa87P384];
+
+    /// Whether SSH verification requires a post-quantum signature.
+    #[must_use]
+    pub const fn post_quantum(self) -> bool {
+        matches!(self, Self::MlDsa44Ed25519 | Self::MlDsa87P384)
+    }
 
     /// Its name in `--type`, salts and descriptors.
     #[must_use]
@@ -57,6 +68,7 @@ impl KeyType {
         match self {
             Self::Ed25519 => "ed25519",
             Self::MlDsa44Ed25519 => "mldsa44-ed25519",
+            Self::MlDsa87P384 => "mldsa87-p384",
         }
     }
 
@@ -66,6 +78,7 @@ impl KeyType {
         match self {
             Self::Ed25519 => "ssh-ed25519",
             Self::MlDsa44Ed25519 => "ssh-mldsa44-ed25519",
+            Self::MlDsa87P384 => "ssh-mldsa87-p384",
         }
     }
 
@@ -75,6 +88,7 @@ impl KeyType {
         match key {
             KeyData::Ed25519(_) => Some(Self::Ed25519),
             KeyData::MlDsa44Ed25519(_) => Some(Self::MlDsa44Ed25519),
+            KeyData::MlDsa87P384(_) => Some(Self::MlDsa87P384),
             _ => None,
         }
     }
@@ -84,14 +98,16 @@ impl KeyType {
         match self {
             Self::Ed25519 => ED25519_INFO,
             Self::MlDsa44Ed25519 => MLDSA44_ED25519_INFO,
+            Self::MlDsa87P384 => MLDSA87_P384_INFO,
         }
     }
 
-    /// Bytes of its seed, the private key as OpenSSH keeps it.
+    /// Bytes of its seed (fixed width, unlike SSH's P-384 mpint).
     fn seed_bytes(self) -> usize {
         match self {
             Self::Ed25519 => 32,
-            Self::MlDsa44Ed25519 => MAX_SEED_BYTES,
+            Self::MlDsa44Ed25519 => 64,
+            Self::MlDsa87P384 => MAX_SEED_BYTES,
         }
     }
 }
@@ -114,10 +130,9 @@ impl FromStr for KeyType {
 }
 
 /// The private key of a derived key, in locked memory, for as long as one
-/// signature takes, or an unlock or a batch keeps it: an `ssh-ed25519`
-/// key's 32-byte seed, or an `ssh-mldsa44-ed25519` key's 64 bytes, which
-/// are OpenSSH's private key (ML-DSA-44's key generation seed, then an
-/// Ed25519 seed).
+/// signature takes, or an unlock or a batch keeps it. For composite keys
+/// the first 32 bytes seed ML-DSA, followed by either the Ed25519 seed
+/// or the P-384 scalar. Both signing operations run on the host.
 ///
 /// Locked memory holds the seed only. Deriving it and signing with it pass
 /// it through ordinary memory. Wiped on drop for certain, where a buffer is
@@ -145,6 +160,10 @@ const _: () = {
     wiped_on_drop::<ed25519_dalek::SigningKey>();
     wiped_on_drop::<ml_dsa::SigningKey<ml_dsa::MlDsa44>>();
     wiped_on_drop::<ml_dsa::ExpandedSigningKey<ml_dsa::MlDsa44>>();
+    wiped_on_drop::<ml_dsa::SigningKey<ml_dsa::MlDsa87>>();
+    wiped_on_drop::<ml_dsa::ExpandedSigningKey<ml_dsa::MlDsa87>>();
+    wiped_on_drop::<p384::SecretKey>();
+    wiped_on_drop::<p384::ecdsa::SigningKey>();
 };
 
 impl DerivedSeed {
@@ -230,7 +249,7 @@ impl DerivedSeed {
     /// The `ssh-mldsa44-ed25519` key pair, for as long as it is used. Its
     /// private half is wiped when it is dropped.
     fn mldsa44_ed25519(&self) -> Result<MlDsa44Ed25519Keypair> {
-        let seed: Zeroizing<[u8; MAX_SEED_BYTES]> = Zeroizing::new(
+        let seed: Zeroizing<[u8; 64]> = Zeroizing::new(
             self.seed
                 .expose()
                 .try_into()
@@ -240,21 +259,37 @@ impl DerivedSeed {
             .map_err(|error| anyhow!("making the key from its seed: {error}"))
     }
 
+    /// No reduction, padding or fallback: an invalid scalar fails this
+    /// derivation, including during creation, before recording a public key.
+    fn mldsa87_p384(&self) -> Result<MlDsa87P384Keypair> {
+        let (seed, scalar) = self
+            .seed
+            .expose()
+            .split_first_chunk::<32>()
+            .context("missing ML-DSA-87 seed")?;
+        let scalar: &[u8; 48] = scalar
+            .try_into()
+            .context("expected a 48-byte P-384 scalar")?;
+        let key = p384::SecretKey::from_slice(scalar)
+            .map_err(|_| anyhow!("derived an invalid P-384 scalar; cannot use this descriptor"))?;
+        Ok(MlDsa87P384PrivateKey::new((*seed).into(), key).into())
+    }
+
     /// The public key.
     ///
     /// # Errors
     ///
-    /// Returns an error if the seed isn't its type's length.
+    /// Returns an error on an invalid seed length or P-384 scalar.
     pub fn public_key(&self) -> Result<KeyData> {
         Ok(match self.key_type {
             KeyType::Ed25519 => KeyData::Ed25519(self.ed25519()?.public),
             KeyType::MlDsa44Ed25519 => KeyData::MlDsa44Ed25519(self.mldsa44_ed25519()?.public),
+            KeyType::MlDsa87P384 => KeyData::MlDsa87P384(self.mldsa87_p384()?.as_ref().clone()),
         })
     }
 
-    /// Signs `data`, as an SSH agent does with a key of its type: an
-    /// `ssh-mldsa44-ed25519` signature hedged, like OpenSSH's, with 32 bytes
-    /// from the kernel for ML-DSA.
+    /// Signs `data`, hedging both kinds of composite signature with
+    /// randomness from the kernel for ML-DSA.
     ///
     /// # Errors
     ///
@@ -264,6 +299,9 @@ impl DerivedSeed {
             KeyType::Ed25519 => self.ed25519()?.try_sign(data),
             KeyType::MlDsa44Ed25519 => self
                 .mldsa44_ed25519()?
+                .try_sign_with_rng(&mut getrandom::SysRng, data),
+            KeyType::MlDsa87P384 => self
+                .mldsa87_p384()?
                 .try_sign_with_rng(&mut getrandom::SysRng, data),
         }
         .map_err(|error| anyhow!("signing with a derived key: {error}"))

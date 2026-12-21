@@ -186,7 +186,7 @@ pub fn new_request(key: &NewKey) -> Result<Vec<u8>> {
     }
     match (key.mode, key.key_type) {
         (Mode::Portable, KeyType::Ed25519) => encode_strings(&[policy, comment]),
-        (Mode::Portable, KeyType::MlDsa44Ed25519) => encode_strings(&[policy, comment, key_type]),
+        (Mode::Portable, _) => encode_strings(&[policy, comment, key_type]),
         (Mode::Host | Mode::HostAnyBoot, _) => encode_strings(&[policy, comment, key_type, mode]),
     }
 }
@@ -414,8 +414,8 @@ pub fn decode_recover_request(details: &[u8]) -> Result<Recovery> {
 }
 
 /// The longest a recovery request's text is: a public key line with the
-/// longest descriptor and comment, room to spare. An `ssh-mldsa44-ed25519`
-/// line has 1848 bytes before its comment, a descriptor at most
+/// longest descriptor and comment. An `ssh-mldsa87-p384` line has 3641
+/// bytes before its comment, a descriptor at most
 /// [`super::descriptor::MAX_DESCRIPTOR_BYTES`], a comment [`MAX_COMMENT_BYTES`].
 pub const MAX_RECOVERY_BYTES: usize = 4096;
 

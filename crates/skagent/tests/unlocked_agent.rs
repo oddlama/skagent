@@ -661,19 +661,18 @@ async fn an_unlocked_key_is_listed_first_only_where_its_unlock_signs() -> Result
     running.stop().await
 }
 
-/// An agent at `socket` that knows the `ssh-mldsa44-ed25519` key of the
-/// seed of answer 7, unlocked for logins.
-async fn post_quantum_agent(socket: &std::path::Path) -> Result<(RunningAgent, DerivedKey)> {
-    let seed = DerivedSeed::from_device_output(
-        KeyType::MlDsa44Ed25519,
-        &SecretBuffer::from_slice(&[7; 32])?,
-    )?;
+/// A derived composite key, unlocked for logins.
+async fn post_quantum_agent(
+    socket: &std::path::Path,
+    key_type: KeyType,
+) -> Result<(RunningAgent, DerivedKey)> {
+    let seed = DerivedSeed::from_device_output(key_type, &SecretBuffer::from_slice(&[7; 32])?)?;
     let post_quantum = DerivedKey::new(
         SshCredential::new(vec![9; 32])?,
         [8; 32],
         Descriptor {
             mode: Mode::Portable,
-            key_type: KeyType::MlDsa44Ed25519,
+            key_type,
             policy: Policy::Unlocked,
             id: DerivationId::from([7; 16]),
         },
@@ -708,14 +707,21 @@ async fn post_quantum_agent(socket: &std::path::Path) -> Result<(RunningAgent, D
     Ok((running, post_quantum))
 }
 
-/// An `ssh-mldsa44-ed25519` key through the protocol: listed as one, with
+/// Both composite keys through the protocol: listed as such, with
 /// its descriptor, and once unlocked it signs a login into a session bound
 /// to a post-quantum host key, hedged, verifiable with its public key.
 #[tokio::test]
 async fn a_post_quantum_key_signs_logins_through_the_protocol() -> Result<()> {
+    for kind in [KeyType::MlDsa44Ed25519, KeyType::MlDsa87P384] {
+        composite_login(kind).await?;
+    }
+    Ok(())
+}
+
+async fn composite_login(kind: KeyType) -> Result<()> {
     use signature::Verifier as _;
     let dir = tempfile::tempdir()?;
-    let (running, post_quantum) = post_quantum_agent(&dir.path().join("agent.sock")).await?;
+    let (running, post_quantum) = post_quantum_agent(&dir.path().join("agent.sock"), kind).await?;
     let mut client = running.client().await?;
     let identities = client.request_identities().await?;
     let [identity] = identities.as_slice() else {
@@ -726,7 +732,7 @@ async fn a_post_quantum_key_signs_logins_through_the_protocol() -> Result<()> {
         identity.comment == post_quantum.comment()
             && identity
                 .comment
-                .starts_with("skagent:v1:portable:unlocked:mldsa44-ed25519:"),
+                .starts_with(&format!("skagent:v1:portable:unlocked:{kind}:")),
         "{}",
         identity.comment
     );
@@ -735,7 +741,7 @@ async fn a_post_quantum_key_signs_logins_through_the_protocol() -> Result<()> {
     client.extension(on_host).await?;
     let request = login(b"s1", &post_quantum.key_data(), &host_key)?;
     let signature = client.sign(request.clone()).await?;
-    ensure!(signature.algorithm() == Algorithm::MlDsa44Ed25519);
+    ensure!(signature.algorithm() == Algorithm::new(kind.ssh_name())?);
     ensure!(
         post_quantum
             .key_data()
@@ -818,7 +824,7 @@ async fn malformed_post_quantum_keys_on_the_wire_sign_nothing() -> Result<()> {
     use tokio::io::AsyncWriteExt as _;
     let dir = tempfile::tempdir()?;
     let socket = dir.path().join("agent.sock");
-    let (running, post_quantum) = post_quantum_agent(&socket).await?;
+    let (running, post_quantum) = post_quantum_agent(&socket, KeyType::MlDsa44Ed25519).await?;
     let key = post_quantum.key_data();
     let mut blob = Vec::new();
     key.encode(&mut blob)?;
