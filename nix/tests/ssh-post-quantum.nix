@@ -32,13 +32,13 @@ let
   common = import ./common.nix { inherit pkgs; };
   pin = "246810";
   socketDir = "/run/skagent-alice";
-  socket = "${socketDir}/agent.sock";
-  ageSocket = "${socketDir}/agent-age.sock";
+  socket = "${socketDir}/skagent/default/ssh.sock";
+  controlSocket = "${socketDir}/skagent/default/control.sock";
   touchFile = "/run/testkey-touch";
   answerFile = "${socketDir}/pin";
   promptLog = "${socketDir}/prompts";
   # What alice's commands need to find the agent.
-  environment = "SKAGENT_SOCKET=${socket} SKAGENT_AGE_SOCKET=${ageSocket} SSH_AUTH_SOCK=${socket}";
+  environment = "XDG_RUNTIME_DIR=${socketDir} SSH_AUTH_SOCK=${socket}";
 in
 pkgs.testers.runNixOSTest {
   name = "skagent-ssh-post-quantum";
@@ -157,24 +157,24 @@ pkgs.testers.runNixOSTest {
             f"systemd-run --unit {unit} --uid alice"
             " --setenv SKAGENT_TEST_ANSWER_FILE=${answerFile}"
             " --setenv SKAGENT_TEST_ASKPASS_LOG=${promptLog}"
-            f" ${package}/bin/skagent serve --no-pairing --no-touch-notification"
-            f" --askpass /run/current-system/sw/bin/test-askpass --socket ${socket} {' '.join(args)}"
+            f" --setenv XDG_RUNTIME_DIR=${socketDir} ${package}/bin/skagent serve --no-pairing --no-touch-notification"
+            f" --askpass /run/current-system/sw/bin/test-askpass {' '.join(args)}"
         )
         machine.wait_for_file("${socket}")
-        machine.wait_for_file("${ageSocket}")
+        machine.wait_for_file("${controlSocket}")
         retry(lambda _last_try: "machine sleeps (logind)" in journal(unit), timeout_seconds=10)
 
     def stop_agent(unit: str) -> None:
         machine.succeed(f"systemctl stop {unit}")
         machine.wait_until_fails("test -e ${socket}")
-        machine.wait_until_fails("test -e ${ageSocket}")
+        machine.wait_until_fails("test -e ${controlSocket}")
 
     def unbound(unit: str) -> None:
         """No session-bind was refused: each verified, the post-quantum host key's included."""
         assert "refused to bind a connection to its SSH session" not in journal(unit), journal(unit)
 
     descriptor = r"skagent:v1:portable:touch:mldsa44-ed25519:[0-9a-f]{32}"
-    state = "/home/alice/.local/state/skagent/ssh.toml"
+    state = "/home/alice/.local/state/skagent/default/ssh.toml"
     pq_login = "-o IdentitiesOnly=yes -i ~/pq.pub -o BatchMode=yes localhost"
     units = ["skagent"]
 
@@ -290,7 +290,7 @@ pkgs.testers.runNixOSTest {
         held = out.splitlines()[0]
         assert re.fullmatch(r"ssh-mldsa44-ed25519 AAAA\S+ skagent:v1:portable:unlocked:mldsa44-ed25519:[0-9a-f]{32} held", held), held
         alice_ok(f"echo {shlex.quote(held)} > ~/held.pub && cat ~/held.pub >> ~/.ssh/authorized_keys")
-        alice_ok("skagent forget --socket ${socket}")
+        alice_ok("skagent forget")
         before = counts()
         logged_in("held.pub")
         assert counts() == (before[0] + 1, before[1] + 1), (before, counts())

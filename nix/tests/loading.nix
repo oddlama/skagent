@@ -13,7 +13,7 @@
 let
   common = import ./common.nix { inherit pkgs; };
   dir = "/run/skagent-alice";
-  socket = "${dir}/agent.sock";
+  socket = "${dir}/skagent/default/ssh.sock";
   pin = "246810";
 in
 pkgs.testers.runNixOSTest {
@@ -79,7 +79,7 @@ pkgs.testers.runNixOSTest {
             " --setenv SKAGENT_TEST_ASKPASS_LOG=${dir}/prompts"
             " --setenv SKAGENT_TEST_ASKPASS_GATE=${dir}/hold-prompt"
             # No pairing: its first-use touch is vm-popup's subject.
-            f" ${package}/bin/skagent serve --no-pairing --socket ${socket} --askpass /run/current-system/sw/bin/test-askpass {extra}"
+            f" --setenv XDG_RUNTIME_DIR=${dir} ${package}/bin/skagent serve --no-pairing --askpass /run/current-system/sw/bin/test-askpass {extra}"
         )
         machine.wait_for_file("${socket}")
         retry(lambda _last_try: "machine sleeps (logind)" in journal(unit), timeout_seconds=10)
@@ -95,7 +95,7 @@ pkgs.testers.runNixOSTest {
 
     def load(expected: int) -> None:
         asked = prompts()
-        out = alice("skagent load --socket ${socket}")
+        out = alice("XDG_RUNTIME_DIR=${dir} skagent load")
         assert f"Loaded {expected} resident SSH key(s)." in out, out
         assert prompts() == asked + 1, "loading should ask once for the selected device"
 
@@ -114,7 +114,7 @@ pkgs.testers.runNixOSTest {
         assert touches(key) == touched + 1, "signing must need exactly one touch, not selection again"
 
     def start_load(unit: str) -> None:
-        machine.succeed(f"systemd-run --unit {unit} --uid alice ${package}/bin/skagent load --socket ${socket}")
+        machine.succeed(f"systemd-run --unit {unit} --uid alice --setenv XDG_RUNTIME_DIR=${dir} ${package}/bin/skagent load")
 
     def finished(unit: str, success: bool) -> None:
         machine.wait_until_succeeds(f"systemctl show {unit} -p ActiveState --value | grep -E '^(inactive|failed)$' >/dev/null")
@@ -141,10 +141,10 @@ pkgs.testers.runNixOSTest {
     start_agent("skagent", "--plug-in-timeout 15s")
 
     with subtest("no device fails without a PIN prompt"):
-        alice_fail("skagent load --socket ${socket}")
+        alice_fail("XDG_RUNTIME_DIR=${dir} skagent load")
         assert prompts() == 0
         # Loading at login (--if-connected): a missing key is no failure.
-        out = alice("skagent load --if-connected --socket ${socket}")
+        out = alice("XDG_RUNTIME_DIR=${dir} skagent load --if-connected")
         assert "No security key connected, nothing to load." in out, out
         assert prompts() == 0
 
@@ -186,7 +186,7 @@ pkgs.testers.runNixOSTest {
     with subtest("wrong loading PIN costs one retry, preserves identities, and evicts this device's PINs"):
         alice("echo 000000 > ${dir}/pin")
         asked = prompts()
-        alice_fail("skagent load --socket ${socket}")
+        alice_fail("XDG_RUNTIME_DIR=${dir} skagent load")
         assert prompts() == asked + 1
         retries("one", 7)
         assert len(listed()) == 3
@@ -199,7 +199,7 @@ pkgs.testers.runNixOSTest {
         lock = "SSH_ASKPASS=test-askpass SSH_ASKPASS_REQUIRE=force SKAGENT_TEST_ANSWER=lock-passphrase"
         alice(f"{lock} SSH_AUTH_SOCK=${socket} ssh-add -x")
         asked = prompts()
-        alice_fail("skagent load --socket ${socket}")
+        alice_fail("XDG_RUNTIME_DIR=${dir} skagent load")
         assert prompts() == asked
         alice(f"{lock} SSH_AUTH_SOCK=${socket} ssh-add -X")
 

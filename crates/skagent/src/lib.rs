@@ -32,14 +32,14 @@
 //!   a thread of its own: tokio's `AsyncFd` takes `unsafe`), so a plug-in's
 //!   serial and pairing proof are read at once and an unplugged key's PINs
 //!   dropped at once; `device` reads a plug-in's identity from its node.
-//! - **The protocol.** `agent` answers both sockets (`SshSession`,
-//!   `AgeSession`); `frames` bounds messages; `socket` binds and checks
+//! - **The protocol.** `agent` answers both sockets (`SshSession` and
+//!   the `skagent-control` dispatcher); `frames` bounds messages; `socket` binds and checks
 //!   peers; `destination` decodes session binds and destination
 //!   constraints and says what a signature is for; `known_hosts` names a
 //!   host by what the user's `known_hosts` files call the host key its
 //!   session was bound to, and gives configured destinations of derived keys
 //!   their host keys when the agent starts (`KnownHosts::keys_for`).
-//! - **Who asks.** `peer` tells who is on the socket for age requests
+//! - **Who asks.** `peer` tells who is on the control socket
 //!   (skagent's plugin or command line, by their executable; anything else
 //!   is refused) and who asks for a signature (`Client::caller`: the
 //!   program, what started it unless that was a shell, git's subcommand,
@@ -64,7 +64,7 @@
 //!   git-signing-key`; `wizard` is `skagent new` (`cliclack`, ending with
 //!   the command that does the same without questions; a credential created
 //!   after a refusal goes to the plug-in the refusal named, through a
-//!   permit, `permits`); `listing` is `skagent list`, as text or JSON (text
+//!   permit, `permits`); `listing` is `skagent status`, as text or JSON (text
 //!   from elsewhere goes through `display::plain` before it reaches a
 //!   terminal).
 //! - **The user.** `prompt` and `pinentry` ask for PINs and confirmations,

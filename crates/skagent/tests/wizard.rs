@@ -3,17 +3,13 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![forbid(unsafe_code)]
 
-use std::path::Path;
-
 use anyhow::{Result, bail, ensure};
 use clap::Parser as _;
 use skagent::cli::{Cli, Command, SshCommand};
 use skagent::derived::control::NewKey;
 use skagent::derived::descriptor::{Mode, Policy};
 use skagent::listing::{AgeIdentity, DerivedKey, Keys, Listing, SecurityKey};
-use skagent::wizard::{
-    age_command, first_ssh_key, knows_age_identity, named_socket, shell_word, ssh_command,
-};
+use skagent::wizard::{age_command, first_ssh_key, knows_age_identity, shell_word, ssh_command};
 use skagent_core::seed::KeyType;
 
 fn derived() -> DerivedKey {
@@ -62,17 +58,7 @@ fn per_host_choices_are_named_and_exclusive() -> Result<()> {
     for option in ["--host-secure-boot", "--host-any-boot"] {
         Cli::try_parse_from(["skagent", "ssh", "new", option])?;
     }
-    let Some(retired) = Cli::try_parse_from(["skagent", "ssh", "new", "--host"]).err() else {
-        bail!("accepted an ambiguous host flag");
-    };
-    ensure!(
-        retired.to_string().contains("--host-secure-boot"),
-        "{retired}"
-    );
-    ensure!(
-        !retired.to_string().contains("--host-any-boot"),
-        "{retired}"
-    );
+    ensure!(Cli::try_parse_from(["skagent", "ssh", "new", "--host"]).is_err());
     ensure!(
         Cli::try_parse_from([
             "skagent",
@@ -91,7 +77,7 @@ fn per_host_choices_are_named_and_exclusive() -> Result<()> {
 /// comment that starts like an option.
 #[test]
 fn the_command_without_questions_makes_the_same_key() -> Result<()> {
-    let socket = Path::new("/run/user/1000/elsewhere-age.sock");
+    let socket = "elsewhere";
     let keys = [
         NewKey::portable(KeyType::Ed25519, Policy::Touch, None),
         NewKey {
@@ -123,7 +109,6 @@ fn the_command_without_questions_makes_the_same_key() -> Result<()> {
                 bail!("{command} isn't skagent ssh");
             };
             let SshCommand::New {
-                socket: given,
                 comment,
                 key_type,
                 policy,
@@ -134,7 +119,10 @@ fn the_command_without_questions_makes_the_same_key() -> Result<()> {
             else {
                 bail!("{command} isn't skagent ssh new");
             };
-            ensure!(given.age_socket.as_deref() == named, "{command}");
+            ensure!(
+                cli.instance.name() == named.unwrap_or("default"),
+                "{command}"
+            );
             ensure!(
                 NewKey {
                     mode: match (host_secure_boot, host_any_boot) {
@@ -166,10 +154,7 @@ fn the_command_without_questions_makes_the_same_key() -> Result<()> {
         ) == "skagent ssh new --comment='work laptop'"
     );
     ensure!(age_command(false, None) == "skagent age new");
-    ensure!(
-        age_command(true, Some(socket))
-            == "skagent age new --age-socket /run/user/1000/elsewhere-age.sock --another"
-    );
+    ensure!(age_command(true, Some(socket)) == "skagent age new --instance elsewhere --another");
     let Command::Age(age) =
         Cli::try_parse_from(age_command(true, Some(socket)).split(' '))?.command
     else {
@@ -179,16 +164,6 @@ fn the_command_without_questions_makes_the_same_key() -> Result<()> {
         age.command,
         skagent::cli::AgeCommand::New { another: true, .. }
     ));
-    Ok(())
-}
-
-/// The socket is named where the environment doesn't name it already.
-#[test]
-fn a_socket_is_named_where_the_environment_doesnt() -> Result<()> {
-    let socket = Path::new("/run/user/1000/skagent-age.sock");
-    ensure!(named_socket(socket, None) == Some(socket));
-    ensure!(named_socket(socket, Some(socket.as_os_str())).is_none());
-    ensure!(named_socket(socket, Some(std::ffi::OsStr::new("/elsewhere.sock"))) == Some(socket));
     Ok(())
 }
 

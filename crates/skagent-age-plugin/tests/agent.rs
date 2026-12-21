@@ -13,7 +13,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail, ensure};
 use skagent_age::wire::{Refusal, UNWRAP_EXTENSION, UnwrapReply, UnwrapRequest};
 use skagent_age::{FileKey, Identity};
-use skagent_age_plugin::agent::{Agent, Unwrap as _, hung_up, local_socket, socket_path};
+use skagent_age_plugin::agent::{Agent, Route, Unwrap as _, hung_up, local_socket, socket_path};
 
 fn os(text: &str) -> &OsStr {
     OsStr::new(text)
@@ -25,44 +25,45 @@ fn the_socket_for_age_requests_comes_before_a_forwarded_agent() -> Result<()> {
     let missing = |_: &Path| false;
     let runtime = Some(os("/run/user/1000"));
     let forwarded = Some(os("/tmp/ssh"));
-    // Named explicitly: taken as is, whether it exists or not.
-    ensure!(
-        socket_path(Some(os("/tmp/given.sock")), runtime, forwarded, missing)?
-            == Path::new("/tmp/given.sock")
-    );
-    // skagent runs here.
-    ensure!(
-        socket_path(None, runtime, forwarded, there)?
-            == Path::new("/run/user/1000/skagent-age.sock")
-    );
-    // It doesn't: a remote host, with the agent forwarded.
-    ensure!(socket_path(None, runtime, forwarded, missing)? == Path::new("/tmp/ssh"));
-    ensure!(socket_path(None, None, forwarded, there)? == Path::new("/tmp/ssh"));
-    // Empty values count as unset.
-    ensure!(socket_path(Some(os("")), Some(os("")), forwarded, there)? == Path::new("/tmp/ssh"));
-    ensure!(socket_path(None, runtime, None, missing).is_err());
-    ensure!(socket_path(None, None, Some(os("")), there).is_err());
+    let local = |name| {
+        Route::Local(PathBuf::from(format!(
+            "/run/user/1000/skagent/{name}/control.sock"
+        )))
+    };
+    ensure!(socket_path(Some(os("work")), runtime, forwarded, missing)? == local("work"));
+    ensure!(socket_path(None, runtime, forwarded, there)? == local("default"));
+    for directory in [runtime, None] {
+        ensure!(
+            socket_path(None, directory, forwarded, missing)?
+                == Route::Forwarded(PathBuf::from("/tmp/ssh"))
+        );
+        ensure!(socket_path(None, directory, None, missing).is_err());
+        ensure!(local_socket(None, directory, missing)?.is_none());
+    }
+    ensure!(socket_path(Some(os("..")), runtime, forwarded, there).is_err());
+    ensure!(socket_path(Some(os("work")), None, forwarded, there).is_err());
     Ok(())
 }
 
-/// Where an agent runs on this machine, which a forwarded one doesn't.
 #[test]
-fn an_agent_on_this_machine_is_found_by_its_socket_for_age_requests() {
-    let there = |_: &Path| true;
-    let missing = |_: &Path| false;
-    let runtime = Some(os("/run/user/1000"));
-    assert_eq!(
-        local_socket(Some(os("/tmp/given.sock")), runtime, missing),
-        Some(PathBuf::from("/tmp/given.sock"))
+fn local_transport_is_independent_of_filename() -> Result<()> {
+    use skagent_control::{Operation, Outcome};
+    let directory = tempfile::tempdir()?;
+    let (listener, path) = socket(&directory, "other.sock")?;
+    let response =
+        Operation::Unwrap.frame(Some(Outcome::Answer), &UnwrapReply::NoMatch.encode())?;
+    let server = serve_once(
+        listener,
+        Duration::ZERO,
+        response.get(4..).context("no reply")?.to_vec(),
     );
-    assert_eq!(
-        local_socket(None, runtime, there),
-        Some(PathBuf::from("/run/user/1000/skagent-age.sock"))
-    );
-    // No agent: an initrd, a rescue system.
-    assert_eq!(local_socket(None, runtime, missing), None);
-    assert_eq!(local_socket(None, None, there), None);
-    assert_eq!(local_socket(Some(os("")), Some(os("")), there), None);
+    let request = request()?;
+    let answer = Agent::at(Route::Local(path)).unwrap(&request, &mut || Ok(()))?;
+    ensure!(matches!(answer, UnwrapReply::NoMatch));
+    let body = server.join().ok().context("server stopped")??;
+    let (op, payload) = Operation::decode(&body)?;
+    ensure!(op == Operation::Unwrap && UnwrapRequest::decode(payload)? == request);
+    Ok(())
 }
 
 fn request() -> Result<UnwrapRequest> {
@@ -115,7 +116,7 @@ fn a_request_is_one_extension_message_and_the_reply_is_decoded() -> Result<()> {
     let server = serve_once(listener, Duration::ZERO, response(&reply)?);
 
     let request = request()?;
-    let answer = Agent::at(path).unwrap(&request, &mut || Ok(()))?;
+    let answer = Agent::at(Route::Forwarded(path)).unwrap(&request, &mut || Ok(()))?;
     let UnwrapReply::FileKey(file_key) = answer else {
         bail!("no file key: {answer:?}");
     };
@@ -139,7 +140,7 @@ fn while_the_agent_takes_its_time_the_caller_is_asked_whether_to_go_on() -> Resu
         response(&UnwrapReply::NoMatch)?,
     );
     let mut calls = 0_u32;
-    let answer = Agent::at(path).unwrap(&request()?, &mut || {
+    let answer = Agent::at(Route::Forwarded(path)).unwrap(&request()?, &mut || {
         calls += 1;
         Ok(())
     })?;
@@ -155,7 +156,8 @@ fn while_the_agent_takes_its_time_the_caller_is_asked_whether_to_go_on() -> Resu
         response(&UnwrapReply::NoMatch)?,
     );
     let started = std::time::Instant::now();
-    let answer = Agent::at(path).unwrap(&request()?, &mut || bail!("the client went away"));
+    let answer = Agent::at(Route::Forwarded(path))
+        .unwrap(&request()?, &mut || bail!("the client went away"));
     ensure!(answer.is_err());
     ensure!(
         started.elapsed() < Duration::from_secs(1),
@@ -172,7 +174,7 @@ fn a_failure_means_not_allowed_on_a_forwarded_agent_and_an_error_on_skagents_own
     for failure in [5_u8, 28] {
         let (listener, path) = socket(&directory, &format!("ssh-{failure}.sock"))?;
         let server = serve_once(listener, Duration::ZERO, vec![failure]);
-        let answer = Agent::at(path).unwrap(&request()?, &mut || Ok(()))?;
+        let answer = Agent::at(Route::Forwarded(path)).unwrap(&request()?, &mut || Ok(()))?;
         ensure!(
             matches!(answer, UnwrapReply::Refused(Refusal::NotAllowed)),
             "{failure}: {answer:?}"
@@ -182,7 +184,11 @@ fn a_failure_means_not_allowed_on_a_forwarded_agent_and_an_error_on_skagents_own
     let own = tempfile::tempdir()?;
     let (listener, path) = socket(&own, "skagent-age.sock")?;
     let server = serve_once(listener, Duration::ZERO, vec![5]);
-    ensure!(Agent::at(path).unwrap(&request()?, &mut || Ok(())).is_err());
+    ensure!(
+        Agent::at(Route::Local(path))
+            .unwrap(&request()?, &mut || Ok(()))
+            .is_err()
+    );
     server.join().ok().context("the server panicked")??;
     Ok(())
 }
@@ -205,13 +211,15 @@ fn replies_that_are_something_else_are_errors() -> Result<()> {
         let (listener, path) = socket(&directory, &format!("{name}.sock"))?;
         let server = serve_once(listener, Duration::ZERO, reply);
         ensure!(
-            Agent::at(path).unwrap(&request()?, &mut || Ok(())).is_err(),
+            Agent::at(Route::Forwarded(path))
+                .unwrap(&request()?, &mut || Ok(()))
+                .is_err(),
             "{name}"
         );
         server.join().ok().context("the server panicked")??;
     }
     ensure!(
-        Agent::at(directory.path().join("nobody.sock"))
+        Agent::at(Route::Local(directory.path().join("nobody.sock")))
             .unwrap(&request()?, &mut || Ok(()))
             .is_err(),
         "no agent"

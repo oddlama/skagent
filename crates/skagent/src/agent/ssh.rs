@@ -585,34 +585,6 @@ impl AgentSession {
                 .map(Some)
                 .map_err(|reason| refuse("a forwarded age request", &reason));
         }
-        if extension.name == FORGET_PINS_EXTENSION {
-            // Through a forwarded agent, another machine could evict the
-            // PINs right before asking for a signature, and so make a PIN
-            // prompt appear here when it chooses.
-            if self.bindings.is_remote() {
-                return Err(refuse(
-                    "forgetting PINs",
-                    &anyhow!("only on request from this machine, not through an SSH connection"),
-                ));
-            }
-            let forgotten = self.shared.signer.forget_all().await;
-            tracing::info!(forgotten, reason = "forget request", "dropped cached PINs");
-            return Ok(None);
-        }
-        if extension.name == LOAD_KEYS_EXTENSION {
-            return self
-                .load_resident(extension.details.as_ref())
-                .await
-                .map(Some)
-                .map_err(|reason| refuse("loading resident keys", &reason));
-        }
-        if extension.name == KEY_AT_HAND_EXTENSION {
-            return self
-                .key_at_hand(extension.details.as_ref())
-                .await
-                .map(Some)
-                .map_err(|reason| refuse("finding the key at hand", &reason));
-        }
         tracing::debug!(name = %extension.name, "unsupported extension");
         Err(AgentError::Failure)
     }
@@ -631,7 +603,7 @@ impl AgentSession {
 }
 
 /// A connection to the ssh-agent socket: the ssh-agent protocol and
-/// skagent's extensions to it. Nothing of the socket for age requests is
+/// skagent's extensions to it. Nothing of the local control protocol is
 /// reachable from here but the one forwarded request `--age-forwarding`
 /// allows.
 #[derive(Debug)]

@@ -17,7 +17,7 @@
 let
   common = import ./common.nix { inherit pkgs; };
   dir = "/run/skagent-alice";
-  socket = "${dir}/agent.sock";
+  socket = "${dir}/skagent/default/ssh.sock";
   prompts = "${dir}/prompts";
   notifications = common.notificationSetup dir;
   askpass = pkgs.writeShellApplication {
@@ -169,7 +169,7 @@ pkgs.testers.runNixOSTest {
             "systemd-run --unit skagent --uid alice"
             " --setenv DBUS_SESSION_BUS_ADDRESS=${notifications.address}"
             # No pairing: its first-use touch is vm-popup's subject.
-            " ${package}/bin/skagent serve --no-pairing --socket ${socket} --askpass ${askpass}/bin/multi-askpass"
+            " --setenv XDG_RUNTIME_DIR=${dir} ${package}/bin/skagent serve --no-pairing --askpass ${askpass}/bin/multi-askpass"
         )
         machine.wait_for_file("${socket}")
         retry(lambda _last_try: "machine sleeps (logind)" in journal("skagent"), timeout_seconds=10)
@@ -273,7 +273,7 @@ pkgs.testers.runNixOSTest {
         alice("SSH_AUTH_SOCK=${socket} ssh-add -d ~/work-deploy")
 
     with subtest("forget evicts PINs but preserves both device bindings"):
-        alice("skagent forget --socket ${socket}")
+        alice("XDG_RUNTIME_DIR=${dir} skagent forget")
         bound_sign("work", "work-forgotten", prompt=True)
         bound_sign("personal", "personal-forgotten", prompt=True)
 
@@ -288,7 +288,7 @@ pkgs.testers.runNixOSTest {
         asked = prompts()
         start_sign("work", "cancel-selection")
         retry(lambda _last_try: count("work", "select") == selecting + 1, timeout_seconds=10)
-        alice("skagent forget --socket ${socket}")
+        alice("XDG_RUNTIME_DIR=${dir} skagent forget")
         finished("cancel-selection", success=False)
         wait_selections_idle()
         assert prompts() == asked

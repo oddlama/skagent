@@ -5,16 +5,14 @@ use std::io::{Read as _, Write as _};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use skagent_age::wire::{
     Refusal, UNWRAP_EXTENSION, UnwrapReply, UnwrapRequest, reply_details, reply_length,
     request_frame,
 };
+use skagent_control::{Instance, Operation};
 use zeroize::Zeroizing;
-
-/// The name of the agent's socket for age requests in `$XDG_RUNTIME_DIR`.
-const AGE_SOCKET_NAME: &str = "skagent-age.sock";
 
 /// How often the wait for the agent's reply looks up.
 const WAIT_STEP: Timespec = Timespec {
@@ -59,20 +57,38 @@ fn given(value: Option<&OsStr>) -> Option<PathBuf> {
     value.filter(|value| !value.is_empty()).map(PathBuf::from)
 }
 
-/// The socket of an agent on this machine: `SKAGENT_AGE_SOCKET` if set;
-/// else the agent's socket for age requests in `XDG_RUNTIME_DIR`, if
-/// `exists` says it is there. `None` where no agent runs.
-#[must_use]
+/// The explicitly selected instance, or the default if it exists here.
+///
+/// # Errors
+/// An invalid selection never silently selects another instance.
 pub fn local_socket(
-    age_socket: Option<&OsStr>,
+    instance: Option<&OsStr>,
     runtime_dir: Option<&OsStr>,
     exists: impl Fn(&Path) -> bool,
-) -> Option<PathBuf> {
-    given(age_socket).or_else(|| {
-        given(runtime_dir)
-            .map(|directory| directory.join(AGE_SOCKET_NAME))
-            .filter(|path| exists(path))
-    })
+) -> Result<Option<PathBuf>> {
+    let named = instance.filter(|value| !value.is_empty());
+    if named.is_none() && given(runtime_dir).is_none() {
+        return Ok(None);
+    }
+    let instance = named
+        .map(|name| {
+            name.to_str()
+                .context("SKAGENT_INSTANCE is not UTF-8")?
+                .parse::<Instance>()
+        })
+        .transpose()?
+        .unwrap_or_default();
+    let path = instance.sockets(runtime_dir)?.control;
+    Ok((named.is_some() || exists(&path)).then_some(path))
+}
+
+/// The selected transport, never inferred from a filename.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Route {
+    /// A local skagent control connection.
+    Local(PathBuf),
+    /// The SSH unwrap extension, including through agent forwarding.
+    Forwarded(PathBuf),
 }
 
 /// Where the agent is: on this machine ([`local_socket`]), else
@@ -83,15 +99,15 @@ pub fn local_socket(
 ///
 /// Returns an error if none of them names a socket.
 pub fn socket_path(
-    age_socket: Option<&OsStr>,
+    instance: Option<&OsStr>,
     runtime_dir: Option<&OsStr>,
     ssh_auth_sock: Option<&OsStr>,
     exists: impl Fn(&Path) -> bool,
-) -> Result<PathBuf> {
-    if let Some(path) = local_socket(age_socket, runtime_dir, exists) {
-        return Ok(path);
+) -> Result<Route> {
+    if let Some(path) = local_socket(instance, runtime_dir, exists)? {
+        return Ok(Route::Local(path));
     }
-    given(ssh_auth_sock).context(
+    given(ssh_auth_sock).map(Route::Forwarded).context(
         "skagent isn't running here (no socket for age requests in XDG_RUNTIME_DIR), and \
          SSH_AUTH_SOCK names no forwarded agent to ask",
     )
@@ -100,14 +116,14 @@ pub fn socket_path(
 /// The agent behind a socket.
 #[derive(Debug)]
 pub struct Agent {
-    socket: PathBuf,
+    route: Route,
 }
 
 impl Agent {
-    /// The agent at `socket`.
+    /// The agent reached by `route`.
     #[must_use]
-    pub fn at(socket: PathBuf) -> Self {
-        Self { socket }
+    pub fn at(route: Route) -> Self {
+        Self { route }
     }
 
     /// The agent this process's environment leads to, see [`socket_path`].
@@ -117,7 +133,7 @@ impl Agent {
     /// Returns an error if the environment names no socket.
     pub fn from_environment() -> Result<Self> {
         Ok(Self::at(socket_path(
-            std::env::var_os("SKAGENT_AGE_SOCKET").as_deref(),
+            std::env::var_os("SKAGENT_INSTANCE").as_deref(),
             std::env::var_os("XDG_RUNTIME_DIR").as_deref(),
             std::env::var_os("SSH_AUTH_SOCK").as_deref(),
             Path::exists,
@@ -131,23 +147,27 @@ impl Unwrap for Agent {
         request: &UnwrapRequest,
         waiting: &mut dyn FnMut() -> Result<()>,
     ) -> Result<UnwrapReply> {
-        let frame = request_frame(UNWRAP_EXTENSION, &request.encode()?)?;
-        let mut stream = UnixStream::connect(&self.socket).with_context(|| {
+        let payload = request.encode()?;
+        let (socket, frame) = match &self.route {
+            Route::Local(path) => (path, Operation::Unwrap.frame(None, &payload)?),
+            Route::Forwarded(path) => (path, request_frame(UNWRAP_EXTENSION, &payload)?),
+        };
+        let mut stream = UnixStream::connect(socket).with_context(|| {
             format!(
                 "connecting to skagent at {} (is it running?)",
-                self.socket.display()
+                socket.display()
             )
         })?;
         stream
             .write_all(&frame)
-            .with_context(|| format!("sending the request to {}", self.socket.display()))?;
+            .with_context(|| format!("sending the request to {}", socket.display()))?;
         // The agent may wait for a PIN, a touch or a security key: there is
         // no deadline here. Giving up closes the connection, which the agent
         // takes as a cancel.
         loop {
             let mut fds = [PollFd::new(&stream, PollFlags::IN)];
             let ready = poll(&mut fds, Some(&WAIT_STEP))
-                .with_context(|| format!("waiting for {}", self.socket.display()))?;
+                .with_context(|| format!("waiting for {}", socket.display()))?;
             if ready > 0 {
                 break;
             }
@@ -156,20 +176,20 @@ impl Unwrap for Agent {
         let mut header = [0_u8; 4];
         stream
             .read_exact(&mut header)
-            .with_context(|| format!("reading the reply of {}", self.socket.display()))?;
+            .with_context(|| format!("reading the reply of {}", socket.display()))?;
         // The reply may hold a file key.
         let mut message = Zeroizing::new(vec![0_u8; reply_length(header)?]);
         stream
             .read_exact(&mut message)
-            .with_context(|| format!("reading the reply of {}", self.socket.display()))?;
+            .with_context(|| format!("reading the reply of {}", socket.display()))?;
+        if matches!(self.route, Route::Local(_)) {
+            return UnwrapReply::decode(Operation::Unwrap.reply(&message)?);
+        }
         if let Some(details) = reply_details(UNWRAP_EXTENSION, &message)? {
             return UnwrapReply::decode(details);
         }
         // A failure: an agent that isn't skagent, or skagent on a socket
         // where it doesn't take age requests.
-        if self.socket.file_name() == Some(OsStr::new(AGE_SOCKET_NAME)) {
-            bail!("skagent at {} refused the request", self.socket.display());
-        }
         Ok(UnwrapReply::Refused(Refusal::NotAllowed))
     }
 }

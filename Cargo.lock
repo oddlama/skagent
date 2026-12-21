@@ -2196,6 +2196,7 @@ dependencies = [
  "proptest",
  "rustix",
  "skagent-age",
+ "skagent-control",
  "skagent-secret",
  "tempfile",
  "zeroize",

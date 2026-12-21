@@ -6,8 +6,10 @@ mod support;
 
 use anyhow::{Context as _, Result, ensure};
 use signature::Signer as _;
-use skagent::agent::{FORGET_PINS_EXTENSION, LOAD_KEYS_EXTENSION};
-use skagent::at_hand::{KEY_AT_HAND_EXTENSION, KeyAtHandRequest};
+const FORGET_PINS_EXTENSION: &str = "forget-pins@skagent";
+const LOAD_KEYS_EXTENSION: &str = "load-resident-keys@skagent";
+const KEY_AT_HAND_EXTENSION: &str = "key-at-hand@skagent";
+use skagent::at_hand::KeyAtHandRequest;
 use skagent::destination::{RESTRICT_DESTINATION_CONSTRAINT, SESSION_BIND_EXTENSION};
 use ssh_agent_lib::agent::Session as _;
 use ssh_agent_lib::client::Client;
@@ -106,13 +108,7 @@ async fn bindings_are_verified_and_query_lists_the_extensions() -> Result<()> {
         .await?
         .context("query answered nothing")?;
     let supported = reply.details.parse::<QueryResponse>()?.extensions;
-    for name in [
-        "query",
-        SESSION_BIND_EXTENSION,
-        LOAD_KEYS_EXTENSION,
-        FORGET_PINS_EXTENSION,
-        KEY_AT_HAND_EXTENSION,
-    ] {
+    for name in ["query", SESSION_BIND_EXTENSION] {
         ensure!(
             supported.iter().any(|extension| extension == name),
             "{name} missing: {supported:?}"
@@ -214,13 +210,13 @@ async fn forget_and_load_are_refused_through_ssh_connections() -> Result<()> {
             .is_err()
     );
 
-    // The local tool still works.
+    // Even locally, these are control operations only.
     let mut local = agent.client().await?;
     ensure!(
         local
             .extension(request(FORGET_PINS_EXTENSION))
-            .await?
-            .is_none()
+            .await
+            .is_err()
     );
     agent.stop().await
 }
@@ -276,7 +272,10 @@ async fn the_key_at_hand_is_refused_through_ssh_connections() -> Result<()> {
         waiting.extension(request()?),
     )
     .await;
-    ensure!(taken.is_err(), "refused or answered locally: {taken:?}");
+    ensure!(
+        taken.is_ok_and(|value| value.is_err()),
+        "the local SSH socket answered a control operation"
+    );
     drop(waiting);
     agent.stop().await
 }

@@ -7,7 +7,7 @@
 //! known once the agent derived the key on this machine: a security key
 //! doesn't give it without a touch.
 //!
-//! Known identities are remembered in `$XDG_STATE_HOME/skagent/age.toml`:
+//! Known identities are remembered in `$XDG_STATE_HOME/skagent/<instance>/age.toml`:
 //! the credential's id, its public key and the recipient. Nothing in it is
 //! secret. With the id alone the security key still denies that the
 //! credential exists; it takes the PIN and a touch to use it.
@@ -16,7 +16,6 @@
 //! checked against ([`check_answer`]), and neither is ever replaced once
 //! known: an answer that doesn't fit is refused, not learned.
 
-use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -540,16 +539,6 @@ impl AgeIdentities {
             );
         }
     }
-}
-
-/// Where age identities are remembered: `$XDG_STATE_HOME/skagent/age.toml`,
-/// else `$HOME/.local/state/…`.
-///
-/// # Errors
-///
-/// Returns an error if neither variable gives an absolute path.
-pub fn default_age_path(xdg_state_home: Option<&OsStr>, home: Option<&OsStr>) -> Result<PathBuf> {
-    state_files::state_path(DEFAULT_AGE_NAME, xdg_state_home, home)
 }
 
 #[derive(Debug, Deserialize, Serialize)]

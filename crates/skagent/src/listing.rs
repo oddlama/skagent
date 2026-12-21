@@ -1,7 +1,7 @@
-//! `skagent list`: the keys the agent holds, under the security keys that
+//! `skagent status`: the keys the agent holds, under the security keys that
 //! hold them.
 //!
-//! The agent answers `list@skagent` on its socket for age requests, which
+//! The agent answers the status operation on the control socket, which
 //! only skagent's own command line may ask, with a [`Listing`] as JSON. The
 //! command line prints it as text ([`render`]) or passes the JSON on
 //! (`--json`): the same structure, so what scripts read is what the agent
@@ -25,10 +25,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{Config, Seen, grouped_digits, pairing_name};
 use skagent_core::display;
-
-/// The extension `skagent list` asks the agent with, on the socket for age
-/// requests.
-pub const EXTENSION: &str = "list@skagent";
 
 /// What the agent holds, by security key.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

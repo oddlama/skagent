@@ -46,12 +46,12 @@ pub fn knows_age_identity(listing: &Listing) -> bool {
             .any(|security_key| !security_key.keys.age_identities.is_empty())
 }
 
-/// The command that makes `key` without questions, through the socket
+/// The command that makes `key` without questions, for the instance
 /// `named` if the environment doesn't name it already.
 #[must_use]
-pub fn ssh_command(key: &NewKey, named: Option<&Path>) -> String {
+pub fn ssh_command(key: &NewKey, named: Option<&str>) -> String {
     let mut command = "skagent ssh new".to_owned();
-    push_socket(&mut command, named);
+    push_instance(&mut command, named);
     if key.key_type != KeyType::Ed25519 {
         command.push_str(" --type ");
         command.push_str(key.key_type.label());
@@ -77,22 +77,22 @@ pub fn ssh_command(key: &NewKey, named: Option<&Path>) -> String {
 }
 
 /// The command that makes an age identity without questions, through the
-/// socket `named` if the environment doesn't name it already.
+/// instance `named` if the environment doesn't name it already.
 #[must_use]
-pub fn age_command(another: bool, named: Option<&Path>) -> String {
+pub fn age_command(another: bool, named: Option<&str>) -> String {
     let mut command = "skagent age new".to_owned();
-    push_socket(&mut command, named);
+    push_instance(&mut command, named);
     if another {
         command.push_str(" --another");
     }
     command
 }
 
-/// Adds `--age-socket` with `named` to `command`, if it names one.
-fn push_socket(command: &mut String, named: Option<&Path>) {
+/// Adds `--instance` with `named` to `command`, if it names one.
+fn push_instance(command: &mut String, named: Option<&str>) {
     if let Some(named) = named {
-        command.push_str(" --age-socket ");
-        command.push_str(&shell_word(&named.to_string_lossy()));
+        command.push_str(" --instance ");
+        command.push_str(&shell_word(named));
     }
 }
 
@@ -143,15 +143,21 @@ enum Go {
 
 /// Asks what to make, makes it through the agent at `socket`, and prints
 /// what it is: an SSH key's line, an identity's recipient, on stdout. The
-/// command it names to do the same names `socket` too, where the
-/// environment doesn't ([`named_socket`]).
+/// command also selects a non-default instance or an explicit return to
+/// `default` when the environment names a different instance.
 ///
 /// # Errors
 ///
 /// Returns an error without a terminal, if the user stops, or if the agent
 /// can't be reached or refuses.
-pub fn run(runtime: &tokio::runtime::Runtime, socket: &Path) -> Result<()> {
-    let named = named_socket(socket, std::env::var_os("SKAGENT_AGE_SOCKET").as_deref());
+pub fn run(
+    runtime: &tokio::runtime::Runtime,
+    socket: &Path,
+    instance: &skagent_control::Instance,
+) -> Result<()> {
+    let overrides_environment =
+        std::env::var_os("SKAGENT_INSTANCE").is_some_and(|name| name != instance.name());
+    let named = (instance.name() != "default" || overrides_environment).then_some(instance.name());
     ensure_terminal()?;
     let color = crate::output::color_enabled(
         io::stderr().is_terminal(),
@@ -226,20 +232,11 @@ fn stopped(error: io::Error) -> anyhow::Error {
     }
 }
 
-/// The socket a command has to name to reach the agent at `socket`, in an
-/// environment whose `SKAGENT_AGE_SOCKET` is `variable`: none where that
-/// names it already. Where the socket is the default, naming it does no
-/// harm.
-#[must_use]
-pub fn named_socket<'a>(socket: &'a Path, variable: Option<&std::ffi::OsStr>) -> Option<&'a Path> {
-    (variable != Some(socket.as_os_str())).then_some(socket)
-}
-
 /// Asks for an SSH key, makes it, and prints its line.
 fn new_ssh_key(
     runtime: &tokio::runtime::Runtime,
     socket: &Path,
-    named: Option<&Path>,
+    named: Option<&str>,
 ) -> Result<()> {
     let mut key = ssh_key_questions()?;
     let listing = runtime
@@ -420,7 +417,7 @@ const BLINKS: &str =
 fn new_age_identity(
     runtime: &tokio::runtime::Runtime,
     socket: &Path,
-    named: Option<&Path>,
+    named: Option<&str>,
 ) -> Result<()> {
     let listing = runtime
         .block_on(crate::client::list(socket))

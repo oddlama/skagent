@@ -19,7 +19,7 @@
 # PIN, removal (`ssh-add -d`, `-D`) and `skagent ssh recover`, a key that
 # can't be written down not made, an `ssh.toml` that can't be read kept,
 # pairing when a key is made and proved after a replug, the popup's
-# `create-ssh-key` states, `skagent ssh list` and `skagent list`, a key this
+# `create-ssh-key` states, `skagent ssh list` and `skagent status`, a key this
 # machine never knew recovered by its line or its descriptor (the popup's
 # `recover-ssh-key`) and a line whose key isn't its descriptor's refused,
 # `skagent load` adding the keys the configuration names for this security key
@@ -34,7 +34,7 @@
 # remote host uses the key in memory, a no ending it; a confirmation changed
 # on its way signing nothing; a detached key away from its security key
 # waiting for it), with `forwarded = "allow"` the unlock covering forwarded
-# logins, a second agent and the popup unlocking nothing, the notification
+# logins, a second instance without those keys, the notification
 # counting and its Stop, held keys listed first, and every end (agent lock,
 # session lock, suspend, forget, unplug but not for `unlocked-detached`,
 # removal, `-D`, forget during the unlock's touch, lifetime, idle time).
@@ -47,8 +47,8 @@ let
   common = import ./common.nix { inherit pkgs; };
   pin = "246810";
   socketDir = "/run/skagent-alice";
-  socket = "${socketDir}/agent.sock";
-  ageSocket = "${socketDir}/agent-age.sock";
+  socket = "${socketDir}/skagent/default/ssh.sock";
+  controlSocket = "${socketDir}/skagent/default/control.sock";
   touchFile = "/run/testkey-touch";
   # While this exists, the test key changes a derivation's answer after
   # signing it, as a relay that read it would.
@@ -69,7 +69,7 @@ let
   notifications = common.notificationSetup socketDir;
   notificationLog = "${socketDir}/notifications";
   # What alice's commands need to find the agent.
-  environment = "SKAGENT_AGE_SOCKET=${ageSocket} SSH_AUTH_SOCK=${socket}";
+  environment = "XDG_RUNTIME_DIR=${socketDir} SSH_AUTH_SOCK=${socket}";
 in
 pkgs.testers.runNixOSTest {
   name = "skagent-ssh-derived";
@@ -185,26 +185,27 @@ pkgs.testers.runNixOSTest {
         *args: str,
         popup: bool = False,
         pairing: bool = False,
-        socket: str = "${socket}",
+        instance: str = "default",
         bus: bool = False,
     ) -> None:
+        socket = f"${socketDir}/skagent/{instance}/ssh.sock"
         prompt = "--popup /run/current-system/sw/bin/fake-popup" if popup else "--askpass /run/current-system/sw/bin/test-askpass"
         no_pairing = "" if pairing else "--no-pairing"
         session_bus = " --setenv DBUS_SESSION_BUS_ADDRESS=${notifications.address}" if bus else ""
         machine.succeed(
-            f"systemd-run --unit {unit} --uid alice{session_bus}"
+            f"systemd-run --unit {unit} --uid alice --setenv SKAGENT_INSTANCE={instance}{session_bus}"
             " --setenv SKAGENT_TEST_ANSWER_FILE=${answerFile}"
             " --setenv SKAGENT_TEST_ASKPASS_LOG=${promptLog}"
             " --setenv SKAGENT_TEST_ASKPASS_GATE=${gateFile}"
             " --setenv SKAGENT_TEST_ANSWER_ONCE=${answerOnce}"
             " --setenv SKAGENT_TEST_CONFIRM_FILE=${confirmFile}"
             " --setenv SKAGENT_TEST_POPUP_DIR=${socketDir}"
-            f" ${package}/bin/skagent serve {no_pairing} --no-touch-notification"
-            f" {prompt} --socket {socket} {' '.join(args)}"
+            f" --setenv XDG_RUNTIME_DIR=${socketDir} ${package}/bin/skagent serve {no_pairing} --no-touch-notification"
+            f" {prompt} {' '.join(args)}"
         )
         machine.wait_for_file(socket)
         if socket == "${socket}":
-            machine.wait_for_file("${ageSocket}")
+            machine.wait_for_file("${controlSocket}")
         retry(lambda _last_try: "machine sleeps (logind)" in journal(unit), timeout_seconds=10)
 
     def latest_prompt() -> str:
@@ -213,20 +214,20 @@ pkgs.testers.runNixOSTest {
     def confirmations() -> list[str]:
         return [line for line in machine.succeed("cat ${promptLog}").splitlines() if line.startswith("Use ")]
 
-    def quietly(key: str, socket: str = "${socket}") -> None:
+    def quietly(key: str) -> None:
         """A login with `key` that asks nothing: no PIN, no touch."""
         before = counts()
-        status, out = alice(f"SSH_AUTH_SOCK={socket} {login_command(key)}")
+        status, out = alice(login_command(key))
         assert status == 0 and "logged-in" in out, out
         assert counts() == before, (before, counts())
 
     def stop_agent(unit: str) -> None:
         machine.succeed(f"systemctl stop {unit}")
         machine.wait_until_fails("test -e ${socket}")
-        machine.wait_until_fails("test -e ${ageSocket}")
+        machine.wait_until_fails("test -e ${controlSocket}")
 
     descriptor = r"skagent:v1:portable:touch:[0-9a-f]{32}"
-    state = "/home/alice/.local/state/skagent/ssh.toml"
+    state = "/home/alice/.local/state/skagent/default/ssh.toml"
     created = 'touch requested operation="makeCredential" rp_id="skagent:ssh"'
     derivation = 'touch requested operation="getAssertion" rp_id="skagent:ssh"'
     hung_up = "the client disconnected, its request was cancelled"
@@ -359,7 +360,7 @@ pkgs.testers.runNixOSTest {
         assert counts() == (before[0] + 1, before[1] + 1), (before, counts())
 
     with subtest("an answer changed on its way is refused, and nothing of it is kept"):
-        alice_ok("skagent forget --socket ${socket}")
+        alice_ok("skagent forget")
         machine.succeed("touch ${tamperFile}")
         before = counts()
         status, out = login("derived.pub")
@@ -447,7 +448,7 @@ pkgs.testers.runNixOSTest {
 
         # A login queued while another key joins stores its PIN afterwards:
         # under the new key's policy too, though it started before.
-        alice_ok("skagent forget --socket ${socket}")
+        alice_ok("skagent forget")
         machine.succeed("install -m 0600 -o alice -g users /dev/null ${gateFile}")
         before = counts()
         background("skagent ssh new --comment queued-behind", "new")
@@ -535,7 +536,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a key that can't be written down isn't made, and an ssh.toml that can't be read is kept"):
         keys = listed()
-        directory = "/home/alice/.local/state/skagent"
+        directory = "/home/alice/.local/state/skagent/default"
         alice_ok(f"chmod 500 {directory}")
         before = counts()
         status, out = touching("skagent ssh new --comment unwritten", 1)
@@ -557,7 +558,7 @@ pkgs.testers.runNixOSTest {
         stop_agent("skagent-broken")
         alice_ok(f"cp ~/ssh.toml.saved {state}")
 
-    with subtest("skagent ssh list prints the keys' lines, skagent list shows them under their security key"):
+    with subtest("skagent ssh list prints the keys' lines, skagent status shows them under their security key"):
         start_agent("skagent-listing")
         lines = alice_ok("skagent ssh list 2>/dev/null").splitlines()
         assert line in lines and second in lines, lines
@@ -566,16 +567,16 @@ pkgs.testers.runNixOSTest {
         assert second in alice_ok("skagent ssh list --removed 2>/dev/null").splitlines()
         hint = alice_ok("skagent ssh list 2>&1 >/dev/null")
         assert re.search(r"^\d+ removed: `skagent ssh list --removed` shows them", hint), hint
-        listing = json.loads(alice_ok("skagent list --json 2>/dev/null"))
+        listing = json.loads(alice_ok("skagent status --json 2>/dev/null"))
         assert fingerprint("second.pub") in [key["fingerprint"] for key in listing["removed"]], listing
         alice_ok(f"skagent ssh recover {second.split()[2]}")
         logged_in("derived.pub")
-        listing = json.loads(alice_ok("skagent list --json 2>/dev/null"))
+        listing = json.loads(alice_ok("skagent status --json 2>/dev/null"))
         held = [key for security_key in listing["security_keys"] for key in security_key["derived_keys"]]
         derived_key = next(key for key in held if key["fingerprint"] == fingerprint("derived.pub"))
         assert derived_key["line"] == line and derived_key["policy"] == "touch", derived_key
         assert derived_key["pin_kept_until"] is not None and derived_key["unlocked_until"] is None, derived_key
-        text = alice_ok("skagent list")
+        text = alice_ok("skagent status")
         assert "Derived: skagent:v1:portable:touch:" in text and "work laptop:" in text, text
         stop_agent("skagent-listing")
 
@@ -643,19 +644,19 @@ pkgs.testers.runNixOSTest {
         assert "ssh-ed25519" not in listed()
         # The load: the PIN, no touch; the keys of no other security key.
         before = counts()
-        out = alice_ok("skagent load --socket ${socket}")
+        out = alice_ok("skagent load")
         assert "Added 2 derived SSH key(s) the configuration names." in out, out
         assert counts() == (before[0] + 1, before[1]), (before, counts())
         keys = listed()
         assert line in keys and stranger in keys and second.split()[1] not in keys, keys
         assert machine.succeed(f"cat {state}").count("unverified = true") == 2
         def configured_keys() -> dict[str, dict]:
-            listing = json.loads(alice_ok("skagent list --json 2>/dev/null"))
+            listing = json.loads(alice_ok("skagent status --json 2>/dev/null"))
             return {key["fingerprint"]: key for security_key in listing["security_keys"] for key in security_key["derived_keys"]}
         shown = configured_keys()
         assert shown[fingerprint("derived.pub")]["unchecked"] and shown[fingerprint("stranger.line")]["unchecked"], shown
         assert shown[fingerprint("derived.pub")]["pin_kept_until"] is not None, shown
-        assert "Checked: not yet" in alice_ok("skagent list")
+        assert "Checked: not yet" in alice_ok("skagent status")
         # Its first use: the PIN the load cached, a touch, and it is the
         # key the configuration says.
         before = counts()
@@ -674,7 +675,7 @@ pkgs.testers.runNixOSTest {
         assert counts() == (before[0], before[1] + 1), (before, counts())
         assert "the security key derives another key for this one: it isn't on it" in journal("skagent-configured")
         assert stranger.split()[1] not in listed()
-        listing = json.loads(alice_ok("skagent list --json 2>/dev/null"))
+        listing = json.loads(alice_ok("skagent status --json 2>/dev/null"))
         assert fingerprint("stranger.line") not in json.dumps(listing), listing
         assert stranger.split()[1] not in machine.succeed(f"cat {state}")
         stop_agent("skagent-configured")
@@ -683,14 +684,14 @@ pkgs.testers.runNixOSTest {
         start_agent("skagent-configured-again", "--config ${socketDir}/derived.toml")
         assert line in listed() and stranger.split()[1] not in listed()
         before = counts()
-        out = alice_ok("skagent load --socket ${socket}")
+        out = alice_ok("skagent load")
         assert "Added 1 derived SSH key(s) the configuration names." in out, out
         assert stranger in listed()
         logged_in("derived.pub")
         assert counts() == (before[0] + 1, before[1] + 1), (before, counts())
         # A configured key the user removed stays removed.
         alice_ok("ssh-add -d ~/derived.pub")
-        out = alice_ok("skagent load --socket ${socket}")
+        out = alice_ok("skagent load")
         assert "derived SSH key" not in out, out
         assert line not in listed()
         stop_agent("skagent-configured-again")
@@ -719,10 +720,10 @@ pkgs.testers.runNixOSTest {
         # Unbound, on this machine: both.
         keys = listed()
         assert line in keys and second in keys, keys
-        listing = json.loads(alice_ok("skagent list --json 2>/dev/null"))
+        listing = json.loads(alice_ok("skagent status --json 2>/dev/null"))
         destinations = {key["fingerprint"]: key["destinations"] for security_key in listing["security_keys"] + [listing["unbound"]] for key in security_key["derived_keys"]}
         assert destinations[fingerprint("derived.pub")] == ["localhost"], destinations
-        assert "Only for: localhost" in alice_ok("skagent list")
+        assert "Only for: localhost" in alice_ok("skagent status")
         # A login to localhost, which known_hosts holds.
         before = counts()
         logged_in("derived.pub")
@@ -752,7 +753,7 @@ pkgs.testers.runNixOSTest {
         unlocking = out.splitlines()[0]
         assert re.fullmatch(r"ssh-ed25519 AAAA\S+ skagent:v1:portable:unlocked:[0-9a-f]{32} unlocking", unlocking), unlocking
         alice_ok(f"echo {shlex.quote(unlocking)} > ~/unlocking.pub && cat ~/unlocking.pub >> ~/.ssh/authorized_keys")
-        alice_ok("skagent forget --socket ${socket}")
+        alice_ok("skagent forget")
         before = counts()
         logged_in("unlocking.pub")
         assert counts() == (before[0] + 1, before[1] + 1), (before, counts())
@@ -812,7 +813,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("with the PIN cached, a confirmation names the unlock first, and a no ends the request"):
         # skagent forget ends the unlock with the PINs.
-        alice_ok("skagent forget --socket ${socket}")
+        alice_ok("skagent forget")
         # The PIN, cached by a login with a key of the same credential.
         logged_in("derived.pub")
         machine.succeed("install -m 0600 -o alice -g users /dev/null ${confirmFile} && echo no > ${confirmFile}")
@@ -831,7 +832,7 @@ pkgs.testers.runNixOSTest {
         quietly("unlocking.pub")
 
     with subtest("skagent ssh unlock unlocks a key ahead of its first use"):
-        alice_ok("skagent forget --socket ${socket}")
+        alice_ok("skagent forget")
         before = counts()
         status, out = touching(f"skagent ssh unlock {fingerprint('unlocking.pub')}", 1)
         assert status == 0 and "Unlocked: signs logins without a touch for up to 8 hours, until a lock, sleep or skagent forget ends it (or an unplug, unless the key is unlocked-detached)." in out, out
@@ -847,18 +848,12 @@ pkgs.testers.runNixOSTest {
         assert status != 0 and counts() == before, out
         assert "is of the policy touch" in journal("skagent-unlock")
 
-    with subtest("a second agent, which doesn't keep ssh.toml, signs with the keys and unlocks none"):
-        second = "${socketDir}/second.sock"
-        start_agent("skagent-second", socket=second)
-        assert "another skagent holds" in journal("skagent-second")
-        before = counts()
-        status, out = touching(f"SSH_AUTH_SOCK={second} {login_command('unlocking.pub')}", 1)
-        assert status == 0 and "logged-in" in out, out
-        assert counts() == (before[0] + 1, before[1] + 1), (before, counts())
-        assert "keep the key unlocked" not in latest_prompt(), latest_prompt()
-        touched_before = touches()
-        status, out = touching(f"SSH_AUTH_SOCK={second} {login_command('unlocking.pub')}", 1)
-        assert status == 0 and touches() == touched_before + 1, out
+    with subtest("independent instances never inherit keys or grants"):
+        start_agent("skagent-second", instance="second")
+        assert "ssh-ed25519" not in alice_ok("SKAGENT_INSTANCE=second skagent ssh list")
+        assert "ssh-ed25519" in alice_ok("SKAGENT_INSTANCE=second skagent --instance default ssh list")
+        assert "ssh-ed25519" not in alice_ok("skagent --instance second ssh list")
+        machine.fail("test -e /home/alice/.local/state/skagent/second/ssh.toml")
         machine.succeed("systemctl stop skagent-second")
         stop_agent("skagent-unlock")
 
@@ -976,7 +971,7 @@ pkgs.testers.runNixOSTest {
         assert len(said) == asked + 1, said
         assert ", also while the security key is unplugged, until a lock, sleep or skagent forget ends it?" in said[-1], said[-1]
         quietly("detached.pub")
-        alice_ok("skagent forget --socket ${socket}")
+        alice_ok("skagent forget")
         ended("skagent-ends", dropped, 5)
         touched_again("detached.pub")
         touched_again("unlocking.pub")
@@ -1042,11 +1037,11 @@ pkgs.testers.runNixOSTest {
         touched_again("detached.pub")
 
     with subtest("forget while the unlock's touch is awaited: nothing is held"):
-        alice_ok("skagent forget --socket ${socket}")
+        alice_ok("skagent forget")
         background(f"skagent ssh unlock {fingerprint('unlocking.pub')}")
         derivations = journal("testkey").count(derivation)
         retry(lambda _last_try: journal("testkey").count(derivation) > derivations, timeout_seconds=15)
-        alice_ok("skagent forget --socket ${socket}")
+        alice_ok("skagent forget")
         status, out = finished()
         assert status != 0, out
         touched_again("unlocking.pub")
@@ -1149,7 +1144,7 @@ pkgs.testers.runNixOSTest {
         stop_agent("skagent-popup-unlock")
 
     with subtest("creating a key pairs with its security key, the next one finds the pairing, and the key proves it after a replug"):
-        alice_ok("rm -f ~/.local/state/skagent/bindings.toml")
+        alice_ok("rm -f ~/.local/state/skagent/default/bindings.toml")
         start_agent("skagent-paired", "--log skagent=debug", pairing=True)
         before = counts()
         status, out = touching("skagent ssh new --comment paired", 2)
@@ -1158,7 +1153,7 @@ pkgs.testers.runNixOSTest {
         assert counts() == (before[0] + 1, before[1] + 2), (before, counts())
         assert 'operation="makeCredential" rp_id="skagent:pairing"' in journal("testkey")
         assert "paired with the security key" in journal("skagent-paired")
-        assert "pairing-key = " in alice_ok("cat ~/.local/state/skagent/bindings.toml")
+        assert "pairing-key = " in alice_ok("cat ~/.local/state/skagent/default/bindings.toml")
         # The next creation finds it, without a touch of its own.
         before = counts()
         status, out = touching("skagent ssh new --comment found", 1)

@@ -2,11 +2,8 @@
 use super::*;
 
 impl AgentSession {
-    pub(super) async fn load_resident(&self, details: &[u8]) -> Result<Extension> {
-        ensure!(
-            details.is_empty(),
-            "resident loading takes no extension arguments"
-        );
+    pub(super) async fn load_resident(&self, details: &[u8]) -> Result<Vec<u8>> {
+        ensure!(details.is_empty(), "resident loading takes no arguments");
         // Through a forwarded agent, another machine could make a PIN prompt
         // pop up here; only `skagent load` on this machine may.
         ensure!(
@@ -84,16 +81,13 @@ impl AgentSession {
         let mut reply = count.to_be_bytes().to_vec();
         reply.extend_from_slice(&age_count.to_be_bytes());
         reply.extend_from_slice(&derived_count.to_be_bytes());
-        Ok(Extension {
-            name: LOAD_KEYS_EXTENSION.to_owned(),
-            details: Unparsed::from(reply),
-        })
+        Ok(reply)
     }
 
-    /// Answers `age-new@skagent`: creates an identity on a security key and
+    /// Answers `AgeNew`: creates an identity on a security key and
     /// returns its recipient.
-    pub(super) async fn age_new(&self, details: &[u8]) -> Result<Extension> {
-        self.age_peer(Program::Agent)?;
+    pub(super) async fn age_new(&self, details: &[u8]) -> Result<Vec<u8>> {
+        self.control_peer(Program::Agent)?;
         let another = wire::decode_new_request(details)?;
         let (ticket, finished) = {
             let (state, _now) = self.shared.state_now().await;
@@ -160,22 +154,17 @@ impl AgentSession {
         } else {
             tracing::info!(recipient = %recipient.abbreviated(), "created an age identity");
         }
-        Ok(Extension {
-            name: NEW_EXTENSION.to_owned(),
-            details: Unparsed::from(
-                NewReply {
-                    recipient,
-                    finished: created.finished,
-                }
-                .encode(),
-            ),
-        })
+        Ok(NewReply {
+            recipient,
+            finished: created.finished,
+        }
+        .encode())
     }
 
-    /// Answers `age-batch@skagent`: opens a batch for the command line
+    /// Answers `Batch`: opens a batch for the command line
     /// tool at the other end. It lasts as long as this connection at most.
-    pub(super) async fn age_batch(&mut self, details: &[u8]) -> Result<Extension> {
-        let peer = self.age_peer(Program::Agent)?;
+    pub(super) async fn open_batch(&mut self, details: &[u8]) -> Result<Vec<u8>> {
+        let peer = self.control_peer(Program::Agent)?;
         let request = BatchRequest::decode(details).context("decoding the request for a batch")?;
         ensure!(self.batch.is_none(), "the connection has its batch already");
         // Without a pidfd nothing ties the batch to its tool, and no
@@ -230,22 +219,17 @@ impl AgentSession {
         drop(tokio::spawn(async move {
             shared.signer.watch_batch(opened).await;
         }));
-        Ok(Extension {
-            name: BATCH_EXTENSION.to_owned(),
-            details: Unparsed::from(
-                BatchReply {
-                    seconds,
-                    files: request.files,
-                    signatures: request.signatures,
-                }
-                .encode(),
-            ),
-        })
+        Ok(BatchReply {
+            seconds,
+            files: request.files,
+            signatures: request.signatures,
+        }
+        .encode())
     }
 
-    /// Answers `age-list@skagent` with the identities the agent knows.
-    pub(super) async fn age_list(&self, details: &[u8]) -> Result<Extension> {
-        self.age_peer(Program::Agent)?;
+    /// Answers `AgeList` with the identities the agent knows.
+    pub(super) async fn age_list(&self, details: &[u8]) -> Result<Vec<u8>> {
+        self.control_peer(Program::Agent)?;
         wire::check_simple_request(details)?;
         let (state, _now) = self.shared.state_now().await;
         ensure!(state.lock.is_none(), "the agent is locked");
@@ -255,17 +239,14 @@ impl AgentSession {
             .iter()
             .map(|identity| identity.recipient().cloned())
             .collect();
-        Ok(Extension {
-            name: LIST_EXTENSION.to_owned(),
-            details: Unparsed::from(ListReply { identities }.encode()?),
-        })
+        ListReply { identities }.encode()
     }
 
     /// Answers `list@skagent`: the keys the agent holds, under their
-    /// security keys (`skagent list`). For skagent's command line only, and
+    /// security keys (`skagent status`). For skagent's command line only, and
     /// not while the agent is locked.
-    pub(super) async fn list(&self, details: &[u8]) -> Result<Extension> {
-        self.age_peer(Program::Agent)?;
+    pub(super) async fn list(&self, details: &[u8]) -> Result<Vec<u8>> {
+        self.control_peer(Program::Agent)?;
         wire::check_simple_request(details)?;
         let keys = {
             let (mut state, now) = self.shared.state_now().await;
@@ -327,13 +308,10 @@ impl AgentSession {
         let mut listed = self.shared.signer.listing(keys).await;
         listed.removed = removed;
         let details = serde_json::to_vec(&listed).context("encoding the listing")?;
-        Ok(Extension {
-            name: listing::EXTENSION.to_owned(),
-            details: Unparsed::from(details),
-        })
+        Ok(details)
     }
 
-    /// The derived key `key` as `skagent list` shows it, at wall time
+    /// The derived key `key` as `skagent status` shows it, at wall time
     /// `wall`: unlocked until when, if it is.
     async fn derived_listed(
         &self,

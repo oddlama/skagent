@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, ensure};
 use clap::Parser as _;
-use skagent::agent::LOAD_KEYS_EXTENSION;
+const LOAD_KEYS_EXTENSION: &str = "load-resident-keys@skagent";
 use skagent::cli::{Cli, Command};
 use skagent::client::{Loaded, decode_loaded_count};
 use skagent::identities::{IdentityStore, Origin, SkIdentity};
@@ -68,51 +68,25 @@ fn reply_counts_are_strictly_validated() -> Result<()> {
     let mut counts = 258_u32.to_be_bytes().to_vec();
     counts.extend_from_slice(&3_u32.to_be_bytes());
     counts.extend_from_slice(&65_537_u32.to_be_bytes());
-    let reply = Extension {
-        name: LOAD_KEYS_EXTENSION.to_owned(),
-        details: Unparsed::from(counts),
-    };
     ensure!(
-        decode_loaded_count(&reply)?
+        decode_loaded_count(&counts)?
             == Loaded {
                 keys: 258,
                 age_identities: 3,
-                derived_keys: 65_537,
+                derived_keys: 65537
             }
     );
-    // An agent from before derived keys says two: it added none.
-    let mut two = 258_u32.to_be_bytes().to_vec();
-    two.extend_from_slice(&3_u32.to_be_bytes());
-    let reply = Extension {
-        name: LOAD_KEYS_EXTENSION.to_owned(),
-        details: Unparsed::from(two),
-    };
-    ensure!(
-        decode_loaded_count(&reply)?
-            == Loaded {
-                keys: 258,
-                age_identities: 3,
-                derived_keys: 0,
-            }
-    );
-    for length in [0, 3, 4, 5, 7, 9, 11, 13, 16] {
-        let reply = Extension {
-            name: LOAD_KEYS_EXTENSION.to_owned(),
-            details: Unparsed::from(vec![0; length]),
-        };
-        ensure!(decode_loaded_count(&reply).is_err(), "{length} bytes");
+    for n in 0..counts.len() {
+        ensure!(decode_loaded_count(counts.get(..n).context("cut")?).is_err());
     }
-    let reply = Extension {
-        name: "wrong-extension".to_owned(),
-        details: Unparsed::from(vec![0; 8]),
-    };
-    ensure!(decode_loaded_count(&reply).is_err());
+    counts.push(0);
+    ensure!(decode_loaded_count(&counts).is_err());
     Ok(())
 }
 
 #[test]
 fn load_takes_a_socket_and_if_connected_but_never_a_pin() -> Result<()> {
-    let cli = Cli::try_parse_from(["skagent", "load", "--socket", "/run/example.sock"])?;
+    let cli = Cli::try_parse_from(["skagent", "load", "--instance", "example"])?;
     ensure!(matches!(cli.command, Command::Load(ref args) if !args.if_connected));
     ensure!(Cli::try_parse_from(["skagent", "load", "--pin", "246810"]).is_err());
     let cli = Cli::try_parse_from(["skagent", "load", "--if-connected"])?;

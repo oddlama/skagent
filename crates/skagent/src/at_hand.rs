@@ -14,10 +14,6 @@ use ssh_agent_lib::ssh_key::public::KeyData;
 
 use crate::bindings::Presence;
 
-/// The extension that asks it: a [`KeyAtHandRequest`], answered with a
-/// [`KeyAtHandReply`].
-pub const KEY_AT_HAND_EXTENSION: &str = "key-at-hand@skagent";
-
 /// The version every message starts with.
 const VERSION: u8 = 1;
 

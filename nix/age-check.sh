@@ -169,8 +169,10 @@ dir=$(mktemp -d "$base/skagent-check.XXXXXX") || die "mktemp failed"
 work=$dir/work
 mkdir -p "$work"
 log=$dir/agent.log
-sock=$dir/agent.sock
-export SKAGENT_AGE_SOCKET=$dir/agent-age.sock
+# Keep the desktop runtime directory: Wayland and the session bus live there.
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-$dir} SKAGENT_INSTANCE="check-${dir##*.}"
+sock=$XDG_RUNTIME_DIR/skagent/$SKAGENT_INSTANCE/ssh.sock
+control=$XDG_RUNTIME_DIR/skagent/$SKAGENT_INSTANCE/control.sock
 agent_pid=""
 credential=""
 deleted=no
@@ -185,11 +187,11 @@ stop_agent() {
 
 # start_agent STATE: an agent that knows nothing but what is in STATE.
 start_agent() {
-  XDG_STATE_HOME=$1 skagent serve --socket "$sock" --age-socket "$SKAGENT_AGE_SOCKET" \
+  XDG_STATE_HOME=$1 skagent serve \
     --no-pairing --age-forwarding --log skagent=debug "${prompt[@]}" 2>>"$log" &
   agent_pid=$!
   local waited=0
-  until [ -S "$sock" ] && [ -S "$SKAGENT_AGE_SOCKET" ]; do
+  until [ -S "$sock" ] && [ -S "$control" ]; do
     sleep 0.1
     waited=$((waited + 1))
     if [ "$waited" -gt 100 ] || ! kill -0 "$agent_pid" 2>/dev/null; then
@@ -203,6 +205,7 @@ start_agent() {
 
 cleanup() {
   stop_agent
+  rmdir "$XDG_RUNTIME_DIR/skagent/$SKAGENT_INSTANCE" 2>/dev/null || true
   if [ -n "$credential" ] && [ "$deleted" = no ]; then
     printf '\nThe test credential is still on the key. Delete it with:\n  fido2-token -D -i %s %s\n' \
       "$credential" "$(device | head -n 1)" >&2
@@ -337,7 +340,7 @@ is_recipient() { [ "${#1}" = 1959 ] && [ "${1#age1pq1}" != "$1" ]; }
 check "the recipient is a post-quantum age recipient of 1959 characters" is_recipient "$recipient"
 # The fresh state knows this one identity: its credential is the one to
 # delete in the end, as fido2-token names it (base64).
-hex=$(sed -n 's/^credential = "\(.*\)"$/\1/p' "$dir/state/skagent/age.toml" | head -n 1)
+hex=$(sed -n 's/^credential = "\(.*\)"$/\1/p' "$dir/state/skagent/$SKAGENT_INSTANCE/age.toml" | head -n 1)
 # shellcheck disable=SC2059
 credential=$(printf "$(printf '%s' "$hex" | sed 's/../\\x&/g')" | base64 -w0)
 [ -n "$hex" ] || bad "the agent's state names no credential"
@@ -505,7 +508,7 @@ elif start_gated f1.age f2.age; then
     ok "locking ended the batch"
   else
     skipped "locking the screen (the agent heard of no lock); forgetting the PINs in its place"
-    skagent forget --socket "$sock"
+    skagent forget
     check "skagent forget ended the batch" test "$(said 'reason=PINs were dropped')" -gt "$evicted"
   fi
   todo "Enter the PIN, then touch the key."
@@ -519,7 +522,7 @@ say "What comes in there counts as another machine. The touch prompt should say"
 say "so: \"Decrypt a file · for Unknown host\" in the popup. Look at it before"
 say "you touch."
 todo "Touch the key when it blinks."
-out=$(cd "$work" && SKAGENT_AGE_SOCKET=$sock age -d -i id.txt f3.age 2>"$work/err")
+out=$(cd "$work" && env -u SKAGENT_INSTANCE -u XDG_RUNTIME_DIR SSH_AUTH_SOCK="$sock" age -d -i id.txt f3.age 2>"$work/err")
 check "a file is decrypted" test "$out" = file-3
 check "for an unverified host, as the log has it" \
   test "$(said 'decrypt a file for an unverified host (through your forwarded agent)')" -ge 1
@@ -531,7 +534,7 @@ say "the identity on the key, and its key is the same as before."
 stop_agent
 start_agent "$dir/state-fresh"
 todo "Enter the PIN for skagent load."
-loaded=$(skagent load --socket "$sock" 2>&1)
+loaded=$(skagent load 2>&1)
 say "  $loaded" | tr '\n' ' '
 say ""
 found=$(sed -n 's/^Found \([0-9]*\) age identity.*/\1/p' <<<"$loaded")

@@ -1,4 +1,4 @@
-//! `skagent list` in colour, as on a terminal: a test binary of its own,
+//! `skagent status` in colour, as on a terminal: a test binary of its own,
 //! since `colored`'s override is the process's and the other listing tests
 //! turn it off.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]

@@ -29,8 +29,8 @@ let
   common = import ./common.nix { inherit pkgs; };
   pin = "246810";
   dir = "/run/skagent-alice";
-  socket = "${dir}/agent.sock";
-  ageSocket = "${dir}/agent-age.sock";
+  socket = "${dir}/skagent/default/ssh.sock";
+  controlSocket = "${dir}/skagent/default/control.sock";
   touchFile = "/run/testkey-touch";
   # The PIN the agent's askpass answers with.
   answerFile = "${dir}/pin";
@@ -157,20 +157,20 @@ pkgs.testers.runNixOSTest {
         machine.succeed(
             "systemd-run --unit skagent --uid alice"
             " --setenv SKAGENT_TEST_ANSWER_FILE=${answerFile}"
-            " ${package}/bin/skagent serve --no-pairing --no-touch-notification"
-            " --askpass /run/current-system/sw/bin/test-askpass --socket ${socket}"
+            " --setenv XDG_RUNTIME_DIR=${dir} ${package}/bin/skagent serve --no-pairing --no-touch-notification"
+            " --askpass /run/current-system/sw/bin/test-askpass"
         )
         machine.wait_for_file("${socket}")
-        machine.wait_for_file("${ageSocket}")
+        machine.wait_for_file("${controlSocket}")
 
     def stop_agent() -> None:
         machine.succeed("systemctl stop skagent")
         machine.wait_until_fails("test -e ${socket}")
-        machine.wait_until_fails("test -e ${ageSocket}")
+        machine.wait_until_fails("test -e ${controlSocket}")
 
     def new_identity(arguments: str = "") -> str:
         """Creates an age identity with the agent, which takes two touches, and returns its recipient."""
-        status, out, _ = touched_as_asked(f"SKAGENT_AGE_SOCKET=${ageSocket} skagent age new {arguments}")
+        status, out, _ = touched_as_asked(f"XDG_RUNTIME_DIR=${dir} skagent age new {arguments}")
         assert status == 0, out
         recipient = out.splitlines()[0]
         assert re.fullmatch(r"age1pq1[a-z0-9]{1952}", recipient), recipient
@@ -207,7 +207,7 @@ pkgs.testers.runNixOSTest {
         alice_ok(f"echo for-everyone | age {everyone} -o ~/everyone.age")
         alice_ok(f"echo for-the-first | age -r {others[0]} -o ~/first.age")
         # Through the agent and its plugin, as on the desktop.
-        status, out, touched = touched_as_asked("SKAGENT_AGE_SOCKET=${ageSocket} age -d -i ~/mine.txt ~/mine.age")
+        status, out, touched = touched_as_asked("XDG_RUNTIME_DIR=${dir} age -d -i ~/mine.txt ~/mine.age")
         assert (status, touched) == (0, 1) and out.strip().endswith("for-me"), out
         stop_agent()
 
@@ -364,12 +364,14 @@ pkgs.testers.runNixOSTest {
 
     with subtest("next to an agent it refuses, whatever it is asked"):
         before = touches()
-        there = "SKAGENT_AGE_SOCKET=${ageSocket} "
+        start_agent()
+        there = "XDG_RUNTIME_DIR=${dir} "
         status, out, _, said = standalone(there + "rage -d -i ~/mine.txt ~/mine.age", "${pin}")
         assert status != 0 and "skagent runs here" in out and "has to be the one in PATH" in out, out
         assert said == [] and touches() == before, (said, touches() - before)
         status, out, _, _ = standalone(there + "sh -c 'echo no | rage -e -i ~/mine.txt -o ~/no.age'")
         assert status != 0 and "skagent runs here" in out, out
+        stop_agent()
 
     with subtest("a second identity on the key: its credentials are tried in turn, a touch each"):
         start_agent()

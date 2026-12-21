@@ -18,7 +18,7 @@ let
   common = import ./common.nix { inherit pkgs; };
   pin = "246810";
   dir = "/run/skagent-alice";
-  socket = "${dir}/agent.sock";
+  socket = "${dir}/skagent/default/ssh.sock";
   server = {
     services.openssh.enable = true;
     users.users.alice.isNormalUser = true;
@@ -123,7 +123,7 @@ pkgs.testers.runNixOSTest {
             " --setenv SKAGENT_TEST_ANSWER_FILE=${dir}/pin"
             " --setenv SKAGENT_TEST_ASKPASS_LOG=${dir}/prompts"
             # No pairing: its first-use touch is vm-popup's subject.
-            " ${package}/bin/skagent serve --log skagent=debug --no-pairing --socket ${socket}"
+            " --setenv XDG_RUNTIME_DIR=${dir} ${package}/bin/skagent serve --log skagent=debug --no-pairing"
             " --askpass /run/current-system/sw/bin/test-askpass"
         )
         client.wait_for_file("${socket}")
@@ -247,19 +247,18 @@ pkgs.testers.runNixOSTest {
         run_as_alice(jump, "make-sk-stub ~/remote 7 'added remotely'")
         alice(ssh("jump", "ssh-add ~/remote", "-A"))
         assert "added remotely" in alice("SSH_AUTH_SOCK=${socket} ssh-add -l")
-        remembered = alice("cat ~/.local/state/skagent/keys.toml 2>/dev/null || true")
+        remembered = alice("cat ~/.local/state/skagent/default/keys.toml 2>/dev/null || true")
         assert "added remotely" not in remembered, remembered
         alice(ssh("jump", "ssh-add -d ~/remote", "-A"))
 
     with subtest("a forwarded agent can't make this machine prompt to load keys"):
         asked = prompts().count("Enter PIN")
-        alice_fails(ssh("jump", 'skagent load --socket "$SSH_AUTH_SOCK"', "-A"))
+        alice_fails(ssh("jump", 'skagent load', "-A"))
         assert prompts().count("Enter PIN") == asked, "a remote host made the client prompt for a PIN"
-        assert "only loaded on request from this machine" in journal("skagent")
 
     with subtest("a forwarded agent can't evict the PINs to time a prompt"):
-        alice_fails(ssh("jump", 'skagent forget --socket "$SSH_AUTH_SOCK"', "-A"))
-        assert "only on request from this machine, not through an SSH connection" in journal("skagent")
+        alice_fails(ssh("jump", 'skagent forget', "-A"))
+        assert prompts().count("Enter PIN") == asked
 
     with subtest("PINs never reach the journal"):
         assert "${pin}" not in messages("skagent")

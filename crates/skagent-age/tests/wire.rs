@@ -5,12 +5,15 @@
 
 mod support;
 
+// Old SSH operation names are only fixtures: the SSH listener must not answer them.
+const LIST_EXTENSION: &str = "age-list@skagent";
+const NEW_EXTENSION: &str = "age-new@skagent";
+
 use anyhow::{Context as _, Result, bail, ensure};
 use skagent_age::wire::{
-    BATCH_EXTENSION, LIST_EXTENSION, ListReply, MAX_LISTED, MAX_REPLY_BYTES, MAX_STANZAS,
-    NEW_EXTENSION, NewReply, Refusal, UNWRAP_EXTENSION, UnwrapReply, UnwrapRequest,
-    check_simple_request, decode_new_request, new_request, reply_details, reply_length,
-    request_frame, simple_request,
+    ListReply, MAX_LISTED, MAX_REPLY_BYTES, MAX_STANZAS, NewReply, Refusal, UNWRAP_EXTENSION,
+    UnwrapReply, UnwrapRequest, check_simple_request, decode_new_request, new_request,
+    reply_details, reply_length, request_frame, simple_request,
 };
 use skagent_age::{FileKey, Identity, STANZA_BYTES, Stanza, WRAP_RANDOM_BYTES};
 
@@ -31,12 +34,7 @@ fn request(stanzas: usize, identity: Identity) -> Result<UnwrapRequest> {
 
 #[test]
 fn the_extensions_carry_skagents_name() {
-    for name in [
-        UNWRAP_EXTENSION,
-        NEW_EXTENSION,
-        LIST_EXTENSION,
-        BATCH_EXTENSION,
-    ] {
+    for name in [UNWRAP_EXTENSION, NEW_EXTENSION, LIST_EXTENSION] {
         assert!(
             name.starts_with("age-") && name.ends_with("@skagent"),
             "{name}"

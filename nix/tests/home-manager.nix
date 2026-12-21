@@ -2,6 +2,8 @@
 # loads keys when the graphical session starts, prompts with that session's
 # display variables, and stops with the session.
 #
+# With age disabled both sockets must still activate and SSH administration,
+# including signing batches, must work. Age should report the capability.
 # The module on NixOS through home-manager's NixOS module, with alice's real
 # user manager and session bus. Socket activation, `SSH_AUTH_SOCK`, load at
 # login with the session's display, what pinentry inherits, logout (PINs gone,
@@ -22,7 +24,7 @@ let
   pin = "246810";
   uid = 1000;
   runtimeDir = "/run/user/${toString uid}";
-  socket = "${runtimeDir}/skagent.sock";
+  socket = "${runtimeDir}/skagent/default/ssh.sock";
   touchFile = "/run/testkey-touch";
   testDir = "/home/alice/test";
 
@@ -75,6 +77,7 @@ pkgs.testers.runNixOSTest {
         enable = true;
         # Its first-use touch is vm-popup's subject.
         pairing = false;
+        age.enable = false;
         pinentry.package = envPinentry;
         loadAtLogin = true;
         cache.rules = [
@@ -164,9 +167,9 @@ pkgs.testers.runNixOSTest {
             machine.succeed("ls -la ${runtimeDir}")
         assert state("skagent") == "inactive", state("skagent")
 
-    with subtest("age requests have a socket of their own, which starts nothing either"):
-        retry(lambda _last_try: state("skagent-age.socket") == "active", timeout_seconds=30)
-        assert machine.succeed("stat -c '%a %U %F' ${runtimeDir}/skagent-age.sock").strip() == "600 alice socket"
+    with subtest("the control socket starts nothing until asked"):
+        retry(lambda _last_try: state("skagent-control.socket") == "active", timeout_seconds=30)
+        assert machine.succeed("stat -c '%a %U %F' ${runtimeDir}/skagent/default/control.sock").strip() == "600 alice socket"
         assert state("skagent") == "inactive", state("skagent")
 
     with subtest("SSH_AUTH_SOCK points at skagent in login shells and in systemd"):
@@ -259,14 +262,17 @@ pkgs.testers.runNixOSTest {
         assert prompts() == 2, prompts()
         assert pinentry_env().count("start WAYLAND_DISPLAY=wayland-second LISTEN_PID= LISTEN_FDS=") == 1, pinentry_env()
 
-    with subtest("skagent age finds its socket, which systemd passed by name"):
-        assert "answering age requests socket=${runtimeDir}/skagent-age.sock activated=true" in journal("skagent"), journal("skagent")
-        out = user_ok("skagent age list")
-        assert "No age identities known" in out, out
+    with subtest("SSH management still works when age is disabled"):
+        assert "answering control requests socket=${runtimeDir}/skagent/default/control.sock activated=true" in journal("skagent"), journal("skagent")
+        assert "ssh:example" in user_ok("skagent status --json")
+        assert "No derived SSH keys" in user_ok("skagent ssh list")
+        assert "ssh:example" in user_ok("skagent batch --signatures 1 -- ssh-add -L")
+        failed, out = user("skagent age list")
+        assert failed != 0 and "age is disabled for this instance" in out, out
         # The plugin is installed with the agent, where age looks for it.
         assert "run by age" in user_ok("age-plugin-skagent")
 
-    with subtest("skagent forget finds the socket without --socket"):
+    with subtest("skagent forget finds the socket via its instance"):
         user_ok("skagent forget")
         touch()
         user_ok("rm -f ${testDir}/msg.sig && ssh-keygen -Y sign -f ~/id_sk.pub -n test ${testDir}/msg")

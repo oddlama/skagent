@@ -31,7 +31,7 @@
 //! one expansion). The labels decide every public key: once a key exists on
 //! a real security key they never change (`docs/briefs/mldsa-derivation.md`).
 //!
-//! Known keys are remembered in `$XDG_STATE_HOME/skagent/ssh.toml`: the
+//! Known keys are remembered in `$XDG_STATE_HOME/skagent/<instance>/ssh.toml`: the
 //! credential's id and public key, the key's recovery descriptor, its public
 //! key and comment. Nothing secret.
 

@@ -8,14 +8,10 @@ use std::process::ExitCode;
 
 use anyhow::{Context as _, Result, bail};
 use clap::Parser as _;
-use skagent::cli::{
-    AgeCommand, AgeSocketArgs, CheckConfigArgs, Cli, Command, ListArgs, SshCommand,
-};
+use skagent::cli::{AgeCommand, CheckConfigArgs, Cli, Command, SshCommand, StatusArgs};
 use skagent::config::Config;
 use skagent::serve::Activated;
-use skagent::{
-    batch_tool, client, git_signing, hardening, listing, logging, output, serve, socket,
-};
+use skagent::{batch_tool, client, git_signing, hardening, listing, logging, output, serve};
 use skagent_age::Recipient;
 
 fn main() -> ExitCode {
@@ -39,19 +35,21 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli, color: bool) -> Result<ExitCode> {
     // First, before any secret can enter the process. `skagent age`,
-    // `skagent list` and `skagent batch` hold none, and the agent has to be
+    // `skagent status` and `skagent batch` hold none, and the agent has to be
     // able to see which program asks it. `skagent batch` changes nothing at
     // all: the command it runs would inherit it.
     match cli.command {
         Command::Batch(_) => {}
-        Command::New(_)
+        Command::New
+        | Command::Forget
+        | Command::Load(_)
         | Command::Age(_)
         | Command::Ssh(_)
         | Command::GitSigningKey(_)
-        | Command::List(_) => {
+        | Command::Status(_) => {
             hardening::disable_core_dumps()?;
         }
-        Command::Serve(_) | Command::Forget(_) | Command::Load(_) | Command::CheckConfig(_) => {
+        Command::Serve(_) | Command::CheckConfig(_) => {
             hardening::harden_process()?;
         }
     }
@@ -63,16 +61,18 @@ fn run(cli: Cli, color: bool) -> Result<ExitCode> {
         Command::Serve(_) => Activated::from_passed(
             skagent_fds::activated_listeners().context("taking over the sockets systemd passed")?,
         )?,
-        Command::Forget(_)
+        Command::Forget
         | Command::Load(_)
         | Command::CheckConfig(_)
-        | Command::New(_)
+        | Command::New
         | Command::Age(_)
         | Command::Ssh(_)
         | Command::Batch(_)
         | Command::GitSigningKey(_)
-        | Command::List(_) => Activated::default(),
+        | Command::Status(_) => Activated::default(),
     };
+    let instance = &cli.instance;
+    let socket = || control_socket(instance);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -80,22 +80,22 @@ fn run(cli: Cli, color: bool) -> Result<ExitCode> {
     match cli.command {
         Command::Batch(args) => {
             return runtime.block_on(batch_tool::run(
-                &age_socket(args.socket)?,
+                instance,
                 args.lasting,
                 args.files,
                 args.signatures,
                 &args.command,
             ));
         }
-        Command::Serve(args) => runtime.block_on(serve::run(args, activated)),
-        Command::Forget(args) => runtime.block_on(client::forget_pins(&serve::socket_path(args)?)),
+        Command::Serve(args) => runtime.block_on(serve::run(instance, args, activated)),
+        Command::Forget => runtime.block_on(client::forget_pins(&socket()?)),
         Command::Load(args) => {
             if args.if_connected && !client::security_key_connected()? {
                 return writeln!(io::stdout(), "No security key connected, nothing to load.")
                     .context("writing the resident-loading result")
                     .map(|()| ExitCode::SUCCESS);
             }
-            let loaded = runtime.block_on(client::load_keys(&serve::socket_path(args.socket)?))?;
+            let loaded = runtime.block_on(client::load_keys(&socket()?))?;
             let mut stdout = io::stdout().lock();
             writeln!(stdout, "Loaded {} resident SSH key(s).", loaded.keys)
                 .context("writing the resident-loading result")?;
@@ -115,34 +115,33 @@ fn run(cli: Cli, color: bool) -> Result<ExitCode> {
         }
         Command::CheckConfig(args) => check_config(&args),
         Command::GitSigningKey(args) => {
-            let socket = serve::socket_path(args.socket)?;
+            let socket = socket()?;
             let key = runtime.block_on(git_signing::key_at_hand(&socket, &args.keys))?;
             writeln!(io::stdout(), "{}", git_signing::for_git(&key))
                 .context("writing the key for git")
         }
-        Command::New(socket) => skagent::wizard::run(&runtime, &age_socket(socket)?),
-        Command::Age(args) => age(&runtime, args.command),
-        Command::Ssh(args) => ssh(&runtime, args.command),
-        Command::List(args) => list(&runtime, args),
+        Command::New => skagent::wizard::run(&runtime, &socket()?, instance),
+        Command::Age(args) => age(&runtime, instance, args.command),
+        Command::Ssh(args) => ssh(&runtime, instance, args.command),
+        Command::Status(args) => status(&runtime, instance, &args),
     }
     .map(|()| ExitCode::SUCCESS)
 }
 
-/// The agent's socket for age requests: `--age-socket`, else next to the
-/// default ssh-agent socket.
-fn age_socket(args: AgeSocketArgs) -> Result<PathBuf> {
-    match args.age_socket {
-        Some(path) => Ok(path),
-        None => Ok(socket::age_socket_path(&socket::default_socket_path(
-            std::env::var_os("XDG_RUNTIME_DIR").as_deref(),
-        )?)),
-    }
+fn control_socket(instance: &skagent_control::Instance) -> Result<PathBuf> {
+    Ok(instance
+        .sockets(std::env::var_os("XDG_RUNTIME_DIR").as_deref())?
+        .control)
 }
 
-/// `skagent list`: the listing on stdout, as text or JSON; a hint on stderr
+/// `skagent status`: the listing on stdout, as text or JSON; a hint on stderr
 /// when there is nothing to list.
-fn list(runtime: &tokio::runtime::Runtime, args: ListArgs) -> Result<()> {
-    let listed = runtime.block_on(client::list(&age_socket(args.socket)?))?;
+fn status(
+    runtime: &tokio::runtime::Runtime,
+    instance: &skagent_control::Instance,
+    args: &StatusArgs,
+) -> Result<()> {
+    let listed = runtime.block_on(client::list(&control_socket(instance)?))?;
     let mut stdout = io::stdout().lock();
     if args.json {
         serde_json::to_writer_pretty(&mut stdout, &listed).context("writing the listing")?;
@@ -178,10 +177,13 @@ fn list(runtime: &tokio::runtime::Runtime, args: ListArgs) -> Result<()> {
 }
 
 /// `skagent ssh`: what the user needs on stdout, hints on stderr.
-fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
+fn ssh(
+    runtime: &tokio::runtime::Runtime,
+    instance: &skagent_control::Instance,
+    command: SshCommand,
+) -> Result<()> {
     match command {
         SshCommand::New {
-            socket,
             comment,
             key_type,
             policy,
@@ -206,7 +208,7 @@ fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
                 create_credential,
                 permit: None,
             };
-            let line = match runtime.block_on(client::ssh_new(&age_socket(socket)?, &key))? {
+            let line = match runtime.block_on(client::ssh_new(&control_socket(instance)?, &key))? {
                 Ok(line) => line,
                 Err(skagent::derived::control::NotMade::Boot(reason)) => bail!(
                     "{reason}. Nothing was made: --host-secure-boot requires verified Secure Boot \
@@ -233,17 +235,21 @@ fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
             .context("writing the hints")
         }
         SshCommand::CheckHost => {
-            let file = skagent::derived::store::default_ssh_path(
-                std::env::var_os("XDG_STATE_HOME").as_deref(),
-                std::env::var_os("HOME").as_deref(),
-            )?;
+            let file = instance
+                .state(
+                    std::env::var_os("XDG_STATE_HOME").as_deref(),
+                    std::env::var_os("HOME").as_deref(),
+                )?
+                .join(skagent::derived::store::DEFAULT_SSH_NAME);
             let report = skagent::derived::host_check::HostCheck::observe().report(&file)?;
             write!(io::stdout(), "{report}").context("writing the per-host check")
         }
-        SshCommand::List { socket, removed } => ssh_list(runtime, socket, removed),
-        SshCommand::Unlock { socket, key } => {
-            let reply =
-                runtime.block_on(client::ssh_unlock(&age_socket(socket)?, key.as_deref()))?;
+        SshCommand::List { removed } => ssh_list(runtime, instance, removed),
+        SshCommand::Unlock { key } => {
+            let reply = runtime.block_on(client::ssh_unlock(
+                &control_socket(instance)?,
+                key.as_deref(),
+            ))?;
             let lasts = skagent_core::display::about(reply.seconds);
             let said = if reply.now {
                 format!(
@@ -255,9 +261,9 @@ fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
             };
             writeln!(io::stdout(), "{said}").context("writing what was unlocked")
         }
-        SshCommand::Recover { socket, key } => {
+        SshCommand::Recover { key } => {
             let line = runtime
-                .block_on(client::ssh_recover(&age_socket(socket)?, &key))
+                .block_on(client::ssh_recover(&control_socket(instance)?, &key))
                 .context("recovering the SSH key")?;
             writeln!(io::stdout(), "{line}").context("writing the key's public key line")?;
             writeln!(
@@ -270,8 +276,12 @@ fn ssh(runtime: &tokio::runtime::Runtime, command: SshCommand) -> Result<()> {
 }
 
 /// `skagent ssh list`: the key lines on stdout, a hint on stderr.
-fn ssh_list(runtime: &tokio::runtime::Runtime, socket: AgeSocketArgs, removed: bool) -> Result<()> {
-    let listed = runtime.block_on(client::list(&age_socket(socket)?))?;
+fn ssh_list(
+    runtime: &tokio::runtime::Runtime,
+    instance: &skagent_control::Instance,
+    removed: bool,
+) -> Result<()> {
+    let listed = runtime.block_on(client::list(&control_socket(instance)?))?;
     let known: Vec<&listing::DerivedKey> = listed
         .security_keys
         .iter()
@@ -311,11 +321,15 @@ fn ssh_list(runtime: &tokio::runtime::Runtime, socket: AgeSocketArgs, removed: b
 }
 
 /// `skagent age`: what the user needs on stdout, hints on stderr.
-fn age(runtime: &tokio::runtime::Runtime, command: AgeCommand) -> Result<()> {
+fn age(
+    runtime: &tokio::runtime::Runtime,
+    instance: &skagent_control::Instance,
+    command: AgeCommand,
+) -> Result<()> {
     let mut stdout = io::stdout().lock();
     match command {
-        AgeCommand::New { socket, another } => {
-            let made = runtime.block_on(client::age_new(&age_socket(socket)?, another))?;
+        AgeCommand::New { another } => {
+            let made = runtime.block_on(client::age_new(&control_socket(instance)?, another))?;
             writeln!(stdout, "{}", made.recipient)
                 .context("writing the new identity's recipient")?;
             let what = if made.finished {
@@ -333,8 +347,8 @@ fn age(runtime: &tokio::runtime::Runtime, command: AgeCommand) -> Result<()> {
             )
             .context("writing the hints")
         }
-        AgeCommand::List(socket) => {
-            let identities = runtime.block_on(client::age_list(&age_socket(socket)?))?;
+        AgeCommand::List => {
+            let identities = runtime.block_on(client::age_list(&control_socket(instance)?))?;
             let unknown = identities
                 .iter()
                 .filter(|identity| identity.is_none())
@@ -361,7 +375,6 @@ fn age(runtime: &tokio::runtime::Runtime, command: AgeCommand) -> Result<()> {
             Ok(())
         }
         AgeCommand::Identity {
-            socket,
             any,
             short,
             recipients,
@@ -371,7 +384,7 @@ fn age(runtime: &tokio::runtime::Runtime, command: AgeCommand) -> Result<()> {
                 .map(|recipient| recipient.parse())
                 .collect::<Result<_>>()?;
             let file = if given.is_empty() {
-                let identities = runtime.block_on(client::age_list(&age_socket(socket)?))?;
+                let identities = runtime.block_on(client::age_list(&control_socket(instance)?))?;
                 let unknown = identities
                     .iter()
                     .filter(|identity| identity.is_none())

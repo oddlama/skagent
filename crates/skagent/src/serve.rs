@@ -1,6 +1,6 @@
 //! `skagent serve`: bind the socket, serve until shutdown, clean up.
 
-use std::ffi::OsStr;
+use skagent_control::{Instance, Sockets};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -9,14 +9,14 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
-use crate::age::{AgeIdentities, default_age_path};
+use crate::age::{AgeIdentities, DEFAULT_AGE_NAME};
 use crate::agent::SkAgent;
-use crate::bindings::{Bindings, default_bindings_path};
-use crate::cli::{SecretMemory, ServeArgs, SocketArgs};
+use crate::bindings::{Bindings, DEFAULT_BINDINGS_NAME};
+use crate::cli::{SecretMemory, ServeArgs};
 use crate::config::{self, Config};
-use crate::derived::store::{DerivedKeys, default_ssh_path};
+use crate::derived::store::{DEFAULT_SSH_NAME, DerivedKeys};
 use crate::hotplug;
-use crate::identities::{IdentityStore, default_keys_path};
+use crate::identities::{DEFAULT_KEYS_NAME, IdentityStore};
 use crate::known_hosts;
 use crate::logind;
 use crate::notify::Notifier;
@@ -32,19 +32,6 @@ use skagent_core::pin_cache::CachePolicy;
 /// themselves; this makes sure an unused PIN doesn't sit in memory past its
 /// time, and a key whose `ssh-add -t` lifetime ended takes its PIN with it.
 const SWEEP_INTERVAL: Duration = Duration::from_secs(15);
-
-/// The socket path from `--socket` / `SKAGENT_SOCKET`, or the default in
-/// `$XDG_RUNTIME_DIR`.
-///
-/// # Errors
-///
-/// Returns an error if no path is given and `XDG_RUNTIME_DIR` is unusable.
-pub fn socket_path(args: SocketArgs) -> Result<PathBuf> {
-    match args.socket {
-        Some(path) => Ok(path),
-        None => socket::default_socket_path(std::env::var_os("XDG_RUNTIME_DIR").as_deref()),
-    }
-}
 
 /// The configuration file to read: `--config`, which must exist, or the
 /// default path, which may be missing.
@@ -99,44 +86,36 @@ pub enum Listening {
     Activated(std::os::unix::net::UnixListener),
 }
 
-/// What systemd calls the socket for age requests: `FileDescriptorName=age`
-/// in its socket unit. A socket of any other name is the ssh-agent socket.
-pub const AGE_SOCKET_NAME: &str = "age";
-
-/// The sockets systemd passed (socket activation).
+/// A systemd activation always names both listeners, in either order.
 #[derive(Debug, Default)]
 pub struct Activated {
-    /// The ssh-agent socket.
+    /// Listener for the OpenSSH agent protocol.
     pub ssh: Option<std::os::unix::net::UnixListener>,
-    /// The socket for age requests.
-    pub age: Option<std::os::unix::net::UnixListener>,
+    /// Local control listener.
+    pub control: Option<std::os::unix::net::UnixListener>,
 }
 
 impl Activated {
-    /// Tells the passed sockets apart by their names.
+    /// Validates the complete descriptor set before starting the runtime.
     ///
     /// # Errors
-    ///
-    /// Returns an error for two sockets of the same kind, or a socket for
-    /// age requests without an ssh-agent socket.
+    /// Rejects missing, duplicate or unknown socket names.
     pub fn from_passed(passed: Vec<skagent_fds::Passed>) -> Result<Self> {
         let mut activated = Self::default();
         for socket in passed {
-            let slot = if socket.name.as_deref() == Some(AGE_SOCKET_NAME) {
-                &mut activated.age
-            } else {
-                &mut activated.ssh
+            let slot = match socket.name.as_deref() {
+                Some("ssh") => &mut activated.ssh,
+                Some("control") => &mut activated.control,
+                _ => bail!("systemd must name skagent sockets ssh and control"),
             };
             if slot.replace(socket.listener).is_some() {
-                bail!(
-                    "systemd passed two sockets of the same kind; name the one for age requests \
-                     with FileDescriptorName={AGE_SOCKET_NAME}"
-                );
+                bail!("systemd passed a duplicate skagent socket");
             }
         }
-        if activated.age.is_some() && activated.ssh.is_none() {
-            bail!("systemd passed a socket for age requests, but no ssh-agent socket");
-        }
+        anyhow::ensure!(
+            activated.ssh.is_some() == activated.control.is_some(),
+            "systemd must pass both ssh and control sockets"
+        );
         Ok(activated)
     }
 }
@@ -151,95 +130,59 @@ pub fn activated_path(listener: &std::os::unix::net::UnixListener) -> Result<Pat
     let address = listener
         .local_addr()
         .context("reading the address of the socket systemd passed")?;
-    address
-        .as_pathname()
-        .map(Path::to_path_buf)
-        .context("the socket systemd passed has no path; use ListenStream=%t/skagent.sock")
+    address.as_pathname().map(Path::to_path_buf).context(
+        "the socket systemd passed has no path; use ListenStream=%t/skagent/default/ssh.sock",
+    )
 }
 
-/// Where the agent listens: on the sockets systemd passed, else on ones it
-/// binds at `socket` (or the default path) and, for age requests, at
-/// `age_socket` (or next to the first).
-fn sockets(
-    activated: Activated,
-    socket: SocketArgs,
-    age_socket: Option<PathBuf>,
-) -> Result<(Listening, Option<Listening>)> {
-    let Some(listener) = activated.ssh else {
-        let path = socket_path(socket)?;
-        let age = age_socket.unwrap_or_else(|| socket::age_socket_path(&path));
-        return Ok((Listening::Bind(path), Some(Listening::Bind(age))));
-    };
-    let passed = activated_path(&listener)?;
-    if let Some(given) = &socket.socket {
-        anyhow::ensure!(
-            *given == passed,
-            "systemd passed the socket {}, but --socket or SKAGENT_SOCKET names {}",
-            passed.display(),
-            given.display()
-        );
+fn sockets(activated: Activated, paths: Sockets) -> Result<(Listening, Listening)> {
+    match (activated.ssh, activated.control) {
+        (None, None) => {
+            let parent = paths.ssh.parent().context("missing instance directory")?;
+            crate::state_files::create_directory(parent)?;
+            Ok((Listening::Bind(paths.ssh), Listening::Bind(paths.control)))
+        }
+        (Some(ssh), Some(control)) => {
+            for (listener, path) in [(&ssh, &paths.ssh), (&control, &paths.control)] {
+                let passed = activated_path(listener)?;
+                anyhow::ensure!(
+                    passed == *path,
+                    "systemd passed {}, expected {} for this instance",
+                    passed.display(),
+                    path.display()
+                );
+            }
+            Ok((Listening::Activated(ssh), Listening::Activated(control)))
+        }
+        _ => bail!("incomplete socket activation"),
     }
-    if activated.age.is_none() {
-        tracing::info!(
-            "systemd passed no socket named \"{AGE_SOCKET_NAME}\": not answering age requests"
-        );
-    }
-    Ok((
-        Listening::Activated(listener),
-        activated.age.map(Listening::Activated),
-    ))
 }
 
-/// The keys, the age identities and the derived SSH keys remembered from
-/// before a restart, where they can be remembered at all.
-fn remembered() -> (IdentityStore, AgeIdentities, DerivedKeys) {
-    let state_home = std::env::var_os("XDG_STATE_HOME");
-    let home = std::env::var_os("HOME");
-    remembered_at(state_home.as_deref(), home.as_deref())
-}
-
-/// `remembered` for `XDG_STATE_HOME` `state_home` and `HOME` `home`.
-/// Without either as an absolute path, keys and age identities aren't
-/// remembered across restarts, and no derived key is made: its file is the
-/// only thing that recovers it.
+/// The stores for one instance. Without an absolute state root, recovery
+/// data can't be committed and making derived keys is refused.
 #[must_use]
 pub fn remembered_at(
-    state_home: Option<&OsStr>,
-    home: Option<&OsStr>,
+    root: Option<&Path>,
+    age_enabled: bool,
 ) -> (IdentityStore, AgeIdentities, DerivedKeys) {
-    let identities = match default_keys_path(state_home, home) {
-        Ok(file) => IdentityStore::remembered_in(file),
-        Err(error) => {
-            tracing::warn!(
-                error = %format!("{error:#}"),
-                "not remembering keys across restarts"
-            );
-            IdentityStore::in_memory()
-        }
+    let Some(root) = root else {
+        return (
+            IdentityStore::in_memory(),
+            AgeIdentities::in_memory(),
+            DerivedKeys::unavailable(
+                "derived SSH keys can't be remembered without a state directory".to_owned(),
+            ),
+        );
     };
-    let age = match default_age_path(state_home, home) {
-        Ok(file) => AgeIdentities::remembered_in(file),
-        Err(error) => {
-            tracing::warn!(
-                error = %format!("{error:#}"),
-                "not remembering age identities across restarts"
-            );
+    (
+        IdentityStore::remembered_in(root.join(DEFAULT_KEYS_NAME)),
+        if age_enabled {
+            AgeIdentities::remembered_in(root.join(DEFAULT_AGE_NAME))
+        } else {
             AgeIdentities::in_memory()
-        }
-    };
-    // A derived key not written down is lost with the agent: without a
-    // place for their file, none is made.
-    let derived = match default_ssh_path(state_home, home) {
-        Ok(file) => DerivedKeys::remembered_in(file),
-        Err(error) => {
-            let error = format!("{error:#}");
-            tracing::warn!(%error, "no place to remember derived SSH keys: none are made");
-            DerivedKeys::unavailable(format!(
-                "derived SSH keys can't be remembered ({error}), so none are made"
-            ))
-        }
-    };
-    (identities, age, derived)
+        },
+        DerivedKeys::remembered_in(root.join(DEFAULT_SSH_NAME)),
+    )
 }
 
 /// This machine's TPM, which binds per-host keys to PCR 7, or for tests to
@@ -298,9 +241,9 @@ fn announce(popup: Option<&Popup>, prompt: &PinPrompt, policy: CachePolicy, batc
 ///
 /// Returns an error if `FIDO_DEBUG` is set, the socket path can't be
 /// resolved or bound, or
-/// `--socket` names another socket than the one systemd passed, the signal
+/// the instance does not match the sockets passed by systemd, the signal
 /// handlers can't be installed, or serving fails.
-pub async fn run(args: ServeArgs, activated: Activated) -> Result<()> {
+pub async fn run(instance: &Instance, args: ServeArgs, activated: Activated) -> Result<()> {
     skagent_fido::ensure_debug_off().context("refusing to serve")?;
     // Before any secret exists: the first buffer fixes where all of them live.
     let mut config = load_config(args.config.as_deref())?;
@@ -319,7 +262,22 @@ pub async fn run(args: ServeArgs, activated: Activated) -> Result<()> {
         .as_ref()
         .map(|program| Arc::new(Popup::new(program.clone(), config.style().clone())));
     announce(popup.as_deref(), &prompt, policy, settings.batch_lifetime);
-    let (listening, age_listening) = sockets(activated, args.socket, args.age_socket)?;
+    let paths = instance.sockets(std::env::var_os("XDG_RUNTIME_DIR").as_deref())?;
+    let (listening, control) = sockets(activated, paths)?;
+    let root = instance
+        .state(
+            std::env::var_os("XDG_STATE_HOME").as_deref(),
+            std::env::var_os("HOME").as_deref(),
+        )
+        .map_err(|error| tracing::warn!(%error, "no persistent state directory"))
+        .ok();
+    let _writer = root
+        .as_ref()
+        .map(|directory| {
+            crate::state_files::lock(&directory.join("instance"))?
+                .with_context(|| format!("another skagent holds {}", directory.display()))
+        })
+        .transpose()?;
     for rule in &settings.rules {
         tracing::info!(?rule, "caching the PINs of matching keys differently");
     }
@@ -331,15 +289,10 @@ pub async fn run(args: ServeArgs, activated: Activated) -> Result<()> {
         .with_pairing(settings.pairing)
         // Opened only when a per-host key is made or used.
         .with_machine_key(Arc::new(machine_key(args.tpm_boot_pcr_for_tests)?));
-    match default_bindings_path(
-        std::env::var_os("XDG_STATE_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref(),
-    ) {
-        Ok(file) => signer = signer.with_bindings(Bindings::remembered_in(file)),
-        Err(error) => tracing::warn!(
-            error = %format!("{error:#}"),
-            "not remembering which YubiKey holds which key across restarts"
-        ),
+    if let Some(directory) = &root {
+        signer = signer.with_bindings(Bindings::remembered_in(
+            directory.join(DEFAULT_BINDINGS_NAME),
+        ));
     }
     let notifier = Arc::new(Notifier::default());
     // Whatever shows the prompts: a batch runs long after them.
@@ -355,33 +308,12 @@ pub async fn run(args: ServeArgs, activated: Activated) -> Result<()> {
     } else {
         signer = signer.with_notifier(notifier);
     }
-    let (identities, age, derived) = remembered();
-    let age = if signer.age_enabled() {
-        age
-    } else {
-        AgeIdentities::in_memory()
-    };
-    // The socket for age requests only answers skagent's own programs, and
-    // without knowing them it answers nobody.
-    let (own, age_listening) = match OwnPrograms::locate() {
-        Ok(own) => {
-            if !own.has_plugin() {
-                tracing::info!(
-                    plugin = %own.plugin_path().display(),
-                    "the age plugin isn't installed next to the agent: decryptions are refused"
-                );
-            }
-            (Some(own), age_listening)
-        }
-        Err(error) => {
-            tracing::warn!(
-                error = %format!("{error:#}"),
-                "can't find the agent's own executable: not answering age requests"
-            );
-            (None, None)
-        }
-    };
-    let agent = SkAgent::with_stores(signer, identities, age, derived, own);
+    let (identities, age, derived) = remembered_at(root.as_deref(), signer.age_enabled());
+    let own = OwnPrograms::locate().context("identifying control socket clients")?;
+    if signer.age_enabled() && !own.has_plugin() {
+        tracing::warn!(plugin = %own.plugin_path().display(), "age plugin not installed next to skagent");
+    }
+    let agent = SkAgent::with_stores(signer, identities, age, derived, Some(own));
     agent.watch_grants(new_grants);
     let host_files = if settings.known_hosts.is_empty() {
         known_hosts::default_files(std::env::var_os("HOME").map(PathBuf::from).as_deref())
@@ -399,7 +331,7 @@ pub async fn run(args: ServeArgs, activated: Activated) -> Result<()> {
     // Installed before the socket exists, so a signal can't kill the process
     // between binding and serving and leave a stale socket behind.
     let signals = ShutdownSignals::install()?;
-    serve_sockets_until(listening, age_listening, agent, signals.wait()).await
+    serve_sockets_until(listening, Some(control), agent, signals.wait()).await
 }
 
 /// Serves `agent` until `shutdown` completes, then drops all cached PINs and
@@ -449,16 +381,13 @@ impl Served {
     }
 }
 
-/// [`serve_until`], also answering age requests on the socket `age`, if
-/// there is one. That socket failing to open only costs the age requests,
-/// with a warning.
+/// Serves both protocols. A failure to bind either unwinds both.
 ///
 /// # Errors
-///
-/// Returns an error where [`serve_until`] does.
+/// Returns a listener, shutdown, or cleanup error.
 pub async fn serve_sockets_until<F>(
     listening: Listening,
-    age: Option<Listening>,
+    control: Option<Listening>,
     agent: SkAgent,
     shutdown: F,
 ) -> Result<()>
@@ -476,35 +405,28 @@ where
         activated = bound.is_none(),
         "agent listening, point SSH_AUTH_SOCK at the socket"
     );
-    let age = age.and_then(|listening| match Served::open(listening) {
-        Ok(open) => {
-            tracing::info!(
-                socket = %open.path.display(),
-                activated = open.bound.is_none(),
-                "answering age requests"
-            );
-            Some(open)
-        }
+    let control = match control.map(Served::open).transpose() {
+        Ok(control) => control,
         Err(error) => {
-            tracing::warn!(
-                error = %format!("{error:#}"),
-                "can't open the socket for age requests: not answering them"
-            );
-            None
+            if let Some(socket) = bound {
+                socket.remove()?;
+            }
+            return Err(error).context("opening control socket");
         }
-    });
-    let (age_listener, age_bound) = match age {
-        Some(open) => (Some((open.listener, open.path)), open.bound),
+    };
+    let (control_listener, control_bound) = match control {
+        Some(open) => {
+            tracing::info!(socket = %open.path.display(), activated = open.bound.is_none(), "answering control requests");
+            (
+                Some(PeerCheckedListener::new(open.listener, &open.path)),
+                open.bound,
+            )
+        }
         None => (None, None),
     };
-    let age_served = async {
-        match age_listener {
-            Some((listener, path)) => ssh_agent_lib::agent::listen(
-                PeerCheckedListener::new(listener, &path),
-                agent.age_socket(),
-            )
-            .await
-            .with_context(|| format!("serving age requests on {}", path.display())),
+    let control_served = async {
+        match control_listener {
+            Some(listener) => agent.serve_control(listener).await,
             None => std::future::pending().await,
         }
     };
@@ -515,7 +437,7 @@ where
                 format!("serving the ssh-agent protocol on {}", socket_path.display())
             })
         }
-        result = age_served => result,
+        result = control_served => result,
         result = sweep_expired(agent.clone()) => result,
         () = watch_plugs(agent.clone()) => Ok(()),
         result = logind::watch(agent.clone()), if agent.watches_logind() => result,
@@ -523,18 +445,15 @@ where
     };
     agent.forget_pins("shutdown").await;
 
-    let age_removed = age_bound
+    let control_removed = control_bound
         .as_ref()
         .map_or(Ok(()), socket::BoundSocket::remove);
-    if let Err(error) = &age_removed {
-        tracing::error!(
-            error = format!("{error:#}"),
-            "removing the socket for age requests"
-        );
+    if let Err(error) = &control_removed {
+        tracing::error!(error = format!("{error:#}"), "removing the control socket");
     }
     let removed = bound.as_ref().map_or(Ok(()), socket::BoundSocket::remove);
     match (served, removed) {
-        (Ok(()), removed) => removed,
+        (Ok(()), removed) => removed.and(control_removed),
         (Err(error), Ok(())) => Err(error),
         (Err(error), Err(removal_error)) => {
             // The serving error is the one to report; the cleanup failure is secondary.

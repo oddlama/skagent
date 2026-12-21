@@ -2,10 +2,10 @@
 use super::*;
 
 impl AgentSession {
-    /// Answers `ssh-new@skagent`: derives a new SSH key from a security key
+    /// Answers `SshNew`: derives a new SSH key from a security key
     /// and returns its public key line.
-    pub(super) async fn ssh_new(&self, details: &[u8]) -> Result<Extension> {
-        self.age_peer(Program::Agent)?;
+    pub(super) async fn ssh_new(&self, details: &[u8]) -> Result<Vec<u8>> {
+        self.control_peer(Program::Agent)?;
         let derived::control::NewKey {
             mode,
             key_type,
@@ -64,10 +64,7 @@ impl AgentSession {
                 None => boot_refusal(error)?,
             },
         };
-        Ok(Extension {
-            name: derived::control::NEW_EXTENSION.to_owned(),
-            details: Unparsed::from(reply),
-        })
+        Ok(reply)
     }
 
     /// Makes the key `descriptor` names on a security key, new or recovered
@@ -278,11 +275,11 @@ impl AgentSession {
         }));
     }
 
-    /// Answers `ssh-unlock@skagent`: unlocks a derived key ahead of its
+    /// Answers `SshUnlock`: unlocks a derived key ahead of its
     /// first use, with the PIN and a touch, on a prompt that says what the
     /// unlock grants.
-    pub(super) async fn ssh_unlock(&self, details: &[u8]) -> Result<Extension> {
-        self.age_peer(Program::Agent)?;
+    pub(super) async fn ssh_unlock(&self, details: &[u8]) -> Result<Vec<u8>> {
+        self.control_peer(Program::Agent)?;
         let named = derived::control::decode_unlock_request(details)?;
         let (key, ticket, may_hold) = {
             let (state, _now) = self.shared.state_now().await;
@@ -310,18 +307,13 @@ impl AgentSession {
         self.derived_by(&key, unlocking.as_ref().map(|_| ())).await;
         let (ends, now) = unlocking?;
         let seconds = ends.saturating_duration_since(Instant::now()).as_secs();
-        Ok(Extension {
-            name: derived::control::UNLOCK_EXTENSION.to_owned(),
-            details: Unparsed::from(derived::control::unlock_reply(
-                derived::control::UnlockReply { seconds, now },
-            )?),
-        })
+        derived::control::unlock_reply(derived::control::UnlockReply { seconds, now })
     }
 
     /// A recovery never creates a credential. Failures with a remedy have
     /// their own replies; no diagnostic text goes over the socket.
-    pub(super) async fn ssh_recover(&self, details: &[u8]) -> Result<Extension> {
-        self.age_peer(Program::Agent)?;
+    pub(super) async fn ssh_recover(&self, details: &[u8]) -> Result<Vec<u8>> {
+        self.control_peer(Program::Agent)?;
         let recovery = derived::control::decode_recover_request(details)?;
         let reply = match self.recover_key(recovery).await {
             Ok(line) => derived::control::new_reply(&line)?,
@@ -333,10 +325,7 @@ impl AgentSession {
                 None => boot_refusal(error)?,
             },
         };
-        Ok(Extension {
-            name: derived::control::RECOVER_EXTENSION.to_owned(),
-            details: Unparsed::from(reply),
-        })
+        Ok(reply)
     }
 
     /// `ssh.toml` already holds the original public key of a known or

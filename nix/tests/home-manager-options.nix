@@ -222,23 +222,32 @@ let
       !evaluates {
         securityKeys."pairing-xyz".name = "Typo";
       };
-    "age requests get a socket of their own, by the name the agent knows" =
-      let
-        units = (home { }).systemd.user;
-      in
-      units.sockets.skagent-age.Socket.FileDescriptorName == "age"
-      && units.sockets.skagent-age.Socket.ListenStream == "%t/skagent-age.sock"
-      && units.sockets.skagent-age.Socket.Service == "skagent.service"
-      &&
-        units.services.skagent.Unit.Requires == [
-          "skagent.socket"
-          "skagent-age.socket"
+    "both named sockets exist even without age" =
+      lib.all
+        (
+          enable:
+          let
+            units =
+              (home {
+                age.enable = enable;
+                instance = "lab";
+              }).systemd.user;
+          in
+          units.sockets.skagent-control.Socket.FileDescriptorName == "control"
+          && units.sockets.skagent-control.Socket.ListenStream == "%t/skagent/lab/control.sock"
+          && units.sockets.skagent.Socket.ListenStream == "%t/skagent/lab/ssh.sock"
+          && units.sockets.skagent.Socket.FileDescriptorName == "ssh"
+          &&
+            units.services.skagent.Unit.Requires == [
+              "skagent.socket"
+              "skagent-control.socket"
+            ]
+        )
+        [
+          true
+          false
         ];
-    "without age, the agent gets its ssh-agent socket alone" =
-      let
-        units = (home { age.enable = false; }).systemd.user;
-      in
-      !(units.sockets ? skagent-age) && units.services.skagent.Unit.Requires == [ "skagent.socket" ];
+    "instance is one component" = !evaluates { instance = "a/b"; };
     "age forwarding is refused without the age socket" =
       !evaluates {
         age.enable = false;

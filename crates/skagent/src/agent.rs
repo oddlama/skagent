@@ -13,17 +13,17 @@
 //! Refused requests answer `FAILURE`. The reason is logged at `warn`, never
 //! sent to the client: the protocol has no way to carry it.
 //!
-//! Requests about age identities (`docs/age.md`) come in on a socket of
-//! their own, from skagent's plugin and its command line only
-//! ([`crate::peer`]). That socket answers nothing else, and the ssh-agent
-//! socket answers none of them, unless `--age-forwarding` lets it decrypt:
-//! then whatever asks there counts as another machine, gets one file key
-//! per touch, and nothing from a batch.
-
+//! Local management uses the separate control protocol. The only age operation
+//! available over SSH is explicitly enabled, forwarded file unwrapping.
+mod control;
 mod decrypt;
 mod derived_keys;
 mod inventory;
 mod ssh;
+use skagent_control::{
+    Operation, Outcome,
+    batch::{BatchReply, BatchRequest},
+};
 use ssh::SshSession;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -34,11 +34,9 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use async_trait::async_trait;
 use skagent_age::wire::{
-    self, BATCH_EXTENSION, LIST_EXTENSION, ListReply, NEW_EXTENSION, NewReply, Refusal,
-    UNWRAP_EXTENSION, UnwrapReply, UnwrapRequest,
+    self, ListReply, NewReply, Refusal, UNWRAP_EXTENSION, UnwrapReply, UnwrapRequest,
 };
 use skagent_age::{FileKey, Recipient, RecipientHash};
-use skagent_control::batch::{BatchReply, BatchRequest};
 use skagent_fido::{AGE_USER_ID_BYTES, AgeCredential};
 use skagent_popup::{Failure, Forwarded, Requester};
 use skagent_secret::SecretBuffer;
@@ -56,7 +54,7 @@ use tokio::sync::{Mutex, MutexGuard, OwnedMutexGuard};
 use zeroize::Zeroize as _;
 
 use crate::age::{AgeIdentities, AgeIdentity, AnswerMismatch, MAX_IDENTITIES, NotChosen};
-use crate::at_hand::{KEY_AT_HAND_EXTENSION, KeyAtHandReply, KeyAtHandRequest};
+use crate::at_hand::{KeyAtHandReply, KeyAtHandRequest};
 use crate::bindings::Presence;
 use crate::cancel::Hangup;
 use crate::derived;
@@ -89,38 +87,10 @@ use skagent_core::pin_cache::CachePolicy;
 use skagent_core::pin_cache::CredentialKey;
 use skagent_core::unlocked::Unlocked;
 
-/// Agent protocol extension that drops all cached PINs and keeps the keys.
-/// `skagent forget` sends it; screen lockers can run that.
-pub const FORGET_PINS_EXTENSION: &str = "forget-pins@skagent";
-
-/// No-argument request to load one selected device's resident SSH keys.
-/// The reply carries the number loaded as a big-endian u32, never a PIN.
-pub const LOAD_KEYS_EXTENSION: &str = "load-resident-keys@skagent";
-
 /// Asks the agent which extensions it supports.
 const QUERY_EXTENSION: &str = "query";
 
-/// What `query` answers on the ssh-agent socket.
-const SUPPORTED_EXTENSIONS: [&str; 5] = [
-    QUERY_EXTENSION,
-    SESSION_BIND_EXTENSION,
-    FORGET_PINS_EXTENSION,
-    LOAD_KEYS_EXTENSION,
-    KEY_AT_HAND_EXTENSION,
-];
-
-/// What `query` answers on the socket for age requests.
-const AGE_EXTENSIONS: [&str; 9] = [
-    QUERY_EXTENSION,
-    UNWRAP_EXTENSION,
-    NEW_EXTENSION,
-    LIST_EXTENSION,
-    BATCH_EXTENSION,
-    listing::EXTENSION,
-    derived::control::NEW_EXTENSION,
-    derived::control::RECOVER_EXTENSION,
-    derived::control::UNLOCK_EXTENSION,
-];
+const SUPPORTED_EXTENSIONS: [&str; 2] = [QUERY_EXTENSION, SESSION_BIND_EXTENSION];
 
 /// Extra wait per consecutive failed unlock attempt.
 pub const UNLOCK_DELAY_STEP: Duration = Duration::from_millis(100);
@@ -152,7 +122,7 @@ impl SkAgent {
 
     /// An agent that also starts with the age identities and the derived
     /// SSH keys of `stores`. `own`: its executables, whose requests the
-    /// socket for age requests takes; without them it takes none.
+    /// control socket takes; without them it takes none.
     #[must_use]
     pub fn with_stores(
         signer: Signer,
@@ -210,13 +180,6 @@ impl SkAgent {
                 }));
             }
         }));
-    }
-
-    /// The agent as the socket for age requests serves it: connections there
-    /// are answered about age identities, and nothing else.
-    #[must_use]
-    pub fn age_socket(&self) -> AgeSocket {
-        AgeSocket(self.clone())
     }
 
     /// The signer behind the agent, e.g. to authorize a request in tests.
@@ -346,7 +309,7 @@ struct Shared {
     unlock_attempts: Mutex<()>,
     signer: Signer,
     /// The agent's own executables, to recognize its plugin and its command
-    /// line on the socket for age requests.
+    /// line on the control socket.
     own: Option<OwnPrograms>,
     /// Whether the ssh-agent socket decrypts age files (`--age-forwarding`).
     age_forwarding: AtomicBool,
@@ -430,73 +393,22 @@ impl Agent<PeerCheckedListener> for SkAgent {
     }
 }
 
-/// [`SkAgent`] on its socket for age requests, see [`SkAgent::age_socket`].
-#[derive(Debug, Clone)]
-pub struct AgeSocket(SkAgent);
-
-impl Agent<PeerCheckedListener> for AgeSocket {
-    fn new_session(&mut self, socket: &BoundedStream<UnixStream>) -> impl Session {
-        let shared = Arc::clone(&self.0.shared);
-        let hangup = Hangup::watch(socket.get_ref())
-            .map_err(|error| {
-                tracing::warn!(
-                    %error,
-                    "can't watch the connection, requests of a client that disconnects run to the end"
-                );
-            })
-            .ok();
-        // Whoever it is gets a session; one that isn't ours is answered
-        // with refusals, and the log says why.
-        let channel = match &shared.own {
-            None => Channel::AgeRefused,
-            Some(own) => match Peer::inspect(socket.get_ref(), own) {
-                Ok(peer) if peer.program() == Program::Other => {
-                    tracing::warn!(
-                        pid = peer.pid(),
-                        plugin = %own.plugin_path().display(),
-                        "refusing a connection for age requests: its program is neither \
-                         skagent's plugin nor skagent itself (after an update, restart the agent)"
-                    );
-                    Channel::AgeRefused
-                }
-                Ok(peer) => Channel::Age(peer),
-                Err(error) => {
-                    tracing::warn!(
-                        error = %format!("{error:#}"),
-                        "refusing a connection for age requests: can't tell who it is"
-                    );
-                    Channel::AgeRefused
-                }
-            },
-        };
-        AgeSession(AgentSession {
-            shared,
-            hangup,
-            bindings: SessionBindings::default(),
-            channel,
-            client: None,
-            batch: None,
-            offered: Offered::default(),
-        })
-    }
-}
-
 /// Which socket a connection came in on.
 #[derive(Debug)]
 enum Channel {
     /// The ssh-agent socket.
     Ssh,
-    /// The socket for age requests, from one of skagent's programs.
-    Age(Peer),
-    /// The socket for age requests, from anything else, or after the
+    /// The control socket, from one of skagent's programs.
+    Control(Peer),
+    /// The control socket, from anything else, or after the
     /// connection did what one of skagent's programs never does.
-    AgeRefused,
+    Refused,
 }
 
 /// One client connection, on either socket: what `SshSession` and
-/// `AgeSession` answer with. Which of its requests a connection reaches
+/// the control dispatcher answer with. Which of its requests a connection reaches
 /// is decided by the session type, not by `channel`, which says who is on
-/// the socket for age requests.
+/// the control socket.
 #[derive(Debug)]
 struct AgentSession {
     shared: Arc<Shared>,
@@ -618,15 +530,8 @@ impl AgentSession {
         files.read().await
     }
 
-    /// Answers `key-at-hand@skagent`: which of the keys asked about is on a
-    /// plugged-in security key, waiting for one if none is.
-    async fn key_at_hand(&self, details: &[u8]) -> Result<Extension> {
-        // Through a forwarded agent, another machine could make a prompt to
-        // plug in a security key appear here.
-        ensure!(
-            !self.bindings.is_remote(),
-            "only on request from this machine, not through a forwarded agent"
-        );
+    /// Match all syntactically valid Git preferences against one inventory snapshot.
+    async fn key_at_hand(&self, details: &[u8]) -> Result<Vec<u8>> {
         let request = KeyAtHandRequest::decode(details)?;
         let signer = &self.shared.signer;
         let (keys, candidates, ticket) = {
@@ -664,163 +569,33 @@ impl AgentSession {
             signer.key_at_hand(&candidates, &ticket),
         )
         .await?;
-        Ok(Extension {
-            name: KEY_AT_HAND_EXTENSION.to_owned(),
-            details: Unparsed::from(
-                KeyAtHandReply {
-                    key: keys.get(chosen).context("the key chosen")?.clone(),
-                }
-                .encode()?,
-            ),
-        })
+        KeyAtHandReply {
+            key: keys.get(chosen).context("the key chosen")?.clone(),
+        }
+        .encode()
     }
 
-    /// The command line skagent's own program on the socket for age
-    /// requests was run with, for the popup: what the user typed.
+    /// What the local caller typed, for the popup only.
     fn cli_command(&self) -> Option<skagent_popup::CommandLine> {
         match &self.channel {
-            Channel::Age(peer) => peer.own_command(),
-            Channel::Ssh | Channel::AgeRefused => None,
+            Channel::Control(peer) => peer.own_command(),
+            Channel::Ssh | Channel::Refused => None,
         }
     }
 
-    /// The peer on the socket for age requests, if it runs `program`.
-    fn age_peer(&self, program: Program) -> Result<&Peer> {
+    /// The peer on the control socket, if it runs `program`.
+    fn control_peer(&self, program: Program) -> Result<&Peer> {
         match &self.channel {
-            Channel::Age(peer) if peer.program() == program => Ok(peer),
-            Channel::Age(_) => bail!("not asked by the program that may ask this"),
-            Channel::AgeRefused => bail!("the connection was refused, see above"),
-            Channel::Ssh => bail!(
-                "age requests are only answered on the socket for them, not on the ssh-agent \
-                 socket"
-            ),
+            Channel::Control(peer) if peer.program() == program => Ok(peer),
+            Channel::Control(_) => bail!("not asked by the program that may ask this"),
+            Channel::Refused => bail!("the connection was refused, see above"),
+            Channel::Ssh => bail!("local control operations require the control socket"),
         }
     }
 }
-
-impl AgentSession {
-    /// What the socket for age requests answers to an extension.
-    async fn age_extension(
-        &mut self,
-        extension: &Extension,
-    ) -> Result<Option<Extension>, AgentError> {
-        let details = extension.details.as_ref();
-        let answered = match extension.name.as_str() {
-            QUERY_EXTENSION => {
-                return Extension::new_message(QueryResponse {
-                    extensions: AGE_EXTENSIONS.iter().map(|&name| name.to_owned()).collect(),
-                })
-                .map(Some)
-                .map_err(|error| refuse("answering a query", &anyhow!("{error}")));
-            }
-            UNWRAP_EXTENSION | NEW_EXTENSION | LIST_EXTENSION
-                if !self.shared.signer.age_enabled() =>
-            {
-                Err(anyhow!("age is disabled for this instance"))
-            }
-            UNWRAP_EXTENSION => self.age_unwrap(details).await,
-            NEW_EXTENSION => self.age_new(details).await,
-            LIST_EXTENSION => self.age_list(details).await,
-            BATCH_EXTENSION => self.age_batch(details).await,
-            derived::control::NEW_EXTENSION => self.ssh_new(details).await,
-            derived::control::RECOVER_EXTENSION => self.ssh_recover(details).await,
-            derived::control::UNLOCK_EXTENSION => Box::pin(self.ssh_unlock(details)).await,
-            listing::EXTENSION => self.list(details).await,
-            SESSION_BIND_EXTENSION => {
-                // ssh binds the connections it forwards. None of skagent's
-                // programs does: this one is relayed, and gets nothing more.
-                self.channel = Channel::AgeRefused;
-                Err(anyhow!(
-                    "the connection is bound to an SSH session, so it is forwarded; the socket \
-                     for age requests only answers this machine"
-                ))
-            }
-            other => Err(anyhow!(
-                "the socket for age requests doesn't know {other:?}"
-            )),
-        };
-        answered
-            .map(Some)
-            .map_err(|reason| refuse("an age request", &reason))
-    }
-}
-
 /// The host ssh was told to connect to, as far as the process list tells.
 fn asked_for(caller: Option<&skagent_popup::Caller>) -> Option<String> {
     caller
         .and_then(|caller| caller.destination.as_deref())
         .and_then(known_hosts::host_of)
-}
-
-/// A connection to the socket for age requests: skagent's extensions for
-/// its own programs, each answered only to the program that may ask it.
-/// The ssh-agent protocol is refused here, by type: these methods reach
-/// none of it.
-#[derive(Debug)]
-pub struct AgeSession(AgentSession);
-
-/// What the socket for age requests answers to the ssh-agent protocol.
-fn refused_on_age_socket(request: &str) -> AgentError {
-    refuse(
-        request,
-        &anyhow!("the socket for age requests answers nothing else"),
-    )
-}
-
-#[async_trait]
-impl Session for AgeSession {
-    /// A message of a type the protocol doesn't know is answered with
-    /// `FAILURE` (RFC 9987 5.1), the library's default, and without its
-    /// error in the log: `ssh-add -D` still sends SSH1's
-    /// `REMOVE_ALL_RSA_IDENTITIES` (9) after the real request.
-    async fn unknown_message(
-        &mut self,
-        message_type: u8,
-        _payload: Unparsed,
-    ) -> Result<Option<Response>, AgentError> {
-        tracing::debug!(
-            message_type,
-            "answered a message of an unknown type with FAILURE"
-        );
-        Ok(None)
-    }
-
-    async fn request_identities(&mut self) -> Result<Vec<Identity>, AgentError> {
-        Err(refused_on_age_socket("listing keys"))
-    }
-
-    async fn sign(&mut self, _request: SignRequest) -> Result<Signature, AgentError> {
-        Err(refused_on_age_socket("signature request"))
-    }
-
-    async fn add_identity(&mut self, _identity: AddIdentity) -> Result<(), AgentError> {
-        Err(refused_on_age_socket("adding a key"))
-    }
-
-    async fn add_identity_constrained(
-        &mut self,
-        _request: AddIdentityConstrained,
-    ) -> Result<(), AgentError> {
-        Err(refused_on_age_socket("adding a key"))
-    }
-
-    async fn remove_identity(&mut self, _identity: RemoveIdentity) -> Result<(), AgentError> {
-        Err(refused_on_age_socket("removing a key"))
-    }
-
-    async fn remove_all_identities(&mut self) -> Result<(), AgentError> {
-        Err(refused_on_age_socket("removing all keys"))
-    }
-
-    async fn extension(&mut self, extension: Extension) -> Result<Option<Extension>, AgentError> {
-        self.0.age_extension(&extension).await
-    }
-
-    async fn lock(&mut self, _passphrase: String) -> Result<(), AgentError> {
-        Err(refused_on_age_socket("locking the agent"))
-    }
-
-    async fn unlock(&mut self, _passphrase: String) -> Result<(), AgentError> {
-        Err(refused_on_age_socket("unlocking the agent"))
-    }
 }

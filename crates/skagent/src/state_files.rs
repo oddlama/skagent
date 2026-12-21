@@ -5,12 +5,11 @@
 //! the old one, and the directory synced: a crash leaves the old file or the
 //! new one, and once [`write()`] returned, the new one.
 
-use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{ErrorKind, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context as _, Result, anyhow, ensure};
 use serde::Serialize;
@@ -98,29 +97,6 @@ pub fn parse<T: DeserializeOwned>(file: &Path, text: &str) -> Result<T> {
 pub fn text<T: Serialize>(header: &str, contents: &T) -> Result<String> {
     let body = toml::to_string(contents).context("writing a state file as TOML")?;
     Ok(format!("{header}\n{body}"))
-}
-
-/// Where skagent's file `name` lives: `$XDG_STATE_HOME/skagent/name`, else
-/// `$HOME/.local/state/skagent/name`.
-///
-/// # Errors
-///
-/// Returns an error if neither variable gives an absolute path.
-pub fn state_path(
-    name: &str,
-    xdg_state_home: Option<&OsStr>,
-    home: Option<&OsStr>,
-) -> Result<PathBuf> {
-    let absolute = |value: Option<&OsStr>| {
-        value
-            .map(Path::new)
-            .filter(|path| path.is_absolute())
-            .map(Path::to_path_buf)
-    };
-    let base = absolute(xdg_state_home)
-        .or_else(|| absolute(home).map(|home| home.join(".local").join("state")))
-        .context("neither XDG_STATE_HOME nor HOME is an absolute path")?;
-    Ok(base.join("skagent").join(name))
 }
 
 /// The file's text, or `None` if there is no such file.

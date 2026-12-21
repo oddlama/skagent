@@ -7,13 +7,13 @@
 { pkgs, package }:
 let
   socketDir = "/run/skagent-alice";
-  socket = "${socketDir}/agent.sock";
+  socket = "${socketDir}/skagent/default/ssh.sock";
   lockPassphrase = "hunter2-lock-passphrase";
   # Every agent runs as a transient unit owned by alice. Trace logging is on,
   # so the redaction subtests prove the filter holds at the most verbose level.
   startAgent =
     unit:
-    "systemd-run --unit ${unit} --uid alice --setenv SKAGENT_LOG=trace ${package}/bin/skagent serve --socket ${socket}";
+    "systemd-run --unit ${unit} --uid alice --setenv SKAGENT_LOG=trace --setenv XDG_RUNTIME_DIR=${socketDir} ${package}/bin/skagent serve";
 
   common = import ./common.nix { inherit pkgs; };
 in
@@ -162,7 +162,7 @@ pkgs.testers.runNixOSTest {
         listed = alice_ok("ssh-add -l")
         assert "yubikey:1" in listed, listed
         assert "alice personal" not in listed and "alice limited" not in listed, listed
-        mode = machine.succeed("stat -c %a /home/alice/.local/state/skagent/keys.toml").strip()
+        mode = machine.succeed("stat -c %a /home/alice/.local/state/skagent/default/keys.toml").strip()
         assert mode == "600", mode
         alice_ok("ssh-add -d ~/work")
         restart()
@@ -219,9 +219,9 @@ pkgs.testers.runNixOSTest {
         alice_ok("ssh-add -l || test $? -eq 1")
 
     with subtest("a second agent on the same socket is refused"):
-        status, out = as_user("alice", "skagent serve --socket ${socket}")
+        status, out = as_user("alice", "XDG_RUNTIME_DIR=${socketDir} skagent serve")
         assert status == 1, f"second agent exited {status}: {out}"
-        assert "already listening" in out, out
+        assert "another skagent holds" in out, out
         machine.succeed("test -S ${socket}")
 
     with subtest("SIGTERM shuts down cleanly and removes the socket"):

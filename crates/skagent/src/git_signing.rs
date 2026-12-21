@@ -14,14 +14,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context as _, Result, bail, ensure};
-use ssh_agent_lib::agent::Session as _;
-use ssh_agent_lib::client::Client;
-use ssh_agent_lib::proto::{Extension, Unparsed};
+use skagent_control::Operation;
 use ssh_agent_lib::ssh_key::public::KeyData;
 use ssh_agent_lib::ssh_key::{HashAlg, PublicKey};
-use tokio::net::UnixStream;
 
-use crate::at_hand::{KEY_AT_HAND_EXTENSION, KeyAtHandReply, KeyAtHandRequest};
+use crate::at_hand::{KeyAtHandReply, KeyAtHandRequest};
 
 /// The git configuration key that lists the keys to choose from.
 pub const CONFIG_KEY: &str = "skagent.signingKey";
@@ -179,32 +176,11 @@ pub async fn key_at_hand(socket: &Path, values: &[String]) -> Result<KeyData> {
         .iter()
         .map(|value| wanted(value, home.as_deref()).with_context(|| format!("in {value:?}")))
         .collect::<Result<_>>()?;
-    let stream = UnixStream::connect(socket)
-        .await
-        .with_context(|| format!("connecting to the agent at {}", socket.display()))?;
-    let mut client = Client::new(stream);
     let request = KeyAtHandRequest {
         keys: selectors(&wanted),
     };
-    let reply = client
-        .extension(Extension {
-            name: KEY_AT_HAND_EXTENSION.to_owned(),
-            details: Unparsed::from(request.encode()?),
-        })
-        .await
-        .map_err(|error| anyhow::anyhow!("{error}"))
-        .with_context(|| {
-            format!(
-                "asking {} for the key at hand; its log says why it refused",
-                socket.display()
-            )
-        })?
-        .context("the agent answered without a key")?;
-    ensure!(
-        reply.name == KEY_AT_HAND_EXTENSION,
-        "the agent answered something else"
-    );
-    let key = KeyAtHandReply::decode(reply.details.as_ref())?.key;
+    let reply = crate::client::request(socket, Operation::GitKey, request.encode()?).await?;
+    let key = KeyAtHandReply::decode(&reply)?.key;
     ensure!(
         request
             .keys

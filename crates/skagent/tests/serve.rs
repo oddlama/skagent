@@ -5,9 +5,9 @@
 mod support;
 
 use anyhow::{Context as _, Result, ensure};
-use skagent::client;
 use skagent::serve::{Listening, remembered_at, serve_until};
 use ssh_agent_lib::agent::Session as _;
+use ssh_agent_lib::client::Client;
 use ssh_agent_lib::proto::SignRequest;
 use support::{RunningAgent, sk_key_data};
 
@@ -127,7 +127,8 @@ async fn an_activated_socket_is_served_and_left_in_place() -> Result<()> {
         support::agent(),
         async move { stopped.await.context("stop sender dropped") },
     ));
-    client::forget_pins(&socket)
+    Client::new(tokio::net::UnixStream::connect(&socket).await?)
+        .request_identities()
         .await
         .context("talking to the agent on the passed socket")?;
     stop.send(()).map_err(|()| anyhow::anyhow!("agent gone"))?;
@@ -143,7 +144,13 @@ async fn an_activated_socket_is_served_and_left_in_place() -> Result<()> {
 fn without_a_state_directory_no_derived_key_is_made() -> Result<()> {
     let relative = std::ffi::OsStr::new("relative/home");
     for (state_home, home) in [(None, None), (None, Some(relative)), (Some(relative), None)] {
-        let (_, _, derived) = remembered_at(state_home, home);
+        let (_, _, derived) = remembered_at(
+            skagent_control::Instance::default()
+                .state(state_home, home)
+                .ok()
+                .as_deref(),
+            true,
+        );
         let refused = derived
             .check_room()
             .err()
@@ -154,14 +161,8 @@ fn without_a_state_directory_no_derived_key_is_made() -> Result<()> {
         );
     }
     let directory = tempfile::tempdir().context("creating a temporary directory")?;
-    let (_, _, derived) = remembered_at(Some(directory.path().as_os_str()), None);
+    let (_, _, derived) = remembered_at(Some(directory.path()), true);
     derived.check_room()?;
-    ensure!(
-        directory
-            .path()
-            .join("skagent")
-            .join("ssh.toml.lock")
-            .exists()
-    );
+    ensure!(directory.path().join("ssh.toml.lock").exists());
     Ok(())
 }

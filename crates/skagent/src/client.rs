@@ -1,23 +1,17 @@
-//! Talking to a running agent, for `skagent forget`, `skagent load` and
-//! `skagent age`.
-
+//! Local control client. Only batch owners keep the stream after a reply.
+use anyhow::{Context as _, Result, ensure};
+use skagent_age::wire::{self, ListReply, NewReply};
+use skagent_age::{Entry, Identity, Recipient, RecipientHash};
+use skagent_control::{
+    MAX_REPLY, Operation,
+    batch::{BatchReply, BatchRequest},
+    length,
+};
 use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
-
-use anyhow::{Context as _, Result, bail, ensure};
-use skagent_age::wire::{
-    self, BATCH_EXTENSION, LIST_EXTENSION, ListReply, NEW_EXTENSION, NewReply,
-};
-use skagent_age::{Entry, Identity, Recipient, RecipientHash};
-use skagent_control::batch::{BatchReply, BatchRequest};
-use ssh_agent_lib::agent::Session as _;
-use ssh_agent_lib::client::Client;
-use ssh_agent_lib::error::AgentError;
-use ssh_agent_lib::proto::{Extension, Unparsed};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::UnixStream;
-
-use crate::agent::{FORGET_PINS_EXTENSION, LOAD_KEYS_EXTENSION};
 
 /// Whether a FIDO security key is connected, for `skagent load
 /// --if-connected`. Checked by the client: the agent's refusal reaches it
@@ -49,130 +43,74 @@ pub struct Loaded {
 /// this request/reply.
 ///
 /// # Errors
-/// Refuses an unreachable agent, failed loading or malformed extension reply.
+/// Refuses an unreachable agent, failed loading or malformed control reply.
 pub async fn load_keys(socket: &Path) -> Result<Loaded> {
-    let stream = UnixStream::connect(socket)
-        .await
-        .with_context(|| format!("connecting to the agent at {}", socket.display()))?;
-    let reply = Client::new(stream)
-        .extension(Extension {
-            name: LOAD_KEYS_EXTENSION.to_owned(),
-            details: Unparsed::from(Vec::new()),
-        })
-        .await
-        .with_context(|| {
-            format!(
-                "asking {} to load resident SSH keys; check the agent log for the refusal reason",
-                socket.display()
-            )
-        })?
-        .context("the agent returned no resident-loading result")?;
+    let reply = request(socket, Operation::Load, Vec::new()).await?;
     decode_loaded_count(&reply)
 }
 
-/// Validates the loading extension's reply before reporting success: three
-/// big-endian counts, the SSH keys, the age identities and the derived keys
-/// added; two from an agent from before derived keys, which adds none.
+/// The exact three u32 counts of a resident load.
 ///
 /// # Errors
-/// Refuses an unexpected extension name or payload length.
-pub fn decode_loaded_count(reply: &Extension) -> Result<Loaded> {
-    ensure!(
-        reply.name == LOAD_KEYS_EXTENSION,
-        "unexpected resident-loading reply name"
-    );
-    let details = reply.details.as_ref();
+/// Refuses a truncated or extended reply.
+pub fn decode_loaded_count(details: &[u8]) -> Result<Loaded> {
     let (chunks, rest) = details.as_chunks::<4>();
-    let counts: Vec<u32> = chunks.iter().copied().map(u32::from_be_bytes).collect();
-    // An agent from before derived keys says two: it added none.
-    let (keys, age_identities, derived_keys) = match (counts.as_slice(), rest) {
-        ([keys, age_identities, derived_keys], []) => (*keys, *age_identities, *derived_keys),
-        ([keys, age_identities], []) => (*keys, *age_identities, 0),
-        _ => bail!("resident-loading reply must contain two or three u32 counts"),
+    let ([keys, age, derived], []) = (chunks, rest) else {
+        anyhow::bail!("resident-loading reply must contain three u32 counts");
     };
     Ok(Loaded {
-        keys,
-        age_identities,
-        derived_keys,
+        keys: u32::from_be_bytes(*keys),
+        age_identities: u32::from_be_bytes(*age),
+        derived_keys: u32::from_be_bytes(*derived),
     })
 }
 
-/// Asks the agent at `socket` to drop all cached PINs.
+/// Drops all cached PINs without removing any keys.
 ///
 /// # Errors
-///
-/// Returns an error if the agent can't be reached or refuses (e.g. it's not
-/// skagent).
+/// Returns an error on a refusal or malformed reply.
 pub async fn forget_pins(socket: &Path) -> Result<()> {
-    let stream = UnixStream::connect(socket)
-        .await
-        .with_context(|| format!("connecting to the agent at {}", socket.display()))?;
-    let reply = Client::new(stream)
-        .extension(Extension {
-            name: FORGET_PINS_EXTENSION.to_owned(),
-            details: Unparsed::from(Vec::new()),
-        })
-        .await
-        .with_context(|| {
-            format!(
-                "asking the agent at {} to forget its PINs (is it skagent?)",
-                socket.display()
-            )
-        })?;
-    if reply.is_some() {
-        bail!(
-            "the agent at {} answered {FORGET_PINS_EXTENSION} with data",
-            socket.display()
-        );
-    }
+    let answer = request(socket, Operation::Forget, Vec::new()).await?;
+    ensure!(answer.is_empty(), "unexpected data in forget reply");
     Ok(())
 }
 
-/// Sends the extension `name` to the agent's socket for age requests and
-/// returns the details of its reply.
-async fn age_request(socket: &Path, name: &str, details: Vec<u8>) -> Result<Vec<u8>> {
-    let mut connection = age_connection(socket).await?;
-    age_request_on(&mut connection, socket, name, details).await
-}
-
-/// A connection to the agent's socket for age requests.
-async fn age_connection(socket: &Path) -> Result<Client<UnixStream>> {
-    let stream = UnixStream::connect(socket).await.with_context(|| {
+async fn connect(socket: &Path) -> Result<UnixStream> {
+    UnixStream::connect(socket).await.with_context(|| {
         format!(
-            "connecting to the agent's socket for age requests at {} (is skagent running?)",
+            "connecting to the agent's control socket at {} (is skagent running?)",
             socket.display()
         )
-    })?;
-    Ok(Client::new(stream))
+    })
 }
 
-/// [`age_request`] on a connection that is kept.
-async fn age_request_on(
-    connection: &mut Client<UnixStream>,
-    socket: &Path,
-    name: &str,
-    details: Vec<u8>,
-) -> Result<Vec<u8>> {
-    let answered = connection
-        .extension(Extension {
-            name: name.to_owned(),
-            details: Unparsed::from(details),
-        })
-        .await;
-    let reply = match answered {
-        Ok(reply) => reply,
-        // A refusal says no more than that it is one.
-        Err(AgentError::Failure | AgentError::ExtensionFailure) => bail!(
-            "the agent at {} refused; its log says why",
-            socket.display()
-        ),
-        Err(error) => {
-            return Err(error).with_context(|| format!("asking the agent at {}", socket.display()));
-        }
-    }
-    .context("the agent answered without data")?;
-    ensure!(reply.name == name, "the agent answered another request");
-    Ok(reply.details.into_bytes())
+pub(crate) async fn request(socket: &Path, op: Operation, data: Vec<u8>) -> Result<Vec<u8>> {
+    let mut stream = connect(socket).await?;
+    exchange(&mut stream, op, &data)
+        .await
+        .with_context(|| format!("asking {} for {op:?}", socket.display()))
+}
+
+/// Sends a typed request on a connection that the caller owns.
+///
+/// # Errors
+/// Refuses oversized frames, mismatched versions or operations and negative replies.
+pub async fn exchange(stream: &mut UnixStream, op: Operation, data: &[u8]) -> Result<Vec<u8>> {
+    stream
+        .write_all(&op.frame(None, data)?)
+        .await
+        .context("writing the control request")?;
+    let mut header = [0; 4];
+    stream
+        .read_exact(&mut header)
+        .await
+        .context("reading the control header")?;
+    let mut body = vec![0; length(header, MAX_REPLY)?];
+    stream
+        .read_exact(&mut body)
+        .await
+        .context("reading the control reply")?;
+    Ok(op.reply(&body)?.to_vec())
 }
 
 /// Asks the agent to create an age identity on a security key. The agent
@@ -184,7 +122,7 @@ async fn age_request_on(
 /// Returns an error if the agent can't be reached, refuses, or answers
 /// something else than a recipient.
 pub async fn age_new(socket: &Path, another: bool) -> Result<NewReply> {
-    let details = age_request(socket, NEW_EXTENSION, wire::new_request(another)).await?;
+    let details = request(socket, Operation::AgeNew, wire::new_request(another)).await?;
     NewReply::decode(&details)
 }
 
@@ -204,9 +142,9 @@ pub async fn ssh_new(
     socket: &Path,
     key: &crate::derived::control::NewKey,
 ) -> Result<std::result::Result<String, crate::derived::control::NotMade>> {
-    let details = age_request(
+    let details = request(
         socket,
-        crate::derived::control::NEW_EXTENSION,
+        Operation::SshNew,
         crate::derived::control::new_request(key)?,
     )
     .await?;
@@ -224,9 +162,9 @@ pub async fn ssh_unlock(
     socket: &Path,
     key: Option<&str>,
 ) -> Result<crate::derived::control::UnlockReply> {
-    let details = age_request(
+    let details = request(
         socket,
-        crate::derived::control::UNLOCK_EXTENSION,
+        Operation::SshUnlock,
         crate::derived::control::unlock_request(key)?,
     )
     .await?;
@@ -242,9 +180,9 @@ pub async fn ssh_unlock(
 /// Returns an error if `text` names no key, the agent can't be reached or
 /// refuses, or answers something else than a key line.
 pub async fn ssh_recover(socket: &Path, text: &str) -> Result<String> {
-    let details = age_request(
+    let details = request(
         socket,
-        crate::derived::control::RECOVER_EXTENSION,
+        Operation::SshRecover,
         crate::derived::control::recover_request(text)?,
     )
     .await?;
@@ -259,25 +197,25 @@ pub async fn ssh_recover(socket: &Path, text: &str) -> Result<String> {
 /// Returns an error if the agent can't be reached, refuses, or answers
 /// something else than a list.
 pub async fn age_list(socket: &Path) -> Result<Vec<Option<Recipient>>> {
-    let details = age_request(socket, LIST_EXTENSION, wire::simple_request()).await?;
+    let details = request(socket, Operation::AgeList, wire::simple_request()).await?;
     Ok(ListReply::decode(&details)?.identities)
 }
 
-/// What the agent holds, by security key (`skagent list`).
+/// What the agent holds, by security key (`skagent status`).
 ///
 /// # Errors
 ///
 /// Returns an error if the agent can't be reached, refuses, or answers
 /// something else than a listing.
 pub async fn list(socket: &Path) -> Result<crate::listing::Listing> {
-    let details = age_request(socket, crate::listing::EXTENSION, wire::simple_request()).await?;
+    let details = request(socket, Operation::Status, wire::simple_request()).await?;
     serde_json::from_slice(&details).context("reading the agent's listing")
 }
 
 /// A batch the agent opened. It lasts while this is kept: dropping it
 /// closes the connection, and the agent ends the batch.
 pub struct Batch {
-    _connection: Client<UnixStream>,
+    _connection: UnixStream,
     lasts: Duration,
 }
 
@@ -323,9 +261,8 @@ pub async fn open_batch(
         files,
         signatures,
     };
-    let mut connection = age_connection(socket).await?;
-    let details =
-        age_request_on(&mut connection, socket, BATCH_EXTENSION, request.encode()?).await?;
+    let mut connection = connect(socket).await?;
+    let details = exchange(&mut connection, Operation::Batch, &request.encode()?).await?;
     let reply = BatchReply::decode(&details)?;
     ensure!(
         reply.files == files,

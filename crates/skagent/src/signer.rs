@@ -741,7 +741,7 @@ impl Signer {
         })
     }
 
-    /// What `skagent list` shows: `keys` (the agent's, each with its
+    /// What `skagent status` shows: `keys` (the agent's, each with its
     /// credential) under the security keys holding them, with the PINs
     /// cached for them. Learns what plugged-in security keys say they are,
     /// as a request would, without waiting long for a busy one.
@@ -850,7 +850,7 @@ impl Signer {
     }
 
     /// `identity`'s configured label, else its comment, whole and as it
-    /// is: for `skagent list`, which makes it safe where it prints it.
+    /// is: for `skagent status`, which makes it safe where it prints it.
     pub(crate) fn listed_label(&self, identity: &SkIdentity) -> String {
         self.label(identity)
             .unwrap_or(identity.comment())

@@ -9,7 +9,6 @@
 //!
 //! Time is always passed in as `now`, so expiry is deterministic in tests.
 
-use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -591,16 +590,6 @@ impl IdentityStore {
             );
         }
     }
-}
-
-/// Where keys are remembered: `$XDG_STATE_HOME/skagent/keys.toml`, else
-/// `$HOME/.local/state/…`.
-///
-/// # Errors
-///
-/// Returns an error if neither variable gives an absolute path.
-pub fn default_keys_path(xdg_state_home: Option<&OsStr>, home: Option<&OsStr>) -> Result<PathBuf> {
-    state_files::state_path(DEFAULT_KEYS_NAME, xdg_state_home, home)
 }
 
 #[derive(Debug, Deserialize, Serialize)]

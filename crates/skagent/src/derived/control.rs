@@ -10,18 +10,6 @@ use skagent_tpm::NoSecureBoot;
 use std::fmt;
 use std::str::FromStr;
 
-/// The extension `skagent ssh new` asks the agent with, on the socket for
-/// skagent's own programs.
-pub const NEW_EXTENSION: &str = "ssh-new@skagent";
-
-/// The extension `skagent ssh recover` asks the agent with, on the socket
-/// for skagent's own programs.
-pub const RECOVER_EXTENSION: &str = "ssh-recover@skagent";
-
-/// The extension `skagent ssh unlock` asks the agent with, on the socket
-/// for skagent's own programs.
-pub const UNLOCK_EXTENSION: &str = "ssh-unlock@skagent";
-
 /// The version of the requests and replies of `skagent ssh`: a version
 /// byte, then a number of strings each message kind fixes, each with its
 /// length as a big-endian u32.

@@ -1,4 +1,4 @@
-//! `skagent list`: keys grouped under the security keys holding them, named
+//! `skagent status`: keys grouped under the security keys holding them, named
 //! as the popup names them, and printed safely.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![forbid(unsafe_code)]

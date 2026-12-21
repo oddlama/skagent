@@ -31,8 +31,8 @@ let
   common = import ./common.nix { inherit pkgs; };
   pin = "246810";
   socketDir = "/run/skagent-alice";
-  socket = "${socketDir}/agent.sock";
-  ageSocket = "${socketDir}/agent-age.sock";
+  socket = "${socketDir}/skagent/default/ssh.sock";
+  controlSocket = "${socketDir}/skagent/default/control.sock";
   touchFile = "/run/testkey-touch";
   # While this exists, the test key is unplugged (skagent-testkey --unplugged-file).
   unpluggedFile = "/run/testkey-unplugged";
@@ -44,7 +44,7 @@ let
   notifications = common.notificationSetup socketDir;
   notificationLog = "${socketDir}/notifications";
   # What alice's commands need to find the agent's socket for age requests.
-  environment = "SKAGENT_AGE_SOCKET=${ageSocket}";
+  environment = "XDG_RUNTIME_DIR=${socketDir}";
 
   # What batches run, installed in alice's home so the prompts name them
   # by short commands.
@@ -222,17 +222,17 @@ pkgs.testers.runNixOSTest {
             " --setenv SKAGENT_TEST_CONFIRM_FILE=${confirmFile}"
             " --setenv SKAGENT_TEST_POPUP_DIR=${socketDir}"
             " --setenv DBUS_SESSION_BUS_ADDRESS=${notifications.address}"
-            " ${package}/bin/skagent serve --no-pairing"
-            f" --socket ${socket} {' '.join(args)}"
+            " --setenv XDG_RUNTIME_DIR=${socketDir} ${package}/bin/skagent serve --no-pairing"
+            f" {' '.join(args)}"
         )
         machine.wait_for_file("${socket}")
-        machine.wait_for_file("${ageSocket}")
+        machine.wait_for_file("${controlSocket}")
         retry(lambda _last_try: "machine sleeps (logind)" in journal(unit), timeout_seconds=10)
 
     def stop_agent(unit: str) -> None:
         machine.succeed(f"systemctl stop {unit}")
         machine.wait_until_fails("test -e ${socket}")
-        machine.wait_until_fails("test -e ${ageSocket}")
+        machine.wait_until_fails("test -e ${controlSocket}")
 
     def interrupted(evict: Callable[[], None], reason: str, pins: int) -> None:
         """A batch decrypts a file. Then `evict` ends it for `reason`: its key is wiped while its command still runs, and the command's two further files take a touch each, and `pins` PINs."""
@@ -289,7 +289,7 @@ pkgs.testers.runNixOSTest {
         assert kept_keys("skagent") == 0
 
     with subtest("a batch decrypts many files for one PIN and one touch, and says so when it asks"):
-        alice_ok("skagent forget --socket ${socket}")
+        alice_ok("skagent forget")
         before = (prompts(), touches())
         touch()
         out = alice_ok("skagent batch -- ./decrypt-all f1.age f2.age f3.age f4.age f5.age")
@@ -365,7 +365,7 @@ pkgs.testers.runNixOSTest {
         retry(lambda _last_try: kept_keys("skagent") == 0, timeout_seconds=5)
 
     with subtest("a batch for a number of files refuses those after the last"):
-        alice_ok("skagent forget --socket ${socket}")
+        alice_ok("skagent forget")
         before = (prompts(), touches())
         touch()
         refused = journal("skagent").count("the batch decrypted the files it was started for")
@@ -388,12 +388,12 @@ pkgs.testers.runNixOSTest {
         assert status == 143, (status, out)
         status, out = alice("skagent batch -- ./no-such-command")
         assert status == 127 and "can't run ./no-such-command" in out, (status, out)
-        status, out = alice("SKAGENT_AGE_SOCKET=/nonexistent skagent batch -- touch ~/ran")
+        status, out = alice("SKAGENT_INSTANCE=absent skagent batch -- touch ~/ran")
         assert status != 0 and "is skagent running?" in out, (status, out)
         alice_ok("test ! -e ~/ran")
         # Its command finds the agent the batch is with.
-        out = alice_ok("env -u SKAGENT_AGE_SOCKET skagent batch --age-socket ${ageSocket} -- sh -c 'echo $SKAGENT_AGE_SOCKET'")
-        assert out.strip() == "${ageSocket}", out
+        out = alice_ok("SKAGENT_INSTANCE=absent skagent batch --instance default -- sh -c 'echo $SKAGENT_INSTANCE:$SSH_AUTH_SOCK'")
+        assert out.strip() == "default:${socket}", out
 
     with subtest("while a batch runs its key is kept in memfd_secret memory, for its command alone"):
         background("skagent batch -- ./gated")
@@ -429,7 +429,7 @@ pkgs.testers.runNixOSTest {
         expect(before, 0, 1, "three decryptions at once")
 
     with subtest("a batch ends when its time is up, also while nobody asks"):
-        alice_ok("skagent forget --socket ${socket}")
+        alice_ok("skagent forget")
         was = ended("skagent", "its time is up")
         background("skagent batch --for 6s -- ./gated")
         touch()
@@ -454,7 +454,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("skagent forget ends a batch"):
         def forget() -> None:
-            alice_ok("skagent forget --socket ${socket}")
+            alice_ok("skagent forget")
         interrupted(forget, "PINs", 1)
         # The notification says why the command asks for touches again, and
         # isn't closed with the batch.

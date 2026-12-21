@@ -12,7 +12,7 @@
 # `touch-signatures`, `--signatures` refusing the next one and `--files`
 # serving none, the notification's count, every end while the command waits
 # (Stop, forget, `--for`, an unplug), keys removed and added back while the
-# batch runs, forwarded logins, a second agent that doesn't keep `ssh.toml`,
+# batch runs, forwarded logins, two isolated instances,
 # `touch-logins = "always"`, and the popup, which starts no batch.
 {
   pkgs,
@@ -23,8 +23,8 @@ let
   common = import ./common.nix { inherit pkgs; };
   pin = "246810";
   socketDir = "/run/skagent-alice";
-  socket = "${socketDir}/agent.sock";
-  ageSocket = "${socketDir}/agent-age.sock";
+  socket = "${socketDir}/skagent/default/ssh.sock";
+  controlSocket = "${socketDir}/skagent/default/control.sock";
   touchFile = "/run/testkey-touch";
   answerFile = "${socketDir}/pin";
   promptLog = "${socketDir}/prompts";
@@ -37,7 +37,7 @@ let
   notificationLog = "${socketDir}/notifications";
   askpass = "SSH_ASKPASS=test-askpass SSH_ASKPASS_REQUIRE=force SKAGENT_TEST_ANSWER=${pin}";
   # What alice's commands need to find the agent.
-  environment = "SKAGENT_AGE_SOCKET=${ageSocket} SSH_AUTH_SOCK=${socket}";
+  environment = "XDG_RUNTIME_DIR=${socketDir} SSH_AUTH_SOCK=${socket}";
 
   ssh = "ssh -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o BatchMode=yes";
   # What batches run, installed in alice's home so the prompts name them
@@ -194,17 +194,18 @@ pkgs.testers.runNixOSTest {
     def notified() -> list[str]:
         return machine.succeed("cat ${notificationLog} 2>/dev/null || true").splitlines()
 
-    def start_agent(unit: str, *args: str, popup: bool = False, config: str = "config.toml", socket: str = "${socket}") -> None:
+    def start_agent(unit: str, *args: str, popup: bool = False, config: str = "config.toml", instance: str = "default") -> None:
+        socket = f"${socketDir}/skagent/{instance}/ssh.sock"
         prompt = "--popup /run/current-system/sw/bin/fake-popup" if popup else "--askpass /run/current-system/sw/bin/test-askpass"
         machine.succeed(
-            f"systemd-run --unit {unit} --uid alice"
+            f"systemd-run --unit {unit} --uid alice --setenv SKAGENT_INSTANCE={instance}"
             " --setenv DBUS_SESSION_BUS_ADDRESS=${notifications.address}"
             " --setenv SKAGENT_TEST_ANSWER_FILE=${answerFile}"
             " --setenv SKAGENT_TEST_ASKPASS_LOG=${promptLog}"
             " --setenv SKAGENT_TEST_CONFIRM_FILE=${confirmFile}"
             " --setenv SKAGENT_TEST_POPUP_DIR=${socketDir}"
-            f" ${package}/bin/skagent serve --no-pairing --no-touch-notification"
-            f" {prompt} --socket {socket} --config ${socketDir}/{config} {' '.join(args)}"
+            f" --setenv XDG_RUNTIME_DIR=${socketDir} ${package}/bin/skagent serve --no-pairing --no-touch-notification"
+            f" {prompt} --config ${socketDir}/{config} {' '.join(args)}"
         )
         machine.wait_for_file(socket)
         retry(lambda _last_try: "machine sleeps (logind)" in journal(unit), timeout_seconds=10)
@@ -213,7 +214,7 @@ pkgs.testers.runNixOSTest {
     def stop_agent(unit: str) -> None:
         machine.succeed(f"systemctl stop {unit}")
         machine.wait_until_fails("test -e ${socket}")
-        machine.wait_until_fails("test -e ${ageSocket}")
+        machine.wait_until_fails("test -e ${controlSocket}")
 
     machine.wait_for_unit("multi-user.target")
     machine.wait_for_unit("sshd.service")
@@ -262,7 +263,7 @@ pkgs.testers.runNixOSTest {
     batched = '"./logins derived.pub 3" asks for without a touch, for up to 10 minutes (a batch)'
 
     with subtest("a derived key's logins in a batch take one touch, on a prompt that names the batch"):
-        alice_ok("skagent forget --socket ${socket}")
+        alice_ok("skagent forget")
         before = counts()
         status, out = touching("skagent batch -- ./logins derived.pub 3", 1)
         assert status == 0 and out.count("logged-in") == 3, out
@@ -356,7 +357,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a batch ends with Stop, skagent forget, its time and an unplug, and its next login takes a touch"):
         ended("", "echo stop > ${notificationLog}.press", "stopped by the user")
-        ended("", "su - alice -c 'skagent forget --socket ${socket}'", "PINs were dropped (lock, sleep or a request to forget them)")
+        ended("", "su - alice -c 'XDG_RUNTIME_DIR=${socketDir} skagent forget'", "PINs were dropped (lock, sleep or a request to forget them)")
         ended("--for 4s", "", "its time is up")
         # Plugged in again, it is picked by a touch: nothing tells it is the same key.
         ended("", "touch ${unpluggedFile}", "the security key was unplugged", after=2)
@@ -390,7 +391,7 @@ pkgs.testers.runNixOSTest {
         assert agent_log.count("the batch ended") == ended_before, "the batch ended"
 
     with subtest("a removal that can't be written down still lets go of what the batch keeps for the key"):
-        state = "/home/alice/.local/state/skagent/ssh.toml"
+        state = "/home/alice/.local/state/skagent/default/ssh.toml"
         machine.succeed("rm -f /home/alice/go /home/alice/first")
         background("skagent batch -- ./gated derived.pub")
         touched()
@@ -426,14 +427,12 @@ pkgs.testers.runNixOSTest {
         assert counts() == before, (before, counts())
         machine.succeed("rm ${confirmFile}")
 
-    with subtest("a second agent, which doesn't keep ssh.toml, keeps no batch's seed"):
-        second = "${socketDir}/second.sock"
-        start_agent("skagent-second", socket=second)
-        before = counts()
-        status, out = touching(f"SSH_AUTH_SOCK={second} SKAGENT_AGE_SOCKET=${socketDir}/second-age.sock skagent batch -- ./logins derived.pub 2", 2)
-        assert status == 0 and out.count("logged-in") == 2, out
-        assert counts()[1] == before[1] + 2, (before, counts())
-        assert "the batch started for the key" not in journal("skagent-second")
+    with subtest("independent instances never inherit keys or grants"):
+        start_agent("skagent-second", instance="second")
+        assert "ssh-ed25519" not in alice_ok("SKAGENT_INSTANCE=second skagent ssh list")
+        assert "ssh-ed25519" in alice_ok("SKAGENT_INSTANCE=second skagent --instance default ssh list")
+        assert "ssh-ed25519" not in alice_ok("skagent --instance second ssh list")
+        machine.fail("test -e /home/alice/.local/state/skagent/second/ssh.toml")
         machine.succeed("systemctl stop skagent-second")
 
     with subtest("a derived key with touch-logins = always is never a batch's"):

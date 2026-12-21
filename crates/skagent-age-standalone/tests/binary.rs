@@ -102,12 +102,14 @@ fn run_by_hand_it_says_what_it_is() -> Result<()> {
 #[test]
 fn next_to_an_agent_it_refuses_and_says_which_plugin_to_use() -> Result<()> {
     let runtime = tempfile::tempdir().context("creating a runtime directory")?;
-    std::fs::write(runtime.path().join("skagent-age.sock"), b"")?;
-    let elsewhere = tempfile::tempdir().context("creating a directory")?;
-    let named = elsewhere.path().join("agent.sock");
+    std::fs::create_dir_all(runtime.path().join("skagent/default"))?;
+    std::fs::write(runtime.path().join("skagent/default/control.sock"), b"")?;
     let found = [
-        [("XDG_RUNTIME_DIR", runtime.path())],
-        [("SKAGENT_AGE_SOCKET", named.as_path())],
+        vec![("XDG_RUNTIME_DIR", runtime.path())],
+        vec![
+            ("XDG_RUNTIME_DIR", runtime.path()),
+            ("SKAGENT_INSTANCE", Path::new("work")),
+        ],
     ];
     for environment in &found {
         for (state_machine, client) in [

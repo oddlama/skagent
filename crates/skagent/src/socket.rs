@@ -1,7 +1,6 @@
 //! The agent's unix socket: creation with safe permissions, stale socket
 //! handling, peer credential checks and cleanup.
 
-use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, Permissions};
 use std::io;
@@ -19,49 +18,9 @@ use tokio::net::{UnixListener, UnixStream};
 
 use crate::frames::BoundedStream;
 
-/// File name of the socket inside `$XDG_RUNTIME_DIR`.
-pub const DEFAULT_SOCKET_NAME: &str = "skagent.sock";
-
-/// What the socket for age requests is called next to a socket `name.sock`:
-/// `name-age.sock`.
-const AGE_SOCKET_SUFFIX: &str = "-age";
-
-/// Where the socket for age requests is by default: next to the ssh-agent
-/// socket `ssh`, named after it. `skagent.sock` gives `skagent-age.sock`, so
-/// several agents with sockets of their own don't meet on one path.
-#[must_use]
-pub fn age_socket_path(ssh: &Path) -> PathBuf {
-    let mut name = ssh.file_stem().unwrap_or_default().to_owned();
-    name.push(AGE_SOCKET_SUFFIX);
-    if let Some(extension) = ssh.extension() {
-        name.push(".");
-        name.push(extension);
-    }
-    ssh.with_file_name(name)
-}
-
 /// Pause after a transient `accept` failure (e.g. out of file descriptors),
 /// so a persistent condition doesn't turn into a busy loop.
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
-
-/// Resolves the default socket path from the value of `XDG_RUNTIME_DIR`.
-///
-/// # Errors
-///
-/// Returns an error if `runtime_dir` is unset, empty or relative.
-pub fn default_socket_path(runtime_dir: Option<&OsStr>) -> Result<PathBuf> {
-    let Some(runtime_dir) = runtime_dir.filter(|dir| !dir.is_empty()) else {
-        bail!("XDG_RUNTIME_DIR is not set, pass --socket or set SKAGENT_SOCKET");
-    };
-    let runtime_dir = Path::new(runtime_dir);
-    if !runtime_dir.is_absolute() {
-        bail!(
-            "XDG_RUNTIME_DIR {} is not an absolute path, pass --socket or set SKAGENT_SOCKET",
-            runtime_dir.display()
-        );
-    }
-    Ok(runtime_dir.join(DEFAULT_SOCKET_NAME))
-}
 
 /// Identity of the socket file this process created.
 ///
@@ -291,6 +250,12 @@ impl ListeningSocket for PeerCheckedListener {
     type Stream = BoundedStream<UnixStream>;
 
     async fn accept(&mut self) -> io::Result<Self::Stream> {
+        self.accept_checked().await.map(BoundedStream::new)
+    }
+}
+
+impl PeerCheckedListener {
+    pub(crate) async fn accept_checked(&self) -> io::Result<UnixStream> {
         loop {
             let stream = match self.listener.accept().await {
                 Ok((stream, _address)) => stream,
@@ -303,7 +268,7 @@ impl ListeningSocket for PeerCheckedListener {
             };
             match stream.peer_cred() {
                 Ok(credentials) if peer_allowed(credentials.uid(), self.own_uid) => {
-                    return Ok(BoundedStream::new(stream));
+                    return Ok(stream);
                 }
                 Ok(credentials) => tracing::warn!(
                     peer_uid = credentials.uid(),

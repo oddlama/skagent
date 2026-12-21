@@ -38,7 +38,7 @@ let
   common = import ./common.nix { inherit pkgs; };
   pin = "246810";
   dir = "/run/skagent-alice";
-  socket = "${dir}/agent.sock";
+  socket = "${runtime}/skagent/default/ssh.sock";
   # alice's XDG_RUNTIME_DIR for sway and everything talking to it.
   runtime = "/run/alice-wayland";
   touchFile = "/run/testkey-touch";
@@ -258,7 +258,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed(
             f"systemd-run --unit skagent --uid alice --setenv XDG_RUNTIME_DIR=${runtime}"
             f" --setenv WAYLAND_DISPLAY={display} --setenv SKAGENT_PINENTRY_LOG=skagent_pinentry=debug"
-            " ${package}/bin/skagent serve --log skagent=debug --socket ${socket}"
+            " ${package}/bin/skagent serve --log skagent=debug"
             " --config ${dir}/config.toml --popup ${pinentry}/bin/skagent-pinentry"
         )
         machine.wait_for_file("${socket}")
@@ -324,7 +324,7 @@ pkgs.testers.runNixOSTest {
             f"systemd-run --unit skagent --uid alice --setenv XDG_RUNTIME_DIR=${runtime}"
             f" --setenv WAYLAND_DISPLAY={display} --setenv SKAGENT_PINENTRY_LOG=skagent_pinentry=debug"
             " --setenv WAYLAND_DEBUG=1 --setenv DBUS_SESSION_BUS_ADDRESS=unix:path=${dir}/bus"
-            " ${package}/bin/skagent serve --log skagent=debug --socket ${socket}"
+            " ${package}/bin/skagent serve --log skagent=debug"
             " --config ${dir}/config.toml --popup ${pinentry}/bin/skagent-pinentry"
         )
         machine.wait_for_file("${socket}")
@@ -429,7 +429,7 @@ pkgs.testers.runNixOSTest {
         assert "${pin}" not in messages("skagent"), "the PIN was logged"
 
     with subtest("a wrong PIN is asked for again"):
-        alice_ok("skagent forget --socket ${socket}")
+        alice_ok("XDG_RUNTIME_DIR=${runtime} skagent forget")
         mark = len(popup_lines())
         start_sign("wrong")
         wait_until_shown(mark, "pin")
@@ -447,7 +447,7 @@ pkgs.testers.runNixOSTest {
         assert "pin retries: 8" in tries(), "the right PIN didn't reset the counter"
 
     with subtest("Escape cancels without sending a PIN"):
-        alice_ok("skagent forget --socket ${socket}")
+        alice_ok("XDG_RUNTIME_DIR=${runtime} skagent forget")
         mark = len(popup_lines())
         start_sign("cancelled")
         wait_until_shown(mark, "pin")
@@ -577,7 +577,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed(
             f"systemd-run --unit skagent --uid alice --setenv XDG_RUNTIME_DIR=${runtime}"
             f" --setenv WAYLAND_DISPLAY={display} --setenv SKAGENT_PINENTRY_LOG=skagent_pinentry=debug"
-            " ${package}/bin/skagent serve --log skagent=debug --socket ${socket}"
+            " ${package}/bin/skagent serve --log skagent=debug"
             " --config ${dir}/config.toml --popup ${pinentry}/bin/skagent-pinentry"
         )
         machine.wait_for_file("${socket}")

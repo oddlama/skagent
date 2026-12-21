@@ -19,15 +19,15 @@ fn serve(args: &[&str]) -> Result<ServeArgs> {
         Cli::try_parse_from(["skagent", "serve"].iter().chain(args)).context("parsing serve")?;
     match cli.command {
         Command::Serve(args) => Ok(args),
-        Command::Forget(_)
+        Command::Forget
         | Command::Load(_)
         | Command::CheckConfig(_)
-        | Command::New(_)
+        | Command::New
         | Command::Age(_)
         | Command::Ssh(_)
         | Command::Batch(_)
         | Command::GitSigningKey(_)
-        | Command::List(_) => {
+        | Command::Status(_) => {
             bail!("not parsed as serve")
         }
     }
@@ -39,9 +39,12 @@ fn cli_definition_is_consistent() {
 }
 
 #[test]
-fn serve_takes_an_optional_socket() -> Result<()> {
-    let args = serve(&["--socket", "/tmp/agent.sock"])?;
-    ensure!(args.socket.socket.as_deref() == Some(Path::new("/tmp/agent.sock")));
+fn instance_is_global() -> Result<()> {
+    for subcommand in ["load", "forget", "status", "serve"] {
+        let cli = Cli::try_parse_from(["skagent", subcommand, "--instance", "desk"])?;
+        ensure!(cli.instance.name() == "desk");
+        ensure!(Cli::try_parse_from(["skagent", subcommand, "--socket", "a"]).is_err());
+    }
     Ok(())
 }
 
@@ -122,17 +125,6 @@ fn durations_need_a_unit() {
     ] {
         assert!(parse_duration(text).is_err(), "{text:?} accepted");
     }
-}
-
-#[test]
-fn forget_takes_the_socket() -> Result<()> {
-    let cli = Cli::try_parse_from(["skagent", "forget", "--socket", "/run/a.sock"])
-        .context("parsing forget")?;
-    let Command::Forget(args) = cli.command else {
-        bail!("not parsed as forget");
-    };
-    ensure!(args.socket.as_deref() == Some(Path::new("/run/a.sock")));
-    Ok(())
 }
 
 #[test]
@@ -221,25 +213,13 @@ fn age(args: &[&str]) -> Result<AgeCommand> {
 }
 
 #[test]
-fn serve_listens_for_age_requests_next_to_its_socket_unless_told_where() -> Result<()> {
-    ensure!(serve(&[])?.age_socket.is_none());
-    let args = serve(&["--age-socket", "/tmp/age.sock"])?;
-    ensure!(args.age_socket.as_deref() == Some(Path::new("/tmp/age.sock")));
-    Ok(())
-}
-
-#[test]
 fn age_identities_are_created_listed_and_written_out() -> Result<()> {
+    ensure!(matches!(age(&["new"])?, AgeCommand::New { another: false }));
     ensure!(matches!(
-        age(&["new"])?,
-        AgeCommand::New { another: false, ref socket } if socket.age_socket.is_none()
+        age(&["new", "--another"])?,
+        AgeCommand::New { another: true }
     ));
-    ensure!(matches!(
-        age(&["new", "--another", "--age-socket", "/tmp/age.sock"])?,
-        AgeCommand::New { another: true, ref socket }
-            if socket.age_socket.as_deref() == Some(Path::new("/tmp/age.sock"))
-    ));
-    ensure!(matches!(age(&["list"])?, AgeCommand::List(ref socket) if socket.age_socket.is_none()));
+    ensure!(matches!(age(&["list"])?, AgeCommand::List));
     ensure!(matches!(
         age(&["identity"])?,
         AgeCommand::Identity { ref recipients, any: false, short: false, .. }
@@ -286,14 +266,13 @@ fn batch(args: &[&str]) -> Result<BatchArgs> {
 fn a_batch_runs_a_command_with_whatever_arguments() -> Result<()> {
     let args = batch(&["--", "agenix", "rekey", "-a", "--for", "1h"])?;
     ensure!(args.command == ["agenix", "rekey", "-a", "--for", "1h"]);
-    ensure!(args.lasting.is_none() && args.socket.age_socket.is_none());
+    ensure!(args.lasting.is_none());
     // Without the dashes too, and what follows the command is the command's.
     let args = batch(&["age", "-d", "--for", "x"])?;
     ensure!(args.command == ["age", "-d", "--for", "x"] && args.lasting.is_none());
 
-    let args = batch(&["--for", "5m", "--age-socket", "/tmp/age.sock", "--", "true"])?;
+    let args = batch(&["--for", "5m", "--", "true"])?;
     ensure!(args.lasting == Some(Duration::from_mins(5)));
-    ensure!(args.socket.age_socket.as_deref() == Some(Path::new("/tmp/age.sock")));
     ensure!(args.command == ["true"]);
 
     ensure!(batch(&[]).is_err(), "a batch of nothing");
@@ -396,12 +375,12 @@ fn the_git_signing_key_takes_keys_or_reads_them_from_git() -> Result<()> {
     let Command::GitSigningKey(args) = parsed.command else {
         bail!("not parsed as git-signing-key");
     };
-    ensure!(args.keys.is_empty() && args.socket.socket.is_none());
+    ensure!(args.keys.is_empty());
     let parsed = Cli::try_parse_from([
         "skagent",
         "git-signing-key",
-        "--socket",
-        "/run/skagent.sock",
+        "--instance",
+        "work",
         "SHA256:abc",
         "key::sk-ssh-ed25519@openssh.com AAAA",
     ])?;
@@ -409,6 +388,5 @@ fn the_git_signing_key_takes_keys_or_reads_them_from_git() -> Result<()> {
         bail!("not parsed as git-signing-key");
     };
     ensure!(args.keys == ["SHA256:abc", "key::sk-ssh-ed25519@openssh.com AAAA"]);
-    ensure!(args.socket.socket.as_deref() == Some(Path::new("/run/skagent.sock")));
     Ok(())
 }

@@ -2,10 +2,10 @@
 use super::*;
 
 impl AgentSession {
-    /// Answers `age-unwrap@skagent`. Only a malformed request is an error;
+    /// Answers local `Unwrap`. Only a malformed request is an error;
     /// everything else is a reply that says what happened.
-    pub(super) async fn age_unwrap(&self, details: &[u8]) -> Result<Extension> {
-        let reply = match self.age_peer(Program::Plugin) {
+    pub(super) async fn age_unwrap(&self, details: &[u8]) -> Result<Vec<u8>> {
+        let reply = match self.control_peer(Program::Plugin) {
             Ok(peer) => {
                 let request =
                     UnwrapRequest::decode(details).context("decoding the request to unwrap")?;
@@ -49,10 +49,7 @@ impl AgentSession {
                 UnwrapReply::Refused(Refusal::NotAllowed)
             }
         };
-        Ok(Extension {
-            name: UNWRAP_EXTENSION.to_owned(),
-            details: Unparsed::from(reply.encode()),
-        })
+        Ok(reply.encode())
     }
 
     /// Answers `age-unwrap@skagent` on the ssh-agent socket: for another
@@ -651,7 +648,6 @@ impl AgentSession {
         }))
     }
 }
-
 /// What a security key's answer for an identity opened of a request.
 enum Opened {
     /// One of the file's stanzas: the file key, and what the batch the

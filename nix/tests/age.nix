@@ -32,8 +32,8 @@ let
   common = import ./common.nix { inherit pkgs; };
   pin = "246810";
   socketDir = "/run/skagent-alice";
-  socket = "${socketDir}/agent.sock";
-  ageSocket = "${socketDir}/agent-age.sock";
+  socket = "${socketDir}/skagent/default/ssh.sock";
+  controlSocket = "${socketDir}/skagent/default/control.sock";
   touchFile = "/run/testkey-touch";
   # While this exists, the test key changes a derivation's answer after
   # signing it, as a relay that read it would.
@@ -43,7 +43,7 @@ let
   # What the fake popup was shown; it answers with the PIN in the answer file.
   popupLog = "${socketDir}/log";
   # What alice's commands need to find the agent's socket for age requests.
-  environment = "SKAGENT_AGE_SOCKET=${ageSocket}";
+  environment = "XDG_RUNTIME_DIR=${socketDir}";
 in
 pkgs.testers.runNixOSTest {
   name = "skagent-age";
@@ -138,24 +138,24 @@ pkgs.testers.runNixOSTest {
             " --setenv SKAGENT_TEST_ASKPASS_LOG=${promptLog}"
             " --setenv SKAGENT_TEST_ASKPASS_GATE=${socketDir}/hold-prompt"
             " --setenv SKAGENT_TEST_POPUP_DIR=${socketDir}"
-            " ${package}/bin/skagent serve --no-pairing --no-touch-notification"
-            f" {prompt} --socket ${socket} {' '.join(args)}"
+            " --setenv XDG_RUNTIME_DIR=${socketDir} ${package}/bin/skagent serve --no-pairing --no-touch-notification"
+            f" {prompt} {' '.join(args)}"
         )
         machine.wait_for_file("${socket}")
-        machine.wait_for_file("${ageSocket}")
+        machine.wait_for_file("${controlSocket}")
         retry(lambda _last_try: "machine sleeps (logind)" in journal(unit), timeout_seconds=10)
 
     def stop_agent(unit: str) -> None:
         machine.succeed(f"systemctl stop {unit}")
         machine.wait_until_fails("test -e ${socket}")
-        machine.wait_until_fails("test -e ${ageSocket}")
+        machine.wait_until_fails("test -e ${controlSocket}")
 
     def fresh(stop: str, start: str, popup: bool = False) -> None:
         """A new machine, as far as the agent can tell: nothing remembered, and the key's two identities found by a load."""
         stop_agent(stop)
-        alice_ok("rm -rf ~/.local/state/skagent")
+        alice_ok("rm -rf ~/.local/state/skagent/default")
         start_agent(start, popup=popup)
-        out = alice_ok("skagent load --socket ${socket}")
+        out = alice_ok("skagent load")
         assert "Found 2 age identity(ies)." in out, out
         if popup:
             # The popup that asked for the load's PIN is gone before the next request.
@@ -196,9 +196,9 @@ pkgs.testers.runNixOSTest {
     machine.succeed("echo ${pin} > ${answerFile}")
     start_agent("skagent")
 
-    with subtest("the socket for age requests is private, like the ssh-agent socket"):
-        assert machine.succeed("stat -c '%a %U' ${ageSocket}").strip() == "600 alice"
-        assert "answering age requests" in journal("skagent")
+    with subtest("the control socket is private, like the ssh-agent socket"):
+        assert machine.succeed("stat -c '%a %U' ${controlSocket}").strip() == "600 alice"
+        assert "answering control requests" in journal("skagent")
 
     with subtest("no identity yet: nothing to list, and a file can't be decrypted"):
         status, out = alice("skagent age list")
@@ -227,7 +227,7 @@ pkgs.testers.runNixOSTest {
         assert f"# Recipient: {recipient}\n" in identity, identity
         assert re.search(r"^AGE-PLUGIN-SKAGENT-1[A-Z0-9]+$", identity, re.MULTILINE), identity
         # The same file from the recipient alone, without the agent.
-        assert alice_ok(f"SKAGENT_AGE_SOCKET=/nonexistent skagent age identity {recipient}") == identity
+        assert alice_ok(f"SKAGENT_INSTANCE=absent skagent age identity {recipient}") == identity
 
     with subtest("a successful full export fits stock age's line scanner; larger ones fail before output"):
         # Repeat a valid public recipient to exercise the size limit without
@@ -252,7 +252,7 @@ pkgs.testers.runNixOSTest {
         assert status != 0, out
         assert "holds an age identity already" in journal("skagent")
         # The command says where to look, and nothing about the protocol.
-        assert out.strip().endswith("agent-age.sock refused; its log says why"), out
+        assert out.strip().endswith("the agent refused; its log says why"), out
         # Like a load, creating asks for the PIN afresh; looking takes no touch.
         expect(before, 1, 0, "refusing a second identity")
 
@@ -331,13 +331,13 @@ pkgs.testers.runNixOSTest {
         after = (decrypted_for("decrypt ~/age.age for age"), decrypted_for("decrypt a file for age"))
         assert after == (before[0] + 1, before[1] + 1), (before, after)
 
-    with subtest("skagent list names an identity by its recipient's hash, or in full"):
-        listed = alice_ok("skagent list")
+    with subtest("skagent status names an identity by its recipient's hash, or in full"):
+        listed = alice_ok("skagent status")
         hashed = re.search(r"  age identity:\n +Recipient hash: ([0-9a-f]{32})\n", listed)
         assert hashed and recipient not in listed and "…" not in listed, listed
-        everything = alice_ok("skagent list --all")
+        everything = alice_ok("skagent status --all")
         assert f" Recipient: {recipient}\n" in everything and "Recipient hash" not in everything, everything
-        as_json = json.loads(alice_ok("skagent list --json 2>/dev/null"))
+        as_json = json.loads(alice_ok("skagent status --json 2>/dev/null"))
         identities = [
             identity
             for holder in as_json["security_keys"] + [as_json["unbound"]]
@@ -380,7 +380,7 @@ pkgs.testers.runNixOSTest {
         touched, cancelled = touches(), cancels()
         background("age -d -i ~/id.txt ~/age.age")
         retry(lambda _last_try: touches() == touched + 1, timeout_seconds=10)
-        alice_ok("skagent forget --socket ${socket}")
+        alice_ok("skagent forget")
         status, out = finished()
         assert status != 0 and "the request was cancelled" in out, out
         retry(lambda _last_try: cancels() == cancelled + 1, timeout_seconds=5)
@@ -410,11 +410,11 @@ pkgs.testers.runNixOSTest {
         alice_ok(f"{lock} SSH_AUTH_SOCK=${socket} ssh-add -X")
 
     with subtest("the ssh-agent socket answers no age request, the other socket nothing else"):
-        status, out = alice("SKAGENT_AGE_SOCKET=${socket} age -d -i ~/id.txt ~/age.age")
+        status, out = alice("env -u XDG_RUNTIME_DIR -u SKAGENT_INSTANCE SSH_AUTH_SOCK=${socket} age -d -i ~/id.txt ~/age.age")
         assert status != 0 and "doesn't take age requests on this connection" in out, out
-        status, out = alice("SSH_AUTH_SOCK=${ageSocket} ssh-add -l")
+        status, out = alice("SSH_AUTH_SOCK=${controlSocket} ssh-add -l")
         assert status != 0, out
-        assert "the socket for age requests answers nothing else" in journal("skagent")
+        assert "refusing a control connection" in journal("skagent")
 
     with subtest("only skagent's own plugin is answered"):
         # The same program in another file isn't the plugin next to the agent.
@@ -422,14 +422,14 @@ pkgs.testers.runNixOSTest {
         before = (prompts(), touches())
         status, out = alice("PATH=$HOME/copy:$PATH age -d -i ~/id.txt ~/age.age")
         assert status != 0 and "from-age" not in out, out
-        assert "its program is neither skagent's plugin nor skagent itself" in journal("skagent")
+        assert "refusing a control connection from another program" in journal("skagent")
         expect(before, 0, 0, "a stranger caused a prompt or a touch")
 
     with subtest("an answer changed on its way is refused, and nothing of it is used or kept"):
-        state_file = "~/.local/state/skagent/age.toml"
+        state_file = "~/.local/state/skagent/default/age.toml"
         assert "credential-key = " in alice_ok(f"cat {state_file}")
         # The PIN typed now: one cached from the refused answer would show.
-        alice_ok("skagent forget --socket ${socket}")
+        alice_ok("skagent forget")
         machine.succeed("touch ${tamperFile}")
         before = (prompts(), touches())
         status, out = decrypt("age", "~/age.age")
@@ -474,32 +474,32 @@ pkgs.testers.runNixOSTest {
         alice_ok(f"printf %s {shlex.quote(wrong)} > {state_file}")
         start_agent("skagent")
         before = (prompts(), touches())
-        status, out = alice("skagent load --socket ${socket}")
+        status, out = alice("skagent load")
         assert status != 0, out
         expect(before, 1, 0, "the refused load")
         assert "lists an age credential with another public key" in journal("skagent")
 
         def kept_until(value: object) -> list[object]:
-            """Every pin_kept_until in what skagent list --json says."""
+            """Every pin_kept_until in what skagent status --json says."""
             if isinstance(value, dict):
                 return [v for key, inner in value.items() for v in ([inner] if key == "pin_kept_until" else kept_until(inner))]
             if isinstance(value, list):
                 return [v for inner in value for v in kept_until(inner)]
             return []
 
-        listing = json.loads(alice_ok("skagent list --json 2>/dev/null"))
+        listing = json.loads(alice_ok("skagent status --json 2>/dev/null"))
         kept = kept_until(listing)
         assert kept and all(until is None for until in kept), listing
         assert planted in alice_ok(f"cat {state_file}"), "the known public key was replaced"
 
     with subtest("skagent load finds the identity on a fresh machine and takes its PIN"):
         stop_agent("skagent")
-        alice_ok("rm -rf ~/.local/state/skagent")
+        alice_ok("rm -rf ~/.local/state/skagent/default")
         start_agent("skagent")
         status, out = alice("skagent age list")
         assert status == 0 and "No age identities known" in out, out
         before = (prompts(), touches())
-        out = alice_ok("skagent load --socket ${socket}")
+        out = alice_ok("skagent load")
         assert "Loaded 0 resident SSH key(s)." in out and "Found 1 age identity(ies)." in out, out
         expect(before, 1, 0, "loading")
         # Known, but its recipient isn't derived on this machine yet.
@@ -547,9 +547,9 @@ pkgs.testers.runNixOSTest {
         # first line costs a touch to find out, the agent's own the one that
         # decrypts.
         stop_agent("skagent")
-        alice_ok("rm -rf ~/.local/state/skagent")
+        alice_ok("rm -rf ~/.local/state/skagent/default")
         start_agent("skagent")
-        assert "Found 1 age identity(ies)." in alice_ok("skagent load --socket ${socket}")
+        assert "Found 1 age identity(ies)." in alice_ok("skagent load")
         status, out, taken = touched_as_asked("age -d -i ~/everyone.txt ~/both.age")
         assert (status, out.strip().splitlines()[-1], taken) == (0, "for-both", 2), (out, taken)
         assert alice_ok("skagent age list").strip() == recipient

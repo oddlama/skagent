@@ -22,10 +22,10 @@ let
   common = import ./common.nix { inherit pkgs; };
   pin = "246810";
   dir = "/run/skagent-alice";
-  socket = "${dir}/agent.sock";
+  socket = "${dir}/skagent/default/ssh.sock";
   popupLog = "${dir}/log";
   # Where alice's git finds the agent, for the key and for the signature.
-  environment = "SKAGENT_SOCKET=${socket} SSH_AUTH_SOCK=${socket}";
+  environment = "XDG_RUNTIME_DIR=${dir} SSH_AUTH_SOCK=${socket}";
 in
 pkgs.testers.runNixOSTest {
   name = "skagent-git-signing";
@@ -128,7 +128,7 @@ pkgs.testers.runNixOSTest {
         )
         machine.succeed(
             "systemd-run --unit skagent --uid alice --setenv SKAGENT_TEST_POPUP_DIR=${dir}"
-            " ${package}/bin/skagent serve --no-pairing --log skagent=debug --socket ${socket}"
+            " --setenv XDG_RUNTIME_DIR=${dir} ${package}/bin/skagent serve --no-pairing --log skagent=debug"
             " --config ${dir}/config.toml --plug-in-timeout 20s"
             " --popup /run/current-system/sw/bin/fake-popup"
         )

@@ -21,9 +21,12 @@ let
   pinentryChosen =
     options.services.skagent.pinentry.package.highestPrio < (lib.mkOptionDefault null).priority;
 
-  socketName = "skagent.sock";
-  ageSocketName = "skagent-age.sock";
-  sockets = [ "skagent.socket" ] ++ lib.optional cfg.age.enable "skagent-age.socket";
+  socketName = "skagent/${cfg.instance}/ssh.sock";
+  controlSocketName = "skagent/${cfg.instance}/control.sock";
+  sockets = [
+    "skagent.socket"
+    "skagent-control.socket"
+  ];
   exe = lib.getExe cfg.package;
 
   duration = types.strMatching "0|[0-9]+[smh]";
@@ -197,12 +200,21 @@ let
         (lib.getExe cfg.pinentry.package)
       ]
   )
+  ++ [
+    "--instance"
+    cfg.instance
+  ]
   ++ cfg.extraArgs;
 in
 {
   options.services.skagent = {
     enable = lib.mkEnableOption "skagent, an ssh-agent for FIDO2 security keys that caches the PIN and still requires a touch per signature";
 
+    instance = mkOption {
+      type = types.strMatching "[a-zA-Z0-9_][a-zA-Z0-9_-]{0,31}";
+      default = "default";
+      description = "The instance whose sockets and inventory to use.";
+    };
     knownHosts = mkOption {
       type = types.listOf types.str;
       default = [ ];
@@ -622,8 +634,8 @@ in
       type = types.bool;
       default = true;
       description = ''
-        Answer requests about age identities on a socket of their own,
-        {file}`$XDG_RUNTIME_DIR/skagent-age.sock`: `skagent age` creates and
+        Enable age discovery and operations on the local control socket.
+        SSH management remains available either way: `skagent age` creates and
         lists identities on security keys, and `age-plugin-skagent` (in the
         same package) decrypts age files with them. The socket answers these
         two programs only.
@@ -660,7 +672,7 @@ in
         Point {env}`SSH_AUTH_SOCK` at skagent in shells, systemd and D-Bus
         activation, unless it comes from agent forwarding. Switch it off to
         use skagent only for some hosts, with `IdentityAgent
-        ~/.../skagent.sock` in {file}`ssh_config`.
+        ~/.../skagent/default/ssh.sock` in {file}`ssh_config`.
       '';
     };
 
@@ -713,6 +725,8 @@ in
     # The file `serve` gets, also where `check-config` and the preview look.
     xdg.configFile."skagent/config.toml".source = configFile;
 
+    home.sessionVariables.SKAGENT_INSTANCE = cfg.instance;
+    systemd.user.sessionVariables.SKAGENT_INSTANCE = cfg.instance;
     sshAuthSock = lib.mkIf cfg.setSshAuthSock {
       enable = true;
       initialization = {
@@ -727,6 +741,7 @@ in
       Unit.Description = "skagent socket (ssh-agent for FIDO2 security keys)";
       Socket = {
         ListenStream = "%t/${socketName}";
+        FileDescriptorName = "ssh";
         SocketMode = "0600";
         DirectoryMode = "0700";
         Service = "skagent.service";
@@ -736,11 +751,11 @@ in
 
     # Passed to the same agent, under the name it knows it by. Either socket's
     # first client starts the agent, with both.
-    systemd.user.sockets.skagent-age = lib.mkIf cfg.age.enable {
-      Unit.Description = "skagent socket for age requests";
+    systemd.user.sockets.skagent-control = {
+      Unit.Description = "skagent local control socket";
       Socket = {
-        ListenStream = "%t/${ageSocketName}";
-        FileDescriptorName = "age";
+        ListenStream = "%t/${controlSocketName}";
+        FileDescriptorName = "control";
         SocketMode = "0600";
         DirectoryMode = "0700";
         Service = "skagent.service";
@@ -778,9 +793,9 @@ in
     systemd.user.services.skagent-load = lib.mkIf cfg.loadAtLogin {
       Unit = {
         Description = "Load the resident SSH keys of a security key into skagent";
-        Requires = [ "skagent.socket" ];
+        Requires = [ "skagent-control.socket" ];
         After = [
-          "skagent.socket"
+          "skagent-control.socket"
           "graphical-session.target"
         ];
         PartOf = [ "graphical-session.target" ];
@@ -788,7 +803,7 @@ in
       Service = {
         Type = "oneshot";
         # Logging in without a security key plugged in is no failure.
-        ExecStart = "${exe} load --if-connected";
+        ExecStart = "${exe} load --instance ${cfg.instance} --if-connected";
         # Touch selection (several keys), the PIN prompt and waiting for a
         # busy agent each have their own, shorter limits.
         TimeoutStartSec = "5min";

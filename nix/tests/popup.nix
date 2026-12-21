@@ -15,7 +15,7 @@
 # serial, pairing on the first signature (an extra touch), the pairing found
 # without a touch by a fresh agent, a security key without a serial named by
 # its pairing (the name the log gives) on every state after a restart,
-# `skagent list` as text and as JSON (and refused on the ssh-agent socket), a
+# `skagent status` as text and as JSON (and refused on the ssh-agent socket), a
 # key claiming the paired serial refused and the real one used next to it,
 # bindings remembered across an agent restart, the failure reasons for a key
 # the only security key doesn't hold and for one unplugged while its PIN is
@@ -40,7 +40,7 @@ let
   common = import ./common.nix { inherit pkgs; };
   pin = "246810";
   dir = "/run/skagent-alice";
-  socket = "${dir}/agent.sock";
+  socket = "${dir}/skagent/default/ssh.sock";
   touchFile = "/run/testkey-touch";
   otherTouchFile = "/run/testkey-other-touch";
   # While these exist, the test keys are unplugged (skagent-testkey --unplugged-file).
@@ -50,7 +50,7 @@ let
   agent =
     unit: popup:
     "systemd-run --unit ${unit} --uid alice --setenv SKAGENT_TEST_POPUP_DIR=${dir}"
-    + " ${package}/bin/skagent serve --log skagent=debug --socket ${socket}"
+    + " --setenv XDG_RUNTIME_DIR=${dir} ${package}/bin/skagent serve --log skagent=debug"
     + " --config ${dir}/config.toml --plug-in-timeout 20s --popup ${popup}";
 in
 pkgs.testers.runNixOSTest {
@@ -205,7 +205,7 @@ pkgs.testers.runNixOSTest {
         assert (finding["key"], finding["request"]) == (pin_state["key"], pin_state["request"]), finding
         assert pair_state["security_key"] == desk, pair_state
         assert 'operation="makeCredential" rp_id="skagent:pairing"' in journal("testkey")
-        remembered = alice_ok("cat ~/.local/state/skagent/bindings.toml")
+        remembered = alice_ok("cat ~/.local/state/skagent/default/bindings.toml")
         assert "serial = 12345678" in remembered and "pairing-key = " in remembered, remembered
         pairing_key = next(line for line in remembered.splitlines() if line.startswith("pairing-key"))
         assert pin_state["key"] == {
@@ -274,7 +274,7 @@ pkgs.testers.runNixOSTest {
         assert popup_log()[mark:].count("start") == 1
 
     with subtest("a wrong PIN is asked for again in the same popup"):
-        alice_ok("skagent forget --socket ${socket}")
+        alice_ok("XDG_RUNTIME_DIR=${dir} skagent forget")
         alice_ok("echo 000000 > ${dir}/answers")
         mark = len(popup_log())
         touch()
@@ -287,7 +287,7 @@ pkgs.testers.runNixOSTest {
         assert "pin retries: 8" in tries(), "the right PIN didn't reset the counter"
 
     with subtest("three wrong PINs in a row: the popup waits for the key to be unplugged and plugged back in, then asks again"):
-        alice_ok("skagent forget --socket ${socket}")
+        alice_ok("XDG_RUNTIME_DIR=${dir} skagent forget")
         alice_ok("printf '000000\\n000000\\n000000\\n' > ${dir}/answers")
         mark = len(popup_log())
         touch()
@@ -315,7 +315,7 @@ pkgs.testers.runNixOSTest {
         assert "pin retries: 8" in tries(), "the right PIN didn't reset the counter"
 
     with subtest("cancelling the PIN prompt sends no PIN and shows no result"):
-        alice_ok("skagent forget --socket ${socket}")
+        alice_ok("XDG_RUNTIME_DIR=${dir} skagent forget")
         alice_ok("touch ${dir}/cancel-pin")
         mark = len(popup_log())
         status, out = sign()
@@ -525,9 +525,9 @@ pkgs.testers.runNixOSTest {
         assert names(mark) == ["finding", "no-key"], names(mark)
 
     with subtest("which YubiKey holds a key is remembered across agent restarts"):
-        remembered = alice_ok("cat ~/.local/state/skagent/bindings.toml")
+        remembered = alice_ok("cat ~/.local/state/skagent/default/bindings.toml")
         assert "serial = 12345678" in remembered, remembered
-        assert alice_ok("stat -c %a ~/.local/state/skagent/bindings.toml").strip() == "600"
+        assert alice_ok("stat -c %a ~/.local/state/skagent/default/bindings.toml").strip() == "600"
         machine.succeed("systemctl stop skagent")
         machine.wait_until_fails("test -e ${socket}")
         machine.succeed("${agent "skagent" "/run/current-system/sw/bin/fake-popup"}")
@@ -548,7 +548,7 @@ pkgs.testers.runNixOSTest {
         # A fresh agent remembering nothing stands in for another machine.
         machine.succeed("systemctl stop skagent")
         machine.wait_until_fails("test -e ${socket}")
-        alice_ok("rm ~/.local/state/skagent/bindings.toml")
+        alice_ok("rm ~/.local/state/skagent/default/bindings.toml")
         machine.succeed("${agent "skagent" "/run/current-system/sw/bin/fake-popup"}")
         machine.wait_for_file("${socket}")
         alice_ok("SSH_AUTH_SOCK=${socket} ssh-add ~/id_sk")
@@ -562,7 +562,7 @@ pkgs.testers.runNixOSTest {
         assert touches() == requested + 1, "paired with a touch again"
         assert "found skagent's pairing on the security key" in journal("skagent")
         # The same credential, found rather than replaced.
-        assert pairing_key in alice_ok("cat ~/.local/state/skagent/bindings.toml")
+        assert pairing_key in alice_ok("cat ~/.local/state/skagent/default/bindings.toml")
         plug_in("other key", "${otherUnpluggedFile}")
 
     with subtest("a key claiming the paired YubiKey's serial is told apart by the pairing"):
@@ -700,13 +700,13 @@ pkgs.testers.runNixOSTest {
         machine.succeed("rm -f ${otherUnpluggedFile} ${otherTouchFile}")
         plug_in("popup key", "${unpluggedFile}")
 
-    with subtest("skagent list shows the keys under their security keys"):
+    with subtest("skagent status shows the keys under their security keys"):
         # The desk key plugged in, its PIN cached by a signature; the travel
         # key gone, named by its pairing; a key never used, apart.
         touch()
         sign_ok()
         closed()
-        listed = alice_ok("skagent list --age-socket ${dir}/agent-age.sock")
+        listed = alice_ok("XDG_RUNTIME_DIR=${dir} skagent status")
         # One space for each run of them: lining up is the unit tests' part.
         flat = re.sub(r" +", " ", listed)
         # Named in the configuration, without an emoji of its own.
@@ -717,7 +717,7 @@ pkgs.testers.runNixOSTest {
         assert "Not on a known security key yet:" in listed and " 🔑 other:\n" in flat, listed
         assert "\x1b" not in listed, "colored, though not on a terminal"
         assert "…" not in listed and " · " not in listed, listed
-        as_json = json.loads(alice_ok("skagent list --age-socket ${dir}/agent-age.sock --json 2>/dev/null"))
+        as_json = json.loads(alice_ok("XDG_RUNTIME_DIR=${dir} skagent status --json 2>/dev/null"))
         by_name = {security_key["name"]: security_key for security_key in as_json["security_keys"]}
         desk_key, travel_key = by_name["Desk 5C NFC"], by_name["Travel key"]
         assert desk_key["serial"] == 12345678 and desk_key["plugged_in"], desk_key
@@ -726,12 +726,13 @@ pkgs.testers.runNixOSTest {
         assert travel_key["pairing"] == pairing and not travel_key["plugged_in"], travel_key
         assert [key["label"] for key in travel_key["ssh_keys"]] == ["travel"], travel_key
         assert "other" in [key["label"] for key in as_json["unbound"]["ssh_keys"]], as_json
-        # Asked over the ssh-agent socket, by a forwarded agent say: nothing.
-        status, out = alice("skagent list --age-socket ${socket}")
+        # An SSH endpoint cannot answer a control operation.
+        alice_ok("mkdir -p ${dir}/skagent/ssh-only; ln -s ${socket} ${dir}/skagent/ssh-only/control.sock")
+        status, out = alice("XDG_RUNTIME_DIR=${dir} skagent status --instance ssh-only")
         assert status != 0, out
 
     with subtest("a security key unplugged while its PIN is asked for fails as unplugged"):
-        alice_ok("skagent forget --socket ${socket}")
+        alice_ok("XDG_RUNTIME_DIR=${dir} skagent forget")
         alice_ok("touch ${dir}/hold-pin")
         mark = len(popup_log())
         start_sign("unplugged")

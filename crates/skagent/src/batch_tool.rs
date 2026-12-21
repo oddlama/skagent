@@ -12,6 +12,7 @@
 //! recognizes it by its executable, and sets no limits, because the command
 //! would inherit them.
 
+use skagent_control::Instance;
 use std::ffi::OsString;
 use std::io::{self, Write as _};
 use std::path::Path;
@@ -26,10 +27,6 @@ use skagent_control::batch::MAX_COMMAND_BYTES;
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::{client, output};
-
-/// The environment variable that tells skagent's programs where the agent
-/// listens for age requests.
-pub const AGE_SOCKET_VARIABLE: &str = "SKAGENT_AGE_SOCKET";
 
 /// Exit code if the command can't be run, like `env` and shells have it.
 const CANNOT_RUN: u8 = 126;
@@ -69,7 +66,7 @@ pub fn exit_code(code: Option<i32>, signal: Option<i32>) -> u8 {
     u8::try_from(code & 0xff).unwrap_or(1)
 }
 
-/// Runs `command` in a batch of the agent listening at `socket`, lasting
+/// Runs `command` in a batch of the agent listening for `instance`, lasting
 /// `lasting` at most (`None`: as long as the agent allows), decrypting
 /// `files` and making `signatures` at most (`None`: no number), and returns
 /// the command's exit code.
@@ -80,12 +77,14 @@ pub fn exit_code(code: Option<i32>, signal: Option<i32>) -> u8 {
 /// the command can't be waited for. A command that can't be run is no
 /// error: the tool says so and exits like `env` does.
 pub async fn run(
-    socket: &Path,
+    instance: &Instance,
     lasting: Option<Duration>,
     files: Option<u32>,
     signatures: Option<u32>,
     command: &[OsString],
 ) -> Result<ExitCode> {
+    let sockets = instance.sockets(std::env::var_os("XDG_RUNTIME_DIR").as_deref())?;
+    let socket = &sockets.control;
     let (program, arguments) = command.split_first().context("no command to run")?;
     set_child_subreaper(Some(getpid()))
         .context("becoming a child subreaper (prctl PR_SET_CHILD_SUBREAPER)")?;
@@ -108,7 +107,8 @@ pub async fn run(
     let child = Command::new(program)
         .args(arguments)
         // The agent this batch is with, whatever the command would find.
-        .env(AGE_SOCKET_VARIABLE, socket)
+        .env("SKAGENT_INSTANCE", instance.name())
+        .env("SSH_AUTH_SOCK", sockets.ssh)
         .spawn();
     let child = match child {
         Ok(child) => child,

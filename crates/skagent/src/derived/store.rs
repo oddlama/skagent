@@ -11,7 +11,6 @@ use skagent_fido::{AGE_PUBLIC_KEY_BYTES, SSH_DERIVED_RP_ID, SshCredential};
 use ssh_agent_lib::proto::{Identity, PublicCredential};
 use ssh_agent_lib::ssh_key::public::KeyData;
 use ssh_agent_lib::ssh_key::{HashAlg, PublicKey};
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 /// The file's name in `$XDG_STATE_HOME/skagent`.
@@ -883,16 +882,6 @@ pub fn listed_credential(
         );
     }
     Ok(found)
-}
-
-/// Where derived keys are remembered: `$XDG_STATE_HOME/skagent/ssh.toml`,
-/// else `$HOME/.local/state/…`.
-///
-/// # Errors
-///
-/// Returns an error if neither variable gives an absolute path.
-pub fn default_ssh_path(xdg_state_home: Option<&OsStr>, home: Option<&OsStr>) -> Result<PathBuf> {
-    state_files::state_path(DEFAULT_SSH_NAME, xdg_state_home, home)
 }
 
 #[derive(Debug, Deserialize, Serialize)]

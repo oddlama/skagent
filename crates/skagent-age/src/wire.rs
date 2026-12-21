@@ -1,6 +1,6 @@
 //! The messages between the agent and those who ask it about age
-//! identities: its plugin and its own command line. They are extensions of
-//! the ssh-agent protocol, so agent forwarding carries them.
+//! identities: its plugin and its own command line. Only the unwrap operation can
+//! also travel over SSH as a forwarded agent extension.
 //!
 //! Everything is decoded strictly: a version first, exact lengths, nothing
 //! trailing. No message carries a PIN or a long-term secret; a reply to
@@ -16,18 +16,6 @@ use crate::stanza::{STANZA_BYTES, Stanza};
 /// Unwraps the file key of one file: an [`UnwrapRequest`], answered with an
 /// [`UnwrapReply`].
 pub const UNWRAP_EXTENSION: &str = "age-unwrap@skagent";
-
-/// Creates an age identity on a security key: [`new_request`], answered
-/// with a [`NewReply`].
-pub const NEW_EXTENSION: &str = "age-new@skagent";
-
-/// Lists the age identities the agent knows: [`simple_request`], answered
-/// with a [`ListReply`].
-pub const LIST_EXTENSION: &str = "age-list@skagent";
-
-/// Starts a batch: a `BatchRequest`, answered with a `BatchReply`. The
-/// batch lasts as long as the connection it was asked for on.
-pub const BATCH_EXTENSION: &str = "age-batch@skagent";
 
 /// The version every message starts with.
 const VERSION: u8 = 1;
@@ -350,7 +338,7 @@ impl UnwrapReply {
     }
 }
 
-/// What the agent answers to [`NEW_EXTENSION`]: the new identity's
+/// What the agent answers to [`new_request`]: the new identity's
 /// recipient, and whether it was one the security key held already.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewReply {
@@ -404,7 +392,7 @@ impl NewReply {
     }
 }
 
-/// What the agent answers to [`LIST_EXTENSION`]: the identities it knows.
+/// What the agent answers to a local list request: the identities it knows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListReply {
     /// One entry per identity: its recipient, once the agent derived it on

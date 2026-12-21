@@ -7,7 +7,7 @@ use std::os::unix::net::UnixListener;
 
 use anyhow::{Context as _, Result, ensure};
 use skagent::client::{any_of_identity_file, identity_file};
-use skagent::serve::{AGE_SOCKET_NAME, Activated};
+use skagent::serve::Activated;
 use skagent_age::{Identity, Seed};
 use skagent_fds::Passed;
 
@@ -94,62 +94,30 @@ fn passed(directory: &tempfile::TempDir, file: &str, name: Option<&str>) -> Resu
 }
 
 #[test]
-fn the_socket_named_age_is_for_age_requests_and_any_other_is_the_ssh_agents() -> Result<()> {
-    let directory = tempfile::tempdir()?;
-    ensure!(AGE_SOCKET_NAME == "age");
-    let none = Activated::from_passed(Vec::new())?;
-    ensure!(none.ssh.is_none() && none.age.is_none());
-
-    for name in [None, Some("skagent.socket"), Some("ssh")] {
-        let one = Activated::from_passed(vec![passed(&directory, "one.sock", name)?])?;
-        ensure!(one.ssh.is_some() && one.age.is_none(), "{name:?}");
-        std::fs::remove_file(directory.path().join("one.sock"))?;
+fn activation_needs_a_matched_pair_in_either_order() -> Result<()> {
+    for (first, second) in [("control", "ssh"), ("ssh", "control")] {
+        let dir = tempfile::tempdir()?;
+        let sockets = Activated::from_passed(vec![
+            passed(&dir, first, Some(first))?,
+            passed(&dir, second, Some(second))?,
+        ])?;
+        for (name, listener) in [("ssh", sockets.ssh), ("control", sockets.control)] {
+            ensure!(
+                listener.context("listener")?.local_addr()?.as_pathname()
+                    == Some(dir.path().join(name).as_path())
+            );
+        }
     }
-
-    // In either order.
-    for order in [[Some("skagent.socket"), Some("age")], [Some("age"), None]] {
-        let sockets = vec![
-            passed(&directory, "first.sock", *order.first().context("first")?)?,
-            passed(&directory, "second.sock", *order.get(1).context("second")?)?,
-        ];
-        let both = Activated::from_passed(sockets)?;
-        let age = both.age.context("no socket for age requests")?;
-        let expected = if order.first() == Some(&Some("age")) {
-            "first.sock"
-        } else {
-            "second.sock"
-        };
-        ensure!(age.local_addr()?.as_pathname() == Some(directory.path().join(expected).as_path()));
-        ensure!(both.ssh.is_some());
-        std::fs::remove_file(directory.path().join("first.sock"))?;
-        std::fs::remove_file(directory.path().join("second.sock"))?;
+    for name in [None, Some("age"), Some("ssh"), Some("control")] {
+        let dir = tempfile::tempdir()?;
+        ensure!(Activated::from_passed(vec![passed(&dir, "first", name)?]).is_err());
+        ensure!(
+            Activated::from_passed(vec![
+                passed(&dir, "left", name)?,
+                passed(&dir, "right", name)?
+            ])
+            .is_err()
+        );
     }
-    Ok(())
-}
-
-#[test]
-fn two_sockets_of_one_kind_or_age_alone_are_refused() -> Result<()> {
-    let directory = tempfile::tempdir()?;
-    let two_ssh = vec![
-        passed(&directory, "a.sock", Some("skagent.socket"))?,
-        passed(&directory, "b.sock", None)?,
-    ];
-    ensure!(
-        Activated::from_passed(two_ssh).is_err(),
-        "two ssh-agent sockets"
-    );
-    let two_age = vec![
-        passed(&directory, "c.sock", Some("age"))?,
-        passed(&directory, "d.sock", Some("age"))?,
-    ];
-    ensure!(
-        Activated::from_passed(two_age).is_err(),
-        "two sockets for age requests"
-    );
-    let alone = vec![passed(&directory, "e.sock", Some("age"))?];
-    ensure!(
-        Activated::from_passed(alone).is_err(),
-        "no ssh-agent socket"
-    );
     Ok(())
 }

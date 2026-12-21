@@ -38,8 +38,8 @@ let
   common = import ./common.nix { inherit pkgs; };
   pin = "246810";
   socketDir = "/run/skagent-alice";
-  socket = "${socketDir}/agent.sock";
-  ageSocket = "${socketDir}/agent-age.sock";
+  socket = "${socketDir}/skagent/default/ssh.sock";
+  controlSocket = "${socketDir}/skagent/default/control.sock";
   touchFile = "/run/testkey-touch";
   answerFile = "${socketDir}/pin";
   promptLog = "${socketDir}/prompts";
@@ -47,7 +47,7 @@ let
   # the other.
   keyState = "/var/lib/testkey/key.cbor";
   # What alice's commands need to find the agent.
-  environment = "SKAGENT_AGE_SOCKET=${ageSocket} SSH_AUTH_SOCK=${socket}";
+  environment = "XDG_RUNTIME_DIR=${socketDir} SSH_AUTH_SOCK=${socket}";
   machine = {
     imports = [ common.virtualKeyMachine ];
     environment.systemPackages = [
@@ -161,10 +161,10 @@ pkgs.testers.runNixOSTest {
             " --setenv SKAGENT_TEST_ANSWER_FILE=${answerFile}"
             " --setenv SKAGENT_TEST_ASKPASS_LOG=${promptLog}"
             " --setenv SKAGENT_TEST_POPUP_DIR=${socketDir}"
-            f" ${package}/bin/skagent serve --no-pairing --no-touch-notification {prompt} --socket ${socket}{bound}"
+            f" --setenv XDG_RUNTIME_DIR=${socketDir} ${package}/bin/skagent serve --no-pairing --no-touch-notification {prompt}{bound}"
         )
         m.wait_for_file("${socket}")
-        m.wait_for_file("${ageSocket}")
+        m.wait_for_file("${controlSocket}")
         retry(lambda _last_try: "machine sleeps (logind)" in journal(m, unit), timeout_seconds=10)
 
     def stop_agent(m: BaseMachine, unit: str) -> None:
@@ -264,7 +264,7 @@ pkgs.testers.runNixOSTest {
         assert "tss_esapi" not in journal(here, "skagent"), journal(here, "skagent")
 
     with subtest("an unlocked per-host key holds its seed, and signs logins without a touch"):
-        alice_ok(here, "skagent forget --socket ${socket}")
+        alice_ok(here, "skagent forget")
         before = counts(here)
         logged_in(here, "held.pub")
         assert counts(here) == (before[0] + 1, before[1] + 1), (before, counts(here))
@@ -293,11 +293,11 @@ pkgs.testers.runNixOSTest {
         alice_ok(here, f"echo {shlex.quote(any_boot[0])} > ~/anyboot.pub && cat ~/anyboot.pub >> ~/.ssh/authorized_keys")
         # Both PCR-bound keys are remembered with the boot state they were
         # made in, the one of any boot without.
-        remembered = alice_ok(here, "cat ~/.local/state/skagent/ssh.toml")
+        remembered = alice_ok(here, "cat ~/.local/state/skagent/default/ssh.toml")
         assert remembered.count("boot-state = ") == 2, remembered
 
     with subtest("in another boot state a key bound to it is refused before anything is asked"):
-        alice_ok(here, "skagent forget --socket ${socket}")
+        alice_ok(here, "skagent forget")
         another_boot(here)
         before = counts(here)
         status, out = alice(here, login_command("host.pub"))
@@ -322,10 +322,10 @@ pkgs.testers.runNixOSTest {
         assert "TPM access: allowed" in observed and "Secure Boot: unknown" in observed, observed
         assert observed.count("test PCR (not compared)") == 2 and "any boot" in observed, observed
         assert "portable" not in observed and counts(here) == before, observed
-        assert alice_ok(here, "cat ~/.local/state/skagent/ssh.toml") == remembered
+        assert alice_ok(here, "cat ~/.local/state/skagent/default/ssh.toml") == remembered
 
     with subtest("missing EFI data prevents creation and fresh recovery, without recommending any boot"):
-        state = "~/.local/state/skagent/ssh.toml"
+        state = "~/.local/state/skagent/default/ssh.toml"
         alice_ok(here, f"mv {state} ~/original.toml")
         start_agent(here, "skagent-no-override", test_pcr=False)
         units["here"].append("skagent-no-override")
@@ -403,7 +403,7 @@ pkgs.testers.runNixOSTest {
         here.succeed("touch ${touchFile}")
         out = here.succeed(
             "systemd-run --quiet --pipe --wait --uid=alice -p BindReadOnlyPaths=/run/firmware:/sys/firmware"
-            " --setenv SKAGENT_AGE_SOCKET=${ageSocket}"
+            " --setenv XDG_RUNTIME_DIR=${socketDir}"
             f" /run/current-system/sw/bin/pty-keys {keys.replace('wizard-any-boot', 'wizard-bound')}"
             " -- /run/current-system/sw/bin/skagent new"
         )

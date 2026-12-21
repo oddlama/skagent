@@ -48,7 +48,7 @@ let
   # Three plug changes and their journal reads have to fit in one wait,
   # including when the build host is also compiling Rust.
   waitSeconds = 12;
-  socket = "${dir}/agent.sock";
+  socket = "${dir}/skagent/default/ssh.sock";
   # While /run/<key>-unplugged exists, that key is unplugged; this one is
   # named before the agent runs, the others through `unplug` and `plug_in`.
   otherUnplugged = "/run/other-unplugged";
@@ -294,7 +294,7 @@ pkgs.testers.runNixOSTest {
         )
         machine.succeed(
             "systemd-run --unit skagent --uid alice --setenv SKAGENT_TEST_POPUP_DIR=${dir}"
-            " ${package}/bin/skagent serve --log skagent=debug --socket ${socket}"
+            " --setenv XDG_RUNTIME_DIR=${dir} ${package}/bin/skagent serve --log skagent=debug"
             " --config ${dir}/config.toml --no-pairing --plug-in-timeout ${toString waitSeconds}s"
             " --popup /run/current-system/sw/bin/fake-popup"
         )
@@ -321,13 +321,13 @@ pkgs.testers.runNixOSTest {
             wait_shown(since, "touch")
             touch("desk")
             finished(unit, since)
-        bound = alice_ok("cat ~/.local/state/skagent/bindings.toml")
+        bound = alice_ok("cat ~/.local/state/skagent/default/bindings.toml")
         assert bound.count("serial = 12345678") == 2 and bound.count("serial = 87654321") == 1, bound
         # A derived key on the desk key: the PIN, and two touches.
         since = mark()
         alice_ok("rm -f ~/derived.out")
         machine.succeed(
-            "systemd-run --unit make-derived --uid alice --setenv SKAGENT_AGE_SOCKET=${dir}/agent-age.sock"
+            "systemd-run --unit make-derived --uid alice --setenv XDG_RUNTIME_DIR=${dir}"
             " --setenv HOME=/home/alice ${pkgs.bash}/bin/bash -c"
             " '${package}/bin/skagent ssh new --create-credential --comment derived > /home/alice/derived.out'"
         )
@@ -434,7 +434,7 @@ pkgs.testers.runNixOSTest {
         plug_in("desk")
 
     with subtest("unplugged while its PIN is asked for: the prompt ends at once, and no PIN goes anywhere"):
-        alice_ok("skagent forget --socket ${socket}")
+        alice_ok("XDG_RUNTIME_DIR=${dir} skagent forget")
         alice_ok("touch ${dir}/hold-pin")
         no_popup()
         since = mark()

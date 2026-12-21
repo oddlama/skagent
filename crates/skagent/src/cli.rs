@@ -12,6 +12,15 @@ use skagent_core::pin_cache::{KeyPinPolicy, KeySelector};
 #[derive(Debug, Parser)]
 #[command(name = "skagent", version, about)]
 pub struct Cli {
+    /// Local agent instance (also selects the state directory).
+    #[arg(
+        long,
+        global = true,
+        env = "SKAGENT_INSTANCE",
+        default_value = "default"
+    )]
+    pub instance: skagent_control::Instance,
+
     /// Log filter in `tracing` env-filter syntax, e.g. `info` or `skagent=debug`.
     ///
     /// Debug and trace output of the ssh-agent protocol library is always
@@ -38,7 +47,7 @@ pub enum Command {
     Serve(ServeArgs),
     /// Drop all cached PINs of a running agent; the keys stay loaded. Meant
     /// for screen lockers, e.g. `swayidle lock 'skagent forget; swaylock'`.
-    Forget(SocketArgs),
+    Forget,
     /// Load resident Ed25519 SSH keys from one security key. With multiple
     /// devices, touch the one to load. The running agent asks for its PIN.
     Load(LoadArgs),
@@ -48,7 +57,7 @@ pub enum Command {
     /// Make an SSH key or an age identity, asked step by step on a terminal:
     /// the same as `skagent ssh new` and `skagent age new` without knowing
     /// their options. It ends with the command that does the same.
-    New(AgeSocketArgs),
+    New,
     /// age identities: keys on security keys that decrypt age files. Files
     /// are encrypted to an identity's recipient with stock age, and decrypted
     /// through `age-plugin-skagent`, which asks the running agent.
@@ -74,16 +83,12 @@ pub enum Command {
     /// `[security-keys.…]` in the configuration takes), whether it is
     /// plugged in, and for each key whether its PIN is cached and for how
     /// long.
-    List(ListArgs),
+    Status(StatusArgs),
 }
 
-/// Arguments of `skagent list`.
+/// Arguments of `skagent status`.
 #[derive(Debug, Args)]
-pub struct ListArgs {
-    /// Where the agent listens for age requests, which `skagent list` asks.
-    #[command(flatten)]
-    pub socket: AgeSocketArgs,
-
+pub struct StatusArgs {
     /// Print age identities by their whole recipients, about 2000
     /// characters each, rather than by their hashes.
     #[arg(long)]
@@ -98,10 +103,6 @@ pub struct ListArgs {
 /// Arguments of `skagent git-signing-key`.
 #[derive(Debug, Args)]
 pub struct GitSigningKeyArgs {
-    /// Where the agent listens.
-    #[command(flatten)]
-    pub socket: SocketArgs,
-
     /// The keys to choose from, in order: `key::<public key>`, a public key,
     /// a fingerprint (`SHA256:…`) or a `.pub` file. Without them, the values
     /// of `skagent.signingKey` in git's configuration.
@@ -112,10 +113,6 @@ pub struct GitSigningKeyArgs {
 /// Arguments of `skagent batch`.
 #[derive(Debug, Args)]
 pub struct BatchArgs {
-    /// Where the agent listens for age requests.
-    #[command(flatten)]
-    pub socket: AgeSocketArgs,
-
     /// How long the batch lasts at most, e.g. `5m`. Never longer than the
     /// agent allows (`skagent serve --batch-lifetime`), which is also what
     /// it lasts without this.
@@ -170,18 +167,7 @@ pub enum SshCommand {
     /// line, for `authorized_keys`. Portable unless one of the two host
     /// options is named. The agent asks for the PIN and the security key
     /// needs a touch. Keep the complete line, including its comment.
-    // Otherwise clap's spelling correction suggests --host-any-boot for
-    // the old --host, silently dropping the policy the user meant.
-    #[command(arg(clap::Arg::new("host").long("host").hide(true)
-        .action(clap::ArgAction::SetTrue)
-        .value_parser(clap::builder::UnknownArgumentValueParser::suggest(
-            "--host was renamed to --host-secure-boot (same PCR 7 policy)"
-        ))))]
     New {
-        /// Where the agent listens for skagent's own programs.
-        #[command(flatten)]
-        socket: AgeSocketArgs,
-
         /// A comment of yours, after the descriptor.
         #[arg(long)]
         comment: Option<String>,
@@ -231,20 +217,12 @@ pub enum SshCommand {
     /// descriptor. A descriptor alone works for a portable key or one
     /// already recorded here (including in the configuration).
     Recover {
-        /// Where the agent listens for skagent's own programs.
-        #[command(flatten)]
-        socket: AgeSocketArgs,
-
         /// `skagent:v1:…`, or the key's public key line.
         key: String,
     },
     /// Print the public key line of every derived key the agent knows, for
-    /// `authorized_keys`. `skagent list` shows them with their state.
+    /// `authorized_keys`. `skagent status` shows them with their state.
     List {
-        /// Where the agent listens for skagent's own programs.
-        #[command(flatten)]
-        socket: AgeSocketArgs,
-
         /// The keys that were removed instead, which `skagent ssh recover`
         /// brings back.
         #[arg(long)]
@@ -257,10 +235,6 @@ pub enum SshCommand {
     /// without a touch until the unlock ends: its time, a lock, sleep,
     /// `skagent forget`, or (unless detached) the security key unplugged.
     Unlock {
-        /// Where the agent listens for skagent's own programs.
-        #[command(flatten)]
-        socket: AgeSocketArgs,
-
         /// The key: its fingerprint (`SHA256:…`), its descriptor or its
         /// public key line. Without it, the one key that unlocks.
         key: Option<String>,
@@ -274,26 +248,17 @@ pub enum AgeCommand {
     /// The running agent asks for the PIN; the key then wants two touches,
     /// one to create the credential and one to read the recipient.
     New {
-        /// Where the agent listens for age requests.
-        #[command(flatten)]
-        socket: AgeSocketArgs,
-
         /// Also on a security key that holds an age identity already.
         #[arg(long)]
         another: bool,
     },
     /// Print the recipients of the age identities the agent knows.
-    List(AgeSocketArgs),
+    List,
     /// Print an identity file for `age -d -i`. It holds no secret: it names
     /// the identity by its recipient, which makes it usable for encrypting
     /// too. With several recipients, or `--any`, it names several keys:
     /// age decrypts with whichever of them is plugged in.
     Identity {
-        /// Where the agent listens for age requests. Not needed with
-        /// recipients.
-        #[command(flatten)]
-        socket: AgeSocketArgs,
-
         /// Name every identity the agent knows the recipient of, in its
         /// order: decrypt with any of them.
         #[arg(long, conflicts_with = "recipients")]
@@ -312,15 +277,6 @@ pub enum AgeCommand {
     },
 }
 
-/// Where the agent's socket for age requests is.
-#[derive(Debug, Args)]
-pub struct AgeSocketArgs {
-    /// Path of the socket for age requests. Defaults to
-    /// `$XDG_RUNTIME_DIR/skagent-age.sock`.
-    #[arg(long, env = "SKAGENT_AGE_SOCKET")]
-    pub age_socket: Option<PathBuf>,
-}
-
 /// Arguments of `skagent check-config`.
 #[derive(Debug, Args)]
 pub struct CheckConfigArgs {
@@ -333,37 +289,15 @@ pub struct CheckConfigArgs {
 /// Arguments of `skagent load`.
 #[derive(Debug, Args)]
 pub struct LoadArgs {
-    /// Where the agent is.
-    #[command(flatten)]
-    pub socket: SocketArgs,
-
     /// Succeed without loading anything if no security key is connected,
     /// e.g. when loading at login.
     #[arg(long)]
     pub if_connected: bool,
 }
 
-/// Where the agent socket is.
-#[derive(Debug, Args)]
-pub struct SocketArgs {
-    /// Path of the agent socket. Defaults to `$XDG_RUNTIME_DIR/skagent.sock`.
-    #[arg(long, env = "SKAGENT_SOCKET")]
-    pub socket: Option<PathBuf>,
-}
-
 /// Arguments of `skagent serve`.
 #[derive(Debug, Args)]
 pub struct ServeArgs {
-    /// Where to listen.
-    #[command(flatten)]
-    pub socket: SocketArgs,
-
-    /// Where to listen for age requests (`skagent age`, `age-plugin-skagent`).
-    /// Defaults to the ssh-agent socket's path with `-age` in its name:
-    /// `$XDG_RUNTIME_DIR/skagent-age.sock`.
-    #[arg(long, env = "SKAGENT_AGE_SOCKET")]
-    pub age_socket: Option<PathBuf>,
-
     /// Configuration file: emoji and labels for SSH keys, names for YubiKeys.
     /// Defaults to `$XDG_CONFIG_HOME/skagent/config.toml`, which may be
     /// missing; a file given here must exist.

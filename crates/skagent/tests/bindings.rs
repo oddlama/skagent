@@ -9,9 +9,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
 use anyhow::{Context as _, Result, ensure};
-use skagent::bindings::{
-    Bindings, Missing, Presence, RAN_OUT_FOR, RanOut, Resolution, default_bindings_path,
-};
+use skagent::bindings::{Bindings, Missing, Presence, RAN_OUT_FOR, RanOut, Resolution};
 use skagent::pairing::Proof;
 use skagent_core::device::DeviceIdentity;
 use skagent_core::pin_cache::CredentialKey;
@@ -339,20 +337,6 @@ fn an_unreadable_file_is_preserved() -> Result<()> {
         bindings.bind(&work(), device(1), Some(DESK), None);
         ensure!(std::fs::read_to_string(&file)? == broken);
     }
-    Ok(())
-}
-
-#[test]
-fn bindings_live_in_the_state_directory() -> Result<()> {
-    ensure!(
-        default_bindings_path(Some("/state".as_ref()), Some("/home/alice".as_ref()))?
-            == Path::new("/state/skagent/bindings.toml")
-    );
-    ensure!(
-        default_bindings_path(Some("relative".as_ref()), Some("/home/alice".as_ref()))?
-            == Path::new("/home/alice/.local/state/skagent/bindings.toml")
-    );
-    ensure!(default_bindings_path(None, None).is_err());
     Ok(())
 }
 

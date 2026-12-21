@@ -13,7 +13,6 @@
 //! secret; losing it only means selecting by touch once more.
 
 use std::collections::HashMap;
-use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -652,19 +651,6 @@ fn missing(
             other: devices.iter().find_map(serial_of),
         }
     }
-}
-
-/// Where bindings are remembered: `$XDG_STATE_HOME/skagent/bindings.toml`,
-/// else `$HOME/.local/state/…`.
-///
-/// # Errors
-///
-/// Returns an error if neither variable gives an absolute path.
-pub fn default_bindings_path(
-    xdg_state_home: Option<&OsStr>,
-    home: Option<&OsStr>,
-) -> Result<PathBuf> {
-    state_files::state_path(DEFAULT_BINDINGS_NAME, xdg_state_home, home)
 }
 
 #[derive(Debug, Deserialize, Serialize)]

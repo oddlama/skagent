@@ -3,15 +3,13 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![forbid(unsafe_code)]
 
-use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::Path;
 
 use anyhow::{Context as _, Result, ensure};
 use signature::Signer as _;
 use skagent::age::{
     AgeIdentities, AgeIdentity, AnswerMismatch, MAX_IDENTITIES, NotChosen, check_answer,
-    confirmed_by, default_age_path,
+    confirmed_by,
 };
 use skagent_age::{Entry, Identity, Recipient, RecipientHash, Seed};
 use skagent_fido::{AgeCredential, Confirmation, Derivation};
@@ -402,20 +400,6 @@ fn a_file_that_cant_be_used_is_preserved() -> Result<()> {
             "{what} was replaced"
         );
     }
-    Ok(())
-}
-
-#[test]
-fn the_file_lives_in_the_state_directory() -> Result<()> {
-    ensure!(
-        default_age_path(Some(OsStr::new("/state")), Some(OsStr::new("/home/alice")))?
-            == Path::new("/state/skagent/age.toml")
-    );
-    ensure!(
-        default_age_path(None, Some(OsStr::new("/home/alice")))?
-            == Path::new("/home/alice/.local/state/skagent/age.toml")
-    );
-    ensure!(default_age_path(None, None).is_err());
     Ok(())
 }
 

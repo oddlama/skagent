@@ -5,6 +5,14 @@
 
 mod support;
 
+// Old SSH operation names are only fixtures: the SSH listener must not answer them.
+const LIST_EXTENSION: &str = "age-list@skagent";
+const NEW_EXTENSION: &str = "age-new@skagent";
+const STATUS_EXTENSION: &str = "list@skagent";
+const SSH_NEW_EXTENSION: &str = "ssh-new@skagent";
+const RECOVER_EXTENSION: &str = "ssh-recover@skagent";
+const UNLOCK_EXTENSION: &str = "ssh-unlock@skagent";
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -17,12 +25,13 @@ use skagent::listing::{self, Listing};
 use skagent::peer::{FileId, OwnPrograms};
 use skagent::serve::{Listening, serve_sockets_until};
 use skagent::signer::Signer;
-use skagent_age::wire::{
-    self, BATCH_EXTENSION, LIST_EXTENSION, ListReply, NEW_EXTENSION, Refusal, UNWRAP_EXTENSION,
-    UnwrapReply, UnwrapRequest,
+use skagent_control::{
+    Operation,
+    batch::{BatchReply, BatchRequest},
 };
+const BATCH_EXTENSION: &str = "age-batch@skagent";
+use skagent_age::wire::{self, ListReply, Refusal, UNWRAP_EXTENSION, UnwrapReply, UnwrapRequest};
 use skagent_age::{FileKey, Identity, Recipient, RecipientHash, Seed};
-use skagent_control::batch::{BatchReply, BatchRequest};
 use skagent_fido::AgeCredential;
 use ssh_agent_lib::agent::Session as _;
 use ssh_agent_lib::client::Client;
@@ -42,7 +51,7 @@ enum TakenFor {
 
 struct Running {
     ssh: PathBuf,
-    age: PathBuf,
+    control: PathBuf,
     /// The agent that is served, to look at what the sockets don't show.
     agent: SkAgent,
     shutdown: oneshot::Sender<()>,
@@ -74,7 +83,7 @@ impl Running {
     ) -> Result<Self> {
         let directory = tempfile::tempdir()?;
         let ssh = directory.path().join("agent.sock");
-        let age = directory.path().join("agent-age.sock");
+        let age = directory.path().join("control.sock");
         let this = FileId::of(Path::new("/proc/self/exe"))?;
         let other_file = directory.path().join("other");
         std::fs::write(&other_file, "x")?;
@@ -126,7 +135,7 @@ impl Running {
         .context("the agent's sockets did not appear")?;
         Ok(Self {
             ssh,
-            age,
+            control: age,
             agent,
             shutdown,
             task,
@@ -141,6 +150,25 @@ impl Running {
     /// One extension request on the socket at `path`: the reply's details,
     /// or `None` if the agent answered with a failure.
     async fn ask(path: &Path, name: &str, details: Vec<u8>) -> Result<Option<Vec<u8>>> {
+        if path.ends_with("control.sock") {
+            let op = match name {
+                UNWRAP_EXTENSION => Some(Operation::Unwrap),
+                NEW_EXTENSION => Some(Operation::AgeNew),
+                LIST_EXTENSION => Some(Operation::AgeList),
+                BATCH_EXTENSION => Some(Operation::Batch),
+                STATUS_EXTENSION => Some(Operation::Status),
+                SSH_NEW_EXTENSION => Some(Operation::SshNew),
+                RECOVER_EXTENSION => Some(Operation::SshRecover),
+                UNLOCK_EXTENSION => Some(Operation::SshUnlock),
+                _ => None,
+            };
+            if let Some(op) = op {
+                let mut stream = UnixStream::connect(path).await?;
+                return Ok(skagent::client::exchange(&mut stream, op, &details)
+                    .await
+                    .ok());
+            }
+        }
         let mut client = Self::client(path).await?;
         let reply = client
             .extension(Extension {
@@ -179,7 +207,7 @@ impl Running {
             .context("agent did not stop in time")?
             .context("agent task panicked or was cancelled")??;
         ensure!(
-            !self.ssh.exists() && !self.age.exists(),
+            !self.ssh.exists() && !self.control.exists(),
             "a socket was left behind"
         );
         Ok(())
@@ -196,14 +224,14 @@ fn refused(reply: Option<UnwrapReply>) -> Result<Refusal> {
 #[tokio::test]
 async fn the_command_line_may_list_and_create_but_not_decrypt() -> Result<()> {
     let agent = Running::start(TakenFor::Agent, &[(1, true), (2, false)]).await?;
-    let listed = Running::ask(&agent.age, LIST_EXTENSION, wire::simple_request())
+    let listed = Running::ask(&agent.control, LIST_EXTENSION, wire::simple_request())
         .await?
         .context("the list was refused")?;
     ensure!(ListReply::decode(&listed)?.identities == [Some(recipient(1)?), None]);
     // All the agent holds: no security key is plugged in for the tests, so
     // neither identity's is known.
     let all: Listing = serde_json::from_slice(
-        &Running::ask(&agent.age, listing::EXTENSION, wire::simple_request())
+        &Running::ask(&agent.control, STATUS_EXTENSION, wire::simple_request())
             .await?
             .context("the listing was refused")?,
     )?;
@@ -238,17 +266,17 @@ async fn the_command_line_may_list_and_create_but_not_decrypt() -> Result<()> {
         "{hashes:?}"
     );
     ensure!(
-        Running::ask(&agent.age, listing::EXTENSION, vec![2])
+        Running::ask(&agent.control, STATUS_EXTENSION, vec![2])
             .await?
             .is_none(),
         "a malformed listing request was answered"
     );
     // The plugin's request, from the wrong program: refused before anything.
-    ensure!(refused(agent.unwrap(&agent.age, Identity::AtHand).await?)? == Refusal::NotAllowed);
+    ensure!(refused(agent.unwrap(&agent.control, Identity::AtHand).await?)? == Refusal::NotAllowed);
     // Malformed requests are failures.
     for details in [vec![], vec![2], vec![1, 0]] {
         ensure!(
-            Running::ask(&agent.age, LIST_EXTENSION, details)
+            Running::ask(&agent.control, LIST_EXTENSION, details)
                 .await?
                 .is_none(),
             "a malformed list request was answered"
@@ -256,7 +284,7 @@ async fn the_command_line_may_list_and_create_but_not_decrypt() -> Result<()> {
     }
     for details in [vec![], vec![1], vec![1, 2], vec![2, 0]] {
         ensure!(
-            Running::ask(&agent.age, NEW_EXTENSION, details)
+            Running::ask(&agent.control, NEW_EXTENSION, details)
                 .await?
                 .is_none(),
             "a malformed request for a new identity was answered"
@@ -270,7 +298,7 @@ async fn unknown_per_host_descriptors_need_a_public_key_before_any_device_is_ask
     let agent = Running::start(TakenFor::Agent, &[]).await?;
     for mode in ["host", "host-any-boot"] {
         let descriptor = format!("skagent:v1:{mode}:touch:{}", "ab".repeat(16));
-        let error = skagent::client::ssh_recover(&agent.age, &descriptor)
+        let error = skagent::client::ssh_recover(&agent.control, &descriptor)
             .await
             .err()
             .context("accepted an unknown per-host descriptor")?;
@@ -286,27 +314,27 @@ async fn unknown_per_host_descriptors_need_a_public_key_before_any_device_is_ask
 async fn the_plugin_may_ask_for_file_keys_and_nothing_else() -> Result<()> {
     let agent = Running::start(TakenFor::Plugin, &[]).await?;
     ensure!(
-        Running::ask(&agent.age, LIST_EXTENSION, wire::simple_request())
+        Running::ask(&agent.control, LIST_EXTENSION, wire::simple_request())
             .await?
             .is_none(),
         "the plugin listed identities"
     );
     ensure!(
-        Running::ask(&agent.age, listing::EXTENSION, wire::simple_request())
+        Running::ask(&agent.control, STATUS_EXTENSION, wire::simple_request())
             .await?
             .is_none(),
         "the plugin listed the agent's keys"
     );
     ensure!(
-        Running::ask(&agent.age, NEW_EXTENSION, wire::new_request(false))
+        Running::ask(&agent.control, NEW_EXTENSION, wire::new_request(false))
             .await?
             .is_none(),
         "the plugin created an identity"
     );
     ensure!(
         Running::ask(
-            &agent.age,
-            derived::control::NEW_EXTENSION,
+            &agent.control,
+            SSH_NEW_EXTENSION,
             derived::control::new_request(&derived::control::NewKey::portable(
                 skagent_core::seed::KeyType::Ed25519,
                 derived::descriptor::Policy::Touch,
@@ -319,8 +347,8 @@ async fn the_plugin_may_ask_for_file_keys_and_nothing_else() -> Result<()> {
     );
     ensure!(
         Running::ask(
-            &agent.age,
-            derived::control::RECOVER_EXTENSION,
+            &agent.control,
+            RECOVER_EXTENSION,
             derived::control::recover_request(&format!(
                 "skagent:v1:portable:touch:{}",
                 "00".repeat(16)
@@ -332,8 +360,8 @@ async fn the_plugin_may_ask_for_file_keys_and_nothing_else() -> Result<()> {
     );
     ensure!(
         Running::ask(
-            &agent.age,
-            derived::control::UNLOCK_EXTENSION,
+            &agent.control,
+            UNLOCK_EXTENSION,
             derived::control::unlock_request(None)?
         )
         .await?
@@ -341,17 +369,17 @@ async fn the_plugin_may_ask_for_file_keys_and_nothing_else() -> Result<()> {
         "the plugin unlocked an SSH key"
     );
     // Its own request is answered: here, that there is no identity.
-    ensure!(refused(agent.unwrap(&agent.age, Identity::AtHand).await?)? == Refusal::NoIdentity);
+    ensure!(refused(agent.unwrap(&agent.control, Identity::AtHand).await?)? == Refusal::NoIdentity);
     ensure!(
         refused(
             agent
-                .unwrap(&agent.age, Identity::Named(recipient(1)?))
+                .unwrap(&agent.control, Identity::Named(recipient(1)?))
                 .await?
         )? == Refusal::NoIdentity
     );
     // A malformed one is a failure, not a reply.
     ensure!(
-        Running::ask(&agent.age, UNWRAP_EXTENSION, vec![1, 0, 0])
+        Running::ask(&agent.control, UNWRAP_EXTENSION, vec![1, 0, 0])
             .await?
             .is_none()
     );
@@ -363,14 +391,14 @@ async fn which_identity_is_meant_is_settled_before_any_security_key_is_asked() -
     // Two identities nothing tells apart. A request that names none is
     // refused before any security key is asked.
     let agent = Running::start(TakenFor::Plugin, &[(1, false), (2, false)]).await?;
-    ensure!(refused(agent.unwrap(&agent.age, Identity::AtHand).await?)? == Refusal::Ambiguous);
+    ensure!(refused(agent.unwrap(&agent.control, Identity::AtHand).await?)? == Refusal::Ambiguous);
     // One that names its identity is for the security key to settle: the
     // first of the two is tried. No security key is at hand here, and none
     // is waited for.
     ensure!(
         refused(
             agent
-                .unwrap(&agent.age, Identity::Named(recipient(9)?))
+                .unwrap(&agent.control, Identity::Named(recipient(9)?))
                 .await?
         )? == Refusal::TimedOut
     );
@@ -381,11 +409,11 @@ async fn which_identity_is_meant_is_settled_before_any_security_key_is_asked() -
     ensure!(
         refused(
             agent
-                .unwrap(&agent.age, Identity::Named(recipient(9)?))
+                .unwrap(&agent.control, Identity::Named(recipient(9)?))
                 .await?
         )? == Refusal::NoIdentity
     );
-    ensure!(refused(agent.unwrap(&agent.age, Identity::AtHand).await?)? == Refusal::Ambiguous);
+    ensure!(refused(agent.unwrap(&agent.control, Identity::AtHand).await?)? == Refusal::Ambiguous);
     agent.stop().await
 }
 
@@ -397,11 +425,11 @@ async fn a_locked_agent_answers_no_age_request() -> Result<()> {
         .lock("passphrase".to_owned())
         .await
         .map_err(|error| anyhow!("locking: {error}"))?;
-    ensure!(refused(agent.unwrap(&agent.age, Identity::AtHand).await?)? == Refusal::Locked);
+    ensure!(refused(agent.unwrap(&agent.control, Identity::AtHand).await?)? == Refusal::Locked);
     ensure!(
         refused(
             agent
-                .unwrap(&agent.age, Identity::Named(recipient(1)?))
+                .unwrap(&agent.control, Identity::Named(recipient(1)?))
                 .await?
         )? == Refusal::Locked
     );
@@ -414,17 +442,17 @@ async fn a_locked_agent_answers_no_age_request() -> Result<()> {
         .await
         .map_err(|error| anyhow!("locking: {error}"))?;
     ensure!(
-        Running::ask(&agent.age, LIST_EXTENSION, wire::simple_request())
+        Running::ask(&agent.control, LIST_EXTENSION, wire::simple_request())
             .await?
             .is_none()
     );
     ensure!(
-        Running::ask(&agent.age, NEW_EXTENSION, wire::new_request(false))
+        Running::ask(&agent.control, NEW_EXTENSION, wire::new_request(false))
             .await?
             .is_none()
     );
     ensure!(
-        Running::ask(&agent.age, listing::EXTENSION, wire::simple_request())
+        Running::ask(&agent.control, STATUS_EXTENSION, wire::simple_request())
             .await?
             .is_none()
     );
@@ -434,21 +462,21 @@ async fn a_locked_agent_answers_no_age_request() -> Result<()> {
 #[tokio::test]
 async fn a_stranger_is_answered_nothing() -> Result<()> {
     let agent = Running::start(TakenFor::Stranger, &[(1, true)]).await?;
-    ensure!(refused(agent.unwrap(&agent.age, Identity::AtHand).await?)? == Refusal::NotAllowed);
+    ensure!(refused(agent.unwrap(&agent.control, Identity::AtHand).await?)? == Refusal::NotAllowed);
     ensure!(
-        Running::ask(&agent.age, LIST_EXTENSION, wire::simple_request())
+        Running::ask(&agent.control, LIST_EXTENSION, wire::simple_request())
             .await?
             .is_none()
     );
     ensure!(
-        Running::ask(&agent.age, NEW_EXTENSION, wire::new_request(true))
+        Running::ask(&agent.control, NEW_EXTENSION, wire::new_request(true))
             .await?
             .is_none()
     );
     ensure!(
         Running::ask(
-            &agent.age,
-            derived::control::NEW_EXTENSION,
+            &agent.control,
+            SSH_NEW_EXTENSION,
             derived::control::new_request(&derived::control::NewKey::portable(
                 skagent_core::seed::KeyType::Ed25519,
                 derived::descriptor::Policy::Touch,
@@ -459,7 +487,7 @@ async fn a_stranger_is_answered_nothing() -> Result<()> {
         .is_none()
     );
     ensure!(
-        Running::ask(&agent.age, listing::EXTENSION, wire::simple_request())
+        Running::ask(&agent.control, STATUS_EXTENSION, wire::simple_request())
             .await?
             .is_none()
     );
@@ -471,7 +499,7 @@ async fn a_stranger_is_answered_nothing() -> Result<()> {
 #[tokio::test]
 async fn the_command_line_says_a_refusal_is_one() -> Result<()> {
     let agent = Running::start(TakenFor::Stranger, &[(1, true)]).await?;
-    let said = skagent::client::age_list(&agent.age)
+    let said = skagent::client::age_list(&agent.control)
         .await
         .err()
         .map(|error| format!("{error:#}"))
@@ -483,21 +511,30 @@ async fn the_command_line_says_a_refusal_is_one() -> Result<()> {
 #[tokio::test]
 async fn the_socket_for_age_requests_speaks_no_ssh_agent_protocol() -> Result<()> {
     let agent = Running::start(TakenFor::Agent, &[]).await?;
-    let mut client = Running::client(&agent.age).await?;
+    let mut client = Running::client(&agent.control).await?;
     ensure!(client.request_identities().await.is_err(), "listed keys");
     ensure!(
-        client
+        Running::client(&agent.control)
+            .await?
             .add_identity(support::add_sk(1, "key")?)
             .await
             .is_err(),
         "added a key"
     );
     ensure!(
-        client.remove_all_identities().await.is_err(),
+        Running::client(&agent.control)
+            .await?
+            .remove_all_identities()
+            .await
+            .is_err(),
         "removed keys"
     );
     ensure!(
-        client.lock("passphrase".to_owned()).await.is_err(),
+        Running::client(&agent.control)
+            .await?
+            .lock("passphrase".to_owned())
+            .await
+            .is_err(),
         "locked"
     );
     for name in [
@@ -506,7 +543,9 @@ async fn the_socket_for_age_requests_speaks_no_ssh_agent_protocol() -> Result<()
         "unknown@example",
     ] {
         ensure!(
-            Running::ask(&agent.age, name, Vec::new()).await?.is_none(),
+            Running::ask(&agent.control, name, Vec::new())
+                .await?
+                .is_none(),
             "{name} was answered"
         );
     }
@@ -526,29 +565,19 @@ async fn the_socket_for_age_requests_speaks_no_ssh_agent_protocol() -> Result<()
 }
 
 #[tokio::test]
-async fn a_connection_bound_to_an_ssh_session_is_forwarded_and_gets_nothing_more() -> Result<()> {
+async fn an_ssh_envelope_ends_a_control_connection() -> Result<()> {
+    use tokio::io::AsyncWriteExt as _;
     let agent = Running::start(TakenFor::Agent, &[(1, true)]).await?;
-    let mut client = Running::client(&agent.age).await?;
-    let list = || Extension {
-        name: LIST_EXTENSION.to_owned(),
-        details: Unparsed::from(wire::simple_request()),
-    };
+    let mut stream = UnixStream::connect(&agent.control).await?;
+    let list = wire::simple_request();
+    skagent::client::exchange(&mut stream, Operation::AgeList, &list).await?;
+    stream
+        .write_all(&wire::request_frame("session-bind@openssh.com", &[0; 8])?)
+        .await?;
     ensure!(
-        client.extension(list()).await.is_ok(),
-        "the list before the bind"
-    );
-    // Whatever it carries: none of skagent's programs binds a session.
-    let bind = Extension {
-        name: "session-bind@openssh.com".to_owned(),
-        details: Unparsed::from(vec![0; 8]),
-    };
-    ensure!(
-        client.extension(bind).await.is_err(),
-        "the bind was accepted"
-    );
-    ensure!(
-        client.extension(list()).await.is_err(),
-        "the list after the bind"
+        skagent::client::exchange(&mut stream, Operation::AgeList, &list)
+            .await
+            .is_err()
     );
     agent.stop().await
 }
@@ -564,9 +593,9 @@ async fn the_ssh_agent_socket_answers_no_age_request() -> Result<()> {
         (LIST_EXTENSION, wire::simple_request()),
         (NEW_EXTENSION, wire::new_request(false)),
         (BATCH_EXTENSION, batch_request(0, None)?),
-        (listing::EXTENSION, wire::simple_request()),
+        (STATUS_EXTENSION, wire::simple_request()),
         (
-            derived::control::NEW_EXTENSION,
+            SSH_NEW_EXTENSION,
             derived::control::new_request(&derived::control::NewKey::portable(
                 skagent_core::seed::KeyType::Ed25519,
                 derived::descriptor::Policy::Touch,
@@ -574,16 +603,13 @@ async fn the_ssh_agent_socket_answers_no_age_request() -> Result<()> {
             ))?,
         ),
         (
-            derived::control::RECOVER_EXTENSION,
+            RECOVER_EXTENSION,
             derived::control::recover_request(&format!(
                 "skagent:v1:portable:touch:{}",
                 "00".repeat(16)
             ))?,
         ),
-        (
-            derived::control::UNLOCK_EXTENSION,
-            derived::control::unlock_request(None)?,
-        ),
+        (UNLOCK_EXTENSION, derived::control::unlock_request(None)?),
     ] {
         ensure!(
             Running::ask(&agent.ssh, name, details).await?.is_none(),
@@ -627,9 +653,9 @@ async fn with_age_forwarding_the_ssh_agent_socket_decrypts_and_nothing_more() ->
         (LIST_EXTENSION, wire::simple_request()),
         (NEW_EXTENSION, wire::new_request(false)),
         (BATCH_EXTENSION, batch_request(0, None)?),
-        (listing::EXTENSION, wire::simple_request()),
+        (STATUS_EXTENSION, wire::simple_request()),
         (
-            derived::control::NEW_EXTENSION,
+            SSH_NEW_EXTENSION,
             derived::control::new_request(&derived::control::NewKey::portable(
                 skagent_core::seed::KeyType::Ed25519,
                 derived::descriptor::Policy::Touch,
@@ -637,16 +663,13 @@ async fn with_age_forwarding_the_ssh_agent_socket_decrypts_and_nothing_more() ->
             ))?,
         ),
         (
-            derived::control::RECOVER_EXTENSION,
+            RECOVER_EXTENSION,
             derived::control::recover_request(&format!(
                 "skagent:v1:portable:touch:{}",
                 "00".repeat(16)
             ))?,
         ),
-        (
-            derived::control::UNLOCK_EXTENSION,
-            derived::control::unlock_request(None)?,
-        ),
+        (UNLOCK_EXTENSION, derived::control::unlock_request(None)?),
     ] {
         ensure!(
             Running::ask(&agent.ssh, name, details).await?.is_none(),
@@ -655,7 +678,7 @@ async fn with_age_forwarding_the_ssh_agent_socket_decrypts_and_nothing_more() ->
     }
     ensure!(agent.agent.signer().running_batches().await == 0);
     // The socket for age requests is as it was: no stranger there.
-    ensure!(refused(agent.unwrap(&agent.age, Identity::AtHand).await?)? == Refusal::NotAllowed);
+    ensure!(refused(agent.unwrap(&agent.control, Identity::AtHand).await?)? == Refusal::NotAllowed);
 
     agent.agent.allow_age_forwarding(false);
     ensure!(agent.unwrap(&agent.ssh, Identity::AtHand).await?.is_none());
@@ -687,7 +710,7 @@ fn batch_request(seconds: u32, files: Option<u32>) -> Result<Vec<u8>> {
 
 /// Asks for a batch on `client`'s connection: how long it lasts, or `None`
 /// if the agent refused.
-async fn open_batch(client: &mut Client<UnixStream>, seconds: u32) -> Result<Option<u32>> {
+async fn open_batch(client: &mut UnixStream, seconds: u32) -> Result<Option<u32>> {
     Ok(open_batch_for(client, seconds, None)
         .await?
         .map(|reply| reply.seconds))
@@ -696,24 +719,16 @@ async fn open_batch(client: &mut Client<UnixStream>, seconds: u32) -> Result<Opt
 /// Asks for a batch of `files` files at most: the agent's reply, or `None`
 /// if it refused.
 async fn open_batch_for(
-    client: &mut Client<UnixStream>,
+    client: &mut UnixStream,
     seconds: u32,
     files: Option<u32>,
 ) -> Result<Option<BatchReply>> {
-    let reply = client
-        .extension(Extension {
-            name: BATCH_EXTENSION.to_owned(),
-            details: Unparsed::from(batch_request(seconds, files)?),
-        })
-        .await;
-    match reply {
-        Ok(Some(extension)) => {
-            ensure!(extension.name == BATCH_EXTENSION);
-            Ok(Some(BatchReply::decode(extension.details.as_ref())?))
-        }
-        Ok(None) => bail!("a batch was answered with a bare success"),
-        Err(_) => Ok(None),
-    }
+    let answer =
+        skagent::client::exchange(client, Operation::Batch, &batch_request(seconds, files)?).await;
+    answer
+        .ok()
+        .map(|bytes| BatchReply::decode(&bytes))
+        .transpose()
 }
 
 /// Waits until the agent has `running` batches running.
@@ -737,7 +752,7 @@ fn peers_are_pinned() -> Result<bool> {
 #[tokio::test]
 async fn the_command_line_gets_a_batch_that_lasts_as_long_as_its_connection() -> Result<()> {
     let agent = Running::start(TakenFor::Agent, &[(1, true)]).await?;
-    let mut tool = Running::client(&agent.age).await?;
+    let mut tool = UnixStream::connect(&agent.control).await?;
     if !peers_are_pinned()? {
         ensure!(
             open_batch(&mut tool, 0).await?.is_none(),
@@ -752,15 +767,15 @@ async fn the_command_line_gets_a_batch_that_lasts_as_long_as_its_connection() ->
         open_batch(&mut tool, 0).await?.is_none(),
         "a second batch on one connection"
     );
-    let mut shorter = Running::client(&agent.age).await?;
+    let mut shorter = UnixStream::connect(&agent.control).await?;
     ensure!(open_batch(&mut shorter, 60).await? == Some(60));
-    let mut longer = Running::client(&agent.age).await?;
+    let mut longer = UnixStream::connect(&agent.control).await?;
     ensure!(
         open_batch(&mut longer, 6000).await? == Some(600),
         "longer than allowed"
     );
     // A number of files is said back: the tool knows the agent keeps to it.
-    let mut counted = Running::client(&agent.age).await?;
+    let mut counted = UnixStream::connect(&agent.control).await?;
     let reply = open_batch_for(&mut counted, 0, Some(30))
         .await?
         .context("no batch for 30 files")?;
@@ -787,7 +802,7 @@ async fn the_command_line_gets_a_batch_that_lasts_as_long_as_its_connection() ->
         vec![1, 0, 0, 0, 0],
     ] {
         ensure!(
-            Running::ask(&agent.age, BATCH_EXTENSION, details)
+            Running::ask(&agent.control, BATCH_EXTENSION, details)
                 .await?
                 .is_none(),
             "a malformed request for a batch was answered"
@@ -801,7 +816,7 @@ async fn the_command_line_gets_a_batch_that_lasts_as_long_as_its_connection() ->
 async fn only_the_command_line_gets_a_batch() -> Result<()> {
     for taken_for in [TakenFor::Plugin, TakenFor::Stranger] {
         let agent = Running::start(taken_for, &[(1, true)]).await?;
-        let mut client = Running::client(&agent.age).await?;
+        let mut client = UnixStream::connect(&agent.control).await?;
         ensure!(
             open_batch(&mut client, 0).await?.is_none(),
             "a batch for another program"
@@ -818,7 +833,7 @@ async fn a_batch_ends_when_its_time_is_up() -> Result<()> {
         return Ok(());
     }
     let agent = Running::start(TakenFor::Agent, &[(1, true)]).await?;
-    let mut tool = Running::client(&agent.age).await?;
+    let mut tool = UnixStream::connect(&agent.control).await?;
     ensure!(open_batch(&mut tool, 1).await? == Some(1));
     ensure!(agent.agent.signer().running_batches().await == 1);
     // Nobody asks it anything: the agent ends it by itself.
@@ -835,7 +850,7 @@ async fn whatever_evicts_pins_ends_batches() -> Result<()> {
     let agent = Running::start(TakenFor::Agent, &[(1, true)]).await?;
     let signer = agent.agent.signer();
     let open = || async {
-        let mut tool = Running::client(&agent.age).await?;
+        let mut tool = UnixStream::connect(&agent.control).await?;
         ensure!(open_batch(&mut tool, 0).await?.is_some(), "no batch");
         ensure!(signer.running_batches().await == 1);
         Ok(tool)
@@ -843,14 +858,7 @@ async fn whatever_evicts_pins_ends_batches() -> Result<()> {
 
     // `skagent forget`.
     let tool = open().await?;
-    Running::client(&agent.ssh)
-        .await?
-        .extension(Extension {
-            name: "forget-pins@skagent".to_owned(),
-            details: Unparsed::from(Vec::new()),
-        })
-        .await
-        .map_err(|error| anyhow!("forgetting PINs: {error}"))?;
+    skagent::client::forget_pins(&agent.control).await?;
     ensure!(
         signer.running_batches().await == 0,
         "running after a forget"
@@ -905,7 +913,7 @@ async fn whatever_evicts_pins_ends_batches() -> Result<()> {
         "running in a locked agent"
     );
     drop(tool);
-    let mut tool = Running::client(&agent.age).await?;
+    let mut tool = UnixStream::connect(&agent.control).await?;
     ensure!(
         open_batch(&mut tool, 0).await?.is_none(),
         "a batch from a locked agent"
@@ -926,7 +934,7 @@ async fn batches_can_be_turned_off() -> Result<()> {
         .without_security_keys()
         .with_batch_lifetime(Duration::ZERO);
     let agent = Running::start_with(TakenFor::Agent, &[(1, true)], signer).await?;
-    let mut tool = Running::client(&agent.age).await?;
+    let mut tool = UnixStream::connect(&agent.control).await?;
     ensure!(
         open_batch(&mut tool, 0).await?.is_none(),
         "a batch although they are off"
@@ -938,7 +946,7 @@ async fn batches_can_be_turned_off() -> Result<()> {
         .without_security_keys()
         .with_batch_lifetime(Duration::from_secs(30));
     let agent = Running::start_with(TakenFor::Agent, &[(1, true)], signer).await?;
-    let mut tool = Running::client(&agent.age).await?;
+    let mut tool = UnixStream::connect(&agent.control).await?;
     if peers_are_pinned()? {
         ensure!(
             open_batch(&mut tool, 60).await? == Some(30),
@@ -960,36 +968,13 @@ async fn each_socket_names_its_own_extensions() -> Result<()> {
             .map_err(|error| anyhow!("decoding the query's answer: {error}"))?;
         Ok::<_, anyhow::Error>(response.extensions)
     };
-    let age = query(agent.age.clone()).await?;
-    ensure!(
-        age == [
-            "query",
-            UNWRAP_EXTENSION,
-            NEW_EXTENSION,
-            LIST_EXTENSION,
-            BATCH_EXTENSION,
-            listing::EXTENSION,
-            derived::control::NEW_EXTENSION,
-            derived::control::RECOVER_EXTENSION,
-            derived::control::UNLOCK_EXTENSION
-        ],
-        "{age:?}"
-    );
+    ensure!(query(agent.control.clone()).await.is_err());
     let ssh = query(agent.ssh.clone()).await?;
     ensure!(ssh.iter().all(|name| !name.starts_with("age-")), "{ssh:?}");
-    ensure!(
-        !ssh.contains(&derived::control::NEW_EXTENSION.to_owned()),
-        "{ssh:?}"
-    );
-    ensure!(
-        !ssh.contains(&derived::control::RECOVER_EXTENSION.to_owned()),
-        "{ssh:?}"
-    );
-    ensure!(
-        !ssh.contains(&derived::control::UNLOCK_EXTENSION.to_owned()),
-        "{ssh:?}"
-    );
-    ensure!(!ssh.contains(&listing::EXTENSION.to_owned()), "{ssh:?}");
+    ensure!(!ssh.contains(&SSH_NEW_EXTENSION.to_owned()), "{ssh:?}");
+    ensure!(!ssh.contains(&RECOVER_EXTENSION.to_owned()), "{ssh:?}");
+    ensure!(!ssh.contains(&UNLOCK_EXTENSION.to_owned()), "{ssh:?}");
+    ensure!(!ssh.contains(&STATUS_EXTENSION.to_owned()), "{ssh:?}");
     ensure!(
         ssh.contains(&"session-bind@openssh.com".to_owned()),
         "{ssh:?}"
@@ -1010,7 +995,7 @@ async fn a_full_store_refuses_a_new_identity_before_asking_a_security_key() -> R
     let agent = Running::start_with(TakenFor::Agent, &every, waiting).await?;
     let answered = tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        Running::ask(&agent.age, NEW_EXTENSION, wire::new_request(false)),
+        Running::ask(&agent.control, NEW_EXTENSION, wire::new_request(false)),
     )
     .await
     .context("the request waited for a security key")??;

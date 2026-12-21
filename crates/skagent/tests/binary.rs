@@ -16,10 +16,10 @@ const EXIT_WITHIN: Duration = Duration::from_secs(10);
 #[test]
 fn serve_refuses_to_start_with_fido_debug() -> Result<()> {
     let dir = tempfile::tempdir().context("creating temp dir")?;
-    let socket = dir.path().join("agent.sock");
+    let socket = dir.path().join("skagent/default/ssh.sock");
     let mut child = Command::new(env!("CARGO_BIN_EXE_skagent"))
-        .args(["serve", "--socket"])
-        .arg(&socket)
+        .arg("serve")
+        .env("XDG_RUNTIME_DIR", dir.path())
         .env("FIDO_DEBUG", "1")
         .env_remove("LISTEN_PID")
         .stdin(Stdio::null())

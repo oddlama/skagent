@@ -25,11 +25,10 @@ let
   common = import ./common.nix { inherit pkgs; };
   pin = "246810";
   dir = "/run/skagent-alice";
-  socket = "${dir}/agent.sock";
-  ageSocket = "${dir}/agent-age.sock";
+  controlSocket = "${dir}/skagent/default/control.sock";
   popupLog = "${dir}/log";
   # What alice's commands need to find the agent's socket for age requests.
-  environment = "SKAGENT_AGE_SOCKET=${ageSocket}";
+  environment = "XDG_RUNTIME_DIR=${dir}";
 in
 pkgs.testers.runNixOSTest {
   name = "skagent-age-any-of";
@@ -137,10 +136,10 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_succeeds(f"fido2-token -L | grep -F '{key} key' >/dev/null")
     machine.succeed(
         "systemd-run --unit skagent --uid alice --setenv SKAGENT_TEST_POPUP_DIR=${dir}"
-        " ${package}/bin/skagent serve --no-pairing --log skagent=debug --socket ${socket}"
+        " --setenv XDG_RUNTIME_DIR=${dir} ${package}/bin/skagent serve --no-pairing --log skagent=debug"
         " --plug-in-timeout 20s --popup /run/current-system/sw/bin/fake-popup"
     )
-    machine.wait_for_file("${ageSocket}")
+    machine.wait_for_file("${controlSocket}")
     retry(lambda _last_try: "machine sleeps (logind)" in journal("skagent"), timeout_seconds=10)
 
     with subtest("an identity on each security key, and identity lines naming both"):

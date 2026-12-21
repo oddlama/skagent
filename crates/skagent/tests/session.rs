@@ -257,7 +257,7 @@ async fn forget_is_accepted_and_unknown_extensions_are_refused() -> Result<()> {
     let socket = dir.path().join("agent.sock");
     let agent = RunningAgent::start(&socket).await?;
 
-    skagent::client::forget_pins(&socket).await?;
+    ensure!(skagent::client::forget_pins(&socket).await.is_err());
 
     let mut client = agent.client().await?;
     let unknown = client

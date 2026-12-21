@@ -24,7 +24,7 @@ let
   common = import ./common.nix { inherit pkgs; };
   pin = "246810";
   socketDir = "/run/skagent-alice";
-  socket = "${socketDir}/agent.sock";
+  socket = "${socketDir}/skagent/default/ssh.sock";
   touchFile = "/run/testkey-touch";
   # In alice's private directory: with fs.protected_regular, root may not
   # write into another user's files in the sticky /tmp.
@@ -139,7 +139,7 @@ pkgs.testers.runNixOSTest {
             " --setenv SKAGENT_TEST_POPUP_DIR=${socketDir}"
             " --setenv DBUS_SESSION_BUS_ADDRESS=${notifications.address}"
             # No pairing: its first-use touch is vm-popup's subject.
-            f" ${package}/bin/skagent serve --no-pairing --socket ${socket} {' '.join(args)}"
+            f" --setenv XDG_RUNTIME_DIR=${socketDir} ${package}/bin/skagent serve --no-pairing {' '.join(args)}"
         )
         machine.wait_for_file("${socket}")
         retry(lambda _last_try: "machine sleeps (logind)" in journal(unit), timeout_seconds=10)
@@ -234,7 +234,7 @@ pkgs.testers.runNixOSTest {
         expect_cached()
 
     with subtest("skagent forget drops the PIN and keeps the key"):
-        alice_ok("skagent forget --socket ${socket}")
+        alice_ok("XDG_RUNTIME_DIR=${socketDir} skagent forget")
         assert "alice@virtual" in alice_ok("SSH_AUTH_SOCK=${socket} ssh-add -l")
         expect_prompt()
         expect_cached()
@@ -268,7 +268,7 @@ pkgs.testers.runNixOSTest {
         expect_prompt()
 
     with subtest("forget cancels an outstanding prompt without refilling the cache"):
-        alice_ok("skagent forget --socket ${socket}")
+        alice_ok("XDG_RUNTIME_DIR=${socketDir} skagent forget")
         machine.succeed("touch ${socketDir}/hold-prompt")
         pending_prompts = prompts()
         machine.succeed(
@@ -276,7 +276,7 @@ pkgs.testers.runNixOSTest {
             " ${pkgs.openssh}/bin/ssh-keygen -Y sign -f /home/alice/id_sk.pub -n test /home/alice/msg"
         )
         retry(lambda _last_try: prompts() == pending_prompts + 1, timeout_seconds=10)
-        alice_ok("skagent forget --socket ${socket}")
+        alice_ok("XDG_RUNTIME_DIR=${socketDir} skagent forget")
         machine.wait_until_succeeds("test $(systemctl show pending-sign -p ExecMainStatus --value) != 0")
         machine.succeed("rm ${socketDir}/hold-prompt")
         expect_prompt()
@@ -297,7 +297,7 @@ pkgs.testers.runNixOSTest {
         expect_cached()
         before_cancel = cancelled()
         wait_for_touch_request("pending-touch")
-        alice_ok("skagent forget --socket ${socket}")
+        alice_ok("XDG_RUNTIME_DIR=${socketDir} skagent forget")
         # CTAPHID_CANCEL reaches the key well before its own 10 s touch timeout.
         retry(lambda _last_try: cancelled() == before_cancel + 1, timeout_seconds=3)
         machine.wait_until_succeeds("test $(systemctl show pending-touch -p ExecMainStatus --value) != 0")
@@ -369,7 +369,7 @@ pkgs.testers.runNixOSTest {
         expect_cached()
 
     with subtest("a wrong PIN is refused, not retried, and mentioned in the next prompt"):
-        alice_ok("skagent forget --socket ${socket}")
+        alice_ok("XDG_RUNTIME_DIR=${socketDir} skagent forget")
         machine.succeed("echo 000000 > ${answerFile}")
         before = prompts()
         status, out = sign()
@@ -446,9 +446,9 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a broken configuration keeps the agent from starting"):
         alice_ok("echo 'lable = 1' > ${socketDir}/broken.toml")
-        status, out = alice("skagent serve --socket ${socketDir}/broken.sock --config ${socketDir}/broken.toml")
+        status, out = alice("XDG_RUNTIME_DIR=${socketDir} skagent serve --instance broken --config ${socketDir}/broken.toml")
         assert status != 0 and "unknown field" in out, (status, out)
-        machine.fail("test -e ${socketDir}/broken.sock")
+        machine.fail("test -e ${socketDir}/skagent/broken/ssh.sock")
 
     with subtest("a per-key policy changes the lifetime of matching keys only"):
         start_agent(
@@ -538,7 +538,7 @@ pkgs.testers.runNixOSTest {
         assert counts() == (before[0], before[1] + 1), (before, counts())
 
     with subtest("with the PIN cached and nothing granted, askpass confirms first, and a no ends the request"):
-        alice_ok("skagent forget --socket ${socket}")
+        alice_ok("XDG_RUNTIME_DIR=${socketDir} skagent forget")
         # Signed data asks for the PIN, which grants nothing.
         before = counts()
         touch()
@@ -569,7 +569,7 @@ pkgs.testers.runNixOSTest {
         assert status == 0 and counts() == before, (out, before, counts())
 
     with subtest("whatever drops the PIN ends the grant"):
-        alice_ok("skagent forget --socket ${socket}")
+        alice_ok("XDG_RUNTIME_DIR=${socketDir} skagent forget")
         before = counts()
         status, out = login("id_nt")
         assert status == 0, out
@@ -728,7 +728,7 @@ pkgs.testers.runNixOSTest {
         commands = machine.succeed("cat ${pinentryLog}")
         assert "SETDESC Enter the PIN of the security key holding%0Aalice@virtual" in commands, commands
         assert "SETERROR" not in commands, commands
-        alice_ok("skagent forget --socket ${socket}")
+        alice_ok("XDG_RUNTIME_DIR=${socketDir} skagent forget")
         machine.succeed("echo 000000 > ${answerFile}")
         status, out = sign()
         assert status != 0, out

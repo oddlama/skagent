@@ -14,7 +14,7 @@
 # credential with one touch; another security key without it named, stopped
 # with nothing made and created only when chosen (the PIN twice); the named
 # key swapped for another while the question stands (`pty-keys`' hold), which
-# is asked nothing; the command it names run as it says, with a socket given
+# is asked nothing; the command it names run as it says, with an instance given
 # and a comment like an option (`-prod`), making the same; a key whose line
 # can't be written (stdout `/dev/full`) said to be made and in the agent; an
 # identity whose second touch never comes not said to be nothing, and finished
@@ -30,15 +30,15 @@ let
   common = import ./common.nix { inherit pkgs; };
   pin = "246810";
   socketDir = "/run/skagent-alice";
-  socket = "${socketDir}/agent.sock";
-  ageSocket = "${socketDir}/agent-age.sock";
+  socket = "${socketDir}/skagent/default/ssh.sock";
+  controlSocket = "${socketDir}/skagent/default/control.sock";
   touchFile = "/run/testkey-touch";
   answerFile = "${socketDir}/pin";
   promptLog = "${socketDir}/prompts";
   # While this exists, the first test key is unplugged.
   unpluggedFile = "/run/testkey-unplugged";
   # What alice's commands need to find the agent.
-  environment = "SKAGENT_AGE_SOCKET=${ageSocket} SSH_AUTH_SOCK=${socket}";
+  environment = "XDG_RUNTIME_DIR=${socketDir} SSH_AUTH_SOCK=${socket}";
 in
 pkgs.testers.runNixOSTest {
   name = "skagent-wizard";
@@ -133,10 +133,10 @@ pkgs.testers.runNixOSTest {
         "systemd-run --unit skagent --uid alice"
         " --setenv SKAGENT_TEST_ANSWER_FILE=${answerFile}"
         " --setenv SKAGENT_TEST_ASKPASS_LOG=${promptLog}"
-        " ${package}/bin/skagent serve --no-pairing --no-touch-notification"
-        " --askpass /run/current-system/sw/bin/test-askpass --socket ${socket}"
+        " --setenv XDG_RUNTIME_DIR=${socketDir} ${package}/bin/skagent serve --no-pairing --no-touch-notification"
+        " --askpass /run/current-system/sw/bin/test-askpass"
     )
-    machine.wait_for_file("${ageSocket}")
+    machine.wait_for_file("${controlSocket}")
     retry(lambda _last_try: "machine sleeps (logind)" in journal("skagent"), timeout_seconds=10)
 
     with subtest("without a terminal nothing is asked"):
@@ -166,10 +166,10 @@ pkgs.testers.runNixOSTest {
         assert re.search(r"ssh-mldsa44-ed25519 AAAA\S+ skagent:v1:portable:unlocked:mldsa44-ed25519:[0-9a-f]{32}", out), out
         assert touches() == before_touches + 1
 
-    with subtest("the command it names makes the same: a socket given, a comment like an option"):
+    with subtest("the command it names makes the same: an instance given, a comment like an option"):
         start_wizard(
             [(what, "\\r"), (when, "\\r"), (kind, "\\r"), (comment, "-prod\\r")],
-            command="sh -c 'unset SKAGENT_AGE_SOCKET; skagent new --age-socket ${ageSocket}'",
+            command="sh -c 'SKAGENT_INSTANCE=absent skagent new --instance default'",
         )
         touched()
         machine.wait_for_file("/home/alice/job.status", timeout=60)
@@ -178,10 +178,10 @@ pkgs.testers.runNixOSTest {
         named = re.search(r"The same without questions: (.*?)\r?\n", out)
         assert named, out
         command = named.group(1)
-        assert command == "skagent ssh new --age-socket ${ageSocket} --comment=-prod", command
-        # It works where the wizard did, without the variable.
+        assert command == "skagent ssh new --instance default --comment=-prod", command
+        # It selects the same instance even when the shell names another.
         machine.succeed("rm -f /home/alice/job.status")
-        script = f"unset SKAGENT_AGE_SOCKET; {command} > ~/job.out 2>&1; echo $? > ~/job.status"
+        script = f"export ${environment} SKAGENT_INSTANCE=absent; {command} > ~/job.out 2>&1; echo $? > ~/job.status"
         machine.succeed(f"su - alice -c {shlex.quote(script)} >/dev/null 2>&1 &")
         touched()
         machine.wait_for_file("/home/alice/job.status", timeout=60)

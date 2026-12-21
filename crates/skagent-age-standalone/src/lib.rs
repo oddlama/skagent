@@ -77,10 +77,10 @@ fn run(state_machine: &str) -> Result<()> {
     let mut input = ClientInput::stdin();
     let mut output = ClientOutput;
     let agent = local_socket(
-        std::env::var_os("SKAGENT_AGE_SOCKET").as_deref(),
+        std::env::var_os("SKAGENT_INSTANCE").as_deref(),
         std::env::var_os("XDG_RUNTIME_DIR").as_deref(),
         Path::exists,
-    );
+    )?;
     if let Some(socket) = agent {
         return flow::refuse(&mut input, &mut output, &next_to_an_agent(&socket));
     }

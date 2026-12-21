@@ -18,8 +18,8 @@ let
   common = import ./common.nix { inherit pkgs; };
   pin = "246810";
   dir = "/run/skagent-alice";
-  socket = "${dir}/agent.sock";
-  ageSocket = "${dir}/agent-age.sock";
+  socket = "${dir}/skagent/default/ssh.sock";
+  controlSocket = "${dir}/skagent/default/control.sock";
   server = {
     services.openssh.enable = true;
     users.users.alice.isNormalUser = true;
@@ -109,12 +109,12 @@ pkgs.testers.runNixOSTest {
             f"systemd-run --unit {unit} --uid alice"
             " --setenv SKAGENT_TEST_ANSWER_FILE=${dir}/pin"
             " --setenv SKAGENT_TEST_ASKPASS_LOG=${dir}/prompts"
-            " ${package}/bin/skagent serve --no-pairing --no-touch-notification"
+            " --setenv XDG_RUNTIME_DIR=${dir} ${package}/bin/skagent serve --no-pairing --no-touch-notification"
             " --askpass /run/current-system/sw/bin/test-askpass"
-            f" --socket ${socket} {' '.join(args)}"
+            f" {' '.join(args)}"
         )
         client.wait_for_file("${socket}")
-        client.wait_for_file("${ageSocket}")
+        client.wait_for_file("${controlSocket}")
         retry(lambda _last_try: "machine sleeps (logind)" in journal(unit), timeout_seconds=10)
 
     def stop_agent(unit: str) -> None:
@@ -153,8 +153,8 @@ pkgs.testers.runNixOSTest {
         alice_ok("umask 077 && echo ${pin} > ${dir}/pin")
 
         start_agent("skagent")
-        alice_ok("SKAGENT_AGE_SOCKET=${ageSocket} skagent age new > ~/recipient")
-        alice_ok("SKAGENT_AGE_SOCKET=${ageSocket} skagent age identity > ~/id.txt")
+        alice_ok("XDG_RUNTIME_DIR=${dir} skagent age new > ~/recipient")
+        alice_ok("XDG_RUNTIME_DIR=${dir} skagent age identity > ~/id.txt")
         alice_ok("echo the-secret | age -a -R ~/recipient -o ~/secret.age")
         alice_ok("SSH_AUTH_SOCK=${socket} ssh-add ~/.ssh/id_sk")
         identity = alice_ok("cat ~/id.txt")
@@ -181,7 +181,7 @@ pkgs.testers.runNixOSTest {
         # One touch for the login, none for the decryption.
         expect(before, 0, 1, "a refused forwarded decryption")
         # Nor through the socket directly, without ssh.
-        status, out = alice(f"SKAGENT_AGE_SOCKET=${socket} {decrypt}")
+        status, out = alice(f"env -u XDG_RUNTIME_DIR -u SKAGENT_INSTANCE SSH_AUTH_SOCK=${socket} {decrypt}")
         assert status != 0 and "the-secret" not in out, out
         expect(before, 0, 1, "a refused decryption on the ssh-agent socket")
 
@@ -233,7 +233,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("whatever asks without an SSH session behind it is an unverified host"):
         before = (len(prompts()), touches())
-        out = alice_ok(f"SKAGENT_AGE_SOCKET=${socket} {decrypt}")
+        out = alice_ok(f"env -u XDG_RUNTIME_DIR -u SKAGENT_INSTANCE SSH_AUTH_SOCK=${socket} {decrypt}")
         assert out.strip() == "the-secret", out
         expect(before, 0, 1, "a decryption on the ssh-agent socket")
         purpose = "decrypt a file for an unverified host (through your forwarded agent)"
@@ -242,7 +242,7 @@ pkgs.testers.runNixOSTest {
     with subtest("a batch on this machine doesn't serve a forwarded request"):
         before = (len(prompts()), touches())
         script = f"{decrypt} && {ssh('jump', decrypt)} && {decrypt}"
-        out = alice_ok(f"SKAGENT_AGE_SOCKET=${ageSocket} skagent batch -- sh -c {shlex.quote(script)}")
+        out = alice_ok(f"XDG_RUNTIME_DIR=${dir} skagent batch -- sh -c {shlex.quote(script)}")
         assert out.split().count("the-secret") == 3, out
         # The batch's first file, the login and the forwarded file take a
         # touch each. The batch's own second file takes none. With the PIN
@@ -258,7 +258,7 @@ pkgs.testers.runNixOSTest {
     with subtest("identities and batches stay this machine's business"):
         for command in ["skagent age list", "skagent age new", "skagent batch -- true"]:
             before = (len(prompts()), touches())
-            status, out = alice(ssh("jump", f'SKAGENT_AGE_SOCKET="$SSH_AUTH_SOCK" {command}'))
+            status, out = alice(ssh("jump", command))
             assert status != 0, (command, out)
             expect(before, 0, 1, command)
 
