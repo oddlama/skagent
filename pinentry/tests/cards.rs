@@ -875,10 +875,17 @@ fn making_keys_say_touch_each_time_it_blinks_and_finishing_says_nothing_new() ->
 }
 
 #[test]
-fn a_keys_kind_is_marked_after_its_label_and_spelled_out_in_details() -> Result<()> {
+fn both_composites_are_marked_after_the_label_and_named_in_details() -> Result<()> {
+    for algorithm in ["ssh-mldsa44-ed25519", "ssh-mldsa87-p384"] {
+        composite_details(algorithm)?;
+    }
+    Ok(())
+}
+
+fn composite_details(algorithm: &str) -> Result<()> {
     let both = Key {
         kind: Some(KeyKind {
-            algorithm: "ssh-mldsa44-ed25519".to_owned(),
+            algorithm: algorithm.to_owned(),
             post_quantum: true,
             this_machine: true,
             any_boot: false,
@@ -913,10 +920,7 @@ fn a_keys_kind_is_marked_after_its_label_and_spelled_out_in_details() -> Result<
         rows == [
             (
                 "Kind",
-                &Value::Marked(
-                    "ssh-mldsa44-ed25519, post-quantum".to_owned(),
-                    Mark::PostQuantum
-                )
+                &Value::Marked(format!("{algorithm}, post-quantum"), Mark::PostQuantum)
             ),
             (
                 "Machines",
@@ -929,7 +933,11 @@ fn a_keys_kind_is_marked_after_its_label_and_spelled_out_in_details() -> Result<
         ],
         "{rows:?}"
     );
-    // An sk key: its algorithm, no marks, no policy.
+    Ok(())
+}
+
+#[test]
+fn a_native_key_has_no_composite_marks_or_touch_policy() -> Result<()> {
     let sk = Screen::of(&State::Pin {
         key: Key {
             kind: Some(KeyKind {

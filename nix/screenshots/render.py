@@ -80,6 +80,7 @@ def of_kind(
 LAPTOP = of_kind(key("💼", "work laptop"))
 LAPTOP_HERE = of_kind(key("💼", "work laptop"), this_machine=True)
 LAPTOP_PQ = of_kind(key("💼", "work laptop"), "ssh-mldsa44-ed25519", post_quantum=True)
+LAPTOP_87 = of_kind(key("💼", "work laptop"), "ssh-mldsa87-p384", post_quantum=True, this_machine=True)
 LAPTOP_BOTH = of_kind(key("💼", "work laptop"), "ssh-mldsa44-ed25519", post_quantum=True, this_machine=True)
 LONG_LAPTOP = of_kind(key("💼", "infrastructure-deploy-production-eu-west-1"), "ssh-mldsa44-ed25519", post_quantum=True, this_machine=True)
 OTHER_IDENTITY = {"emoji": None, "label": "age identity", "fingerprint": "age1pq1m3qr47…pgcsy20p3"}
@@ -528,6 +529,8 @@ VARIANTS: list[tuple[str, dict, list[dict], str]] = [
     ("key-this-machine", touch(LAPTOP_HERE), [], ""),
     ("key-both-long-label", pin(LONG_LAPTOP), [], ""),
     ("key-details", pin(LAPTOP_BOTH), [], "-M alt -m alt"),
+    ("key-87", pin(LAPTOP_87), [], ""),
+    ("key-87-details", pin(LAPTOP_87), [], "-M alt -m alt"),
     ("key-any-boot-details", pin(of_kind(key("💼", "work laptop"), this_machine=True, touch="every-signature", any_boot=True)), [], "-M alt -m alt"),
     # A new identity.
     ("create-pin", pin(NEW_IDENTITY, CREATE), [], ""),
