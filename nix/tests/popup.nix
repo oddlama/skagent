@@ -34,7 +34,10 @@
 # while `hold-touch` exists. A refused pairing proof on an unchanged
 # attachment, proof after PIN expiry, retry after a transient placement failure, duplicate proofs
 # from a second virtual key restored from the first one's state, and a
-# permanently blocked PIN on a disposable one-retry fixture. No physical
+# permanently blocked PIN on a disposable one-retry fixture. The sounds
+# (`[popup.sounds]`), with a player that writes down what it was to play: one
+# for a request however many screens it has, the key's own, another when it
+# fails, none for a popup that shows nothing. No physical
 # devices or PIN lockout experiments in the hardware check.
 {
   pkgs,
@@ -54,6 +57,10 @@ let
   popupLog = "${dir}/log";
   keyState = "/run/popup-virtual-key.state";
   denyProof = "/run/popup-deny-pairing";
+  # Writes down the file it is to play, and what stands before it.
+  player = pkgs.writeShellScript "fake-player" ''
+    echo "$*" >> ${dir}/played
+  '';
   agent =
     unit: popup:
     "systemd-run --unit ${unit} --uid alice --setenv SKAGENT_TEST_POPUP_DIR=${dir}"
@@ -134,6 +141,15 @@ pkgs.testers.runNixOSTest {
         messages = [json.loads(line) for line in lines if line.startswith("{")]
         return [message["waiting"] for message in messages if message["type"] == "queue"]
 
+    def heard(mark: int, expected: list[str]) -> None:
+        """Waits until the sounds since `mark` are `expected`, and no more."""
+        def sounds(_last_try: bool) -> bool:
+            return played()[mark:] == [f"-q /sounds/{sound}.oga" for sound in expected]
+        retry(sounds, timeout_seconds=10)
+
+    def played() -> list[str]:
+        return machine.succeed("cat ${dir}/played 2>/dev/null || true").splitlines()
+
     def closed() -> None:
         """Waits until the popup exited after its last request."""
         retry(lambda _last_try: popup_log()[-1:] == ["exit"], timeout_seconds=10)
@@ -190,8 +206,11 @@ pkgs.testers.runNixOSTest {
         fingerprint = alice_ok("ssh-keygen -lf ~/id_sk.pub").split()[1]
         alice_ok(
             f"printf '[keys.\"%s\"]\\nemoji = \"🦊\"\\nlabel = \"github-work\"\\n"
+            f"sound = \"/sounds/fox.oga\"\\n"
             f"[security-keys.12345678]\\nname = \"Desk 5C NFC\"\\n"
-            f"[popup]\\nrenderer = \"gpu\"\\nscale = 1.25\\nsurprise = 1\\n[popup.dark]\\naccent = \"#88c0d0\"\\n'"
+            f"[popup]\\nrenderer = \"gpu\"\\nscale = 1.25\\nsurprise = 1\\n[popup.dark]\\naccent = \"#88c0d0\"\\n"
+            f"[popup.sounds]\\nplayer = [\"${player}\", \"-q\"]\\ndefault = \"/sounds/ask.oga\"\\n"
+            f"failed = \"/sounds/failed.oga\"\\n'"
             f" '{fingerprint}' > ${dir}/config.toml"
         )
         machine.succeed("${agent "skagent" "/run/current-system/sw/bin/fake-popup"}")
@@ -212,6 +231,8 @@ pkgs.testers.runNixOSTest {
         finished("first")
         closed()
         assert names(mark) == ["finding", "pin", "touch", "pair", "signed"], names(mark)
+        # Three screens that need somebody, and who heard one is there.
+        heard(0, ["fox"])
         finding, pin_state, touch_state, pair_state, _ = shown(mark)
         # At once, while the key is looked for: what the PIN prompt then asks.
         assert (finding["key"], finding["request"]) == (pin_state["key"], pin_state["request"]), finding
@@ -263,6 +284,7 @@ pkgs.testers.runNixOSTest {
     with subtest("cached placement and a cached PIN do not excuse a refused proof on the same handle"):
         # No replug. This would sign if routing's remembered placement alone sufficed.
         mark = len(popup_log())
+        quiet = len(played())
         prior, requested = proofs(), touches()
         reads = journal("skagent").count("read the PIN retry counter")
         machine.succeed("touch ${denyProof}")
@@ -271,6 +293,7 @@ pkgs.testers.runNixOSTest {
         closed()
         assert names(mark) == ["finding", "failed"], names(mark)
         assert shown(mark)[-1]["reason"] == "unrecognized", shown(mark)
+        heard(quiet, ["failed"])
         assert "refused silent pairing proof" in journal("testkey")
         assert journal("skagent").count("read the PIN retry counter") == reads
         assert (proofs(), touches()) == (prior, requested)
@@ -286,6 +309,7 @@ pkgs.testers.runNixOSTest {
         # never appears. The PIN is cached: all that is left is the touch.
         alice_ok("touch ${dir}/blind")
         mark = len(popup_log())
+        quiet = len(played())
         requested = touches()
         # A touch is on offer the whole time.
         touch()
@@ -296,6 +320,8 @@ pkgs.testers.runNixOSTest {
         assert touches() == requested, "the key was asked for a touch nobody was told about"
         machine.succeed("test -e ${touchFile}")
         assert names(mark)[:2] == ["finding", "touch"] and "signed" not in names(mark), names(mark)
+        # Ten seconds were long enough to be heard.
+        heard(quiet, [])
         assert "the popup didn't show the request within 10 s; nothing was asked of the security key" in journal("skagent")
         assert "the popup didn't say that the request is on the screen" in journal("skagent")
         # Killed, not asked to leave, and not kept for the next request.
@@ -539,10 +565,13 @@ pkgs.testers.runNixOSTest {
     with subtest("a request gives up when its YubiKey isn't plugged in in time"):
         unplug("other key", "${otherUnpluggedFile}")
         mark = len(popup_log())
+        quiet = len(played())
         started = time.monotonic()
         status, out = sign()
         waited = time.monotonic() - started
         assert status != 0, out
+        # The key's, to plug it in, and that it's too late.
+        heard(quiet, ["fox", "failed"])
         assert 19 < waited < 30, f"waited {waited:.1f} s, not the 20 s plug-in timeout"
         closed()
         assert names(mark) == ["finding", "no-key", "failed"], names(mark)
