@@ -457,6 +457,60 @@ doesn't stop the agent: it logs a warning and keeps the preset's value.
 
 </details>
 
+### Sounds
+
+The popup can make a sound when it needs you. It's silent until you name a
+sound file: one for everything, or one for each thing it asks of you.
+
+```nix
+services.skagent = {
+  popup.sounds = let
+    sounds = "${pkgs.sound-theme-freedesktop}/share/sounds/freedesktop/stereo";
+  in {
+    default = "${sounds}/message.oga"; # whatever isn't set below
+    plugIn = "${sounds}/device-added.oga"; # also: pin, touch
+    failed = "${sounds}/dialog-error.oga"; # failed, or nobody touched it
+    remote = "${sounds}/dialog-warning.oga"; # asked by another machine
+  };
+  # One key's own, instead of pin, touch and plugIn:
+  keys."SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ".sound = ./fox.oga;
+};
+```
+
+- **Once per request,** at the first thing it asks of you: with a PIN and a
+  touch you hear the PIN's. A request that fails is heard again.
+- **Only for a popup on your screen.** A login that needs no touch, or a
+  popup behind a lock screen, makes no sound.
+- **A request from another machine never sounds like your key,** nor does one
+  skagent can't tell the origin of. It gets `remote`, or `default` without
+  one, so you don't touch out of habit before you read who asks.
+- **`pw-play` plays them,** PipeWire's player, as a notification. A sound that
+  can't be played is a warning in the agent's log, and the request goes on.
+
+<details>
+<summary>Another player, and sounds without home-manager</summary>
+
+`player` is a program and its arguments; it gets the file as the last one and
+is ended after 10 seconds. home-manager brings `pw-play` along. Elsewhere it
+has to be in the agent's `PATH`, or be named by its path. Sound files are
+absolute paths, without `~`.
+
+```toml
+[popup.sounds]
+default = "/home/me/sounds/ask.oga"
+pin = "/home/me/sounds/pin.oga"
+touch = "/home/me/sounds/touch.oga"
+plug-in = "/home/me/sounds/plug-in.oga"
+failed = "/home/me/sounds/failed.oga"
+remote = "/home/me/sounds/remote.oga"
+player = ["paplay"] # default: ["pw-play", "--media-role", "Notification"]
+
+[keys."SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ"]
+sound = "/home/me/sounds/fox.oga"
+```
+
+</details>
+
 ### Multiple keys
 
 Work and personal keys work side by side, each with its own PIN cache.

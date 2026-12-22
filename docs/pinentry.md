@@ -96,6 +96,17 @@ protocol is the `skagent-popup` crate, shared with the popup.
   after showing the final state for a moment. A popup that left meanwhile
   isn't handed on: the next request starts a new one. A popup that doesn't
   start, exits or sends garbage cancels the request it serves.
+- **Sounds are the agent's** (`[popup.sounds]`, `crates/skagent/src/sound.rs`):
+  the protocol has none and the popup knows of none. An audio library in the
+  popup would put a decoder and its threads next to the PIN being typed, and
+  the popup may leave before a sound ends. The agent has all it takes: the
+  state, the key, where the request comes from, and `SHOWN`, before which
+  nothing is heard. It starts a player (`pw-play` unless configured) for the
+  file, as it starts prompts: stdio alone, ended after 10 s, its failure a
+  warning. One sound per request, for the first state that needs the user
+  (not `finding`), and one for each failure. A key's own sound is for local
+  requests only: a familiar sound would have the user touch before reading
+  that another machine asks.
 - **Who asks** goes with a signature's request (`by`: the program, what
   started it unless that was a shell, where ssh was told to connect or where
   the program runs, or a shared connection's socket) and with a decryption

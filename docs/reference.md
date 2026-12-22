@@ -78,7 +78,7 @@ and paths must match. See [the unit definitions](../nix/home-manager.nix).
 ## Configuration
 
 `skagent check-config [--config FILE]` uses the startup loader but additionally
-fails on skipped popup style settings. Only an absent **default** file means
+fails on skipped popup settings (style and sounds). Only an absent **default** file means
 defaults. The file is read at startup; restart the agent after changing it.
 Launch overrides are applied after the file. An explicit list of rules or
 host files replaces the file's list. These tables coexist with `[keys]`,
