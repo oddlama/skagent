@@ -16,6 +16,8 @@
 //!   blink, and no answer is taken, for a prompt nobody can read. A popup
 //!   that doesn't say so in time is broken: the request fails, and the
 //!   popup is killed instead of being handed to the next one.
+//! - **Heard once it is seen.** A state's sound, if one is configured, plays
+//!   when the popup says it is shown (`sound`).
 //!
 //! Lines from the popup are read one byte at a time into locked memory, like
 //! pinentry's: they can hold the PIN.
@@ -41,6 +43,7 @@ use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
 
 use crate::prompt::{PROMPT_TIMEOUT, checked_pin, prompt_command};
+use crate::sound::{Cue, Due, Player, Sounds, play_due};
 
 /// Longest wait for a starting popup to say it's ready: once it is
 /// connected to the display server. Generous, for a busy machine.
@@ -137,6 +140,8 @@ pub struct Popup {
     program: PathBuf,
     /// How it looks, sent first to every started popup.
     style: Style,
+    /// What it sounds like.
+    sounds: Sounds,
     /// The running popup, owned by the current session.
     current: Arc<tokio::sync::Mutex<Option<Running>>>,
     /// Requests waiting for a session, oldest first, with their numbers.
@@ -152,12 +157,13 @@ pub struct Popup {
 }
 
 impl Popup {
-    /// Shows prompts with `program`, looking like `style`.
+    /// Shows prompts with `program`, looking like `style`, silently.
     #[must_use]
     pub fn new(program: PathBuf, style: Style) -> Self {
         Self {
             program,
             style,
+            sounds: Sounds::default(),
             current: Arc::default(),
             waiting: watch::channel(Vec::new()).0,
             seq: AtomicU64::new(1),
@@ -165,6 +171,13 @@ impl Popup {
             shows_within: SHOW_TIMEOUT,
             keeps_open: KEEP_OPEN,
         }
+    }
+
+    /// The same popup, sounding like `sounds`.
+    #[must_use]
+    pub fn with_sounds(mut self, sounds: Sounds) -> Self {
+        self.sounds = sounds;
+        self
     }
 
     /// The same popup, staying `keeps_open` after its last request instead
@@ -187,6 +200,12 @@ impl Popup {
     #[must_use]
     pub fn program(&self) -> &Path {
         &self.program
+    }
+
+    /// What plays its sounds, if it has any.
+    #[must_use]
+    pub fn player(&self) -> Option<&Player> {
+        (!self.sounds.silent()).then(|| self.sounds.player())
     }
 
     /// Waits until the popup is free for a new request, for at most
@@ -218,6 +237,7 @@ impl Popup {
             popup: Arc::clone(self),
             guard,
             started: Instant::now(),
+            sounded: Arc::default(),
         })
     }
 
@@ -267,6 +287,8 @@ pub struct PopupSession {
     first_seq: u64,
     /// When the request started, for the times logged with its states.
     started: Instant,
+    /// Whether the request had its sound.
+    sounded: Arc<AtomicBool>,
 }
 
 impl PopupSession {
@@ -349,6 +371,8 @@ impl PopupSession {
             no_room: running.no_room.clone(),
             broken: Arc::clone(&running.broken),
             started: self.started,
+            sounds: running.sounds.clone(),
+            sounded: Arc::clone(&self.sounded),
         })
     }
 
@@ -573,6 +597,10 @@ pub struct Shower {
     broken: Arc<AtomicBool>,
     /// When the request started, for the times logged with its states.
     started: Instant,
+    /// Takes the sounds of its states, if the popup has any.
+    sounds: Option<mpsc::UnboundedSender<Due>>,
+    /// Whether the request had its sound.
+    sounded: Arc<AtomicBool>,
 }
 
 impl Shower {
@@ -653,6 +681,7 @@ impl Shower {
             State::Failed { reason, .. } => Some(*reason),
             _ => None,
         };
+        let due = self.sounds.as_ref().zip(self.due(seq, &state));
         tracing::debug!(
             seq,
             state = state.name(),
@@ -671,12 +700,27 @@ impl Shower {
             .map_err(|_closed| anyhow!("the popup exited"))?;
         self.staying
             .store(if stays { seq } else { 0 }, Ordering::SeqCst);
+        if let Some((sounds, due)) = due {
+            // Only closed once the popup is gone, and then nothing is shown.
+            let _gone = sounds.send(due);
+        }
         // What a failure says stays in the log, also once another request
         // took the popup.
         if let Some(reason) = failed {
             tracing::info!(seq, ?reason, stays, "the popup says why the request failed");
         }
         Ok(seq)
+    }
+
+    /// The sound to play once `state`, sent as `seq`, is on the screen.
+    fn due(&self, seq: u64, state: &State) -> Option<Due> {
+        let sound = self.popup.sounds.sound_of(state)?.to_path_buf();
+        Some(Due {
+            seq,
+            sound,
+            failed: Cue::of(state) == Some(Cue::Failed),
+            sounded: Arc::clone(&self.sounded),
+        })
     }
 }
 
@@ -703,6 +747,9 @@ struct Running {
     leaving: Leaving,
     /// Forwards changes of the waiting count.
     queue: JoinHandle<()>,
+    /// Plays the sounds of its states once they are shown. `None` if it has
+    /// none.
+    sounds: Option<mpsc::UnboundedSender<Due>>,
 }
 
 /// A popup leaves by itself when the user cancels or closes a request and
@@ -779,6 +826,11 @@ impl Running {
             .map_err(|_closed| anyhow!("the popup exited before it got its style"))?;
 
         let queue = tokio::spawn(forward_queue(popup.waiting.subscribe(), lines.downgrade()));
+        let sounds = popup.player().map(|player| {
+            let (sounds, due) = mpsc::unbounded_channel();
+            drop(tokio::spawn(play_due(player.clone(), due, shown.clone())));
+            sounds
+        });
         tracing::debug!(popup = %popup.program.display(), "started the popup");
         Ok(Self {
             child,
@@ -790,6 +842,7 @@ impl Running {
             staying: Arc::default(),
             leaving,
             queue,
+            sounds,
         })
     }
 

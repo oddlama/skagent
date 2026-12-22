@@ -7,6 +7,8 @@
 //! label = "github-work"
 //! # Logins without a touch once the user granted it (`touchless.rs`).
 //! touch-logins = "local"
+//! # What the popup sounds like for it (`sound.rs`).
+//! sound = "/home/me/sounds/fox.oga"
 //!
 //! # A YubiKey, by its serial.
 //! [security-keys.12345678]
@@ -26,15 +28,20 @@
 //!
 //! [popup.dark]
 //! accent = "#88c0d0"
+//!
+//! [popup.sounds]
+//! default = "/home/me/sounds/ask.oga"
+//! failed = "/home/me/sounds/oh-no.oga"
 //! ```
 //!
 //! Everything is optional, and nothing in it is secret. Unknown settings are
 //! refused, so a typo can't silently do nothing. The exception is `[popup]`
-//! (see `skagent_popup::style`): how the popup looks is cosmetic, so a
-//! setting there that can't be used is skipped with a warning instead of
-//! stopping the agent. What it draws with isn't cosmetic, and is treated the
-//! same: an unusable `renderer` leaves the default, `auto`, with which the
-//! popup works wherever it can. home-manager generates the file from
+//! (see `skagent_popup::style`, and [`crate::sound`] for its sounds): how
+//! the popup looks and sounds is cosmetic, so a setting there that can't be
+//! used is skipped with a warning instead of stopping the agent. What it
+//! draws with isn't cosmetic, and is treated the same: an unusable
+//! `renderer` leaves the default, `auto`, with which the popup works
+//! wherever it can. home-manager generates the file from
 //! `services.skagent.keys`, `services.skagent.securityKeys` and
 //! `services.skagent.popup`.
 
@@ -51,6 +58,7 @@ use serde::Deserialize;
 use skagent_popup::style::Style;
 
 use crate::destination::{ConfiguredDestination, MAX_CONFIGURED_DESTINATIONS};
+use crate::sound::{Sounds, check_sound};
 use skagent_core::touchless::{Forwarded, Touch};
 
 /// File name below `$XDG_CONFIG_HOME/skagent`.
@@ -85,6 +93,7 @@ pub struct Config {
     /// The destinations of derived keys, read: by the key's fingerprint.
     destinations: BTreeMap<String, Vec<ConfiguredDestination>>,
     style: Style,
+    sounds: Sounds,
     warnings: Vec<String>,
 }
 
@@ -130,6 +139,10 @@ pub struct KeyConfig {
     /// For a derived key: where it may be used, as `ssh-add -h` takes it
     /// (`host`, `jump>user@host`). Unset: anywhere.
     pub destinations: Option<Vec<String>>,
+    /// The popup's sound for this machine's requests with the key, instead
+    /// of `[popup.sounds]`' for the PIN, the touch and the plug-in: a
+    /// file's absolute path.
+    pub sound: Option<PathBuf>,
 }
 
 /// How a security key is shown.
@@ -244,7 +257,7 @@ impl Config {
         let mut destinations = BTreeMap::new();
         for (fingerprint, key) in &raw.keys {
             check_fingerprint(fingerprint)?;
-            Self::check_key_text(fingerprint, key)?;
+            Self::check_key_shown(fingerprint, key)?;
             if let Some(line) = &key.derived {
                 let named = configured_derived(line, key.security_key.as_deref())
                     .with_context(|| format!("the derived key of {fingerprint}"))?;
@@ -322,7 +335,9 @@ impl Config {
                 bail!("security key {id} is configured twice");
             }
         }
-        let (style, warnings) = Style::from_table(&raw.popup);
+        let (style, mut warnings) = Style::from_table(&raw.popup);
+        let (sounds, skipped) = Self::sounds_of(&raw.popup, &raw.keys);
+        warnings.extend(skipped);
         Ok(Self {
             settings,
             derived,
@@ -331,11 +346,28 @@ impl Config {
             paired,
             destinations,
             style,
+            sounds,
             warnings,
         })
     }
 
-    fn check_key_text(fingerprint: &str, key: &KeyConfig) -> Result<()> {
+    /// The sounds the `[popup]` table and the keys name, and a warning for
+    /// each setting of the table that was skipped.
+    fn sounds_of(popup: &toml::Table, keys: &BTreeMap<String, KeyConfig>) -> (Sounds, Vec<String>) {
+        let (sounds, warnings) = popup
+            .get("sounds")
+            .map(Sounds::from_value)
+            .unwrap_or_default();
+        let sounds = keys
+            .iter()
+            .filter_map(|(fingerprint, key)| Some((fingerprint, key.sound.as_ref()?)))
+            .fold(sounds, |sounds, (fingerprint, sound)| {
+                sounds.with_key(fingerprint.clone(), sound.clone())
+            });
+        (sounds, warnings)
+    }
+
+    fn check_key_shown(fingerprint: &str, key: &KeyConfig) -> Result<()> {
         if let Some(emoji) = &key.emoji {
             check_text(emoji, MAX_EMOJI_CHARS)
                 .with_context(|| format!("the emoji of key {fingerprint}"))?;
@@ -344,6 +376,9 @@ impl Config {
             check_text(label, MAX_NAME_CHARS)
                 .with_context(|| format!("the label of key {fingerprint}"))?;
         }
+        if let Some(sound) = &key.sound {
+            check_sound(sound).with_context(|| format!("the sound of key {fingerprint}"))?;
+        }
         Ok(())
     }
 
@@ -351,6 +386,12 @@ impl Config {
     #[must_use]
     pub const fn style(&self) -> &Style {
         &self.style
+    }
+
+    /// What the popup sounds like, each key's own included.
+    #[must_use]
+    pub const fn sounds(&self) -> &Sounds {
+        &self.sounds
     }
 
     /// The settings that were skipped, one line each: `popup.dark.acent: no

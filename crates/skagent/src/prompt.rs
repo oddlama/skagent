@@ -504,8 +504,8 @@ pub fn checked_pin(bytes: &[u8]) -> Result<SecretBuffer> {
 /// The environment variable that makes libwayland-client log its protocol.
 const WAYLAND_DEBUG: &str = "WAYLAND_DEBUG";
 
-/// A command for a prompt program (pinentry, askpass, the popup): it gets
-/// stdio and the agent's environment but for [`WAYLAND_DEBUG`], nothing else
+/// A command for a prompt program (pinentry, askpass, the popup) or what
+/// plays the popup's sounds: it gets stdio and the agent's environment but for [`WAYLAND_DEBUG`], nothing else
 /// of the agent's, and is killed when the request is dropped (a client that
 /// disconnects takes its prompt along).
 pub(crate) fn prompt_command(program: &Path) -> Command {

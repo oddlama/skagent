@@ -277,6 +277,17 @@ fn a_whole_configuration_applies() -> Result<()> {
     Ok(())
 }
 
+/// The popup reads the same table, and the agent warns about its sounds.
+#[test]
+fn the_sounds_are_left_to_the_agent() -> Result<()> {
+    let (style, warnings) = Style::from_table(&table(
+        "[popup]\nscale = 1.25\n[popup.sounds]\ndefault = \"/s/ask.oga\"\nnone = 1\n",
+    )?);
+    ensure!(warnings.is_empty(), "{warnings:#?}");
+    ensure!(style.scale_percent == 125);
+    Ok(())
+}
+
 #[test]
 fn unusable_settings_are_skipped_with_a_warning_and_the_rest_applies() -> Result<()> {
     let (style, warnings) = Style::from_table(&table(

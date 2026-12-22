@@ -68,8 +68,9 @@
 //!   from elsewhere goes through `display::plain` before it reaches a
 //!   terminal).
 //! - **The user.** `prompt` and `pinentry` ask for PINs and confirmations,
-//!   `popup` drives skagent's own popup, `notify` shows notifications,
-//!   `logind` watches lock and sleep, `config` reads the configuration.
+//!   `popup` drives skagent's own popup and `sound` plays its sounds,
+//!   `notify` shows notifications, `logind` watches lock and sleep, `config`
+//!   reads the configuration.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![forbid(unsafe_code)]
 
@@ -110,5 +111,6 @@ pub mod routing;
 pub mod serve;
 pub mod signer;
 pub mod socket;
+pub mod sound;
 pub mod state_files;
 pub mod wizard;

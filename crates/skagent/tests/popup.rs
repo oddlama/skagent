@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use skagent::popup::{Popup, cancelled_in_popup, not_shown};
+use skagent::sound::{Player, Sounds};
 use skagent_popup::style::{Renderer, Style};
 use skagent_popup::{Failure, Key, Message, Queued, Request, State, decode_message};
 
@@ -699,4 +700,117 @@ fn a_closed_popup_gets_longer_to_leave_than_it_may_keep_final_states_up() {
                 .saturating_mul(2)
                 .saturating_add(Duration::from_secs(2))
     );
+}
+
+/// A popup whose sounds a script plays that logs their files' names to
+/// `dir/played`, and fails with `dir/mute`.
+fn popup_with_sounds(dir: &Path) -> Result<Arc<Popup>> {
+    let player = support::executable_script(
+        dir,
+        "player",
+        &format!(
+            "echo \"${{1##*/}}\" >> {dir}/played\n[ ! -e {dir}/mute ]",
+            dir = dir.display()
+        ),
+    )?;
+    let config = skagent::config::Config::parse(&format!(
+        "[popup.sounds]\nplayer = [{:?}]\npin = \"/s/pin\"\ntouch = \"/s/touch\"\n\
+         failed = \"/s/failed\"\n",
+        player.display().to_string()
+    ))?;
+    ensure!(*config.sounds().player() == Player::new(player, Vec::new()));
+    Ok(Arc::new(
+        Popup::new(fake_popup(dir)?, Style::default()).with_sounds(config.sounds().clone()),
+    ))
+}
+
+fn played(dir: &Path) -> String {
+    std::fs::read_to_string(dir.join("played")).unwrap_or_default()
+}
+
+/// Waits until the sounds played are `expected`, one on each line.
+async fn played_until(dir: &Path, expected: &str) -> Result<()> {
+    tokio::time::timeout(SOON, async {
+        while played(dir) != expected {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .with_context(|| format!("played {:?} instead of {expected:?}", played(dir)))
+}
+
+fn finding_state() -> State {
+    State::Finding {
+        key: key(),
+        request: Request::Unknown { from: None },
+        security_key: None,
+    }
+}
+
+/// Whoever heard the first and typed the PIN is there for the touch.
+#[tokio::test]
+async fn a_request_is_heard_once_and_once_more_when_it_fails() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let popup = popup_with_sounds(dir.path())?;
+    let mut session = popup.session(SOON, queued()).await?;
+    session.start().await?;
+    session.show_visibly(finding_state()).await?;
+    session.ask_pin(pin_state()).await?;
+    played_until(dir.path(), "pin\n").await?;
+    session.show_visibly(touch_state()).await?;
+    // Long enough to be heard, before another state replaces it.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    ensure!(played(dir.path()) == "pin\n", "{:?}", played(dir.path()));
+    session.show_visibly(failure_to_act_on()).await?;
+    played_until(dir.path(), "pin\nfailed\n").await?;
+    drop(session);
+
+    // The next request, in the same popup, is heard again.
+    let mut session = popup.session(SOON, queued()).await?;
+    session.start().await?;
+    session.show_visibly(touch_state()).await?;
+    played_until(dir.path(), "pin\nfailed\ntouch\n").await?;
+    ensure!(log(dir.path()).matches("start\n").count() == 1);
+    Ok(())
+}
+
+/// Behind a lock screen, say: a sound would call for a prompt that isn't
+/// there.
+#[tokio::test]
+async fn a_state_nobody_saw_isnt_heard() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("blind"), "")?;
+    let popup = popup_with_sounds(dir.path())?;
+    let mut session = popup.session(SOON, queued()).await?;
+    session.start().await?;
+    session.show(touch_state())?;
+    log_until(dir.path(), |text| text.contains(r#""name":"touch""#)).await?;
+    // Longer than the others take to be heard.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    ensure!(played(dir.path()).is_empty(), "{:?}", played(dir.path()));
+    std::fs::remove_file(dir.path().join("blind"))?;
+    session.show_visibly(failure_to_act_on()).await?;
+    // The touch, which the failure replaced, isn't made up for.
+    played_until(dir.path(), "failed\n").await
+}
+
+#[tokio::test]
+async fn a_sound_that_cant_be_played_changes_nothing() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("mute"), "")?;
+    let popup = popup_with_sounds(dir.path())?;
+    let mut session = popup.session(SOON, queued()).await?;
+    session.start().await?;
+    let pin = session.ask_pin(pin_state()).await?;
+    ensure!(pin.expose() == b"1234%");
+    played_until(dir.path(), "pin\n").await?;
+    session.show_visibly(touch_state()).await?;
+    Ok(())
+}
+
+#[test]
+fn a_popup_without_sounds_has_no_player() {
+    let silent = Popup::new("/popup".into(), Style::default());
+    assert!(silent.player().is_none());
+    assert!(silent.with_sounds(Sounds::default()).player().is_none());
 }

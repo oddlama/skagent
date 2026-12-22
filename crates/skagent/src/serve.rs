@@ -207,6 +207,9 @@ fn announce(popup: Option<&Popup>, prompt: &PinPrompt, policy: CachePolicy, batc
     match (popup, prompt) {
         (Some(popup), _) => {
             tracing::info!(popup = %popup.program().display(), "showing prompts in the popup");
+            if let Some(player) = popup.player() {
+                tracing::info!(player = %player.program().display(), "the popup has sounds");
+            }
         }
         (None, PinPrompt::Pinentry(pinentry)) => {
             tracing::info!(pinentry = %pinentry.program().display(), "asking for PINs with pinentry");
@@ -257,10 +260,12 @@ pub async fn run(instance: &Instance, args: ServeArgs, activated: Activated) -> 
     }
     let prompt = pin_prompt(&args);
     let policy = settings.cache;
-    let popup = args
-        .popup
-        .as_ref()
-        .map(|program| Arc::new(Popup::new(program.clone(), config.style().clone())));
+    let popup = args.popup.as_ref().map(|program| {
+        Arc::new(
+            Popup::new(program.clone(), config.style().clone())
+                .with_sounds(config.sounds().clone()),
+        )
+    });
     announce(popup.as_deref(), &prompt, policy, settings.batch_lifetime);
     let paths = instance.sockets(std::env::var_os("XDG_RUNTIME_DIR").as_deref())?;
     let (listening, control) = sockets(activated, paths)?;

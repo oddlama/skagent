@@ -4,7 +4,8 @@
 //! sends them to the popup as a [`crate::Message::Style`] before anything
 //! else. A popup that gets none uses the design's presets. What the popup
 //! draws with ([`Renderer`]) is in that table too, and goes another way: the
-//! popup has to know when it starts, so it is an argument of its.
+//! popup has to know when it starts, so it is an argument of its. Its sounds
+//! (`[popup.sounds]`) aren't read here: the agent plays them.
 //!
 //! Light and dark each start from the design's preset, and the configuration
 //! overrides single colours. A colour the configuration doesn't set is the
@@ -972,10 +973,12 @@ impl Style {
                     .map(|overrides| style.light = Palette::resolve(&Palette::LIGHT, &overrides)),
                 "dark" => parse_colors(value, &setting, &mut warnings)
                     .map(|overrides| style.dark = Palette::resolve(&Palette::DARK, &overrides)),
+                // The agent's, which reads and plays them.
+                "sounds" => Ok(()),
                 _ => Err(
                     "no such setting (known: renderer, appearance, font, monospace-font, \
                           font-features, monospace-font-features, scale, details-key, light, \
-                          dark)"
+                          dark, sounds)"
                         .to_owned(),
                 ),
             };

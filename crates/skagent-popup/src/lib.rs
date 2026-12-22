@@ -389,6 +389,51 @@ impl State {
         !matches!(self, Self::Pair { .. })
     }
 
+    /// The one key (SSH key or age identity) it is about, if there is one:
+    /// not where any of several will do, nor when loading.
+    #[must_use]
+    pub const fn key(&self) -> Option<&Key> {
+        match self {
+            Self::Finding { key, .. }
+            | Self::Pin { key, .. }
+            | Self::Touch { key, .. }
+            | Self::Signed { key, .. }
+            | Self::WrongKey { key, .. } => Some(key),
+            Self::Select { key, .. }
+            | Self::NoKey { key, .. }
+            | Self::Replug { key, .. }
+            | Self::Locked { key, .. }
+            | Self::NewPin { key, .. }
+            | Self::Timeout { key, .. }
+            | Self::Failed { key, .. } => key.as_ref(),
+            Self::LoadPin { .. }
+            | Self::Pair { .. }
+            | Self::Loaded { .. }
+            | Self::AnyKey { .. } => None,
+        }
+    }
+
+    /// What is asked, where the state says it: not when loading or pairing.
+    #[must_use]
+    pub const fn request(&self) -> Option<&Request> {
+        match self {
+            Self::Finding { request, .. }
+            | Self::Pin { request, .. }
+            | Self::Touch { request, .. }
+            | Self::Signed { request, .. } => Some(request),
+            Self::Select { request, .. }
+            | Self::WrongKey { request, .. }
+            | Self::AnyKey { request, .. }
+            | Self::NoKey { request, .. }
+            | Self::Replug { request, .. }
+            | Self::Locked { request, .. }
+            | Self::NewPin { request, .. }
+            | Self::Timeout { request, .. }
+            | Self::Failed { request, .. } => request.as_ref(),
+            Self::LoadPin { .. } | Self::Pair { .. } | Self::Loaded { .. } => None,
+        }
+    }
+
     /// The state's name on the wire (its `name` field), for logs.
     #[must_use]
     pub fn name(&self) -> &'static str {
@@ -769,6 +814,24 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<Forwarded>,
     },
+}
+
+impl Request {
+    /// Whether it is this machine's own, as far as the agent can tell:
+    /// nothing says that it came through a forwarded agent, and a login is
+    /// for a host that proved its key. One nothing vouches for isn't.
+    #[must_use]
+    pub const fn is_local(&self) -> bool {
+        match self {
+            Self::Login { host, via, .. } => via.is_none() && !matches!(host, Host::Unverified),
+            Self::Sign { from, .. } | Self::Unknown { from } => from.is_none(),
+            Self::Decrypt { by } => matches!(by, Requester::Program { .. }),
+            Self::Create { .. }
+            | Self::CreateSshKey { .. }
+            | Self::RecoverSshKey { .. }
+            | Self::Unlock { .. } => true,
+        }
+    }
 }
 
 /// Where a signature request comes from when that is another machine:
