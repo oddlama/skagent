@@ -121,6 +121,26 @@ let
     };
   features = types.attrsOf (types.either types.bool types.ints.unsigned);
 
+  soundOption =
+    description:
+    mkOption {
+      type = types.nullOr types.path;
+      default = null;
+      inherit description;
+    };
+  popupSounds = lib.filterAttrs (_: value: value != null) {
+    inherit (cfg.popup.sounds)
+      default
+      pin
+      touch
+      failed
+      remote
+      ;
+    plug-in = cfg.popup.sounds.plugIn;
+  };
+  # The player only where there is something to play: it is PipeWire's.
+  hasSounds = popupSounds != { } || lib.any (key: key.sound != null) (lib.attrValues cfg.keys);
+
   popupSettings = lib.filterAttrs (_: value: value != null && value != { }) {
     renderer = if cfg.popup.renderer == "auto" then null else cfg.popup.renderer;
     appearance = if cfg.popup.appearance == "system" then null else cfg.popup.appearance;
@@ -131,6 +151,7 @@ let
     monospace-font-features = cfg.popup.monospaceFontFeatures;
     light = lib.filterAttrs (_: value: value != null) cfg.popup.light;
     dark = lib.filterAttrs (_: value: value != null) cfg.popup.dark;
+    sounds = lib.optionalAttrs hasSounds (popupSounds // { inherit (cfg.popup.sounds) player; });
   };
 
   # Only what's set: the agent refuses unknown or empty settings.
@@ -158,6 +179,7 @@ let
             forwarded
             derived
             destinations
+            sound
             ;
           touch-logins = key.touchLogins;
           touch-signatures = key.touchSignatures;
@@ -341,6 +363,44 @@ in
       };
       light = colorsOption "light";
       dark = colorsOption "dark";
+      sounds = {
+        default = mkOption {
+          type = types.nullOr types.path;
+          default = null;
+          example = lib.literalExpression ''"''${pkgs.sound-theme-freedesktop}/share/sounds/freedesktop/stereo/message.oga"'';
+          description = ''
+            Played when the popup asks for something, once per request, and
+            when a request fails: whatever has no sound of its own below.
+            Unset, like all of them: silence. A sound is only heard for a
+            popup that is on the screen.
+          '';
+        };
+        pin = soundOption "When the popup asks for the PIN.";
+        touch = soundOption "When it asks for a touch, with the PIN cached.";
+        plugIn = soundOption "When it asks for a security key to be plugged in.";
+        failed = soundOption "When a request failed, or nobody touched the key in time.";
+        remote = soundOption ''
+          For requests from another machine (a forwarded agent), and those
+          nothing vouches for, instead of `pin`, `touch`, `plugIn` and the
+          keys' own `sound`. Unset: `default`, never the key's.
+        '';
+        player = mkOption {
+          type = types.nonEmptyListOf types.str;
+          default = [
+            (lib.getExe' pkgs.pipewire "pw-play")
+            "--media-role"
+            "Notification"
+          ];
+          defaultText = lib.literalExpression ''
+            [ (lib.getExe' pkgs.pipewire "pw-play") "--media-role" "Notification" ]
+          '';
+          example = lib.literalExpression ''[ (lib.getExe' pkgs.pulseaudio "paplay") ]'';
+          description = ''
+            What plays the sounds: a program and its arguments, which gets
+            the file as the last one. It is ended after 10 seconds.
+          '';
+        };
+      };
     };
 
     askpass = mkOption {
@@ -429,6 +489,16 @@ in
               default = null;
               example = "github-work";
               description = "Shown instead of the key's comment in prompts and logs.";
+            };
+            sound = mkOption {
+              type = types.nullOr types.path;
+              default = null;
+              example = "/home/alice/sounds/fox.oga";
+              description = ''
+                What the popup sounds like when this machine asks for the
+                key, instead of `popup.sounds`' `pin`, `touch` and `plugIn`.
+                Requests from other machines never sound like it.
+              '';
             };
             touchLogins = mkOption {
               type = types.nullOr (

@@ -4,7 +4,7 @@
 #
 # No VM. The module's prompt options, evaluated: the popup by default, a named
 # pinentry or askpass instead of it, pinentry-qt with the popup turned off,
-# and the combination it refuses; the popup style options, whose generated
+# and the combination it refuses; the popup style and sound options, whose generated
 # file goes through `skagent check-config` while the check builds. A large
 # composite public line must survive the module and TOML generation intact.
 {
@@ -66,6 +66,7 @@ let
       touchLogins = "local";
       touchSignatures = "batch";
       forwarded = "refuse";
+      sound = "/home/alice/sounds/fox.oga";
     };
     keys."SHA256:m8goYKGdUIe3lhgGzUX2JuwTkqu07D4W+EUzkpaLOZk" = {
       derived = derivedLine;
@@ -103,6 +104,14 @@ let
       monospaceFontFeatures.zero = true;
       scale = 1.25;
       detailsKey = "control";
+      sounds = {
+        default = "${pkgs.sound-theme-freedesktop}/share/sounds/freedesktop/stereo/message.oga";
+        pin = "/s/pin.oga";
+        touch = "/s/touch.oga";
+        plugIn = "/s/plug-in.oga";
+        failed = "/s/failed.oga";
+        remote = "/s/remote.oga";
+      };
       light.accent = "#2f6feb";
       dark = lib.genAttrs [
         "surface"
@@ -163,6 +172,15 @@ let
       plugInTimeout = "9s";
     }).xdg.configFile."skagent/config.toml".source;
   styledConfig = (home styled).xdg.configFile."skagent/config.toml".source;
+  # One key's sound alone, with a player of the user's.
+  keySoundConfig =
+    (home {
+      keys."SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ".sound = "/s/fox.oga";
+      popup.sounds.player = [
+        "/bin/play"
+        "-q"
+      ];
+    }).xdg.configFile."skagent/config.toml".source;
 
   popupExe = builtins.unsafeDiscardStringContext (
     lib.getExe (home { }).services.skagent.popup.package
@@ -231,6 +249,10 @@ let
       !evaluates {
         popup.dark.accent = "88c0d0";
       };
+    "a sound is an absolute path" =
+      !evaluates {
+        popup.sounds.default = "ask.oga";
+      };
     "a security key is named by its serial or its pairing, by nothing else" =
       !evaluates {
         securityKeys."pairing-xyz".name = "Typo";
@@ -288,6 +310,19 @@ pkgs.runCommand "home-manager-options" { } (
       grep -qx 'renderer = "gpu"' ${styledConfig}
       grep -qx 'details-key = "control"' ${styledConfig}
       grep -qx 'ring-close-track = "#88c0d0"' ${styledConfig}
+      grep -qxF '[popup.sounds]' ${styledConfig}
+      grep -qxF 'default = "${pkgs.sound-theme-freedesktop}/share/sounds/freedesktop/stereo/message.oga"' ${styledConfig}
+      grep -qx 'pin = "/s/pin.oga"' ${styledConfig}
+      grep -qx 'touch = "/s/touch.oga"' ${styledConfig}
+      grep -qx 'plug-in = "/s/plug-in.oga"' ${styledConfig}
+      grep -qx 'failed = "/s/failed.oga"' ${styledConfig}
+      grep -qx 'remote = "/s/remote.oga"' ${styledConfig}
+      grep -qxF 'player = ["${lib.getExe' pkgs.pipewire "pw-play"}", "--media-role", "Notification"]' ${styledConfig}
+      test -x ${lib.getExe' pkgs.pipewire "pw-play"}
+      grep -qx 'sound = "/home/alice/sounds/fox.oga"' ${styledConfig}
+      grep -qxF 'player = ["/bin/play", "-q"]' ${keySoundConfig}
+      # Without a sound, nothing of PipeWire's.
+      ! grep -q 'player' ${operations}
       grep -qx 'muted-text = "#88c0d0"' ${styledConfig}
       grep -qx 'emoji = "🐢"' ${styledConfig}
       grep -qx 'name = "Desk 5C NFC"' ${styledConfig}
