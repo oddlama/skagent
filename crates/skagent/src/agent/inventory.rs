@@ -23,6 +23,12 @@ impl AgentSession {
             self.shared.signer.prepare_load(ticket),
         )
         .await?;
+        self.commit_load(&mut loaded)
+            .await
+            .inspect_err(|error| loaded.show_failure(error))
+    }
+
+    async fn commit_load(&self, loaded: &mut PreparedLoad) -> Result<Vec<u8>> {
         let (mut state, now) = self.shared.state_now().await;
         ensure!(
             state.lock.is_none(),
@@ -42,16 +48,14 @@ impl AgentSession {
         let DerivedOnLoad {
             adding,
             credential: derived_key,
-        } = self.derived_on_load(&state.derived, &loaded)?;
+        } = self.derived_on_load(&state.derived, loaded)?;
         let derived_count =
             u32::try_from(adding.len()).context("too many derived keys for the loading reply")?;
         let added: Vec<String> = adding.iter().map(DerivedKey::fingerprint).collect();
         let derived = &mut state.derived;
         self.shared
             .signer
-            .prime_loaded(&mut loaded, &imports, derived_key, || {
-                derived.add_all(adding)
-            })
+            .prime_loaded(loaded, &imports, derived_key, || derived.add_all(adding))
             .await?;
         for fingerprint in added {
             tracing::info!(
@@ -77,13 +81,13 @@ impl AgentSession {
                 "found age identities on the security key"
             );
         }
-        loaded.show_loaded(shown);
-        Ok(skagent_control::Loaded {
+        let counts = skagent_control::Loaded {
             keys: count,
             age_identities: age_count,
             derived_keys: derived_count,
-        }
-        .encode())
+        };
+        loaded.show_loaded(shown, counts);
+        Ok(counts.encode())
     }
 
     /// Answers `AgeNew`: creates an identity on a security key and

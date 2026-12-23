@@ -249,6 +249,8 @@ fn what_needs_nobody_is_silent() -> Result<()> {
             grant: None,
         },
         State::Loaded {
+            derived_keys: 0,
+            age_identities: 0,
             security_key: None,
             keys: vec![key(FOX)],
         },

@@ -929,7 +929,7 @@ impl<'state> Doing<'state> {
             ],
             Self::Load => vec![
                 Words::plain("Loaded "),
-                Words::target(counted(loaded, "key", "keys"), Breaks::Spaces),
+                Words::target(counted(loaded, "SSH key", "SSH keys"), Breaks::Spaces),
             ],
         }
     }
@@ -2635,27 +2635,51 @@ fn compose(state: &State, now: (&Zoned, Hours)) -> Screen {
                 },
             }
         }
-        State::Loaded { security_key, keys } => {
+        State::Loaded {
+            security_key,
+            keys,
+            age_identities,
+            derived_keys,
+        } => {
             let context = Context::new(None, None, security_key.as_ref());
-            let from = security_key.as_ref().map(|security_key| {
-                Line::Plain(Plain::muted(vec![
-                    Words::plain("from "),
-                    Words::new(in_text(security_key), Look::Plain, Breaks::Never),
-                ]))
-            });
+            let resident = u64::try_from(keys.len()).unwrap_or(u64::MAX);
+            let ssh = resident.saturating_add(u64::from(*derived_keys));
+            let headline = if ssh == 0 && *age_identities > 0 {
+                vec![
+                    Words::plain("Found "),
+                    Words::target(
+                        counted(*age_identities, "age identity", "age identities"),
+                        Breaks::Spaces,
+                    ),
+                ]
+            } else {
+                context.doing.done(ssh)
+            };
+            let from = if ssh > 0 && (*age_identities > 0 || *derived_keys > 0) {
+                let mut summary = vec![
+                    format!("{resident} resident"),
+                    format!("{derived_keys} derived"),
+                ];
+                if *age_identities > 0 {
+                    summary.push(counted(*age_identities, "age identity", "age identities"));
+                }
+                Some(Line::Plain(Plain::muted(vec![Words::plain(
+                    summary.join(" · "),
+                )])))
+            } else {
+                security_key.as_ref().map(|security_key| {
+                    Line::Plain(Plain::muted(vec![
+                        Words::plain("from "),
+                        Words::new(in_text(security_key), Look::Plain, Breaks::Never),
+                    ]))
+                })
+            };
             Screen {
-                loaded: Some(Loaded {
+                loaded: (!keys.is_empty()).then(|| Loaded {
                     glyphs: keys.iter().take(MAX_LOADED).map(glyph).collect(),
                     more: keys.len().saturating_sub(MAX_LOADED),
                 }),
-                ..context.ending(
-                    context
-                        .doing
-                        .done(u64::try_from(keys.len()).unwrap_or(u64::MAX)),
-                    from,
-                    Badge::Done,
-                    SIGNED_FOR,
-                )
+                ..context.ending(headline, from, Badge::Done, SIGNED_FOR)
             }
         }
         State::WrongKey {

@@ -35,12 +35,14 @@ pub(crate) struct PreparedLoad {
 }
 
 impl PreparedLoad {
-    /// Shows in the popup that `keys` were loaded.
-    pub fn show_loaded(&mut self, keys: Vec<Key>) {
+    /// The popup and the CLI report the same committed counts.
+    pub fn show_loaded(&mut self, keys: Vec<Key>, counts: skagent_control::Loaded) {
         if let Some(session) = self.popup.as_mut() {
             let state = State::Loaded {
                 security_key: self.security_key.clone(),
                 keys,
+                derived_keys: counts.derived_keys,
+                age_identities: counts.age_identities,
             };
             if let Err(error) = session.show(state) {
                 tracing::debug!(error = %format!("{error:#}"), "showing the result in the popup failed");

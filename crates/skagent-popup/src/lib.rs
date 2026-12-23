@@ -200,8 +200,14 @@ pub enum State {
     Loaded {
         /// The YubiKey, if it reports a serial.
         security_key: Option<SecurityKey>,
-        /// The keys loaded, already loaded ones included.
+        /// Resident SSH keys loaded, already loaded ones included.
         keys: Vec<Key>,
+        /// Newly imported configured SSH keys (not represented by tiles).
+        #[serde(default)]
+        derived_keys: u32,
+        /// Identities discovered, including previously known ones.
+        #[serde(default)]
+        age_identities: u32,
     },
     /// The YubiKey known to hold the key isn't plugged in, another one is.
     /// Moves on by itself once the right one appears.

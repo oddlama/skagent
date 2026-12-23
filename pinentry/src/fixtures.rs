@@ -355,6 +355,8 @@ fn others(name: &str) -> Option<State> {
             mistake: None,
         },
         "loaded" => State::Loaded {
+            derived_keys: 0,
+            age_identities: 0,
             security_key: Some(desk()),
             keys: vec![
                 octopus(),

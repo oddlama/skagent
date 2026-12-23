@@ -1122,11 +1122,29 @@ fn outcomes_keep_the_target_and_close_by_themselves() -> Result<()> {
         });
         ensure!(headline(&screen) == done, "{}", headline(&screen));
     }
+    for (resident, derived_keys, age_identities, title) in [
+        (0, 0, 1, "Found 1 age identity"),
+        (0, 2, 0, "Loaded 2 SSH keys"),
+        (1, 2, 3, "Loaded 3 SSH keys"),
+    ] {
+        let receipt = Screen::of(&State::Loaded {
+            security_key: Some(desk()),
+            keys: vec![octopus(); resident],
+            derived_keys,
+            age_identities,
+        });
+        ensure!(headline(&receipt) == title);
+        if resident > 0 {
+            ensure!(plain(&receipt)?.0 == "1 resident · 2 derived · 3 age identities");
+        }
+    }
     let loaded = Screen::of(&State::Loaded {
+        derived_keys: 0,
+        age_identities: 0,
         security_key: Some(desk()),
         keys: vec![octopus(); 7],
     });
-    ensure!(headline(&loaded) == "Loaded 7 keys");
+    ensure!(headline(&loaded) == "Loaded 7 SSH keys");
     ensure!(plain(&loaded)?.0 == "from Desk 5C NFC");
     let tiles = loaded.loaded.as_ref().context("no keys")?;
     ensure!(tiles.glyphs.len() == 5 && tiles.more == 2);

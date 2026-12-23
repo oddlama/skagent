@@ -23,6 +23,18 @@ use super::waits::{popup_cancelled, select_in_popup};
 use super::{Caching, Signer, SigningTicket, WaitingFor, credential_key};
 use crate::device::Present as _;
 
+impl PreparedLoad {
+    /// A refusal after enumeration gets the same final screen as one before it.
+    pub(crate) fn show_failure(&mut self, error: &anyhow::Error) {
+        if let Some(session) = self.popup.as_mut()
+            && let Some(state) =
+                final_state(error, &self.ticket, None, self.security_key.clone(), None)
+        {
+            show_best_effort(session, state);
+        }
+    }
+}
+
 impl Signer {
     /// Authenticates and lists one selected device, without mutating
     /// identities. With a popup, the prepared load keeps its session, to

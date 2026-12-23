@@ -259,6 +259,8 @@ fn other_states() -> Vec<State> {
             grant: None,
         },
         State::Loaded {
+            derived_keys: 2,
+            age_identities: 1,
             security_key: Some(desk()),
             keys: vec![key()],
         },
