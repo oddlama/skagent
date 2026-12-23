@@ -35,7 +35,7 @@ use crate::fit::{
     RING_STROKE, Row, Run, SLOT_HEIGHT, SLOT_TOP, SMALL_TILE, TILE, TILE_GAP, TILE_RADIUS, WIDTH,
 };
 use crate::fuse::{self, Outline};
-use crate::interaction::{Control, FEEDBACK, Interaction};
+use crate::interaction::{self, Control, Details, FEEDBACK, Focus, Interaction};
 use crate::motion::{CROSSFADE, Pose, Tween, ease_out, fraction, phase};
 use crate::pin::PinInput;
 use crate::screen::{
@@ -73,27 +73,6 @@ const DETAILS_TOP: f32 = DETAILS_PAD + DETAILS_PICTURE + 18.;
 /// How far the list of Details fades out at its bottom.
 const DETAILS_FADE: f32 = 18.;
 
-/// Where the keyboard is, once Tab moved it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Focus {
-    /// The PIN field, or the slot's button.
-    Slot,
-    /// The PIN's submit button.
-    Submit,
-    /// Details.
-    Details,
-    /// Cancel, in the footer.
-    Close,
-}
-
-/// Whether Details is open, and its key held.
-#[derive(Debug, Clone, Copy, Default)]
-struct Details {
-    open: bool,
-    /// The key that opens Details is down, and no other key came since.
-    held: bool,
-}
-
 /// What is shown right now.
 struct Shown {
     seq: u64,
@@ -109,6 +88,7 @@ struct Shown {
     /// What fits of `screen`.
     fitted: Option<Fitted>,
     interaction: Interaction,
+    card_visible: bool,
     /// Whether cancelling it ends its request
     /// ([`State::cancel_ends_request`]).
     cancel_ends: bool,
@@ -184,18 +164,11 @@ impl Popup {
         fonts: Fonts,
         cx: &mut Context<Self>,
     ) -> Self {
-        let pin = match PinInput::new() {
-            Ok(pin) => Some(pin),
-            Err(error) => {
-                tracing::error!(error = %format!("{error:#}"), "no locked memory for the PIN");
-                None
-            }
-        };
         Self {
             focus: cx.focus_handle(),
             shown: None,
             waiting: Vec::new(),
-            pin,
+            pin: None,
             field_error: false,
             mode,
             style,
@@ -282,7 +255,7 @@ impl Popup {
             }
         } else {
             self.pending = None;
-            self.apply(seq, &state, received);
+            self.apply(seq, &state, received, cx);
         }
         cx.notify();
     }
@@ -327,7 +300,7 @@ impl Popup {
         self.after_linger(AfterLinger::Quit, cx);
     }
 
-    fn apply(&mut self, seq: u64, state: &State, received: Instant) {
+    fn apply(&mut self, seq: u64, state: &State, received: Instant, cx: &mut Context<Self>) {
         // When it came, for when a grant ends: the agent counts from when
         // it sent the state.
         let now = self.clock.clone().unwrap_or_else(jiff::Zoned::now);
@@ -343,16 +316,19 @@ impl Popup {
                 ..
             }
         );
-        if let Some(pin) = self.pin.as_mut() {
-            pin.clear();
+        self.pin = None;
+        match PinInput::for_slot(&screen.slot, PinInput::new) {
+            Ok(pin) => self.pin = pin,
+            Err(error) => {
+                tracing::error!(error = %format!("{error:#}"), "cannot allocate locked PIN memory; check the memlock limit");
+                self.shown = None;
+                cx.quit();
+                return;
+            }
         }
-        // Details stays open for the next screen of a request, if it has
-        // them and nothing needs saying above the slot, which Details
-        // covers: a wrong PIN closes them. The keyboard goes back to the
-        // slot.
-        self.details.open &= screen.has_details() && screen.message.is_none();
         self.focused = None;
         let swapped = self.ended_in_line.take().is_some_and(|ended| seq > ended);
+        self.details.transition(&screen, swapped);
         let before = self
             .shown
             .take()
@@ -366,6 +342,7 @@ impl Popup {
             before,
             fitted: None,
             interaction: Interaction::default(),
+            card_visible: false,
             cancel_ends: state.cancel_ends_request(),
             swapped,
         });
@@ -387,7 +364,7 @@ impl Popup {
             None => match then {
                 AfterLinger::Pending => {
                     if let Some((seq, state, received)) = self.pending.take() {
-                        self.apply(seq, &state, received);
+                        self.apply(seq, &state, received, cx);
                         // Its own moment, then gone, where nothing follows.
                         if self.ended {
                             self.end(cx);
@@ -458,16 +435,14 @@ impl Popup {
                 let Some(pin) = self.pin.as_mut() else {
                     return;
                 };
-                if pin.is_empty() {
-                    return;
-                }
-                match pin.take_line(seq) {
-                    Ok(line) => {
-                        self.answers.send(line.expose());
-                        tracing::debug!(seq, "sent the PIN");
-                    }
+                match pin.submit(seq, |line| self.answers.try_send(line)) {
+                    Ok(false) => return,
+                    Ok(true) => tracing::debug!(seq, "sent the PIN"),
                     Err(error) => {
-                        tracing::error!(error = %format!("{error:#}"), "can't hand over the PIN");
+                        tracing::error!(error = %format!("{error:#}"), "can't hand over the PIN; closing the prompt");
+                        window.remove_window();
+                        cx.quit();
+                        return;
                     }
                 }
             }
@@ -496,7 +471,11 @@ impl Popup {
                 // popup, which hands it to no other request. With requests
                 // in line the window stays for the next: a new one might
                 // open without the keyboard.
-                if shown.cancel_ends && (self.ended || self.waiting.is_empty()) {
+                if interaction::leave_on_cancel(
+                    self.answers,
+                    shown.cancel_ends,
+                    !self.ended && !self.waiting.is_empty(),
+                ) {
                     self.answers.send(skagent_popup::leave_line(seq).as_bytes());
                     tracing::debug!(seq, "cancelled");
                     tracing::debug!("the request ended: leaving");
@@ -518,11 +497,13 @@ impl Popup {
                 // hears of it: it may keep the popup for a failure that
                 // stays until closed.
                 if let Some((seq, state, received)) = self.pending.take() {
-                    self.apply(seq, &state, received);
+                    self.ended_in_line = Some(shown.seq);
+                    self.apply(seq, &state, received, cx);
                     if self.ended {
                         self.end(cx);
                     }
-                } else if !self.ended && !self.waiting.is_empty() {
+                } else if self.answers == Answers::Agent && !self.ended && !self.waiting.is_empty()
+                {
                     // The next request in line takes the window.
                     self.answers
                         .send(skagent_popup::cancel_line(shown.seq).as_bytes());
@@ -565,52 +546,36 @@ impl Popup {
         }
     }
 
-    fn copy(&mut self, control: Control, text: &str, cx: &mut Context<Self>) {
-        let Some(shown) = self.shown.as_mut() else {
+    fn copy(&mut self, control: Control, cx: &mut Context<Self>) {
+        let Some(shown) = self.shown.as_mut().filter(|shown| shown.card_visible) else {
             return;
         };
-        cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+        let screen = &shown.screen;
+        let text = match control {
+            Control::Command => screen.note.as_ref().and_then(|note| note.copy.clone()),
+            Control::Fingerprint(index) => screen
+                .card
+                .get(index)
+                .map(|key| format!("{}:{}", key.algorithm, key.hash)),
+        };
+        let Some(text) = text else { return };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
         shown.interaction.copied(control, shown.since.elapsed());
         Self::after(FEEDBACK, cx, |_, cx| cx.notify());
         cx.notify();
     }
 
-    /// What Tab moves through on this screen, in order.
-    fn focus_order(&self) -> Vec<Focus> {
-        let Some(shown) = self.shown.as_ref() else {
-            return Vec::new();
-        };
-        let mut order = Vec::new();
-        match shown.screen.slot {
-            // The empty PIN's submit does nothing: Tab passes it.
-            Slot::Pin { .. } if self.pin.as_ref().is_some_and(|pin| pin.chars() > 0) => {
-                order.extend([Focus::Slot, Focus::Submit]);
-            }
-            Slot::Pin { .. } | Slot::TryAgain | Slot::Close => order.push(Focus::Slot),
-            Slot::None | Slot::Touch { .. } | Slot::Plug { .. } | Slot::Looking { .. } => {}
-        }
-        if shown.screen.has_details() {
-            order.push(Focus::Details);
-        }
-        // A final screen has no Cancel: Esc closes it, or its Close does.
-        if shown.screen.close == Close::Cancel {
-            order.push(Focus::Close);
-        }
-        order
-    }
-
     fn move_focus(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let order = self.focus_order();
-        let now = self
-            .focused
-            .and_then(|focused| order.iter().position(|focus| *focus == focused));
-        let next = match (now, forward) {
-            (None, true) => order.get(1).or_else(|| order.first()),
-            (None | Some(0), false) => order.last(),
-            (Some(at), true) => order.get(at.saturating_add(1)).or_else(|| order.first()),
-            (Some(at), false) => order.get(at.saturating_sub(1)),
-        };
-        self.focused = next.copied();
+        let typed = self.pin.as_ref().is_some_and(|pin| !pin.is_empty());
+        self.focused = self.shown.as_ref().and_then(|shown| {
+            interaction::tab(
+                &shown.screen,
+                typed,
+                shown.card_visible,
+                self.focused,
+                forward,
+            )
+        });
         cx.notify();
     }
 
@@ -620,6 +585,7 @@ impl Popup {
             None | Some(Focus::Slot | Focus::Submit) => self.submit(window, cx),
             Some(Focus::Details) => self.toggle_details(cx),
             Some(Focus::Close) => self.close(window, cx),
+            Some(Focus::Copy(control)) => self.copy(control, cx),
         }
     }
 
@@ -635,7 +601,7 @@ impl Popup {
             return;
         }
         // Another key: the one for Details wasn't pressed alone.
-        self.details.held = false;
+        self.details.shortcut.interrupt();
         self.caret.since = Instant::now();
         let keystroke = &event.keystroke;
         match keystroke.key.as_str() {
@@ -682,13 +648,8 @@ impl Popup {
             DetailsKey::None => false,
         };
         let none = !(held.alt || held.control || held.shift || held.platform);
-        if alone {
-            self.details.held = true;
-        } else {
-            if none && self.details.held {
-                self.toggle_details(cx);
-            }
-            self.details.held = false;
+        if self.details.shortcut.changed(alone, none) {
+            self.toggle_details(cx);
         }
     }
 }
@@ -765,7 +726,7 @@ impl Render for Popup {
         } else {
             None
         };
-        let card_shown = fitted.card > 0. && grown;
+        shown.card_visible = fitted.card > 0. && grown;
         let agreed = agreed_below(fitted);
         let above = if grown {
             ((viewport - HEIGHT) / 2.).max(0.)
@@ -776,7 +737,7 @@ impl Render for Popup {
             Some(rows) => state.details_view(&rows, cx),
             None => state.asking_view(cx),
         };
-        let card = card_shown.then(|| state.card(cx));
+        let card = shown.card_visible.then(|| state.card(cx));
         let root = root
             .child(div().flex_none().h(theme.px(above)))
             .child(popup)
@@ -1740,6 +1701,7 @@ impl Drawn<'_> {
                 fingerprint,
                 index,
                 self.copied == Some(Control::Fingerprint(index)),
+                self.focused == Some(Focus::Copy(Control::Fingerprint(index))),
                 theme,
                 cx,
             )
@@ -1844,7 +1806,7 @@ impl Drawn<'_> {
                     .line_height(theme.px(17.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.text)
-                    .child(command.clone()),
+                    .child(command),
             )
             .child(
                 div()
@@ -1858,8 +1820,12 @@ impl Drawn<'_> {
                     .items_center()
                     .justify_center()
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.copy(Control::Command, &command, cx);
+                        this.copy(Control::Command, cx);
                     }))
+                    .when(
+                        self.focused == Some(Focus::Copy(Control::Command)),
+                        |button| button.child(ring_outside(8., theme)),
+                    )
                     .child(copy_icon(
                         self.copied == Some(Control::Command),
                         theme.text_muted,
@@ -2105,6 +2071,7 @@ fn fingerprint_block(
     fingerprint: &Fingerprint,
     index: usize,
     copied: bool,
+    focused: bool,
     theme: &Theme,
     cx: &mut Context<Popup>,
 ) -> gpui::Div {
@@ -2112,7 +2079,6 @@ fn fingerprint_block(
         Some(whose) => format!("{whose} key fingerprint ({})", fingerprint.algorithm),
         None => format!("Host key fingerprint ({})", fingerprint.algorithm),
     };
-    let whole = format!("{}:{}", fingerprint.algorithm, fingerprint.hash);
     let (field, pressed) = (theme.field, theme.pressed);
     div()
         .flex()
@@ -2141,8 +2107,9 @@ fn fingerprint_block(
                         .items_center()
                         .justify_center()
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.copy(Control::Fingerprint(index), &whole, cx);
+                            this.copy(Control::Fingerprint(index), cx);
                         }))
+                        .when(focused, |button| button.child(ring_outside(8., theme)))
                         .child(copy_icon(copied, theme.warning_text, theme)),
                 ),
         )
@@ -2844,6 +2811,7 @@ fn details_list(rows: &[DetailRow], theme: &Theme) -> gpui::Div {
         .flex()
         .flex_col()
         .gap(theme.px(9.))
+        .pb(theme.px(DETAILS_FADE))
         .text_size(theme.px(13.5))
         .line_height(theme.px(19.))
         .children(rows.iter().map(|detail| match detail {

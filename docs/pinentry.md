@@ -248,8 +248,11 @@ protocol is the `skagent-popup` crate, shared with the popup.
   `super` or `none` where the window manager takes Alt). The picture
   shrinks beside the headline and the facts take the place of the command;
   the slot and the footer stay. Tab moves through the PIN field, its submit
-  button, Details and Cancel; Enter does what has the keyboard, the PIN's
-  submit unless Tab moved it.
+  button, Details, Cancel and visible copy buttons; Enter does what has the
+  keyboard, the PIN's submit unless Tab moved it. Shift-Tab moves back.
+  The screen model's announcement is not sent to accessibility services:
+  for a screen reader, configure an accessible pinentry instead.
+  `--preview pin --ordinary-window` uses the non-layer-shell window.
 
 ## the typed PIN's way
 

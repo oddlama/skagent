@@ -1,5 +1,6 @@
 # skagent-pinentry with the agent, end to end: a headless sway, the real
-# popup as a layer-shell overlay, a virtual key, and the PIN typed on a
+# popup as a layer-shell overlay, ordinary-window and queued previews,
+# a virtual key, and the PIN typed on a
 # virtual keyboard. Screenshots of the steps land in the test's output
 # (result/*.png) for review.
 #
@@ -623,6 +624,30 @@ pkgs.testers.runNixOSTest {
         type_keys("-k Escape")
         finished("auto", success=False)
         closed()
+
+    with subtest("Escape closes previews, also with a simulated queue or an optional step"):
+        for preview in ["pair", "pair-unnamed", "queue", "pin"]:
+            unit_name = "preview-" + preview
+            ordinary = " --ordinary-window" if preview == "pin" else ""
+            machine.succeed(
+                f"systemd-run --unit {unit_name} --uid alice --setenv XDG_RUNTIME_DIR=${runtime}"
+                f" --setenv WAYLAND_DISPLAY={display} --setenv SKAGENT_PINENTRY_LOG=skagent_pinentry=debug"
+                f" ${pinentry}/bin/skagent-pinentry --renderer cpu --preview {preview}{ordinary}"
+            )
+            wait_for(lambda: "shown seq=1" in journal(unit_name))
+            if ordinary:
+                assert "opening an ordinary window" in journal(unit_name), journal(unit_name)
+                wait_for(lambda: "has the keyboard" in journal(unit_name))
+            type_keys("-k Escape")
+            closed()
+            finished(unit_name)
+
+    with subtest("GPU-required preview returns failure without a GPU"):
+        status, diagnostic = alice(
+            f"XDG_RUNTIME_DIR=${runtime} WAYLAND_DISPLAY={display} timeout 30"
+            " ${pinentry}/bin/skagent-pinentry --renderer gpu --preview pin"
+        )
+        assert status == 1 and "only the CPU" in diagnostic, (status, diagnostic)
 
     with subtest("asked for a GPU the popup never draws on the CPU: it doesn't show, and the key isn't asked"):
         restart_agent("s/^\\[popup\\]$/[popup]\\nrenderer = \"gpu\"/")

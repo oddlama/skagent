@@ -348,6 +348,11 @@ wrong if something does. The home-manager module uses it unless you set
 `pinentry.package`, `askpass` or `popup.enable = false`. `skagent serve` on its
 own takes it with `--popup PATH`.
 
+The popup does not expose its text or controls to screen readers. Use an
+accessible pinentry instead (`--pinentry PATH`, or `pinentry.package` in
+Home Manager). In the popup, Tab and Shift-Tab move between controls,
+including the copy buttons; Enter activates the selected control.
+
 - **It answers three questions, always in the same places:** what is asked
   ("Log in as git to **github.com**"), who asked (the command you ran,
   `git push origin main`, wrappers like `timeout 40` and the directory

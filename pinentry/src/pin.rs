@@ -14,6 +14,37 @@ pub struct PinInput {
 }
 
 impl PinInput {
+    /// Allocate a field before publishing a PIN screen, never for a receipt.
+    ///
+    /// # Errors
+    /// Returns the allocation failure instead of leaving an unusable field.
+    pub fn for_slot(
+        slot: &crate::screen::Slot,
+        allocate: impl FnOnce() -> Result<Self>,
+    ) -> Result<Option<Self>> {
+        matches!(slot, crate::screen::Slot::Pin { .. })
+            .then(allocate)
+            .transpose()
+    }
+
+    /// Submit a nonempty field through an unbuffered writer. Failure is final:
+    /// a partial line must never be followed by another answer.
+    ///
+    /// # Errors
+    /// Reports both encoding and transport failures.
+    pub fn submit(
+        &mut self,
+        seq: u64,
+        send: impl FnOnce(&[u8]) -> std::io::Result<()>,
+    ) -> Result<bool> {
+        if self.is_empty() {
+            return Ok(false);
+        }
+        let line = self.take_line(seq)?;
+        send(line.expose())?;
+        Ok(true)
+    }
+
     /// An empty field.
     ///
     /// # Errors

@@ -42,6 +42,10 @@ struct Cli {
     #[arg(long, value_name = "SCREEN", value_parser = clap::builder::PossibleValuesParser::new(fixtures::NAMES))]
     preview: Option<String>,
 
+    /// Preview the ordinary window used on desktops without layer shell.
+    #[arg(long, requires = "preview")]
+    ordinary_window: bool,
+
     /// Light or dark, instead of following the configuration or the
     /// system.
     #[arg(long, value_enum)]
@@ -157,11 +161,23 @@ fn run(cli: Cli) -> Result<()> {
     if let Some(name) = cli.preview {
         let fixture = fixtures::fixture(&name).context("no such screen")?;
         let style = preview_style(cli.config.as_deref())?;
+        let failure = std::rc::Rc::new(std::cell::Cell::new(None));
+        let opened = failure.clone();
         app.run(move |cx: &mut App| {
             fonts::load_bundled(cx);
             let fonts = fonts::available(&style, cx);
             cx.spawn(async move |cx| {
-                match open(cx, Answers::Preview, mode, style, fonts, renderer).await {
+                match open(
+                    cx,
+                    Answers::Preview,
+                    mode,
+                    style,
+                    fonts,
+                    renderer,
+                    cli.ordinary_window,
+                )
+                .await
+                {
                     Ok(popup) => popup.update(cx, |popup, cx| {
                         popup.stop_clock(fixtures::preview_time());
                         popup.steady_caret();
@@ -171,14 +187,14 @@ fn run(cli: Cli) -> Result<()> {
                         }
                     }),
                     Err(error) => {
-                        tracing::error!(error = %format!("{error:#}"), "{NOT_SHOWN}");
+                        opened.set(Some(error.context(NOT_SHOWN)));
                         cx.update(|cx| cx.quit());
                     }
                 }
             })
             .detach();
         });
-        return Ok(());
+        return failure.take().map_or(Ok(()), Err);
     }
 
     let (sender, receiver) = mpsc::unbounded();
@@ -256,7 +272,7 @@ async fn serve(
                 if popup.is_none() {
                     let (style, fonts) = (style.clone(), fonts.clone());
                     let opening = std::time::Instant::now();
-                    match open(cx, Answers::Agent, mode, style, fonts, renderer).await {
+                    match open(cx, Answers::Agent, mode, style, fonts, renderer, false).await {
                         Ok(opened) => {
                             tracing::debug!(
                                 duration_ms = u64::try_from(opening.elapsed().as_millis())
@@ -373,6 +389,7 @@ async fn open(
     style: Style,
     fonts: Fonts,
     renderer: Renderer,
+    ordinary: bool,
 ) -> Result<Entity<Popup>> {
     let scale = theme::scale(&style);
     let window = size(px(WIDTH * scale), px(HEIGHT * scale));
@@ -411,37 +428,44 @@ async fn open(
             popup
         }
     };
-    let overlay = cx.update(|cx| cx.open_window(overlay, build(style.clone(), fonts.clone())));
-    let opened = match overlay.await {
-        Ok(window) => {
-            tracing::debug!("opened a layer-shell overlay");
-            window
-        }
-        // The error GPUI returns, or one under it (`chain`, not anyhow's
-        // `is`, which sees no source: `clippy.toml`).
-        Err(error)
-            if error
-                .chain()
-                .any(<dyn std::error::Error>::is::<layer_shell::LayerShellNotSupportedError>) =>
+    let layer = if ordinary {
+        None
+    } else {
+        match cx
+            .update(|cx| cx.open_window(overlay, build(style.clone(), fonts.clone())))
+            .await
         {
-            tracing::info!("no layer shell, opening an ordinary window");
-            let bounds = cx.update(|cx| Bounds::centered(None, window, cx));
-            let window = WindowOptions {
-                titlebar: None,
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                app_id: Some("skagent-pinentry".to_owned()),
-                window_background: WindowBackgroundAppearance::Transparent,
-                is_resizable: false,
-                is_minimizable: false,
-                focus: true,
-                show: true,
-                ..Default::default()
-            };
-            cx.update(|cx| cx.open_window(window, build(style, fonts)))
-                .await
-                .with_context(cant_open)?
+            Ok(opened) => Some(opened),
+            Err(error)
+                if error.chain().any(
+                    <dyn std::error::Error>::is::<layer_shell::LayerShellNotSupportedError>,
+                ) =>
+            {
+                None
+            }
+            Err(error) => return Err(error.context(cant_open())),
         }
-        Err(error) => return Err(error.context(cant_open())),
+    };
+    let opened = if let Some(layer) = layer {
+        tracing::debug!("opened a layer-shell overlay");
+        layer
+    } else {
+        tracing::info!("opening an ordinary window");
+        let bounds = cx.update(|cx| Bounds::centered(None, window, cx));
+        let window = WindowOptions {
+            titlebar: None,
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            app_id: Some("skagent-pinentry".to_owned()),
+            window_background: WindowBackgroundAppearance::Transparent,
+            is_resizable: false,
+            is_minimizable: false,
+            focus: true,
+            show: true,
+            ..Default::default()
+        };
+        cx.update(|cx| cx.open_window(window, build(style, fonts)))
+            .await
+            .with_context(cant_open)?
     };
     let (drawn, popup) = opened
         .update(cx, |_, window, cx| {

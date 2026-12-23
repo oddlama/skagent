@@ -19,16 +19,23 @@ impl Answers {
     /// the standard library's `Stdout`, which has a buffer of its own that
     /// nothing wipes.
     pub fn send(self, line: &[u8]) {
-        if self == Self::Preview {
-            return;
+        if let Err(error) = self.try_send(line) {
+            tracing::error!(%error, "can't answer the agent");
         }
-        let sent = std::io::stdout()
+    }
+
+    /// Like [`Self::send`], but leaves handling a broken pipe to the prompt.
+    ///
+    /// # Errors
+    /// Returns the descriptor or write error.
+    pub fn try_send(self, line: &[u8]) -> std::io::Result<()> {
+        if self == Self::Preview {
+            return Ok(());
+        }
+        std::io::stdout()
             .as_fd()
             .try_clone_to_owned()
             .map(File::from)
-            .and_then(|mut pipe| pipe.write_all(line));
-        if let Err(error) = sent {
-            tracing::error!(%error, "can't answer the agent");
-        }
+            .and_then(|mut pipe| pipe.write_all(line))
     }
 }

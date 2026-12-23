@@ -7,6 +7,25 @@ use skagent_pinentry::pin::{MAX_PIN_BYTES, PinInput};
 use skagent_popup::{Intent, parse_intent};
 
 #[test]
+fn field_and_handoff_failures_are_reported() -> Result<()> {
+    use skagent_pinentry::{fixtures, screen::Screen};
+    for name in ["pin", "touch", "signed"] {
+        let fixture = fixtures::fixture(name).ok_or_else(|| anyhow::anyhow!("no {name}"))?;
+        let slot = Screen::of(&fixture.state).slot;
+        let field = PinInput::for_slot(&slot, || anyhow::bail!("no locked memory"));
+        assert_eq!(field.is_err(), name == "pin");
+    }
+    let mut pin = PinInput::new()?;
+    ensure!(pin.push("1234"));
+    ensure!(
+        pin.submit(1, |_| Err(std::io::ErrorKind::BrokenPipe.into()))
+            .is_err()
+    );
+    ensure!(pin.is_empty());
+    Ok(())
+}
+
+#[test]
 fn typing_editing_and_handing_over() -> Result<()> {
     let mut pin = PinInput::new()?;
     ensure!(pin.is_empty());
