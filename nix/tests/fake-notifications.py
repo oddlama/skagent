@@ -55,6 +55,12 @@ class Notifications(ServiceInterface):
         hints: "a{sv}",
         expire_timeout: "i",
     ) -> "u":
+        race = self.log + ".stop-on-refresh"
+        if actions and replaces_id in self.open and os.path.exists(race):
+            os.remove(race)
+            self.open.remove(replaces_id)
+            self.ActionInvoked(replaces_id, "stop")
+            self.NotificationClosed(replaces_id, DISMISSED_BY_USER)
         if replaces_id in self.open:
             number = replaces_id
         else:
@@ -62,6 +68,8 @@ class Notifications(ServiceInterface):
             number = self.last_id
         self.open.add(number)
         self.shown = number
+        with open(self.log + ".expiry", "a") as file:
+            file.write(f"{number} {expire_timeout}\n")
         self.record(f"notify {number} {summary} | {body}")
         transient = "transient" in hints and hints["transient"].value
         with open(self.log + ".hints", "a") as file:

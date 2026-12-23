@@ -63,6 +63,14 @@ let
       age -d -i ~/id.txt ~/f2.age || exit 1
       age -d -i ~/id.txt ~/f3.age
     '';
+    # Keep the batch open during a progress refresh.
+    refreshing = ''
+      age -d -i ~/id.txt ~/f1.age || exit 1
+      touch ~/first
+      while [ ! -e ~/go ]; do sleep 0.1; done
+      age -d -i ~/id.txt ~/f2.age || exit 1
+      while [ ! -e ~/released ]; do sleep 0.1; done
+    '';
     # Three decryptions at once.
     at-once = ''
       for number in 1 2 3; do
@@ -499,6 +507,17 @@ pkgs.testers.runNixOSTest {
         machine.succeed("touch ${notificationLog}.closes-first")
         stopped()
         machine.succeed("rm ${notificationLog}.closes-first")
+
+    with subtest("a Stop press queued while Notify replaces the old ID still ends the batch"):
+        was = ended("skagent", "stopped by the user")
+        background("skagent batch -- ./refreshing")
+        touch()
+        machine.wait_for_file("/home/alice/first")
+        retry(lambda _last_try: "./refreshing | 1 file" in notified()[-2], timeout_seconds=10)
+        machine.succeed("touch ${notificationLog}.stop-on-refresh /home/alice/go")
+        retry(lambda _last_try: ended("skagent", "stopped by the user") > was, timeout_seconds=10)
+        alice_ok("touch ~/released")
+        assert finished()[0] == 0
 
     with subtest("a notification the user closed isn't shown again, and the batch goes on"):
         closed = journal("skagent").count("closed the batch")

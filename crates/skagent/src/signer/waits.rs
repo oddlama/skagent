@@ -336,10 +336,15 @@ impl Signer {
                         .iter()
                         .map(|candidate| candidate.label.as_str())
                         .collect();
-                    _notification = Some(notifier.show(
-                        "Plug in a security key",
-                        &format!("One holding {}", labels.join(" or ")),
-                    ));
+                    _notification = Some(
+                        notifier.show_for(
+                            "Plug in a security key",
+                            &format!("One holding {}", labels.join(" or ")),
+                            self.router
+                                .plug_in_timeout
+                                .saturating_sub(started.elapsed()),
+                        ),
+                    );
                 }
             }
             tokio::select! {
@@ -490,11 +495,12 @@ pub(super) fn wait_any_in_popup(
 /// `labels`, in a desktop notification that closes once it stops waiting.
 pub(super) fn wait_any_notified(notifier: Arc<Notifier>, labels: Vec<String>) -> OnWait {
     let mut shown: Option<Notification> = None;
-    Box::new(move |_missing, _left| {
+    Box::new(move |_missing, left| {
         if shown.is_none() {
-            shown = Some(notifier.show(
+            shown = Some(notifier.show_for(
                 "Plug in a security key",
                 &format!("One holding {}", labels.join(" or ")),
+                left,
             ));
         }
     })
@@ -515,7 +521,7 @@ pub(super) fn wait_notified(
     config: Arc<Config>,
 ) -> OnWait {
     let mut shown: Option<Notification> = None;
-    Box::new(move |missing, _left| {
+    Box::new(move |missing, left| {
         let summary = wanted
             .clone()
             .or_else(|| missing.serial().map(|serial| config.yubikey_name(serial)))
@@ -539,7 +545,7 @@ pub(super) fn wait_notified(
             (_, WaitingFor::Create { what, .. }) => format!("The one {what}."),
         };
         // Replacing the guard closes the previous notification.
-        drop(shown.replace(notifier.show(&summary, &body)));
+        drop(shown.replace(notifier.show_for(&summary, &body, left)));
     })
 }
 

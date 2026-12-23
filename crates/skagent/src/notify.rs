@@ -37,7 +37,7 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Should closing the notification get lost, servers drop it after this
 /// (a little longer than libfido2 waits for a touch).
-const EXPIRE_MILLISECONDS: i32 = 40_000;
+const TOUCH_NOTICE: Duration = Duration::from_secs(40);
 
 /// Shows notifications on the session bus, connecting on first use.
 #[derive(Debug, Default)]
@@ -56,6 +56,20 @@ impl Notifier {
     /// Returns immediately; failures are only logged at debug level.
     #[must_use]
     pub fn show(self: &Arc<Self>, summary: &str, body: &str) -> Notification {
+        self.show_for(summary, body, TOUCH_NOTICE)
+    }
+
+    /// Expire a plug-in request with its remaining wait, not the touch timeout.
+    #[must_use]
+    pub(crate) fn show_for(
+        self: &Arc<Self>,
+        summary: &str,
+        body: &str,
+        remaining: Duration,
+    ) -> Notification {
+        let expires = i32::try_from(remaining.as_millis())
+            .unwrap_or(i32::MAX)
+            .max(1);
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return Notification { _close: None };
         };
@@ -83,7 +97,7 @@ impl Notifier {
                         body.as_str(),
                         Vec::<&str>::new(),
                         hints,
-                        EXPIRE_MILLISECONDS,
+                        expires,
                     ),
                 ),
             )
@@ -155,6 +169,7 @@ impl Notifier {
                 .collect(),
             id: 0,
             pressed: None,
+            replaced: None,
             signals,
         })
     }
@@ -220,6 +235,9 @@ pub struct Standing {
     /// press is the end of that notification; what is shown next is a new
     /// one.
     pressed: Option<u32>,
+    /// A button press may already be queued for the replaced notification.
+    /// Never match its old ID past the replacement reply on this connection.
+    replaced: Option<(u32, zbus::message::Sequence)>,
     /// The service's signals, in the order it sent them.
     signals: MessageStream,
 }
@@ -255,7 +273,7 @@ impl Standing {
         let body = markup_escaped(body);
         let shown = tokio::time::timeout(
             CALL_TIMEOUT,
-            self.proxy.call::<_, _, u32>(
+            self.proxy.call_method(
                 "Notify",
                 &(
                     "skagent",
@@ -271,8 +289,15 @@ impl Standing {
         )
         .await;
         match shown {
-            Ok(Ok(id)) => {
+            Ok(Ok(reply)) => {
+                let Ok(id) = reply.body().deserialize::<u32>() else {
+                    tracing::debug!("invalid notification ID reply");
+                    return false;
+                };
                 if id != self.id {
+                    if self.id != 0 {
+                        self.replaced = Some((self.id, reply.recv_position()));
+                    }
                     tracing::debug!(id, lasting, "showing a notification that stays");
                 }
                 self.id = id;
@@ -301,17 +326,26 @@ impl Standing {
             let Some(Ok(message)) = self.signals.next().await else {
                 return std::future::pending().await;
             };
+            if self
+                .replaced
+                .is_some_and(|(_, boundary)| message.recv_position() >= boundary)
+            {
+                self.replaced = None;
+            }
             let header = message.header();
             let member = header.member().map(zbus::names::MemberName::as_str);
             match member {
                 Some("ActionInvoked") => {
                     if let Ok((id, key)) = message.body().deserialize::<(u32, String)>()
-                        && id == self.id
                         && id != 0
+                        && (id == self.id || self.replaced.is_some_and(|(old, _)| old == id))
                     {
                         tracing::debug!(id, ?key, "a button of the notification was pressed");
-                        self.pressed = Some(id);
-                        self.id = 0;
+                        self.replaced = None;
+                        if id == self.id {
+                            self.pressed = Some(id);
+                            self.id = 0;
+                        }
                         return Answer::Action(key);
                     }
                 }
