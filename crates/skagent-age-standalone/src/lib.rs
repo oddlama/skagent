@@ -52,7 +52,7 @@ where skagent itself doesn't run. It asks the security key directly and keeps no
 
 IDENTITY-FILE comes from `skagent age identity`. It may hold the identities of everyone the
 file is encrypted to: the security key at hand opens the file if it holds one of them, for
-one PIN and one touch. Where skagent runs, its own age-plugin-skagent answers instead.
+one PIN and one touch per credential tried. Where skagent runs, use its own age-plugin-skagent.
 ";
 
 /// What the age client is told where an agent runs, at `socket`.

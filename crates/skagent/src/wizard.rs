@@ -153,9 +153,7 @@ pub fn run(
     socket: &Path,
     instance: &skagent_control::Instance,
 ) -> Result<()> {
-    let overrides_environment =
-        std::env::var_os("SKAGENT_INSTANCE").is_some_and(|name| name != instance.name());
-    let named = (instance.name() != "default" || overrides_environment).then_some(instance.name());
+    let named = selected(instance);
     ensure_terminal()?;
     let color = crate::output::color_enabled(
         io::stderr().is_terminal(),
@@ -282,26 +280,59 @@ fn new_ssh_key(
         "The same without questions: {}",
         ssh_command(&key, named)
     ))?;
-    cliclack::log::remark(ENROLLMENT)?;
+    cliclack::log::remark(enrollment(named))?;
     cliclack::log::remark(key.mode.backup_advice())?;
-    cliclack::outro(trial(key.key_type))?;
-    writeln!(io::stdout(), "{line}").context(
-        "the key was made, and skagent knows it, but its line couldn't be written: `skagent ssh \
-         list` prints it",
-    )
+    cliclack::outro(trial(key.key_type, named))?;
+    writeln!(io::stdout(), "{line}").with_context(|| format!(
+        "the key was made, and skagent knows it, but its line couldn't be written: `{} ssh list` prints it", client_command(named)
+    ))
+}
+
+/// Keep an explicit return to default when the environment selects another instance.
+#[must_use]
+pub fn selected(instance: &skagent_control::Instance) -> Option<&str> {
+    let overrides =
+        std::env::var_os("SKAGENT_INSTANCE").is_some_and(|name| name != instance.name());
+    (instance.name() != "default" || overrides).then_some(instance.name())
+}
+
+/// The command prefix for follow-up operations on this inventory.
+#[must_use]
+pub fn client_command(named: Option<&str>) -> String {
+    let mut command = "skagent".to_owned();
+    push_instance(&mut command, named);
+    command
 }
 
 /// How to enroll a single key without unintentionally authorizing weaker ones.
-pub const ENROLLMENT: &str = "Register just this line. Bare `ssh-copy-id` can install all keys from `ssh-add -L`. \
+#[must_use]
+pub fn enrollment(named: Option<&str>) -> String {
+    let client = client_command(named);
+    format!(
+        "Register just this line. Bare `ssh-copy-id` can install all keys from `ssh-add -L`. \
     Save the complete public key line with its recovery comment off-host. \
-    `skagent ssh export backup.json` saves all derived lines for `skagent ssh recover`.";
+    `{client} ssh export backup.json` saves all derived lines for `{client} ssh recover`."
+    )
+}
+
+/// Name the returned recipient even when other identities are also plugged in.
+#[must_use]
+pub fn age_trial(named: Option<&str>) -> String {
+    let name = named.unwrap_or("default");
+    format!(
+        "Use the printed recipient for RECIPIENT: `{} age identity RECIPIENT > FILE`, then `SKAGENT_INSTANCE={name} age -d -i FILE encrypted.age`.",
+        client_command(named)
+    )
+}
 
 /// Test a new SSH identity in a fresh connection, without fallback to passwords.
 #[must_use]
-pub fn trial(kind: KeyType) -> String {
+pub fn trial(kind: KeyType, named: Option<&str>) -> String {
+    let name = named.unwrap_or("default");
     format!(
         "Save the line as key.pub. Test in another terminal and check the accepted fingerprint: \
-        ssh -v -S none -o IdentitiesOnly=yes -o PreferredAuthentications=publickey \
+        ssh -v -S none -o IdentityAgent=\"$XDG_RUNTIME_DIR/skagent/{name}/ssh.sock\" \
+        -o IdentitiesOnly=yes -o PreferredAuthentications=publickey \
         -o PubkeyAcceptedAlgorithms={} -i key.pub user@host",
         kind.ssh_name()
     )
@@ -362,15 +393,19 @@ fn ask_mode() -> Result<Mode> {
 /// is for the caller to decide.
 fn ssh_key_questions() -> Result<NewKey> {
     let policy = ask(cliclack::select("When should it ask for a touch?")
-        .item(Policy::Touch, "Every time it signs", "")
+        .item(
+            Policy::Touch,
+            "Every signature, except in an approved batch",
+            "",
+        )
         .item(
             Policy::Unlocked,
-            "Once, then not until you lock the screen or unplug the key",
+            "Unlock local logins until expiry, lock or unplug",
             "",
         )
         .item(
             Policy::UnlockedDetached,
-            "Once, then not until you lock the screen, even unplugged",
+            "Unlock local logins until expiry or lock, even unplugged",
             "",
         ))?;
     let mode = ask_mode()?;
@@ -477,11 +512,8 @@ fn new_age_identity(
         "Its recipient follows: encrypt to it with age -r, or put it in secrets.nix for agenix. \
          It exists on this security key only: give every file a second recipient.",
     )?;
-    cliclack::outro(
-        "To check: echo hello | age -r RECIPIENT | age -d -j skagent, which takes one touch",
-    )?;
-    writeln!(io::stdout(), "{recipient}").context(
-        "the identity was made, and skagent knows it, but its recipient couldn't be written: \
-         `skagent age list` prints it",
-    )
+    cliclack::outro(age_trial(named))?;
+    writeln!(io::stdout(), "{recipient}").with_context(|| format!(
+        "skagent knows the identity, but its recipient couldn't be written: `{} age list` prints it", client_command(named)
+    ))
 }

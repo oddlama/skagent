@@ -72,8 +72,10 @@ keys don't each take a resident slot. [Per-machine keys](USAGE.md#a-key-for-this
 1. Check what login methods the service actually accepts. Keep a working
    session open. A weaker key that's still authorized is still a way in.
 2. Save the **entire** new public line, comment included, off the machine.
-   Enroll just that line. Use `ssh-copy-id -i laptop.pub user@host` where
-   appropriate, not bare `ssh-copy-id` or the whole output of `ssh-add -L`.
+   Install just that line through the service's key settings or append it
+   to `authorized_keys` through your existing login. Some `ssh-copy-id`
+   versions require a matching private file, which derived keys don't have.
+   Don't install the whole output of `ssh-add -L`.
 3. Test a new connection without reusing a session or falling back to a
    password. Match the accepted fingerprint to `ssh-keygen -lf laptop.pub`.
    Substitute your key type and host:

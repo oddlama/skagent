@@ -87,9 +87,9 @@ $ skagent new
 │  An SSH key
 │
 ◆  When should it ask for a touch?
-│  ● Every time it signs
-│  ○ Once, then not until you lock the screen or unplug the key
-│  ○ Once, then not until you lock the screen, even unplugged
+│  ● Every signature, except in an approved batch
+│  ○ Unlock local logins until expiry, lock or unplug
+│  ○ Unlock local logins until expiry or lock, even unplugged
 └
 ```
 
@@ -233,7 +233,7 @@ that one request and keeps the PIN.
 
 ### Keys that sign without a touch
 
-A key made with `ssh-keygen -O verify-required -O no-touch-required` logs in
+A key made with `ssh-keygen -t ed25519-sk -O verify-required -O no-touch-required` logs in
 without a touch once you agreed to it:
 
 - the PIN prompt says "…, and then sign logins without a touch until the PIN
@@ -321,8 +321,8 @@ services.skagent = {
 <summary>Without home-manager</summary>
 
 The same goes in `~/.config/skagent/config.toml`, or in another file passed
-with `--config`. skagent refuses to start if the file contains anything it
-doesn't know, so a typo can't go unnoticed.
+with `--config`. Unknown settings stop startup except in `[popup]`, where
+skagent warns and skips them. `skagent check-config` rejects both.
 
 ```toml
 [keys."SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ"]
@@ -589,8 +589,10 @@ and no `user.signingKey`. git then signs with the first of these keys whose
 security key is plugged in. With neither plugged in, skagent asks you to plug
 in one of them, and git waits. A key is its fingerprint as `ssh-add -l` shows
 it, `key::` and the public key, or a `.pub` file. Valid but unloaded
-candidates are skipped. This includes derived keys of either supported type.
-Malformed candidates are errors.
+candidates are skipped. Derived keys of all three types are supported.
+Malformed candidates are errors. Selection follows physical presence, even
+if an `unlocked-detached` key could sign Git data without its device. To use
+such a key while unplugged, set `user.signingKey` explicitly instead.
 
 A repository can list keys of its own, in its `.git/config` or through an
 `includeIf`. git adds those to the ones in `~/.gitconfig`; an empty value
@@ -894,8 +896,10 @@ $ age -d -i skagent-identity.txt secret.age
 
 Every file takes one touch, and the PIN if it isn't cached.
 
-- **Also:** `age -d -j skagent` decrypts without the identity file, the file
-  works for encrypting too (`age -e -i`), `skagent age list` prints the
+- **Also:** `age -d -j skagent` decrypts without the identity file when one
+  identity is unambiguous. For several on one key, pass the desired recipient
+  to `skagent age identity RECIPIENT > skagent-identity.txt` instead. A full
+  file works for encrypting too (`age -e -i`), `skagent age list` prints the
   recipients skagent knows, and on another machine `skagent load` finds the
   identity on the key.
 - **One recipient type per file:** age refuses to mix post-quantum recipients
@@ -963,7 +967,7 @@ have:
 $ rage -d -i identities.txt secret.age
 ```
 
-- **One PIN and one touch** per file. The age client asks for the PIN, rage
+- **One PIN per file and one touch per credential tried.** The age client asks for the PIN, rage
   through `PINENTRY_PROGRAM`; nothing is cached.
 - **`identities.txt` can hold the lines of everyone** the file is encrypted
   to. The security key that is plugged in opens the file if it holds one of

@@ -149,9 +149,10 @@ fn pin_policies_need_one_selector_and_an_override() -> Result<()> {
             idle: Some(Duration::from_mins(15)),
         }
     );
-    let rule =
-        parse_pin_policy("fingerprint=SHA256:abc+/def,lifetime=0").map_err(anyhow::Error::msg)?;
-    ensure!(rule.selector == KeySelector::Fingerprint("SHA256:abc+/def".to_owned()));
+    let fingerprint = "SHA256:4NU8jDPeifwDQZBds3tPVzsluIgQ6CTN6zoxKMzxIkQ";
+    let rule = parse_pin_policy(&format!("fingerprint={fingerprint},lifetime=0"))
+        .map_err(anyhow::Error::msg)?;
+    ensure!(rule.selector == KeySelector::Fingerprint(fingerprint.to_owned()));
     ensure!(rule.lifetime == Some(Duration::ZERO) && rule.idle.is_none());
 
     for refused in [
@@ -162,6 +163,9 @@ fn pin_policies_need_one_selector_and_an_override() -> Result<()> {
         "application=ssh:a,application=ssh:b,lifetime=1h",
         "application=ssh:a,lifetime=1h,lifetime=2h",
         "application=,lifetime=1h",
+        "application=  ,lifetime=1h",
+        "fingerprint=oops,lifetime=1h",
+        "fingerprint=SHA256:abc+/def,lifetime=0",
         "application=ssh:a,lifetime=1d",
         "application=ssh:a,ttl=1h",
         "application=ssh:a,lifetime",

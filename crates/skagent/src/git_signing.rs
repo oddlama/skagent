@@ -75,11 +75,7 @@ pub fn wanted(value: &str, home: Option<&Path>) -> Result<Wanted> {
 fn looks_like_a_key(value: &str) -> bool {
     value
         .split_once(char::is_whitespace)
-        .is_some_and(|(algorithm, _)| {
-            ["ssh-", "sk-", "ecdsa-"]
-                .iter()
-                .any(|prefix| algorithm.starts_with(prefix))
-        })
+        .is_some_and(|(algorithm, _)| ssh_agent_lib::ssh_key::Algorithm::new(algorithm).is_ok())
 }
 
 fn public_key(line: &str) -> Result<KeyData> {
@@ -142,12 +138,14 @@ pub fn selectors(wanted: &[Wanted]) -> Vec<String> {
 }
 
 /// What git takes from `gpg.ssh.defaultKeyCommand`: `key::` and the key.
-#[must_use]
-pub fn for_git(key: &KeyData) -> String {
+///
+/// # Errors
+/// Refuses a key that cannot be serialized as a public line.
+pub fn for_git(key: &KeyData) -> Result<String> {
     let line = PublicKey::from(key.clone())
         .to_openssh()
-        .unwrap_or_default();
-    format!("key::{line}")
+        .context("encoding Git's signing key")?;
+    Ok(format!("key::{line}"))
 }
 
 /// Asks the agent at `socket` which of the keys `values` name is at hand,

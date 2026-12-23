@@ -155,6 +155,8 @@ pkgs.testers.runNixOSTest {
         work, backup = recipients["work"], recipients["backup"]
         # Every identity the agent knows, in full, in the order it knows them.
         alice_ok("skagent age identity --any > ~/any.txt")
+        assert alice("skagent age identity --short")[0] != 0
+        alice_ok("skagent age identity --any --short > ~/both-short.txt")
         lines = alice_ok("cat ~/any.txt").splitlines()
         assert [line for line in lines if line.startswith("# Recipient: ")] == [f"# Recipient: {work}", f"# Recipient: {backup}"], lines
         assert 3800 < len(lines[-1]) < 4000, len(lines[-1])

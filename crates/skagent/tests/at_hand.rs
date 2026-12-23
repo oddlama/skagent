@@ -98,6 +98,10 @@ fn a_signing_key_is_named_like_git_names_one() -> Result<()> {
     let absolute = home.path().join("work.pub");
     ensure!(named(&absolute.to_string_lossy())? == Wanted::Key(key(WORK)?));
     ensure!(named("~/missing.pub").is_err());
+    let missing = named("ssh-work backup.pub")
+        .err()
+        .context("missing path accepted")?;
+    ensure!(missing.to_string().contains("reading ssh-work backup.pub"));
     ensure!(named("key::not a key").is_err());
     ensure!(wanted("~/work.pub", None).is_err(), "~ without a home");
     Ok(())
@@ -116,7 +120,7 @@ fn fingerprints_are_the_agents_keys_and_git_gets_a_key_line() -> Result<()> {
             key(WORK)?.fingerprint(HashAlg::Sha256).to_string()
         ]
     );
-    let line = for_git(&key(WORK)?);
+    let line = for_git(&key(WORK)?)?;
     ensure!(
         line.starts_with("key::sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1l"),
         "{line}"

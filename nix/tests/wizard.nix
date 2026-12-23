@@ -180,6 +180,10 @@ pkgs.testers.runNixOSTest {
         assert named, out
         command = named.group(1)
         assert command == "skagent ssh new --instance default --type ed25519 --comment=-prod", command
+        assert "skagent --instance default ssh export backup.json" in out, out
+        assert "skagent/default/ssh.sock" in out, out
+        status, saved = alice("SKAGENT_INSTANCE=absent skagent --instance default ssh export backup.json")
+        assert status == 0 and "-prod" in alice("cat backup.json")[1], saved
         # It selects the same instance even when the shell names another.
         machine.succeed("rm -f /home/alice/job.status")
         script = f"export ${environment} SKAGENT_INSTANCE=absent; {command} > ~/job.out 2>&1; echo $? > ~/job.status"

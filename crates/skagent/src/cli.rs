@@ -48,8 +48,8 @@ pub enum Command {
     /// Drop all cached PINs of a running agent; the keys stay loaded. Meant
     /// for screen lockers, e.g. `swayidle lock 'skagent forget; swaylock'`.
     Forget,
-    /// Load resident Ed25519 SSH keys from one security key. With multiple
-    /// devices, touch the one to load. The running agent asks for its PIN.
+    /// Load resident SSH keys, discover age identities and import configured
+    /// derived keys. With multiple devices, touch the one to load. The agent asks for its PIN.
     Load(LoadArgs),
     /// Read public FIDO2 capabilities of attached devices. No PIN or touch.
     Devices {
@@ -253,9 +253,9 @@ pub enum SshCommand {
 /// `skagent age` subcommands.
 #[derive(Debug, Subcommand)]
 pub enum AgeCommand {
-    /// Create an age identity on a security key and print its recipient.
-    /// The running agent asks for the PIN; the key then wants two touches,
-    /// one to create the credential and one to read the recipient.
+    /// Create an age identity and print its recipient (PIN and two touches).
+    /// If exactly one identity on the key has no known recipient here,
+    /// finish it instead with one touch, even with --another.
     New {
         /// Also on a security key that holds an age identity already.
         #[arg(long)]
@@ -366,10 +366,8 @@ pub struct ServeArgs {
     #[arg(long, value_parser = parse_duration)]
     pub plug_in_timeout: Option<Duration>,
 
-    /// The longest a batch of decryptions (`skagent batch`) lasts, e.g.
-    /// `10m`. The key of an age identity stays in the agent's memory for
-    /// that long at most, and files are decrypted without a touch. `0`
-    /// turns batches off.
+    /// The longest a batch of decryptions and SSH signatures (`skagent batch`)
+    /// lasts, e.g. `10m`. `0` turns batches off.
     #[arg(long, value_parser = parse_duration)]
     pub batch_lifetime: Option<Duration>,
 
@@ -462,16 +460,19 @@ pub fn parse_pin_policy(text: &str) -> Result<KeyPinPolicy, String> {
         let (name, value) = setting
             .split_once('=')
             .ok_or_else(|| format!("{setting:?} is not name=value"))?;
-        if value.is_empty() {
+        if value.trim().is_empty() {
             return Err(format!("{name}= needs a value"));
         }
         let duplicate = match name {
             "application" => selector
                 .replace(KeySelector::Application(value.to_owned()))
                 .is_some(),
-            "fingerprint" => selector
-                .replace(KeySelector::Fingerprint(value.to_owned()))
-                .is_some(),
+            "fingerprint" => {
+                crate::config::check_fingerprint(value).map_err(|error| error.to_string())?;
+                selector
+                    .replace(KeySelector::Fingerprint(value.to_owned()))
+                    .is_some()
+            }
             "lifetime" => lifetime.replace(parse_duration(value)?).is_some(),
             "idle" => idle.replace(parse_duration(value)?).is_some(),
             _ => {

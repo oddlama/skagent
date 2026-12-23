@@ -123,7 +123,7 @@ fn run(cli: Cli, color: bool) -> Result<ExitCode> {
         Command::GitSigningKey(args) => {
             let socket = socket()?;
             let key = runtime.block_on(git_signing::key_at_hand(&socket, &args.keys))?;
-            writeln!(io::stdout(), "{}", git_signing::for_git(&key))
+            writeln!(io::stdout(), "{}", git_signing::for_git(&key)?)
                 .context("writing the key for git")
         }
         Command::New => skagent::wizard::run(&runtime, &socket()?, instance),
@@ -233,26 +233,23 @@ fn ssh(
                     )
                 ),
             };
-            writeln!(io::stdout(), "{line}").context("writing the new key's public key line")?;
+            let named = skagent::wizard::selected(instance);
+            writeln!(io::stdout(), "{line}").with_context(|| {
+                format!(
+                    "key created but could not write the public line; run `{} ssh list`",
+                    skagent::wizard::client_command(named)
+                )
+            })?;
             writeln!(
                 io::stderr(),
                 "{}\n{}\n{}",
-                skagent::wizard::ENROLLMENT,
+                skagent::wizard::enrollment(named),
                 mode.backup_advice(),
-                skagent::wizard::trial(key_type)
+                skagent::wizard::trial(key_type, named)
             )
             .context("writing the hints")
         }
-        SshCommand::CheckHost => {
-            let file = instance
-                .state(
-                    std::env::var_os("XDG_STATE_HOME").as_deref(),
-                    std::env::var_os("HOME").as_deref(),
-                )?
-                .join(skagent::derived::store::DEFAULT_SSH_NAME);
-            let report = skagent::derived::host_check::HostCheck::observe().report(&file)?;
-            write!(io::stdout(), "{report}").context("writing the per-host check")
-        }
+        SshCommand::CheckHost => check_host(instance),
         SshCommand::List { removed } => ssh_list(runtime, instance, removed),
         SshCommand::Export { file } => {
             let listing = runtime.block_on(client::list(&control_socket(instance)?))?;
@@ -289,6 +286,17 @@ fn ssh(
     }
 }
 
+fn check_host(instance: &skagent_control::Instance) -> Result<()> {
+    let file = instance
+        .state(
+            std::env::var_os("XDG_STATE_HOME").as_deref(),
+            std::env::var_os("HOME").as_deref(),
+        )?
+        .join(skagent::derived::store::DEFAULT_SSH_NAME);
+    let report = skagent::derived::host_check::HostCheck::observe().report(&file)?;
+    write!(io::stdout(), "{report}").context("writing the per-host check")
+}
+
 /// `skagent ssh list`: the key lines on stdout, a hint on stderr.
 fn ssh_list(
     runtime: &tokio::runtime::Runtime,
@@ -323,11 +331,14 @@ fn ssh_list(
             .context("writing the hints")?,
         }
     }
+    let client = skagent::wizard::client_command(skagent::wizard::selected(instance));
     let hint = match (removed, known.is_empty(), listed.removed.len()) {
-        (false, true, 0) => Some("No derived SSH keys. `skagent ssh new` makes one.".to_owned()),
+        (false, true, 0) => Some(format!(
+            "No derived SSH keys. `{client} ssh new` makes one."
+        )),
         (false, _, 0) | (true, _, _) => None,
         (false, _, count) => Some(format!(
-            "{count} removed: `skagent ssh list --removed` shows them, `skagent ssh recover` \
+            "{count} removed: `{client} ssh list --removed` shows them, `{client} ssh recover` \
              brings one back."
         )),
     };
@@ -344,11 +355,14 @@ fn age(
     command: AgeCommand,
 ) -> Result<()> {
     let mut stdout = io::stdout().lock();
+    let named = skagent::wizard::selected(instance);
+    let client = skagent::wizard::client_command(named);
     match command {
         AgeCommand::New { another } => {
             let made = runtime.block_on(client::age_new(&control_socket(instance)?, another))?;
-            writeln!(stdout, "{}", made.recipient)
-                .context("writing the new identity's recipient")?;
+            writeln!(stdout, "{}", made.recipient).with_context(|| {
+                format!("writing the recipient; run `{client} age list` to see it again")
+            })?;
             let what = if made.finished {
                 "The security key held an age identity this machine had no recipient for (a \
                  missed touch leaves one, or it was made elsewhere): its recipient is above, and \
@@ -359,8 +373,9 @@ fn age(
             writeln!(
                 io::stderr(),
                 "{what} Encrypt to the recipient above with `age -r`.\n\
-                 `skagent age identity > FILE` writes the identity file for `age -d -i FILE`.\n\
-                 The key exists on this security key only: give every file a second recipient."
+                 {}\n\
+                 The key exists on this security key only: give every file a second recipient.",
+                skagent::wizard::age_trial(named)
             )
             .context("writing the hints")
         }
@@ -384,8 +399,8 @@ fn age(
             if identities.is_empty() {
                 writeln!(
                     io::stderr(),
-                    "No age identities known. `skagent load` finds the ones on a security key, \
-                     `skagent age new` creates one."
+                    "No age identities known. `{client} load` finds the ones on a security key, \
+                     `{client} age new` creates one."
                 )
                 .context("writing the hints")?;
             }
@@ -415,15 +430,17 @@ fn age(
                     )
                     .context("writing the hint")?;
                 }
-                match (known.as_slice(), any || short) {
+                match (known.as_slice(), any) {
                     ([], _) => bail!(
                         "skagent knows no age identity with its recipient yet; pass the \
                          recipient (age1pq1…)"
                     ),
-                    ([only], false) => client::identity_file(only)?,
+                    ([only], false) => {
+                        client::any_of_identity_file(std::slice::from_ref(only), short)?
+                    }
                     (_, false) => bail!(
                         "skagent knows several age identities; pass the recipients of those you \
-                         mean (`skagent age list` prints them), or --any for all of them"
+                         mean (`{client} age list` prints them), or --any for all of them"
                     ),
                     (_, true) => client::any_of_identity_file(&known, short)?,
                 }
