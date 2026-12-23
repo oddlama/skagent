@@ -197,6 +197,8 @@ pkgs.testers.runNixOSTest {
         prompt = "--popup /run/current-system/sw/bin/fake-popup" if popup else "--askpass /run/current-system/sw/bin/test-askpass"
         no_pairing = "" if pairing else "--no-pairing"
         session_bus = " --setenv DBUS_SESSION_BUS_ADDRESS=${notifications.address}" if bus else ""
+        # The same transient notifier handles touches and plug-in waits.
+        silent = "" if bus else "--no-touch-notification"
         machine.succeed(
             f"systemd-run --unit {unit} --uid alice --setenv SKAGENT_INSTANCE={instance}{session_bus}"
             " --setenv SKAGENT_TEST_ANSWER_FILE=${answerFile}"
@@ -205,7 +207,7 @@ pkgs.testers.runNixOSTest {
             " --setenv SKAGENT_TEST_ANSWER_ONCE=${answerOnce}"
             " --setenv SKAGENT_TEST_CONFIRM_FILE=${confirmFile}"
             " --setenv SKAGENT_TEST_POPUP_DIR=${socketDir}"
-            f" --setenv XDG_RUNTIME_DIR=${socketDir} ${package}/bin/skagent serve {no_pairing} --no-touch-notification"
+            f" --setenv XDG_RUNTIME_DIR=${socketDir} ${package}/bin/skagent serve {no_pairing} {silent}"
             f" {prompt} {' '.join(args)}"
         )
         machine.wait_for_file(socket)
