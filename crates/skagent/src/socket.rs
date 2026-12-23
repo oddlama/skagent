@@ -4,6 +4,7 @@
 use std::fmt;
 use std::fs::{self, Permissions};
 use std::io;
+use std::os::fd::AsRawFd as _;
 use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -136,7 +137,6 @@ pub fn bind(path: &Path) -> Result<(UnixListener, BoundSocket)> {
 
     // Bind relative to the open private directory via procfs. This works
     // even if the full staging path is longer than the final socket path.
-    use std::os::fd::AsRawFd as _;
     let directory = fs::File::open(staging.path()).context("opening socket staging directory")?;
     let short = format!("/proc/self/fd/{}/agent.sock", directory.as_raw_fd());
     let listener = UnixListener::bind(&short)
