@@ -26,6 +26,21 @@ use serde::{Deserialize, Serialize};
 use crate::config::{Config, Seen, grouped_digits, pairing_name};
 use skagent_core::display;
 
+use crate::state_files::Health;
+
+/// Persistence of the four independent inventories. A disabled age store is absent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stores {
+    /// Resident SSH inventory.
+    pub keys: Health,
+    /// Recovery records, including removed keys.
+    pub ssh: Health,
+    /// Known age identities, unless disabled.
+    pub age: Option<Health>,
+    /// Placement information for the inventories.
+    pub bindings: Health,
+}
+
 /// What the agent holds, by security key.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Listing {
@@ -39,6 +54,8 @@ pub struct Listing {
     pub removed: Vec<DerivedKey>,
     /// Recovery records share one limit across active and removed keys.
     pub capacity: Capacity,
+    /// Report failures separately from empty inventories.
+    pub stores: Stores,
     /// Live batches. No command lines or file names.
     pub batches: Vec<Batch>,
 }
@@ -377,6 +394,7 @@ pub fn group(
         unbound,
         removed: Vec::new(),
         capacity: Capacity::new(0, 0),
+        stores: Stores::default(),
         batches: Vec::new(),
     }
 }
@@ -472,14 +490,27 @@ fn activity(entries: &mut Vec<Entry>, listing: &Listing, now: u64) {
         entries.push(Entry::Gap);
     }
     entries.push(Entry::Section("Agent:".underline().to_string()));
-    let capacity = &listing.capacity;
-    entries.push(Entry::Fact(
-        "Derived SSH",
-        vec![format!(
-            "{} active, {} removed, {} slots remaining",
-            capacity.active, capacity.removed, capacity.remaining
-        )],
-    ));
+    let stores = &listing.stores;
+    for (name, health) in [
+        ("keys.toml", Some(stores.keys)),
+        ("ssh.toml", Some(stores.ssh)),
+        ("age.toml", stores.age),
+        ("bindings.toml", Some(stores.bindings)),
+    ] {
+        if let Some(message) = health.and_then(Health::warning) {
+            entries.push(Entry::Fact(name, vec![message.yellow().to_string()]));
+        }
+    }
+    if stores.ssh == Health::Ready {
+        let capacity = &listing.capacity;
+        entries.push(Entry::Fact(
+            "Derived SSH",
+            vec![format!(
+                "{} active, {} removed, {} slots remaining",
+                capacity.active, capacity.removed, capacity.remaining
+            )],
+        ));
+    }
     for batch in &listing.batches {
         let count = |used: u64, limit: Option<u64>, other: Option<u64>| match (limit, other) {
             (Some(max), _) => format!("{used}/{max}"),

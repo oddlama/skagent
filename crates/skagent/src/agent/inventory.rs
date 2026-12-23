@@ -306,11 +306,25 @@ impl AgentSession {
             for key in state.derived.removed() {
                 removed.push(self.derived_listed(key)?);
             }
-            (keys, active, removed)
+            let age = self.shared.signer.age_enabled().then(|| state.age.health());
+            (
+                keys,
+                active,
+                removed,
+                state.identities.health(),
+                state.derived.health(),
+                age,
+            )
         };
-        let (keys, active, removed) = keys;
+        let (keys, active, removed, resident, ssh, age) = keys;
         let mut listed = self.shared.signer.listing(keys).await;
+        listed.stores.keys = resident;
+        listed.stores.ssh = ssh;
+        listed.stores.age = age;
         listed.capacity = listing::Capacity::new(active, removed.len());
+        if ssh.warning().is_some() {
+            listed.capacity.remaining = 0;
+        }
         listed.removed = removed;
         let details = serde_json::to_vec(&listed).context("encoding the listing")?;
         Ok(details)

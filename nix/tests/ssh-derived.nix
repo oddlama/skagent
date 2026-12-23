@@ -555,6 +555,12 @@ pkgs.testers.runNixOSTest {
         broken = machine.succeed(f"cat {state}")
         start_agent("skagent-broken")
         assert "can't read the derived SSH keys" in journal("skagent-broken")
+        inventory = json.loads(alice_ok("skagent status --json 2>/dev/null"))
+        assert inventory["stores"]["ssh"] == "unreadable" and inventory["capacity"]["remaining"] == 0
+        for command in ["skagent ssh list", "skagent ssh export incomplete.json"]:
+            status, out = alice(command)
+            assert status != 0 and "unreadable" in out and "ssh new" not in out, out
+        machine.fail("test -e /home/alice/incomplete.json")
         before = counts()
         status, out = alice("skagent ssh new")
         assert status != 0 and counts() == before, out

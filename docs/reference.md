@@ -46,7 +46,15 @@ and paths must match. See [the unit definitions](../nix/home-manager.nix).
   `unlocked_until` is separate. Batches show deadlines, counts and limits,
   never commands. With neither limit set both kinds of work are eligible;
   setting just one limit excludes the other kind. The deadline is an upper
-  bound, not a promise the tool stays alive. See [checked empty snapshot](../crates/skagent/tests/data/status.json).
+  bound, not a promise the tool stays alive. `stores` gives the persistence
+  status of `keys`, `ssh`, `age` (null when disabled) and `bindings`: `ready`,
+  `memory`, `unreadable`, `read-only`, `pending` (write failed) or `uncertain`
+  (directory sync failed). A healthy empty inventory is `ready`. Check the
+  journal, repair storage, and retry a failed `ssh-add -d` or `-D` before
+  restart: removal took effect in memory, but an old entry could return.
+  Reloading retries pending age and binding snapshots. An unhealthy SSH recovery
+  store has no available slots and cannot be exported or listed as complete.
+  See [checked empty snapshot](../crates/skagent/tests/data/status.json).
 * `devices [--json]` queries public CTAP capabilities locally. It never
   enumerates credentials, prompts or asks for a touch. JSON is an array
   (empty if no device) of `path`, `product` and `observation`. Its `state`

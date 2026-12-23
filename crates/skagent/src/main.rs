@@ -167,7 +167,9 @@ fn status(
         ));
         write!(stdout, "{text}").context("writing the listing")?;
     }
-    if listed.removed.is_empty()
+    if listed.stores.ssh.warning().is_none()
+        && listed.stores.keys.warning().is_none()
+        && listed.removed.is_empty()
         && listed.security_keys.is_empty()
         && listed.unbound.ssh_keys.is_empty()
         && listed.unbound.derived_keys.is_empty()
@@ -294,6 +296,9 @@ fn ssh_list(
     removed: bool,
 ) -> Result<()> {
     let listed = runtime.block_on(client::list(&control_socket(instance)?))?;
+    if let Some(problem) = listed.stores.ssh.warning() {
+        bail!("cannot list a reliable recovery inventory: ssh.toml is {problem}");
+    }
     let known: Vec<&listing::DerivedKey> = listed
         .security_keys
         .iter()

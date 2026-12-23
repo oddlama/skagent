@@ -319,7 +319,7 @@ impl std::error::Error for Unrecognized {}
 pub struct Bindings {
     entries: HashMap<[u8; 32], Binding>,
     /// Where bindings with a serial or a pairing are remembered, if anywhere.
-    file: Option<PathBuf>,
+    file: state_files::Snapshot,
 }
 
 impl Bindings {
@@ -332,7 +332,10 @@ impl Bindings {
             Ok(entries) => entries,
             Err(error) => {
                 tracing::warn!(file = %file.display(), error = %format!("{error:#}"), "leaving unreadable bindings untouched");
-                return Self::default();
+                return Self {
+                    file: state_files::Snapshot::unreadable(),
+                    ..Self::default()
+                };
             }
         };
         tracing::debug!(
@@ -342,7 +345,7 @@ impl Bindings {
         );
         Self {
             entries,
-            file: Some(file),
+            file: state_files::Snapshot::at(file),
         }
     }
 
@@ -357,9 +360,8 @@ impl Bindings {
         serial: Option<u32>,
         pairing: Option<PairingCredential>,
     ) {
-        if self.observe(key, device, serial, pairing) {
-            self.save();
-        }
+        let changed = self.observe(key, device, serial, pairing);
+        self.save(changed);
     }
 
     /// Commits the credentials observed together in one file replacement.
@@ -374,9 +376,7 @@ impl Bindings {
         for key in keys {
             changed |= self.observe(key, device.clone(), serial, pairing.cloned());
         }
-        if changed {
-            self.save();
-        }
+        self.save(changed);
     }
 
     fn observe(
@@ -415,18 +415,14 @@ impl Bindings {
                 .remove(&key.digest())
                 .is_some_and(|binding| binding.remembered());
         }
-        if changed {
-            self.save();
-        }
+        self.save(changed);
     }
 
     /// Removes all associations when the agent unloads all identities.
     pub fn clear(&mut self) {
         let remembered = self.entries.values().any(Binding::remembered);
         self.entries.clear();
-        if remembered {
-            self.save();
-        }
+        self.save(remembered);
     }
 
     /// The serial of the YubiKey `key` is bound to, if it reported one.
@@ -653,19 +649,16 @@ impl Bindings {
         }
     }
 
-    /// Writes the bindings with a serial or a pairing down, if there is a
-    /// file. A failure only costs the memory across restarts, with a warning.
-    fn save(&self) {
-        let Some(file) = &self.file else {
-            return;
-        };
-        if let Err(error) = write_remembered(file, &self.entries) {
-            tracing::warn!(
-                file = %file.display(),
-                error = %format!("{error:#}"),
-                "can't remember which security key holds which key"
-            );
-        }
+    /// Current persistence status; a new observation retries a failed write.
+    #[must_use]
+    pub const fn health(&self) -> state_files::Health {
+        self.file.health
+    }
+
+    fn save(&mut self, changed: bool) {
+        let _reported = self
+            .file
+            .save(changed, |file| write_remembered(file, &self.entries));
     }
 }
 

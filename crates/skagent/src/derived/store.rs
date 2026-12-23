@@ -261,7 +261,10 @@ enum Store {
         uncertain: bool,
     },
     /// Nowhere, and nothing changes: `reason` says why.
-    Unusable { reason: String },
+    Unusable {
+        reason: String,
+        health: state_files::Health,
+    },
 }
 
 impl Store {
@@ -271,7 +274,7 @@ impl Store {
     fn write(&mut self, known: &[DerivedKey], removed: &[DerivedKey]) -> Result<()> {
         match self {
             Self::Memory => Ok(()),
-            Self::Unusable { reason } => bail!("{reason}"),
+            Self::Unusable { reason, .. } => bail!("{reason}"),
             Self::File {
                 path,
                 text,
@@ -343,11 +346,13 @@ impl DerivedKeys {
                     "can't read the derived SSH keys; their file is kept as it is, and no derived \
                      key is made until it is fixed or moved away"
                 );
-                return Self::unavailable(format!(
-                    "{} can't be read ({error}); skagent keeps it as it is and makes no derived \
-                     key until it is fixed or moved away, and the agent restarted",
-                    file.display()
-                ));
+                return Self::kept_in(Store::Unusable {
+                    health: state_files::Health::Unreadable,
+                    reason: format!(
+                        "{} can't be read ({error}); inspect the file and restart skagent",
+                        file.display()
+                    ),
+                });
             }
         };
         let store = match lock {
@@ -365,6 +370,7 @@ impl DerivedKeys {
                      keys in it and changes nothing"
                 );
                 Store::Unusable {
+                    health: state_files::Health::ReadOnly,
                     reason: format!(
                         "another skagent holds {}; only one agent at a time changes it",
                         file.display()
@@ -379,6 +385,7 @@ impl DerivedKeys {
                     "can't lock the derived SSH keys' file: this agent changes nothing in it"
                 );
                 Store::Unusable {
+                    health: state_files::Health::ReadOnly,
                     reason: format!(
                         "{} can't be locked ({error}), so skagent changes nothing in it",
                         file.display()
@@ -408,7 +415,10 @@ impl DerivedKeys {
         Self {
             known: Vec::new(),
             removed: Vec::new(),
-            store: Store::Unusable { reason },
+            store: Store::Unusable {
+                reason,
+                health: state_files::Health::Memory,
+            },
         }
     }
 
@@ -451,7 +461,7 @@ impl DerivedKeys {
                 path.display()
             );
         }
-        if let Store::Unusable { reason } = &self.store {
+        if let Store::Unusable { reason, .. } = &self.store {
             bail!("{reason}");
         }
         ensure!(
@@ -478,6 +488,20 @@ impl DerivedKeys {
              keys included): remove one first"
         );
         Ok(())
+    }
+
+    /// Whether the live records are a reliable inventory for a backup.
+    #[must_use]
+    pub const fn health(&self) -> state_files::Health {
+        use state_files::Health;
+        match &self.store {
+            Store::Unusable { health, .. } => *health,
+            Store::File {
+                uncertain: true, ..
+            } => Health::Uncertain,
+            Store::Memory => Health::Memory,
+            Store::File { .. } => Health::Ready,
+        }
     }
 
     /// Whether this agent changes the file, so that it may hold seeds:

@@ -1787,12 +1787,14 @@ fn a_visible_but_unsynced_change_freezes_writes() -> Result<()> {
     >(&error));
     ensure!(store.all() == [key(1, None)?]);
     ensure!(!store.owns_file() && store.check_room().is_err());
+    ensure!(store.health() == skagent::state_files::Health::Uncertain);
     let visible = std::fs::read(&file)?;
     ensure!(store.remove_all().is_err());
     ensure!(std::fs::read(&file)? == visible);
     drop(store);
     let mut restarted = DerivedKeys::remembered_in(file);
     ensure!(restarted.all() == [key(1, None)?, key(2, None)?]);
+    ensure!(restarted.health() == skagent::state_files::Health::Ready);
     restarted.add(key(3, None)?)?;
     Ok(())
 }

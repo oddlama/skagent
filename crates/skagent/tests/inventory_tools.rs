@@ -79,6 +79,15 @@ fn recovery_is_complete_private_and_never_replaces_a_file() -> Result<()> {
     ensure!(save(&list, &path).is_err() && !path.exists());
     active.unchecked = true;
     list.unbound.derived_keys.push(active);
+    for health in [
+        skagent::state_files::Health::Uncertain,
+        skagent::state_files::Health::Unreadable,
+        skagent::state_files::Health::ReadOnly,
+    ] {
+        list.stores.ssh = health;
+        ensure!(save(&list, &path).is_err() && !path.exists());
+    }
+    list.stores.ssh = skagent::state_files::Health::Ready;
     ensure!(save(&list, &path)? == 2);
     ensure!(path.metadata()?.permissions().mode() & 0o777 == 0o600);
     let saved = std::fs::read_to_string(&path)?;

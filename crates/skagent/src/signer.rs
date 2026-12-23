@@ -770,9 +770,10 @@ impl Signer {
                 )
             })
             .unzip();
-        let placed: Vec<(KeyId, Held)> = {
+        let (placed, binding_health) = {
             let bindings = self.router.bindings().await;
-            keys.into_iter()
+            let placed: Vec<(KeyId, Held)> = keys
+                .into_iter()
                 .map(|(id, held)| {
                     let key = id.credential();
                     let holder = Holder {
@@ -784,7 +785,8 @@ impl Signer {
                     };
                     (id, held.held_by(holder))
                 })
-                .collect()
+                .collect();
+            (placed, bindings.health())
         };
         let (held, batches) = {
             let mut state = self.state.lock().await;
@@ -833,6 +835,7 @@ impl Signer {
         let mut listing = crate::listing::group(&self.config, &plugged, held, |serial| {
             self.router.model_of(serial)
         });
+        listing.stores.bindings = binding_health;
         listing.batches = batches;
         listing
     }

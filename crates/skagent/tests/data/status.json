@@ -11,5 +11,11 @@
     "removed": 0,
     "remaining": 256
   },
+  "stores": {
+    "keys": "ready",
+    "ssh": "ready",
+    "age": null,
+    "bindings": "ready"
+  },
   "batches": []
 }

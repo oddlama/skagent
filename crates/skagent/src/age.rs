@@ -214,7 +214,7 @@ pub fn check_answer(
 pub struct AgeIdentities {
     known: Vec<AgeIdentity>,
     /// Where they are remembered, if anywhere.
-    file: Option<PathBuf>,
+    file: state_files::Snapshot,
 }
 
 impl AgeIdentities {
@@ -225,7 +225,7 @@ impl AgeIdentities {
     pub fn in_memory() -> Self {
         Self {
             known: Vec::new(),
-            file: None,
+            file: state_files::Snapshot::default(),
         }
     }
 
@@ -238,12 +238,15 @@ impl AgeIdentities {
             Ok(known) => known,
             Err(error) => {
                 tracing::warn!(file = %file.display(), error = %format!("{error:#}"), "leaving unreadable age identities untouched");
-                return Self::in_memory();
+                return Self {
+                    known: Vec::new(),
+                    file: state_files::Snapshot::unreadable(),
+                };
             }
         };
         Self {
             known,
-            file: Some(file),
+            file: state_files::Snapshot::at(file),
         }
     }
 
@@ -379,7 +382,7 @@ impl AgeIdentities {
                 None => {}
             }
         }
-        if new > 0 || changed {
+        if new > 0 || changed || self.file.pending() {
             self.save();
         }
         new
@@ -525,19 +528,16 @@ impl AgeIdentities {
             .position(|identity| identity.credential == *credential)
     }
 
-    /// Writes the identities down, if there is a file. A failure only costs
-    /// the memory across restarts, with a warning.
-    fn save(&self) {
-        let Some(file) = &self.file else {
-            return;
-        };
-        if let Err(error) = write_remembered(file, &self.known) {
-            tracing::warn!(
-                file = %file.display(),
-                error = %format!("{error:#}"),
-                "can't remember the age identities"
-            );
-        }
+    /// Current persistence status; loading again retries a failed write.
+    #[must_use]
+    pub const fn health(&self) -> state_files::Health {
+        self.file.health
+    }
+
+    fn save(&mut self) {
+        let _reported = self
+            .file
+            .save(true, |file| write_remembered(file, &self.known));
     }
 }
 

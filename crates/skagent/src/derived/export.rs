@@ -61,6 +61,9 @@ fn record(key: &DerivedKey, removed: bool) -> Result<Record<'_>> {
 /// Refuses inconsistent listings, an existing destination, or a failure to
 /// persist the file. A directory sync error leaves the published file intact.
 pub fn save(listing: &Listing, path: &Path) -> Result<usize> {
+    if let Some(problem) = listing.stores.ssh.warning() {
+        anyhow::bail!("cannot export a complete recovery inventory: ssh.toml is {problem}");
+    }
     let mut keys = listing
         .security_keys
         .iter()
