@@ -15,6 +15,103 @@ use anyhow::{Context as _, Result, anyhow, ensure};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+/// Whether an inventory can be trusted as a persistent snapshot, not just
+/// used for the remainder of this agent's lifetime.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Health {
+    /// A valid snapshot, including a new, empty store.
+    #[default]
+    Ready,
+    /// No state directory or persistence disabled.
+    Memory,
+    /// The file could not be decoded and must not be overwritten.
+    Unreadable,
+    /// The writer lock couldn't be obtained.
+    ReadOnly,
+    /// The in-memory changes have not been saved.
+    Pending,
+    /// The replacement is visible but the directory sync failed.
+    Uncertain,
+}
+
+impl Health {
+    /// What an operator should do before treating the state as durable.
+    #[must_use]
+    pub const fn warning(self) -> Option<&'static str> {
+        match self {
+            Self::Ready => None,
+            Self::Memory => Some("memory only; no persistent store"),
+            Self::Unreadable => Some("unreadable; inspect the file and restart skagent"),
+            Self::ReadOnly => Some("read only; check the writer lock and restart skagent"),
+            Self::Pending => Some("changes not saved; check storage and retry before restarting"),
+            Self::Uncertain => {
+                Some("durability uncertain; inspect the file before restarting skagent")
+            }
+        }
+    }
+}
+
+/// A best-effort inventory stays usable after a failed write. Keep the
+/// failure visible and retry the whole snapshot even on an unchanged load.
+#[derive(Debug)]
+pub(crate) struct Snapshot {
+    path: Option<std::path::PathBuf>,
+    pub(crate) health: Health,
+}
+
+impl Default for Snapshot {
+    fn default() -> Self {
+        Self {
+            path: None,
+            health: Health::Memory,
+        }
+    }
+}
+
+impl Snapshot {
+    pub(crate) fn at(path: std::path::PathBuf) -> Self {
+        Self {
+            path: Some(path),
+            health: Health::Ready,
+        }
+    }
+
+    pub(crate) fn unreadable() -> Self {
+        Self {
+            path: None,
+            health: Health::Unreadable,
+        }
+    }
+
+    pub(crate) fn pending(&self) -> bool {
+        matches!(self.health, Health::Pending | Health::Uncertain)
+    }
+
+    pub(crate) fn save(
+        &mut self,
+        changed: bool,
+        write: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<()> {
+        let Some(path) = self.path.as_deref() else {
+            return Ok(());
+        };
+        if !changed && !self.pending() {
+            return Ok(());
+        }
+        let result = write(path);
+        self.health = match &result {
+            Ok(()) => Health::Ready,
+            Err(error) if crate::errors::has::<DurabilityUnknown>(error) => Health::Uncertain,
+            Err(_) => Health::Pending,
+        };
+        if let Err(error) = &result {
+            tracing::warn!(file = %path.display(), error = %format!("{error:#}"), "inventory changes are not durable");
+        }
+        result
+    }
+}
+
 /// The only supported on-disk schema. The version is mandatory.
 pub const FORMAT_VERSION: u32 = 1;
 

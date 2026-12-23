@@ -48,7 +48,7 @@ fn reload_preserves_existing_lifetime_and_comment() -> Result<()> {
     let existing =
         SkIdentity::from_credential(support::sk_credential(2, "custom comment")?, Some(expiry))?;
     let mut store = IdentityStore::in_memory();
-    store.add(existing.clone(), Origin::Local);
+    store.add(existing.clone(), Origin::Local)?;
     let imports = store.resident_imports(&[resident(3, 2)?], now)?;
     ensure!(imports == [existing]);
     ensure!(

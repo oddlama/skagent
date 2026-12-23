@@ -45,7 +45,7 @@ fn one_snapshot_per_changed_file() -> Result<()> {
                     SkIdentity::from_credential(support::sk_credential(id, "resident")?, None)
                 })
                 .collect::<Result<_>>()?;
-            identities.add_resident(imports);
+            identities.add_resident(imports)?;
             ensure!(replacements()? == expected, "adding {count} keys");
         }
         bindings.forget_many(&keys);

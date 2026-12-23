@@ -44,7 +44,7 @@ impl AgentSession {
         } else {
             Origin::Local
         };
-        let replaced = state.identities.add(identity, origin);
+        let replaced = state.identities.add(identity, origin)?;
         tracing::info!(
             %fingerprint,
             %comment,
@@ -91,6 +91,10 @@ impl AgentSession {
             bail!("the agent is locked");
         }
         let Some(existing) = state.identities.find(key, now) else {
+            // A previous removal can have taken effect only in memory.
+            if state.identities.retry_removal(key)? {
+                return Ok(());
+            }
             // A derived key: removed, and kept to recover it. What it holds
             // goes first, whatever comes of the rest: its requests, its
             // unlock, what batches keep for it. Written down then: if that
@@ -126,6 +130,7 @@ impl AgentSession {
             .remove(key, now)
             .ok_or_else(|| anyhow!("the key is not in the agent"))?;
         let pin_dropped = self.shared.signer.forget(&removed).await;
+        state.identities.check_saved()?;
         drop(state);
         tracing::info!(
             fingerprint = %removed.fingerprint(),
@@ -527,6 +532,10 @@ impl AgentSession {
             .collect();
         let removed = state.identities.clear();
         self.shared.signer.remove_all(&credentials).await;
+        state
+            .identities
+            .check_saved()
+            .map_err(|error| refuse("remembering key removals", &error))?;
         drop(state);
         tracing::info!(
             removed,

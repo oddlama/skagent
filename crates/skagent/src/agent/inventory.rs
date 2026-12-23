@@ -67,8 +67,9 @@ impl AgentSession {
         for identity in &imports {
             tracing::info!(fingerprint = %identity.fingerprint(), comment = %identity.comment(), "loaded resident SSH key");
         }
-        state.identities.add_resident(imports);
+        let persisted = state.identities.add_resident(imports);
         let new_identities = state.age.found(&loaded.age);
+        persisted.context("resident keys loaded in memory but not saved")?;
         if age_count > 0 {
             tracing::info!(
                 found = age_count,

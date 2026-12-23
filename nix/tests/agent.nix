@@ -4,6 +4,7 @@
 # stock `ssh-add`. Build one VM test alone with `nix build -L
 # .#checks.x86_64-linux.vm-agent`. Keys remembered across a restart, except
 # with `-t` or added again with `-h`, and forgotten by `-d` and `-D`.
+# A failed removal write is reported, immediately effective and retryable.
 { pkgs, package }:
 let
   socketDir = "/run/skagent-alice";
@@ -169,6 +170,18 @@ pkgs.testers.runNixOSTest {
         assert_no_identities()
         alice_ok("ssh-add ~/work ~/personal")
         alice_ok("ssh-add -D")
+        restart()
+        assert_no_identities()
+
+    with subtest("a failed removal write is reported, not rolled back; retry saves it"):
+        alice_ok("ssh-add ~/work")
+        directory = "/home/alice/.local/state/skagent/default"
+        machine.succeed(f"chmod 0500 {directory}")
+        status, out = alice("ssh-add -d ~/work")
+        assert status != 0, out
+        assert_no_identities()
+        machine.succeed(f"chmod 0700 {directory}")
+        alice_ok("ssh-add -d ~/work")
         restart()
         assert_no_identities()
 

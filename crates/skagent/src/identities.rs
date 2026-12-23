@@ -356,7 +356,9 @@ pub struct IdentityStore {
     /// The identities remembered across restarts, as written to `file`.
     remembered: Vec<SkIdentity>,
     /// Where they are remembered, if anywhere.
-    file: Option<PathBuf>,
+    file: state_files::Snapshot,
+    /// A retry of `ssh-add -d` must recognize a key already gone from memory.
+    pending_removals: std::collections::HashSet<String>,
 }
 
 impl IdentityStore {
@@ -367,7 +369,8 @@ impl IdentityStore {
         Self {
             identities: Vec::new(),
             remembered: Vec::new(),
-            file: None,
+            file: state_files::Snapshot::default(),
+            pending_removals: std::collections::HashSet::new(),
         }
     }
 
@@ -380,7 +383,10 @@ impl IdentityStore {
             Ok(keys) => keys,
             Err(error) => {
                 tracing::warn!(file = %file.display(), error = %format!("{error:#}"), "leaving unreadable remembered keys untouched");
-                return Self::in_memory();
+                return Self {
+                    file: state_files::Snapshot::unreadable(),
+                    ..Self::in_memory()
+                };
             }
         };
         if !remembered.is_empty() {
@@ -393,7 +399,8 @@ impl IdentityStore {
         Self {
             identities: remembered.clone(),
             remembered,
-            file: Some(file),
+            file: state_files::Snapshot::at(file),
+            pending_removals: std::collections::HashSet::new(),
         }
     }
 
@@ -403,23 +410,69 @@ impl IdentityStore {
     /// lifetime and no destination constraints, and forgotten otherwise.
     ///
     /// Returns whether an existing entry was replaced.
-    pub fn add(&mut self, identity: SkIdentity, origin: Origin) -> bool {
-        if origin == Origin::Local && self.remember(&identity) {
-            self.save();
+    ///
+    /// # Errors
+    /// Refuses an unrepresentable snapshot before changing anything. A write
+    /// failure leaves the live change in force, including any new constraints.
+    pub fn add(&mut self, identity: SkIdentity, origin: Origin) -> Result<bool> {
+        if origin == Origin::Forwarded {
+            return Ok(self.insert(identity));
         }
-        self.insert(identity)
+        let remembered = self.snapshot(std::slice::from_ref(&identity))?;
+        let replaced = self.insert(identity);
+        self.publish(remembered)?;
+        Ok(replaced)
     }
 
-    /// Commits a validated resident import with one snapshot of all remembered keys.
-    pub fn add_resident(&mut self, imports: Vec<SkIdentity>) {
-        let mut changed = false;
+    /// Commits one resident import with one replacement of the remembered keys.
+    ///
+    /// # Errors
+    /// Refuses conflicting records and unusable snapshots, as [`Self::add`] does.
+    pub fn add_resident(&mut self, imports: Vec<SkIdentity>) -> Result<()> {
+        let remembered = self.snapshot(&imports)?;
         for identity in imports {
-            changed |= self.remember(&identity);
             self.insert(identity);
         }
-        if changed {
-            self.save();
+        self.publish(remembered)
+    }
+
+    fn publish(&mut self, remembered: Vec<SkIdentity>) -> Result<()> {
+        let changed = self.remembered != remembered;
+        self.remembered = remembered;
+        self.save(changed)
+    }
+
+    /// Health of the persistent inventory, independent of the live set.
+    #[must_use]
+    pub const fn health(&self) -> state_files::Health {
+        self.file.health
+    }
+
+    /// Retry an outstanding change, including a removal already applied in memory.
+    ///
+    /// # Errors
+    /// Fails if the persistent file still can't be replaced and synced.
+    pub fn retry_pending(&mut self) -> Result<()> {
+        self.save(false)
+    }
+
+    pub(crate) fn retry_removal(&mut self, key: &KeyData) -> Result<bool> {
+        if self
+            .pending_removals
+            .contains(&key.fingerprint(HashAlg::Sha256).to_string())
+        {
+            self.retry_pending()?;
+            return Ok(true);
         }
+        Ok(false)
+    }
+
+    pub(crate) fn check_saved(&self) -> Result<()> {
+        ensure!(
+            !self.file.pending(),
+            "keys removed in memory but keys.toml could not be saved; fix storage and retry before restart"
+        );
+        Ok(())
     }
 
     fn insert(&mut self, identity: SkIdentity) -> bool {
@@ -462,7 +515,7 @@ impl IdentityStore {
         now: Instant,
     ) -> Result<Vec<SkIdentity>> {
         self.expire(now);
-        loaded.iter().map(|identity| {
+        let imports = loaded.iter().map(|identity| {
             if let Some(other) = self.sharing_credential(identity) {
                 bail!(
                     "resident key {} uses the credential of the loaded key {}; remove that key before reloading",
@@ -476,7 +529,10 @@ impl IdentityStore {
             ensure!(existing.key_handle == identity.key_handle && existing.requires_pin() == identity.requires_pin(),
                 "resident key {} conflicts with a loaded identity; remove it explicitly before reloading", identity.fingerprint());
             Ok(existing.clone())
-        }).collect()
+        }).collect::<Result<Vec<_>>>()?;
+        // Preflight before committing any binding or priming any PIN.
+        self.snapshot(&imports)?;
+        Ok(imports)
     }
 
     /// Removes the identity with public key `key` and returns it. It isn't
@@ -490,8 +546,10 @@ impl IdentityStore {
         let removed = self.identities.remove(index);
         let remembered = self.remembered.len();
         self.remembered.retain(|identity| !identity.matches(key));
-        if self.remembered.len() != remembered {
-            self.save();
+        // Revocation must run even when the file is unavailable. The agent
+        // checks health after forgetting the removed key's PIN and binding.
+        if self.save(self.remembered.len() != remembered).is_err() {
+            self.pending_removals.insert(removed.fingerprint());
         }
         Some(removed)
     }
@@ -501,58 +559,52 @@ impl IdentityStore {
     pub fn clear(&mut self) -> usize {
         let removed = self.identities.len();
         self.identities.clear();
-        if !self.remembered.is_empty() {
-            self.remembered.clear();
-            self.save();
-        }
+        let changed = !self.remembered.is_empty();
+        self.remembered.clear();
+        let _reported = self.save(changed);
         removed
     }
 
-    /// Remembers `identity` (added on this machine) if it qualifies, or
-    /// forgets an older entry with its public key if it doesn't: a key added
-    /// again with a lifetime or destinations mustn't come back without them.
-    fn remember(&mut self, identity: &SkIdentity) -> bool {
-        let qualifies = identity.expires_at.is_none() && identity.destinations.is_empty();
-        let known = self
-            .remembered
-            .iter()
-            .any(|remembered| remembered.public == identity.public);
-        if qualifies {
-            if self.remembered.contains(identity) {
-                false
-            } else if known {
-                for remembered in &mut self.remembered {
-                    if remembered.public == identity.public {
-                        *remembered = identity.clone();
-                    }
-                }
-                true
-            } else {
-                self.remembered.push(identity.clone());
-                true
+    fn snapshot(&self, imports: &[SkIdentity]) -> Result<Vec<SkIdentity>> {
+        let mut staged = self.remembered.clone();
+        let mut seen = std::collections::HashSet::new();
+        for identity in imports {
+            ensure!(
+                seen.insert(&identity.public),
+                "duplicate resident public key"
+            );
+            if identity.expires_at.is_some() || !identity.destinations.is_empty() {
+                staged.retain(|known| known.public != identity.public);
+                continue;
             }
-        } else if known {
-            self.remembered
-                .retain(|remembered| remembered.public != identity.public);
-            true
-        } else {
-            false
+            check_record(identity)?;
+            ensure!(
+                !staged
+                    .iter()
+                    .any(|known| clashes(known, identity) && known.public != identity.public),
+                "two remembered keys would share a credential"
+            );
+            if let Some(known) = staged
+                .iter_mut()
+                .find(|known| known.public == identity.public)
+            {
+                known.clone_from(identity);
+            } else {
+                staged.push(identity.clone());
+            }
         }
+        ensure!(
+            staged.len() <= MAX_REMEMBERED_KEYS,
+            "more than {MAX_REMEMBERED_KEYS} remembered keys"
+        );
+        Ok(staged)
     }
 
-    /// Writes the remembered identities down, if there is a file. A failure
-    /// only costs them across restarts, with a warning.
-    fn save(&self) {
-        let Some(file) = &self.file else {
-            return;
-        };
-        if let Err(error) = write_keys(file, &self.remembered) {
-            tracing::warn!(
-                file = %file.display(),
-                error = %format!("{error:#}"),
-                "can't remember the keys across restarts"
-            );
-        }
+    fn save(&mut self, changed: bool) -> Result<()> {
+        self.file
+            .save(changed, |file| write_keys(file, &self.remembered))?;
+        self.pending_removals.clear();
+        Ok(())
     }
 
     /// The identities that haven't expired at `now`. Expired ones are dropped.
@@ -610,6 +662,24 @@ struct RememberedKey {
     comment: String,
 }
 
+fn check_record(key: &SkIdentity) -> Result<()> {
+    check_application(key.application())?;
+    ensure!(
+        (1..=MAX_KEY_HANDLE_BYTES).contains(&key.key_handle.len()),
+        "invalid remembered key handle length"
+    );
+    ensure!(
+        key.comment.len() <= MAX_COMMENT_BYTES,
+        "a comment longer than {MAX_COMMENT_BYTES} bytes"
+    );
+    Ok(())
+}
+
+fn clashes(one: &SkIdentity, other: &SkIdentity) -> bool {
+    one.public == other.public
+        || (one.application() == other.application() && one.key_handle == other.key_handle)
+}
+
 fn read_keys(file: &Path) -> Result<Vec<SkIdentity>> {
     let Some(text) = state_files::read(file)? else {
         return Ok(Vec::new());
@@ -629,11 +699,6 @@ fn read_keys(file: &Path) -> Result<Vec<SkIdentity>> {
                 remembered.public_key
             );
         };
-        check_application(public.application())?;
-        ensure!(
-            remembered.comment.len() <= MAX_COMMENT_BYTES,
-            "a comment longer than {MAX_COMMENT_BYTES} bytes"
-        );
         let identity = SkIdentity {
             public,
             flags: remembered.flags,
@@ -644,11 +709,8 @@ fn read_keys(file: &Path) -> Result<Vec<SkIdentity>> {
             destinations: Vec::new(),
         };
         // Like adding: one entry per public key and per credential.
-        let clash = identities.iter().find(|other| {
-            other.public == identity.public
-                || (other.application() == identity.application()
-                    && other.key_handle == identity.key_handle)
-        });
+        check_record(&identity)?;
+        let clash = identities.iter().find(|other| clashes(other, &identity));
         if let Some(other) = clash {
             bail!(
                 "keys {} and {} share a public key or a credential",
