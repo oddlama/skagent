@@ -12,6 +12,23 @@ use ssh_agent_lib::proto::SignRequest;
 use support::{RunningAgent, sk_key_data};
 
 #[tokio::test]
+async fn an_idle_grant_watcher_does_not_keep_the_inventory_locked() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (keys, age, derived) = remembered_at(Some(dir.path()), true);
+    ensure!(derived.owns_file());
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let signer = skagent::signer::Signer::default()
+        .without_security_keys()
+        .with_grant_notifications(tx);
+    let agent = skagent::agent::SkAgent::with_stores(signer, keys, age, derived, None);
+    agent.watch_grants(rx);
+    tokio::task::yield_now().await;
+    drop(agent);
+    ensure!(remembered_at(Some(dir.path()), true).2.owns_file());
+    Ok(())
+}
+
+#[tokio::test]
 async fn new_agent_has_no_identities() -> Result<()> {
     let dir = tempfile::tempdir().context("creating temp dir")?;
     let agent = RunningAgent::start(&dir.path().join("agent.sock")).await?;

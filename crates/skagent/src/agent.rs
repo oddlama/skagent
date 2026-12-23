@@ -171,10 +171,12 @@ impl SkAgent {
     /// Follows every grant to sign without a touch that `new_grants` tells
     /// of, until it ends: its notification ([`Signer::watch_grant`]).
     pub fn watch_grants(&self, mut new_grants: tokio::sync::mpsc::UnboundedReceiver<NewGrant>) {
-        let shared = Arc::clone(&self.shared);
+        // The sender belongs to Shared. Owning it while waiting for the
+        // channel to close would keep the inventory's writer lock forever.
+        let owner = Arc::downgrade(&self.shared);
         drop(tokio::spawn(async move {
             while let Some(grant) = new_grants.recv().await {
-                let shared = Arc::clone(&shared);
+                let Some(shared) = owner.upgrade() else { break };
                 drop(tokio::spawn(async move {
                     shared.signer.watch_grant(grant).await;
                 }));

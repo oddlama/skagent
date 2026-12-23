@@ -10,12 +10,13 @@
 //!
 //! inotify is read on a thread of its own, blocking: registering a
 //! descriptor with tokio takes `unsafe`, which this crate forbids. The
-//! thread isn't a tokio blocking task, which a runtime would wait for when
-//! it shuts down; it ends with the process, or at the first event after
-//! the watcher was dropped.
+//! thread polls the watch and a shutdown socket together, so dropping the
+//! watcher also wakes a reader blocked on an idle directory.
 
+use rustix::event::{PollFd, PollFlags, poll};
 use std::mem::MaybeUninit;
 use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
 
@@ -61,6 +62,7 @@ impl Changes {
 #[derive(Debug)]
 pub struct Watcher {
     changes: mpsc::UnboundedReceiver<Result<Changes>>,
+    _stop: UnixStream,
 }
 
 impl Watcher {
@@ -84,11 +86,15 @@ impl Watcher {
         )
         .with_context(|| format!("watching {}", directory.display()))?;
         let (sender, changes) = mpsc::unbounded_channel();
+        let (stop, closed) = UnixStream::pair().context("creating hotplug shutdown socket")?;
         std::thread::Builder::new()
             .name("hotplug".to_owned())
-            .spawn(move || read_events(&fd, &sender))
+            .spawn(move || read_events(&fd, &closed, &sender))
             .context("starting the thread that watches for security keys")?;
-        Ok(Self { changes })
+        Ok(Self {
+            changes,
+            _stop: stop,
+        })
     }
 
     /// Waits for hidraw nodes to change, then gathers what else changes
@@ -120,11 +126,29 @@ impl Watcher {
 
 /// Reads inotify events from `fd` until the watcher is dropped, sending
 /// what they say about hidraw nodes, once per read.
-fn read_events(fd: &OwnedFd, sender: &mpsc::UnboundedSender<Result<Changes>>) {
+fn read_events(fd: &OwnedFd, closed: &UnixStream, sender: &mpsc::UnboundedSender<Result<Changes>>) {
     let mut buffer = vec![MaybeUninit::<u8>::uninit(); BUFFER_BYTES];
     let mut reader = inotify::Reader::new(fd, &mut buffer);
     let mut changes = Changes::default();
     loop {
+        if reader.is_buffer_empty() {
+            let mut fds = [
+                PollFd::new(fd, PollFlags::IN),
+                PollFd::new(closed, PollFlags::IN),
+            ];
+            match poll(&mut fds, None) {
+                Err(Errno::INTR) => continue,
+                Err(error) => {
+                    let _gone = sender.send(Err(error).context("polling hotplug events"));
+                    return;
+                }
+                Ok(_) => {}
+            }
+            let [_, shutdown] = fds;
+            if !shutdown.revents().is_empty() {
+                return;
+            }
+        }
         let event = match reader.next() {
             Ok(event) => event,
             Err(Errno::INTR) => continue,
