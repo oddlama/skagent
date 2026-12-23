@@ -18,7 +18,8 @@
 # `skagent status` as text and as JSON (and refused on the ssh-agent socket), a
 # fresh pairing proof before a cached PIN; a key claiming the paired serial
 # refused (including on load and creation) and the real one used next to it,
-# bindings remembered across an agent restart, the failure reasons for a key
+# bindings remembered across an agent restart, on-device SSH enrollment
+# (including refusal to replace an OpenSSH key), the failure reasons for a key
 # the only security key doesn't hold and for one unplugged while its PIN is
 # asked for (`hold-pin`), a popup that fails to start, a popup that takes the
 # states and never says `SHOWN` (`blind`: the key isn't asked, the request
@@ -122,9 +123,15 @@ pkgs.testers.runNixOSTest {
         device = machine.succeed("fido2-token -L | grep -F 'popup key' | cut -d: -f1").strip()
         return machine.succeed(f"fido2-token -I {device}")
 
+    popup_lines: list[str] = []
+
     def popup_log() -> list[str]:
-        # Whole lines: the fake popup may be writing the last one.
-        return machine.succeed("cat ${popupLog} 2>/dev/null || true").split("\n")[:-1]
+        # Append-only, across restarts. Don't send the entire history over
+        # the VM console for every read. Re-read an unfinished last line.
+        first = len(popup_lines) + 1
+        added = machine.succeed(f"if test -f ${popupLog}; then tail -n +{first} ${popupLog}; fi")
+        popup_lines.extend(added.split("\n")[:-1])
+        return popup_lines.copy()
 
     def shown(since: int) -> list[dict]:
         """The states shown since the log had `since` lines."""
@@ -726,12 +733,13 @@ pkgs.testers.runNixOSTest {
         assert failed["security_key"] == desk, failed
         assert "can't prove skagent's pairing" in journal("skagent")
         unplug("other key", "${otherUnpluggedFile}")
-        for action in ("load", "ssh new", "age new"):
+        for action in ("load", "ssh new", "ssh new --type ed25519-sk", "age new"):
             mark = len(popup_log())
             assert alice(f"XDG_RUNTIME_DIR=${dir} skagent {action}")[0] != 0
             closed()
-            assert shown(mark)[-1].get("reason") == "unrecognized", shown(mark)
-            assert not any("pin" in name for name in names(mark)), names(mark)
+            refused = shown(mark)
+            assert refused and refused[-1].get("reason") == "unrecognized", (action, refused)
+            assert not any("pin" in state["name"] for state in refused), refused
         plug_in("other key", "${otherUnpluggedFile}")
         assert "touch requested" not in journal("impostor"), journal("impostor")
         machine.succeed("systemctl stop impostor")
@@ -874,6 +882,32 @@ pkgs.testers.runNixOSTest {
         status, out = alice("XDG_RUNTIME_DIR=${dir} skagent status --instance ssh-only")
         assert status != 0, out
 
+    with subtest("resident enrollment leaves the key made by OpenSSH alone, then creates the default application"):
+        enroll = "XDG_RUNTIME_DIR=${dir} skagent ssh new --type ed25519-sk"
+        mark = len(popup_log())
+        requested = touches()
+        status, out = alice(f"{enroll} --application ssh:example")
+        assert status != 0 and "nothing was replaced" in out, out
+        closed()
+        assert names(mark) == ["finding", "pin", "failed"], shown(mark)
+        assert touches() == requested
+        mark = len(popup_log())
+        touch()
+        status, out = alice(f"{enroll} > ~/resident.pub")
+        assert status == 0, (out, journal("skagent"))
+        closed()
+        assert touches() == requested + 1 and names(mark) == ["finding", "pin", "touch", "signed"], shown(mark)
+        for screen in shown(mark):
+            assert screen["request"]["kind"] == "create-ssh-key", screen
+            assert screen["key"]["label"] == "On-device ssh:", screen
+            assert screen["key"]["kind"] == {"algorithm": "sk-ssh-ed25519@openssh.com"}, screen
+        line = alice_ok("cat ~/resident.pub").strip()
+        assert re.fullmatch(r"sk-ssh-ed25519@openssh.com AAAA\S+ ssh:", line), line
+        assert line in alice_ok("SSH_AUTH_SOCK=${socket} ssh-add -L")
+        touch()
+        sign_ok()  # The original OpenSSH key is still usable.
+        closed()
+
     with subtest("a security key unplugged while its PIN is asked for fails as unplugged"):
         alice_ok("XDG_RUNTIME_DIR=${dir} skagent forget")
         alice_ok("touch ${dir}/hold-pin")
@@ -909,7 +943,7 @@ pkgs.testers.runNixOSTest {
         unplug("popup key", "${unpluggedFile}")
         plug_in("popup key", "${unpluggedFile}")
         assert "pin retries: 0" in tries()
-        for action in ("sign", "load", "ssh new", "age new"):
+        for action in ("sign", "load", "ssh new", "ssh new --type ed25519-sk", "age new"):
             mark = len(popup_log())
             status, out = sign() if action == "sign" else alice(f"XDG_RUNTIME_DIR=${dir} skagent {action}")
             assert status != 0, (action, out)
