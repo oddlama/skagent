@@ -986,7 +986,8 @@ async fn each_socket_names_its_own_extensions() -> Result<()> {
 /// security key is asked anything: no waiting for one, no PIN, no touch.
 #[tokio::test]
 async fn a_full_store_refuses_a_new_identity_before_asking_a_security_key() -> Result<()> {
-    let every: Vec<(u8, bool)> = (0..=u8::MAX).map(|byte| (byte, false)).collect();
+    // A known unfinished entry would allow finishing it without another slot.
+    let every: Vec<(u8, bool)> = (0..=u8::MAX).map(|byte| (byte, true)).collect();
     ensure!(every.len() == skagent::age::MAX_IDENTITIES);
     // A creation that got past the check would wait for a security key.
     let waiting = Signer::default()
