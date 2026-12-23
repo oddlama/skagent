@@ -15,6 +15,37 @@ use anyhow::{Context as _, Result, anyhow, ensure};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+thread_local! {
+    // Only the agent's own pool allows in-place blocking. A library caller
+    // may use a current-thread runtime or a LocalSet that forbids it.
+    static AGENT_WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The agent's multi-thread runtime, with worker handoff during file commits.
+/// Keep its worker threads for ordinary Tokio tasks, not local executors.
+#[must_use]
+pub fn runtime_builder() -> tokio::runtime::Builder {
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    builder
+        .enable_all()
+        .on_thread_start(|| AGENT_WORKER.set(true));
+    builder
+}
+
+/// Hand the executor's work to another thread, not the transaction. The
+/// current writer keeps its locks until the durability result is known:
+/// no cancellation point, background write or reordering across commits.
+pub(crate) fn commit<T>(path: &Path, write: impl FnOnce() -> T) -> T {
+    let started = std::time::Instant::now();
+    let result = if AGENT_WORKER.get() {
+        tokio::task::block_in_place(write)
+    } else {
+        write()
+    };
+    tracing::debug!(file = %path.display(), elapsed_ms = crate::logging::millis(started.elapsed()), "finished inventory write attempt");
+    result
+}
+
 /// Whether an inventory can be trusted as a persistent snapshot, not just
 /// used for the remainder of this agent's lifetime.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -99,7 +130,7 @@ impl Snapshot {
         if !changed && !self.pending() {
             return Ok(());
         }
-        let result = write(path);
+        let result = commit(path, || write(path));
         self.health = match &result {
             Ok(()) => Health::Ready,
             Err(error) if crate::errors::has::<DurabilityUnknown>(error) => Health::Uncertain,

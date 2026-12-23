@@ -1791,6 +1791,37 @@ fn a_removed_key_is_kept_until_it_is_recovered() -> Result<()> {
 /// A failed directory sync is not a rollback: don't publish or overwrite
 /// the unacknowledged addition, and reconcile from the file at restart.
 #[test]
+fn a_slow_commit_keeps_its_order_without_stalling_the_only_worker() -> Result<()> {
+    fn slow_sync(directory: &std::fs::File) -> std::io::Result<()> {
+        // Force another task to run *during* sync, not before or afterwards.
+        let (sent, received) = std::sync::mpsc::channel();
+        drop(tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let _gone = sent.send(());
+        }));
+        received
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .map_err(std::io::Error::other)?;
+        directory.sync_all()
+    }
+    let directory = tempfile::tempdir()?;
+    let file = directory.path().join("ssh.toml");
+    let mut store = DerivedKeys::remembered_in(file.clone());
+    store.directory_sync_for_tests(slow_sync);
+    let runtime = skagent::state_files::runtime_builder()
+        .worker_threads(1)
+        .build()?;
+    let work = runtime.spawn(async move {
+        store.add(key(1, None)?)?;
+        store.add(key(2, None)?)?;
+        Ok::<_, anyhow::Error>(())
+    });
+    runtime.block_on(work)??;
+    ensure!(DerivedKeys::remembered_in(file).all() == [key(1, None)?, key(2, None)?]);
+    Ok(())
+}
+
+#[test]
 fn a_visible_but_unsynced_change_freezes_writes() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let file = directory.path().join("ssh.toml");

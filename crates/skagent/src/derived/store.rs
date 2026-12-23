@@ -281,7 +281,7 @@ impl Store {
                 sync,
                 uncertain,
                 ..
-            } => {
+            } => state_files::commit(path, || {
                 ensure!(
                     !*uncertain,
                     "{} was replaced but its durability is unknown; inspect it and restart skagent",
@@ -301,7 +301,7 @@ impl Store {
                 }
                 *text = Some(written);
                 Ok(())
-            }
+            }),
         }
     }
 }
@@ -403,8 +403,19 @@ impl DerivedKeys {
     /// Simulates a failure of the directory sync after a successful rename.
     #[doc(hidden)]
     pub fn fail_directory_sync_for_tests(&mut self) {
+        self.directory_sync_for_tests(|_| {
+            Err(std::io::Error::other("injected directory sync failure"))
+        });
+    }
+
+    /// Injects a controlled storage delay or error at the durability boundary.
+    #[doc(hidden)]
+    pub fn directory_sync_for_tests(
+        &mut self,
+        operation: fn(&std::fs::File) -> std::io::Result<()>,
+    ) {
         if let Store::File { sync, .. } = &mut self.store {
-            *sync = |_| Err(std::io::Error::other("injected directory sync failure"));
+            *sync = operation;
         }
     }
 

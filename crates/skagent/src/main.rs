@@ -75,8 +75,7 @@ fn run(cli: Cli, color: bool) -> Result<ExitCode> {
     };
     let instance = &cli.instance;
     let socket = || control_socket(instance);
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
+    let runtime = skagent::state_files::runtime_builder()
         .build()
         .context("starting the tokio runtime")?;
     match cli.command {
