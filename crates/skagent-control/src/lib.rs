@@ -95,27 +95,27 @@ pub enum Operation {
     /// Agent inventory and live status.
     Status = 1,
     /// Load resident credentials.
-    Load,
+    Load = 2,
     /// Evict all cached PINs.
-    Forget,
+    Forget = 3,
     /// Select a signing key for git.
-    GitKey,
+    GitKey = 4,
     /// Start a batch tied to this connection.
-    Batch,
+    Batch = 5,
     /// Make a derived key.
-    SshNew,
+    SshNew = 6,
     /// Restore a derived key.
-    SshRecover,
+    SshRecover = 7,
     /// Pre-unlock a derived key.
-    SshUnlock,
+    SshUnlock = 8,
     /// Make or finish an age identity.
-    AgeNew,
+    AgeNew = 9,
     /// List recipients.
-    AgeList,
+    AgeList = 10,
     /// Unwrap one file key.
-    Unwrap,
+    Unwrap = 11,
     /// Public capabilities of attached authenticators, CLI only.
-    Devices,
+    Devices = 12,
 }
 
 /// Administrative outcomes carry no diagnostics from the daemon.
@@ -125,11 +125,51 @@ pub enum Outcome {
     /// The operation-specific reply follows.
     Answer = 0,
     /// Check the local agent's log.
-    Refused,
+    Refused = 1,
     /// Age is not enabled for this instance.
-    AgeDisabled,
+    AgeDisabled = 2,
     /// A recovery file was replaced but syncing the directory failed.
-    Uncertain,
+    Uncertain = 3,
+}
+
+/// The version-only payload used by the inventory request.
+pub const STATUS_REQUEST: &[u8] = &[1];
+
+/// Counts reported after committing an authenticated device enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Loaded {
+    /// Resident SSH keys, already loaded ones included.
+    pub keys: u32,
+    /// Age identities discovered, including previously known ones.
+    pub age_identities: u32,
+    /// Newly added configured derived keys.
+    pub derived_keys: u32,
+}
+
+impl Loaded {
+    /// Three network-order counts, without framing.
+    #[must_use]
+    pub fn encode(self) -> Vec<u8> {
+        [self.keys, self.age_identities, self.derived_keys]
+            .into_iter()
+            .flat_map(u32::to_be_bytes)
+            .collect()
+    }
+
+    /// Reads the exact three counts from a successful load reply.
+    ///
+    /// # Errors
+    /// Refuses a truncated or extended reply.
+    pub fn decode(details: &[u8]) -> Result<Self> {
+        let ([keys, age, derived], []) = details.as_chunks::<4>() else {
+            bail!("resident-loading reply must contain three u32 counts");
+        };
+        Ok(Self {
+            keys: u32::from_be_bytes(*keys),
+            age_identities: u32::from_be_bytes(*age),
+            derived_keys: u32::from_be_bytes(*derived),
+        })
+    }
 }
 
 const MAGIC: &[u8; 3] = b"SK\x01";
@@ -223,10 +263,12 @@ impl Operation {
         let (op, result) = Self::decode(body)?;
         ensure!(op == self, "agent answered another control request");
         match result {
-            [0, data @ ..] => Ok(data),
-            [1] => bail!("the agent refused; its log says why"),
-            [2] => bail!("age is disabled for this instance"),
-            [3] => bail!(
+            [tag, data @ ..] if *tag == Outcome::Answer as u8 => Ok(data),
+            [tag] if *tag == Outcome::Refused as u8 => bail!("the agent refused; its log says why"),
+            [tag] if *tag == Outcome::AgeDisabled as u8 => {
+                bail!("age is disabled for this instance")
+            }
+            [tag] if *tag == Outcome::Uncertain as u8 => bail!(
                 "ssh.toml was replaced but durability is uncertain; inspect it before restarting the agent"
             ),
             _ => bail!("invalid control outcome"),

@@ -26,17 +26,7 @@ pub fn security_key_connected() -> Result<bool> {
         .is_empty())
 }
 
-/// What a load found on the security key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Loaded {
-    /// Resident SSH keys, already loaded ones included.
-    pub keys: u32,
-    /// Age identities.
-    pub age_identities: u32,
-    /// Derived SSH keys the configuration names, added from the security
-    /// key.
-    pub derived_keys: u32,
-}
+pub use skagent_control::Loaded;
 
 /// Asks the agent to select a device, prompt and load its resident SSH keys
 /// and note its age identities. No PIN or credential handle is carried by
@@ -54,15 +44,7 @@ pub async fn load_keys(socket: &Path) -> Result<Loaded> {
 /// # Errors
 /// Refuses a truncated or extended reply.
 pub fn decode_loaded_count(details: &[u8]) -> Result<Loaded> {
-    let (chunks, rest) = details.as_chunks::<4>();
-    let ([keys, age, derived], []) = (chunks, rest) else {
-        anyhow::bail!("resident-loading reply must contain three u32 counts");
-    };
-    Ok(Loaded {
-        keys: u32::from_be_bytes(*keys),
-        age_identities: u32::from_be_bytes(*age),
-        derived_keys: u32::from_be_bytes(*derived),
-    })
+    Loaded::decode(details)
 }
 
 /// Drops all cached PINs without removing any keys.
@@ -208,7 +190,12 @@ pub async fn age_list(socket: &Path) -> Result<Vec<Option<Recipient>>> {
 /// Returns an error if the agent can't be reached, refuses, or answers
 /// something else than a listing.
 pub async fn list(socket: &Path) -> Result<crate::listing::Listing> {
-    let details = request(socket, Operation::Status, wire::simple_request()).await?;
+    let details = request(
+        socket,
+        Operation::Status,
+        skagent_control::STATUS_REQUEST.to_vec(),
+    )
+    .await?;
     serde_json::from_slice(&details).context("reading the agent's listing")
 }
 

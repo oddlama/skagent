@@ -78,12 +78,12 @@ impl AgentSession {
             );
         }
         loaded.show_loaded(shown);
-        // Three counts: the SSH keys, the age identities on the key, and
-        // the derived keys added.
-        let mut reply = count.to_be_bytes().to_vec();
-        reply.extend_from_slice(&age_count.to_be_bytes());
-        reply.extend_from_slice(&derived_count.to_be_bytes());
-        Ok(reply)
+        Ok(skagent_control::Loaded {
+            keys: count,
+            age_identities: age_count,
+            derived_keys: derived_count,
+        }
+        .encode())
     }
 
     /// Answers `AgeNew`: creates an identity on a security key and
@@ -233,12 +233,15 @@ impl AgentSession {
         ListReply { identities }.encode()
     }
 
-    /// Answers `list@skagent`: the keys the agent holds, under their
+    /// Answers `Status`: the keys the agent holds, under their
     /// security keys (`skagent status`). For skagent's command line only, and
     /// not while the agent is locked.
     pub(super) async fn list(&self, details: &[u8]) -> Result<Vec<u8>> {
         self.control_peer(Program::Agent)?;
-        wire::check_simple_request(details)?;
+        ensure!(
+            details == skagent_control::STATUS_REQUEST,
+            "unsupported status request"
+        );
         let keys = {
             let (mut state, now) = self.shared.state_now().await;
             ensure!(state.lock.is_none(), "the agent is locked");
