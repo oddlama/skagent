@@ -492,7 +492,7 @@ impl Signer {
         &self,
         user_id: [u8; AGE_USER_ID_BYTES],
         another: bool,
-        finished: Vec<AgeCredential>,
+        inventory: crate::age::CreationInventory,
         ticket: SigningTicket,
         command: Option<CommandLine>,
     ) -> Result<CreatedIdentity> {
@@ -522,7 +522,7 @@ impl Signer {
             .create_on_device(
                 user_id,
                 another,
-                finished,
+                inventory,
                 &ticket,
                 command.as_ref(),
                 &key,
@@ -562,7 +562,7 @@ impl Signer {
         &self,
         user_id: [u8; AGE_USER_ID_BYTES],
         another: bool,
-        finished: Vec<AgeCredential>,
+        inventory: crate::age::CreationInventory,
         ticket: &SigningTicket,
         command: Option<&CommandLine>,
         key: &Key,
@@ -585,9 +585,7 @@ impl Signer {
                 &creating,
                 security_key,
                 None,
-                Arc::new(move |device, pin| {
-                    Plan::of(&device.age_credentials(pin)?, another, &finished)
-                }), // The listing refuses what isn't made.
+                Arc::new(move |device, pin| inventory.plan(&device.age_credentials(pin)?, another)), // The listing refuses what isn't made.
                 |_: &Plan| true,
             )
             .await?;

@@ -209,6 +209,35 @@ pub fn check_answer(
     Ok(())
 }
 
+/// Snapshot used to distinguish finishing an existing identity from a
+/// creation that needs a free inventory slot, before a credential is made.
+pub struct CreationInventory {
+    finished: Vec<AgeCredential>,
+    unfinished: Vec<AgeCredential>,
+}
+
+impl CreationInventory {
+    /// Choose an operation that can be recorded in this inventory.
+    ///
+    /// # Errors
+    /// Refuses an ambiguous operation or a new entry beyond capacity.
+    pub fn plan(
+        &self,
+        listed: &[(AgeCredential, [u8; AGE_PUBLIC_KEY_BYTES])],
+        another: bool,
+    ) -> Result<crate::signer::AgePlan> {
+        use crate::signer::AgePlan;
+        let plan = AgePlan::of(listed, another, &self.finished)?;
+        let fits = self.finished.len().saturating_add(self.unfinished.len()) < MAX_IDENTITIES
+            || matches!(&plan, AgePlan::Finish(credential, _) if self.unfinished.contains(credential));
+        ensure!(
+            fits,
+            "skagent knows {MAX_IDENTITIES} age identities already"
+        );
+        Ok(plan)
+    }
+}
+
 /// The age identities the agent knows.
 #[derive(Debug)]
 pub struct AgeIdentities {
@@ -303,6 +332,30 @@ impl AgeIdentities {
             new.len()
         );
         Ok(())
+    }
+
+    /// What an age creation can do before it visits the security key.
+    ///
+    /// # Errors
+    /// A full inventory with no unfinished identities can do neither operation.
+    pub fn creation_inventory(&self) -> Result<CreationInventory> {
+        let mut finished = Vec::new();
+        let mut unfinished = Vec::new();
+        for identity in &self.known {
+            let records = if identity.recipient.is_some() {
+                &mut finished
+            } else {
+                &mut unfinished
+            };
+            records.push(identity.credential.clone());
+        }
+        if unfinished.is_empty() {
+            self.check_room()?;
+        }
+        Ok(CreationInventory {
+            finished,
+            unfinished,
+        })
     }
 
     /// Whether another identity fits: for a request to check before a
@@ -469,6 +522,19 @@ impl AgeIdentities {
         named: Option<&Recipient>,
         at_hand: impl Fn(&AgeIdentity) -> bool,
     ) -> Result<AgeIdentity, NotChosen> {
+        self.select(named, Some(&at_hand))
+    }
+
+    /// A missing observation isn't evidence that none of the keys is present.
+    pub(crate) fn unplaced(&self, named: Option<&Recipient>) -> Result<AgeIdentity, NotChosen> {
+        self.select(named, None)
+    }
+
+    fn select(
+        &self,
+        named: Option<&Recipient>,
+        at_hand: Option<&dyn Fn(&AgeIdentity) -> bool>,
+    ) -> Result<AgeIdentity, NotChosen> {
         if let Some(named) = named
             && let Some(exact) = self
                 .known
@@ -486,6 +552,7 @@ impl AgeIdentities {
             [] => Err(NotChosen::NoIdentity),
             [only] => Ok((*only).clone()),
             several => {
+                let at_hand = at_hand.ok_or(NotChosen::Ambiguous)?;
                 let mut present = several.iter().filter(|identity| at_hand(identity));
                 match (present.next(), present.next(), named, several.first()) {
                     (Some(only), None, _, _) => Ok((*only).clone()),

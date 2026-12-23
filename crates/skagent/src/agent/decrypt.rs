@@ -206,7 +206,7 @@ impl AgentSession {
             if state.lock.is_some() {
                 return Err(locked());
             }
-            match state.age.choose(named, |_| false) {
+            match state.age.unplaced(named) {
                 Ok(identity) => {
                     let ticket = self.shared.signer.ticket_for_age(&identity).await;
                     return Ok((identity, ticket));
@@ -451,7 +451,7 @@ impl AgentSession {
                     command = %member.command,
                     stanzas = request.stanzas.len(),
                     matched = file_key.is_some(),
-                    "decrypted in a batch, without a touch"
+                    "{}", if file_key.is_some() { "decrypted in a batch, without a touch" } else { "no matching stanza in batch" }
                 );
                 Some(file_key.map_or(UnwrapReply::NoMatch, UnwrapReply::FileKey))
             }
@@ -641,7 +641,7 @@ impl AgentSession {
             %purpose,
             stanzas = request.stanzas.len(),
             matched = unwrapped.is_some(),
-            "decrypted"
+            "{}", if unwrapped.is_some() { "decrypted" } else { "no matching stanza" }
         );
         Ok(unwrapped.map_or(Opened::Nothing, |file_key| {
             Opened::FileKey(file_key, started)

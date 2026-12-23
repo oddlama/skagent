@@ -91,21 +91,10 @@ impl AgentSession {
     pub(super) async fn age_new(&self, details: &[u8]) -> Result<Vec<u8>> {
         self.control_peer(Program::Agent)?;
         let another = wire::decode_new_request(details)?;
-        let (ticket, finished) = {
+        let (ticket, inventory) = {
             let (state, _now) = self.shared.state_now().await;
             ensure!(state.lock.is_none(), "the agent is locked");
-            // Before the security key is asked anything.
-            state.age.check_room()?;
-            // What it has a recipient for: any other identity on the key is
-            // one a missed touch left, or one made elsewhere, to finish.
-            let finished = state
-                .age
-                .all()
-                .iter()
-                .filter(|identity| identity.recipient().is_some())
-                .map(|identity| identity.credential().clone())
-                .collect::<Vec<_>>();
-            (self.shared.signer.ticket(), finished)
+            (self.shared.signer.ticket(), state.age.creation_inventory()?)
         };
         let mut user_id = [0_u8; AGE_USER_ID_BYTES];
         rustix::rand::getrandom(&mut user_id, rustix::rand::GetRandomFlags::empty())
@@ -119,7 +108,7 @@ impl AgentSession {
             self.shared.signer.create_age_identity(
                 user_id,
                 another,
-                finished,
+                inventory,
                 ticket,
                 self.cli_command(),
             ),

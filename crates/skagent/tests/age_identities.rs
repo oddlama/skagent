@@ -459,6 +459,15 @@ fn a_listing_is_checked_whole_before_anything_of_it_is_taken() -> Result<()> {
         .context("one too many")?;
     ensure!(format!("{more:#}").contains("don't fit"), "{more:#}");
     ensure!(full.check_room().is_err());
+    let inventory = full.creation_inventory()?;
+    let first = every.first().context("missing test credential")?;
+    ensure!(matches!(
+        inventory.plan(std::slice::from_ref(first), false)?,
+        skagent::signer::AgePlan::Finish(..)
+    ));
+    ensure!(inventory.plan(&[listed(1)?], false).is_err());
+    ensure!(inventory.plan(&[], true).is_err());
+    ensure!(inventory.plan(&every, true).is_err());
     // A new identity is refused for the room, not for its metadata.
     let refused = full
         .check_created(&credential(1)?, [1; 32], &recipient(1)?)

@@ -17,6 +17,7 @@
 # master identity next to an offline key (three stanzas), and a batch of three
 # files through it for one touch of the backup key. Rehearse restoring each
 # identity on its own in an empty agent with only its authenticator present.
+# For a single named identity, prefer a present unresolved credential over an absent one.
 {
   pkgs,
   package,
@@ -291,6 +292,12 @@ pkgs.testers.runNixOSTest {
             machine.wait_for_file(f"${dir}/skagent/{unit}/control.sock")
             prefix = f"SKAGENT_INSTANCE={unit}"
             assert "No age identities known" in alice_ok(f"{prefix} skagent age list")
+            if key == "backup":
+                unplug(key)
+                plug_in(other)
+                assert "Found 1 age identity" in alice_ok(f"{prefix} skagent load")
+                unplug(other)
+                plug_in(key)
             before = touches(key)
             assert "Found 1 age identity" in alice_ok(f"{prefix} skagent load")
             assert not alice_ok(f"{prefix} skagent age list 2>/dev/null").strip()
