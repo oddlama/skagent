@@ -351,7 +351,8 @@ own takes it with `--popup PATH`.
 The popup does not expose its text or controls to screen readers. Use an
 accessible pinentry instead (`--pinentry PATH`, or `pinentry.package` in
 Home Manager). In the popup, Tab and Shift-Tab move between controls,
-including the copy buttons; Enter activates the selected control.
+including the copy buttons; Enter activates the selected control. In Details,
+use Page Up, Page Down, Home and End to scroll without a mouse.
 
 - **It answers three questions, always in the same places:** what is asked
   ("Log in as git to **github.com**"), who asked (the command you ran,

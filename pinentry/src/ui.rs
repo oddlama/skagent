@@ -88,6 +88,8 @@ struct Shown {
     /// What fits of `screen`.
     fitted: Option<Fitted>,
     interaction: Interaction,
+    /// A new request never inherits the previous request's scroll position.
+    details_scroll: gpui::ScrollHandle,
     card_visible: bool,
     /// Whether cancelling it ends its request
     /// ([`State::cancel_ends_request`]).
@@ -342,6 +344,7 @@ impl Popup {
             before,
             fitted: None,
             interaction: Interaction::default(),
+            details_scroll: gpui::ScrollHandle::default(),
             card_visible: false,
             cancel_ends: state.cancel_ends_request(),
             swapped,
@@ -608,6 +611,9 @@ impl Popup {
             "escape" => self.close(window, cx),
             "enter" => self.activate(window, cx),
             "tab" => self.move_focus(!keystroke.modifiers.shift, cx),
+            key @ ("home" | "end" | "pageup" | "pagedown") if self.details.open => {
+                self.scroll_details(key, cx);
+            }
             "backspace" => {
                 if let Some(pin) = self.pin.as_mut() {
                     pin.pop();
@@ -635,6 +641,23 @@ impl Popup {
                 }
             }
         }
+    }
+
+    fn scroll_details(&self, key: &str, cx: &mut Context<Self>) {
+        let Some(shown) = &self.shown else { return };
+        let scroll = &shown.details_scroll;
+        let page = (SLOT_TOP - MESSAGE_GAP - DETAILS_TOP - DETAILS_FADE)
+            * crate::theme::scale(&self.style);
+        let bottom = -f32::from(scroll.max_offset().y);
+        let offset = f32::from(scroll.offset().y);
+        let y = match key {
+            "home" => 0.,
+            "end" => bottom,
+            "pageup" => (offset + page).min(0.),
+            _ => (offset - page).max(bottom),
+        };
+        scroll.set_offset(point(px(0.), px(y)));
+        cx.notify();
     }
 
     /// The key for Details opens or closes it when it is let go with no
@@ -734,7 +757,7 @@ impl Render for Popup {
             0.
         };
         let popup = match details_rows {
-            Some(rows) => state.details_view(&rows, cx),
+            Some(rows) => state.details_view(&rows, &shown.details_scroll, cx),
             None => state.asking_view(cx),
         };
         let card = shown.card_visible.then(|| state.card(cx));
@@ -973,7 +996,12 @@ impl Drawn<'_> {
 
     /// Details, open in place: the picture small beside the headline, the
     /// facts under them; the slot and the footer where they were.
-    fn details_view(&self, rows: &[DetailRow], cx: &mut Context<Popup>) -> gpui::Div {
+    fn details_view(
+        &self,
+        rows: &[DetailRow],
+        scroll: &gpui::ScrollHandle,
+        cx: &mut Context<Popup>,
+    ) -> gpui::Div {
         let theme = self.theme;
         let screen = self.screen();
         let face = match &screen.picture {
@@ -1013,7 +1041,8 @@ impl Drawn<'_> {
                     .right(theme.px(DETAILS_PAD))
                     .h(theme.px(list_height))
                     .overflow_y_scroll()
-                    .child(details_list(rows, theme)),
+                    .track_scroll(scroll)
+                    .child(details_list(rows, theme).flex_none()),
             )
             // A list longer than its room fades out where it is cut: there
             // is more to scroll to. Over a short one it is the surface on

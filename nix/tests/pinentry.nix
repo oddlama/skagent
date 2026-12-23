@@ -638,12 +638,18 @@ pkgs.testers.runNixOSTest {
             if preview == "pin-via-hops-details":
                 settle()
                 screenshot("details-top")
-                # Sway maps button5 to a downward scroll. At the end the
-                # final row must sit above the fade, not underneath it.
-                scroll = "; ".join(["seat seat0 cursor set 245 200"] + ["seat seat0 cursor press button5"] * 20)
-                on_display(f"${pkgs.sway-unwrapped}/bin/swaymsg -s ${runtime}/sway-ipc.*.sock {shlex.quote(scroll)}")
+                # At the end the final row must sit above the fade. Compare
+                # the list itself, not the caret or the focus ring.
+                type_keys("-k End")
                 settle()
                 screenshot("details-bottom")
+                def details_image(which: str) -> str:
+                    return machine.succeed(f"magick /tmp/shots/details-{which}.png -crop 620x360+50+180 -depth 8 rgb:- | sha256sum")
+                assert details_image("top") != details_image("bottom"), "Details did not scroll"
+                type_keys("-k Home")
+                settle()
+                screenshot("details-home")
+                assert details_image("top") == details_image("home"), "Home did not restore Details"
             # wtype supplies the only keyboard on this seat.
             type_keys("-k Escape")
             closed()

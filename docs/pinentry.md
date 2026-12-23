@@ -250,6 +250,7 @@ protocol is the `skagent-popup` crate, shared with the popup.
   the slot and the footer stay. Tab moves through the PIN field, its submit
   button, Details, Cancel and visible copy buttons; Enter does what has the
   keyboard, the PIN's submit unless Tab moved it. Shift-Tab moves back.
+  Page Up, Page Down, Home and End scroll the open list of Details.
   The screen model's announcement is not sent to accessibility services:
   for a screen reader, configure an accessible pinentry instead.
   `--preview pin --ordinary-window` uses the non-layer-shell window.
