@@ -74,18 +74,25 @@ separately. [Paths, units and precedence](docs/reference.md#instance-and-endpoin
 
 ### Making a key, step by step
 
-`skagent new` asks what to make, one question at a time, each a list to
-pick from with the arrow keys: an SSH key (when it asks for a touch, for
-which machines, which kind, a name) or an
-[age identity](#age). Then the PIN and a touch, as for any key.
+`skagent new` asks what to make. For SSH, choose where the private key
+will be used. The first option derives a key and signs on this machine;
+the second [keeps the key and signs on the security key](#hardware-backed-ssh-keys).
+The third creates an [age identity](#age).
 
 ```console
 $ skagent new
 ┌  skagent new
 │
-◇  What do you want to make?
-│  An SSH key
-│
+◆  What do you want to make?
+│  ● An SSH key derived and used on this machine (Ed25519 or post-quantum)
+│  ○ A hardware-backed SSH key that signs on the security key
+│  ○ An age identity
+└
+```
+
+Only derived keys have unlock, machine and algorithm choices:
+
+```console
 ├  By default, unlocking skips touches only for SSH logins from this machine.
 │  The unlock ends on screen lock, sleep or timeout.
 │
@@ -98,10 +105,37 @@ $ skagent new
 
 It ends with the key's line for `authorized_keys` (or the identity's
 recipient), where it goes and how to try it, and the command that makes the
-same without questions, for scripts and next time. Your first SSH key creates the credential such keys
-come from on the security key; after that, a security key without it is
-named and you're asked before it gets one. Escape or Ctrl-C at a question
-makes nothing.
+same without questions, for scripts and next time. Your first derived SSH key
+creates the credential such keys come from on the security key; after that,
+a security key without it is named and you're asked before it gets one.
+Escape or Ctrl-C at a question makes nothing.
+
+### Hardware-backed SSH keys
+
+```sh
+skagent ssh new --type ed25519-sk --application ssh:work > work.pub
+```
+
+This creates the same kind of key as `ssh-keygen -t ed25519-sk -O resident
+-O verify-required -O application=ssh:work`. The security key generates and
+stores the private key in a resident slot. The agent asks for the PIN and
+the device needs a touch. If several devices are connected, touch the one
+you want first. Pairing may ask for an extra touch.
+
+Choose an unused name on the device. The default is `ssh:`. If a credential
+already uses that application, skagent refuses to replace it. The name is
+public and stored on the device. Use `--application` rather than `--comment`.
+
+The agent loads the new key immediately. **Only the public line** goes to
+stdout. Register it with your service; in `authorized_keys`, prefix the line
+with `verify-required` to have sshd enforce user verification. Signing happens
+on the device, with a touch per signature by default. There is no host-side
+unlock, TPM binding or recovery descriptor.
+
+Use `skagent load` on another machine or after an interrupted enrollment.
+`ssh-add -L` lists the loaded public keys. skagent writes no private-key stub;
+if you need one for stock OpenSSH, run `ssh-keygen -K` in an empty directory.
+Losing or resetting the device loses the private key. Keep another way in.
 
 ### Loading keys
 

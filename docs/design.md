@@ -4,7 +4,7 @@ Target design; the milestones below distinguish implemented and pending pieces. 
 
 ## goal
 
-- Keys stay `ed25519-sk` with `-O resident -O verify-required` (credProtect `UV_REQUIRED`). Nothing about provisioning changes.
+- Native `ed25519-sk` credentials can be provisioned by OpenSSH or directly by `skagent new`. skagent always enrolls them with the equivalent of `-O resident -O verify-required` (credProtect `UV_REQUIRED`).
 - The authenticator enforces a touch for every signature. The exception is a `verify-required` key made with `no-touch-required` (or configured so), whose logins go without one once the user granted it, until the PIN is forgotten ([`ssh-derived.md`](ssh-derived.md), sk keys without a touch).
 - The PIN is typed once and cached in the agent for a bounded time. It's evicted on lock, suspend, explicit request or errors.
 - Drop-in: speaks the ssh-agent protocol on a unix socket. Works with ssh, git, agent forwarding and `ssh-add -K`.
@@ -119,6 +119,8 @@ Recovery of a known removed key restores its listing; an unknown one needs
 a derivation, and a per-host recovery always needs the original public key.
 
 Key loading: `ssh-add -K` with stock tooling asks for the PIN itself, so the user types it again when signing. `skagent load` instead asks inside the running agent, enumerates one selected device's resident credentials and primes their PIN caches and bindings. It skips non-SSH RPs and non-Ed25519 algorithms. credProtect 3 maps to `verify-required`; other policies retain OpenSSH's presence-only behavior. No stub files are written.
+
+`SshEnroll` uses the agent's creation path for selection, pairing, the PIN and the touch. With credential management it checks that the chosen `ssh:` application is unused, including by other algorithms, before pairing and again before creation. A fresh random user handle avoids collisions even if another tool is enrolling at the same time. It requests no hmac-secret, verifies any attestation statement as OpenSSH does (not manufacturer trust), requires UP and UV, then reads the new credential back by application, handle, public key and credProtect 3. Only this verified identity is committed, using the resident load's binding and PIN rules. A late failure may leave a credential on the security key: use `skagent load`, never automatic re-enrollment.
 
 Loading stages the whole result before committing. Existing identities retain their lifetimes, comments and flags; conflicting handles or verification policies are refused. Global evictions (including lock, remove-all and forget) invalidate a pending load. Removing a single key does not: a pending load can add it back. A rejected loading PIN evicts only that device's cached PINs, with no automatic retry. Each explicit load prompts afresh; it never tries another device's cached PIN.
 

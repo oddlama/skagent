@@ -21,7 +21,7 @@ the graphical popup and optional loading at login.
 export SSH_AUTH_SOCK="$XDG_RUNTIME_DIR/skagent/default/ssh.sock"
 skagent devices    # reported FIDO capabilities; no PIN or touch
 skagent load       # if you already have resident keys
-skagent new        # if you want to make a derived SSH key or age identity
+skagent new        # make a hardware-backed SSH key, a derived SSH key or an age identity
 skagent status     # keys, PIN deadlines, unlocks and batches
 ```
 
@@ -34,10 +34,14 @@ can stay plugged in, with separate PINs, names and policies.
 
 | Choose | When | What the server can check |
 | --- | --- | --- |
-| Resident `ed25519-sk` | You need the signing key to stay on the authenticator. Create it with `ssh-keygen -t ed25519-sk -O resident -O verify-required`, then `skagent load`. | A FIDO signature including presence and verification flags. Use `verify-required` on the server to require verification. |
+| Resident `ed25519-sk` | You want the private key to stay on the authenticator. Choose **hardware-backed** in `skagent new` or run `skagent ssh new --type ed25519-sk --application ssh:work`. | A FIDO signature including presence and verification flags. Use `verify-required` on the server to require verification. |
 | `mldsa44-ed25519` | **Recommended derived key** when client and server accept it (OpenSSH 10.6+). | Both ML-DSA-44 and Ed25519 signatures. |
 | `mldsa87-p384` | **Experimental**. Larger keys and signatures; both ends need explicit support. Not in OpenSSH 10.6p1. [Review status and test build](docs/briefs/mldsa87-derivation.md). | Both ML-DSA-87 and ECDSA P-384 signatures. |
 | `ed25519` | Compatibility with services that don't accept the above. Still the default of the noninteractive `ssh new` for existing scripts. | An Ed25519 signature. |
+
+For **hardware-backed keys**, the security key generates and stores the
+private key and signs on-device. skagent loads the new key automatically and
+prints its public line. [No stub file is needed](USAGE.md#hardware-backed-ssh-keys).
 
 For **derived keys** the security key authorizes derivation with its PIN and
 a touch. The computer holds the signing seed and signs. The server sees a

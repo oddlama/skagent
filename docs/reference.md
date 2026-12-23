@@ -73,6 +73,13 @@ and paths must match. See [the unit definitions](../nix/home-manager.nix).
   and `ssh list --removed` print derived public lines; `age list` prints known
   recipients. Diagnostics go to stderr. Use `ssh-add -L` for the keys actually
   offered to OpenSSH. `ssh check-host` works offline.
+* `ssh new --type ed25519-sk [--application ssh:NAME]` enrolls and loads
+  one resident, verify-required credential. The default application is `ssh:`;
+  the optional suffix accepts up to 60 ASCII letters, digits, dots, dashes or
+  underscores, excluding `.` alone and `..` anywhere. An existing application
+  on that device is never replaced. Derived-key options (`--comment`, `--policy`,
+  `--create-credential` and the two host modes) do not apply. This key is not
+  in `ssh list` or `ssh export`; use `skagent load` and `ssh-add -L`.
 * `ssh export FILE` saves one local inventory of derived keys to a **new**
   owner-only file, including removed and not-yet-verified records. Version 1
   JSON has `version` and `keys`, each with `line`, `fingerprint`, `algorithm`,
@@ -188,7 +195,11 @@ requests are never SSH extensions.
 The local endpoint verifies the executable as well as the peer UID. Only the
 co-installed plugin may request `Unwrap`. Only the agent executable may use
 `Status`, `Devices`, `Load`, `Forget`, `GitKey`, `Batch`, `SshNew`, `SshRecover`,
-`SshUnlock`, `AgeNew` and `AgeList`. A batch belongs to its connection.
+`SshUnlock`, `SshEnroll`, `AgeNew` and `AgeList`. A batch belongs to its connection.
+`SshEnroll` (13) takes the UTF-8 application and returns just the 32 public
+Ed25519 bytes, or an empty answer for an occupied application. The client
+encodes the OpenSSH key with the requested application. No handle or PIN
+crosses the control connection.
 `Load` returns three big-endian u32 counts: resident SSH, age, configured
 SSH additions. It never carries a PIN.
 
