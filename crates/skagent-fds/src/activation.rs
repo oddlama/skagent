@@ -82,7 +82,7 @@ pub fn check_listener(fd: BorrowedFd<'_>) -> Result<()> {
 }
 
 /// Most sockets the agent takes over: the ssh-agent socket and the one for
-/// age requests.
+/// local control requests.
 pub const MAX_PASSED_SOCKETS: u32 = 2;
 
 /// A listening socket systemd passed.
@@ -144,7 +144,7 @@ pub fn activated_listeners() -> Result<Vec<Passed>> {
     }
     ensure!(
         count <= MAX_PASSED_SOCKETS,
-        "systemd passed {count} sockets; skagent takes its ssh-agent socket and one named \"age\""
+        "systemd passed {count} sockets; skagent takes its ssh-agent socket and one named \"control\""
     );
     let names = passed_names(std::env::var_os("LISTEN_FDNAMES").as_deref(), count)?;
     ensure!(

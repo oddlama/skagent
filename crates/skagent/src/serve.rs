@@ -59,7 +59,10 @@ pub fn config_path(path: Option<&Path>) -> Result<(PathBuf, bool)> {
 /// Returns an error if a given file is missing, or any file doesn't parse.
 pub fn load_config(path: Option<&Path>) -> Result<Config> {
     let (path, required) = config_path(path)?;
-    let config = Config::load(&path, required)?;
+    let Some(config) = Config::read(&path, required)? else {
+        tracing::debug!(config = %path.display(), "no configuration file; using defaults");
+        return Ok(Config::default());
+    };
     tracing::info!(config = %path.display(), "read the configuration");
     for warning in config.warnings() {
         tracing::warn!(config = %path.display(), "skipped a setting: {warning}");
