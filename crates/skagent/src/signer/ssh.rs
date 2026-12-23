@@ -609,7 +609,7 @@ impl Signer {
     }
 
     /// `key`'s name: its label, else its comment, else what it is.
-    pub(super) fn derived_name(&self, key: &DerivedKey) -> String {
+    pub(crate) fn derived_name(&self, key: &DerivedKey) -> String {
         self.config
             .label(&key.fingerprint())
             .or_else(|| key.user_comment())
@@ -1430,15 +1430,20 @@ impl Signer {
             creating: &creating,
             security_key: security_key.clone(),
         };
-        if listed.is_none() && !may_create {
-            return Err(no_credential(security_key.as_ref(), &routed.identity));
-        }
         let (routed, pin, (credential, credential_key), again) = match (listed, &making) {
             (Some(found), _) => (routed, pin, found, false),
-            (None, Making::Recover(_)) => bail!(
-                "the security key holds no credential SSH keys are derived from, so no key of it \
-                 is recovered from it"
-            ),
+            (None, Making::Recover(_)) => {
+                return Err(derived::control::RecoveryRefusal::MissingCredential.into());
+            }
+            (
+                None,
+                Making::New {
+                    create: Create::Not,
+                    ..
+                },
+            ) => {
+                return Err(no_credential(security_key.as_ref(), &routed.identity));
+            }
             (None, &Making::New { user_id, .. }) => {
                 let (routed, pin, made) = shown
                     .run(

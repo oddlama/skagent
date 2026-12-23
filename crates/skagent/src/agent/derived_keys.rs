@@ -333,33 +333,12 @@ impl AgentSession {
     async fn recover_key(&self, recovery: derived::descriptor::Recovery) -> Result<String> {
         let (mut state, _now) = self.shared.state_now().await;
         ensure!(state.lock.is_none(), "the agent is locked");
-        if let Some(known) = state
-            .derived
-            .all()
-            .iter()
-            .find(|known| *known.descriptor() == recovery.descriptor)
+        if let Some(known) = state.derived.resolve(&recovery)?
+            && state.derived.find(known.public()).is_some()
         {
-            ensure!(
-                recovery
-                    .public
-                    .as_ref()
-                    .is_none_or(|public| public == known.public()),
-                RecoveryRefusal::DifferentKey
-            );
             return known.line();
         }
-        if let Some(public) = &recovery.public {
-            let removed = state
-                .derived
-                .removed()
-                .iter()
-                .find(|removed| *removed.descriptor() == recovery.descriptor);
-            ensure!(
-                removed.is_none_or(|removed| removed.public() == public),
-                RecoveryRefusal::DifferentKey
-            );
-        }
-        let Some(recovered) = state.derived.recover(&recovery.descriptor)? else {
+        let Some(recovered) = state.derived.recover_named(&recovery)? else {
             // Never known here: derived again, from its security key, and
             // checked against the line, or the one the configuration names.
             drop(state);

@@ -598,16 +598,30 @@ impl DerivedKeys {
                 .with_context(|| format!("skagent knows no derived key {text}"));
         }
         let named: Recovery = text.parse()?;
-        let key = self
-            .known
-            .iter()
-            .find(|known| known.descriptor == named.descriptor)
-            .with_context(|| format!("skagent knows no derived key {}", named.descriptor))?;
-        ensure!(
-            named.public.is_none_or(|public| public == key.public),
-            "the line's key isn't the one this descriptor gives"
-        );
-        Ok(key)
+        self.resolve(&named)?
+            .and_then(|key| self.find(key.public()))
+            .with_context(|| format!("skagent knows no active derived key {}", named.descriptor))
+    }
+
+    /// A descriptor is unique only within a credential. Never let insertion
+    /// order, or a removal, decide which credential a bare descriptor means.
+    pub(crate) fn resolve(&self, named: &Recovery) -> Result<Option<&DerivedKey>> {
+        use super::control::RecoveryRefusal;
+        let mut matches = self
+            .every()
+            .filter(|known| known.descriptor == named.descriptor);
+        let Some(first) = matches.next() else {
+            return Ok(None);
+        };
+        if let Some(public) = &named.public {
+            return std::iter::once(first)
+                .chain(matches)
+                .find(|key| key.public() == public)
+                .map(Some)
+                .ok_or_else(|| RecoveryRefusal::DifferentKey.into());
+        }
+        ensure!(matches.next().is_none(), RecoveryRefusal::Ambiguous);
+        Ok(Some(first))
     }
 
     /// The keys derived from the credential `key`.
@@ -797,15 +811,21 @@ impl DerivedKeys {
                 )
                 .map(DerivedKey::unverified)
             })
-            .take(room)
-            // As many as fit into a listing.
-            .take_while(|key| {
+            // An oversized composite doesn't consume a slot or the room
+            // left for smaller keys later in fingerprint order.
+            .filter(|key| {
                 let Ok(key) = key else {
                     return true;
                 };
-                listed = listed.saturating_add(key.listed_bytes());
-                listed <= MAX_LISTED_BYTES
+                let next = listed.saturating_add(key.listed_bytes());
+                if next > MAX_LISTED_BYTES {
+                    tracing::warn!(fingerprint = %key.fingerprint(), "skipping configured key: SSH listing byte limit");
+                    return false;
+                }
+                listed = next;
+                true
             })
+            .take(room)
             .collect()
     }
 
@@ -862,17 +882,27 @@ impl DerivedKeys {
     /// Returns an error if two removed keys have it, or the file can't be
     /// written: the key stays removed.
     pub fn recover(&mut self, descriptor: &Descriptor) -> Result<Option<DerivedKey>> {
-        let matching: Vec<usize> = self
+        self.recover_named(&Recovery {
+            descriptor: *descriptor,
+            public: None,
+            comment: None,
+        })
+    }
+
+    /// Restore the exact removed key in a public line, or a unique descriptor.
+    ///
+    /// # Errors
+    /// Refuses a conflicting or ambiguous name, a full listing or a failed write.
+    pub fn recover_named(&mut self, named: &Recovery) -> Result<Option<DerivedKey>> {
+        let Some(found) = self.resolve(named)? else {
+            return Ok(None);
+        };
+        let Some(position) = self
             .removed
             .iter()
-            .enumerate()
-            .filter(|(_, removed)| removed.descriptor == *descriptor)
-            .map(|(position, _)| position)
-            .collect();
-        let position = match matching.as_slice() {
-            [] => return Ok(None),
-            [only] => *only,
-            _ => bail!("removed keys on different credentials have the descriptor {descriptor}"),
+            .position(|key| key.public == found.public)
+        else {
+            return Ok(None);
         };
         let mut removed = self.removed.clone();
         let recovered = removed.remove(position);

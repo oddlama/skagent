@@ -112,6 +112,8 @@ const UNKNOWN_SECURE_BOOT: &str = "unknown-secure-boot";
 const UNMEASURED: &str = "unmeasured-pcr";
 const NEED_LINE: &str = "need-public-key";
 const DIFFERENT_KEY: &str = "different-public-key";
+const AMBIGUOUS: &str = "ambiguous-descriptor";
+const MISSING_CREDENTIAL: &str = "missing-credential";
 
 /// Why the agent made no new key where the user can do something about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -335,6 +337,10 @@ pub(crate) enum RecoveryRefusal {
     NeedLine,
     /// The line, the known key or the key actually derived don't agree.
     DifferentKey,
+    /// Several credentials share this descriptor.
+    Ambiguous,
+    /// The selected device cannot derive any SSH key.
+    MissingCredential,
 }
 
 impl RecoveryRefusal {
@@ -342,6 +348,8 @@ impl RecoveryRefusal {
         encode_string(match self {
             Self::NeedLine => NEED_LINE,
             Self::DifferentKey => DIFFERENT_KEY,
+            Self::Ambiguous => AMBIGUOUS,
+            Self::MissingCredential => MISSING_CREDENTIAL,
         })
     }
 }
@@ -349,6 +357,8 @@ impl RecoveryRefusal {
 impl fmt::Display for RecoveryRefusal {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
+            Self::Ambiguous => "several credentials share this descriptor; supply the complete public key line",
+            Self::MissingCredential => "no SSH derivation credential on this device; use the original security key",
             Self::NeedLine => "this per-host descriptor isn't known here. Pass the complete public key line, including its comment, so skagent can check it is the original key",
             Self::DifferentKey => "the public keys don't match. Check the original line and security key. A per-host key also needs its original TPM and, if bound, the same Secure Boot state",
         })
@@ -367,6 +377,8 @@ pub fn decode_recover_reply(details: &[u8]) -> Result<String> {
     match decode_string_list(details, 2)?.as_slice() {
         [status] if status == NEED_LINE => Err(RecoveryRefusal::NeedLine.into()),
         [status] if status == DIFFERENT_KEY => Err(RecoveryRefusal::DifferentKey.into()),
+        [status] if status == AMBIGUOUS => Err(RecoveryRefusal::Ambiguous.into()),
+        [status] if status == MISSING_CREDENTIAL => Err(RecoveryRefusal::MissingCredential.into()),
         fields => Ok(key_reply(fields)??),
     }
 }

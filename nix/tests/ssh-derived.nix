@@ -291,6 +291,9 @@ pkgs.testers.runNixOSTest {
         assert journal("testkey").count(created) == made
         assert "creating one wasn't asked for: nothing is made" in journal("skagent")
         machine.fail(f"test -e {state}")
+        status, out = alice("skagent ssh recover skagent:v1:portable:touch:" + "01" * 16)
+        assert status != 0 and "use the original security key" in out, out
+        assert journal("testkey").count(created) == made
         # With pairing on, too: refused before skagent's pairing would go
         # on the key, with no touch for it.
         stop_agent("skagent")

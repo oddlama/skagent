@@ -334,7 +334,7 @@ impl AgentSession {
     fn derived_listed(&self, key: &DerivedKey) -> Result<listing::DerivedKey> {
         let shown = self.shared.signer.derived_popup_key(key);
         Ok(listing::DerivedKey {
-            label: shown.label,
+            label: self.shared.signer.derived_name(key),
             emoji: shown.emoji,
             fingerprint: shown.fingerprint,
             policy: key.descriptor().policy.label().to_owned(),

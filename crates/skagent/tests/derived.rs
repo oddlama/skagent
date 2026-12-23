@@ -1404,6 +1404,24 @@ fn the_largest_key_takes_all_a_key_may_of_a_listing() -> Result<()> {
     Ok(())
 }
 
+fn only_small_fits(known: &DerivedKeys, large: &DerivedKey, small: &DerivedKey) -> Result<()> {
+    let configured = [large, small].map(|key| skagent::config::ConfiguredDerived {
+        fingerprint: key.fingerprint(),
+        descriptor: *key.descriptor(),
+        public: key.key_data(),
+        comment: key.user_comment().map(str::to_owned),
+        security_key: None,
+    });
+    let fitting = known.configured_additions(
+        &configured,
+        &SshCredential::new(vec![9; 32])?,
+        [8; 32],
+        |_| true,
+    )?;
+    ensure!(matches!(fitting.as_slice(), [one] if one.public() == small.public()));
+    Ok(())
+}
+
 /// The known derived keys always fit into a listing ssh reads: the key
 /// that wouldn't isn't made, recovered or added, and room comes back with a
 /// removal. A file of more than fits, from before, is read whole.
@@ -1434,6 +1452,7 @@ fn derived_keys_keep_to_what_a_listing_can_hold() -> Result<()> {
     );
     let small = key(next, None)?;
     known.check_new(small.descriptor(), small.user_comment())?;
+    only_small_fits(&known, &over, &small)?;
     known.add_all(vec![small.clone()])?;
     ensure!(known.remove(&small.key_data())?.is_some());
     let refused = known.add(over);
@@ -1956,6 +1975,35 @@ fn the_messages_of_ssh_unlock_are_read_strictly() -> Result<()> {
         decode_unlock_reply(&new_reply("12")?).is_err(),
         "one string for two"
     );
+    Ok(())
+}
+
+#[test]
+fn a_full_line_disambiguates_two_credentials_even_after_removal() -> Result<()> {
+    let a = key(1, None)?;
+    let b = DerivedKey::new(
+        SshCredential::new(vec![10; 32])?,
+        [11; 32],
+        *a.descriptor(),
+        key(2, None)?.key_data(),
+        None,
+    )?;
+    for (first, second) in [(&a, &b), (&b, &a)] {
+        let mut keys = DerivedKeys::in_memory_for_tests();
+        keys.add(first.clone())?;
+        keys.add(second.clone())?;
+        let name = second.line()?;
+        let recovery = name.parse()?;
+        ensure!(keys.named(&name)? == second);
+        ensure!(keys.named(&second.descriptor().to_string()).is_err());
+        keys.remove(second.public())?;
+        ensure!(keys.recover(second.descriptor()).is_err());
+        ensure!(keys.recover_named(&recovery)?.as_ref() == Some(second));
+        keys.remove_all()?;
+        ensure!(keys.recover(second.descriptor()).is_err());
+        ensure!(keys.recover_named(&recovery)?.as_ref() == Some(second));
+        ensure!(keys.removed() == std::slice::from_ref(first));
+    }
     Ok(())
 }
 
