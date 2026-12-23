@@ -110,6 +110,13 @@ impl BoundSocket {
 /// Returns an error if `path` is occupied by a live agent or a non-socket
 /// file, or if creating, restricting or moving the socket fails.
 pub fn bind(path: &Path) -> Result<(UnixListener, BoundSocket)> {
+    // A longer temporary name mustn't reduce the usable Linux sun_path
+    // budget. The final path itself has to fit with its terminating NUL.
+    anyhow::ensure!(
+        path.as_os_str().len() < 108,
+        "socket path {} exceeds 107 bytes; shorten XDG_RUNTIME_DIR or --instance",
+        path.display()
+    );
     remove_stale_socket(path)?;
 
     let parent = path
@@ -127,8 +134,14 @@ pub fn bind(path: &Path) -> Result<(UnixListener, BoundSocket)> {
         })?;
     let staged = staging.path().join("agent.sock");
 
-    let listener = UnixListener::bind(&staged)
+    // Bind relative to the open private directory via procfs. This works
+    // even if the full staging path is longer than the final socket path.
+    use std::os::fd::AsRawFd as _;
+    let directory = fs::File::open(staging.path()).context("opening socket staging directory")?;
+    let short = format!("/proc/self/fd/{}/agent.sock", directory.as_raw_fd());
+    let listener = UnixListener::bind(&short)
         .with_context(|| format!("binding agent socket in {}", staging.path().display()))?;
+    drop(directory);
     fs::set_permissions(&staged, Permissions::from_mode(0o600))
         .with_context(|| format!("restricting agent socket {} to mode 0600", staged.display()))?;
     renameat_with(CWD, &staged, CWD, path, RenameFlags::NOREPLACE).with_context(|| {

@@ -45,6 +45,22 @@ fn only_resource_and_abort_errors_are_retried() {
 }
 
 #[tokio::test]
+async fn staging_preserves_the_full_socket_path_budget() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let length = 106_usize
+        .checked_sub(dir.path().as_os_str().len())
+        .context("test directory too long")?;
+    let path = dir.path().join("s".repeat(length));
+    let (listener, bound) = bind(&path)?;
+    let _peer = tokio::net::UnixStream::connect(&path).await?;
+    let _connection = listener.accept().await?;
+    bound.remove()?;
+    let too_long = dir.path().join("s".repeat(length.saturating_add(1)));
+    ensure!(bind(&too_long).is_err_and(|e| e.to_string().contains("107 bytes")));
+    Ok(())
+}
+
+#[tokio::test]
 async fn bound_socket_is_private() -> Result<()> {
     let dir = tempfile::tempdir().context("creating temp dir")?;
     let path = dir.path().join("agent.sock");
