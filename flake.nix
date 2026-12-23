@@ -319,6 +319,7 @@
               };
               vm-age-check = import ./nix/tests/age-check.nix {
                 inherit pkgs ageCheck;
+                package = config.packages.default;
                 testkey = config.packages.testkey;
               };
               vm-age-forwarding = import ./nix/tests/age-forwarding.nix {

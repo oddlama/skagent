@@ -54,14 +54,28 @@ def nothing():
     pass
 
 
+def finish():
+    child.expect(pexpect.EOF)
+    child.close()
+    sys.exit(child.exitstatus if child.exitstatus is not None else 1)
+
+
+if os.environ.get("TOUCH_COUNT"):
+    touch(int(os.environ["TOUCH_COUNT"]))()
+    finish()
+
+if os.environ.get("TERMINAL_EOF"):
+    child.expect_exact("Go on?")
+    child.sendeof()
+    finish()
+
 if os.environ.get("EXISTING_IDENTITY"):
     child.expect_exact("Go on?")
     child.sendline("")
     child.expect_exact("touch the key each time it blinks")
-    touch(1)()
-    child.expect(pexpect.EOF)
-    child.close()
-    sys.exit(child.exitstatus if child.exitstatus is not None else 1)
+    if os.environ["EXISTING_IDENTITY"] == "1":
+        touch(1)()
+    finish()
 
 
 # What the check says, and what a person does then. In its order.
@@ -101,8 +115,9 @@ steps = [
 
 for text, act in steps:
     child.expect_exact(text)
+    if os.environ.get("INTERRUPT_GATE") and text.startswith("Press Stop"):
+        child.sendintr()
+        finish()
     act()
 
-child.expect(pexpect.EOF)
-child.close()
-sys.exit(child.exitstatus if child.exitstatus is not None else 1)
+finish()

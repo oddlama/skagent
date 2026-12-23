@@ -10,11 +10,13 @@
 # machine with pcscd: the check, like skagent, only takes `/dev/hidraw*`. The
 # key comes with a wrong PIN behind it (7 tries) and the check's first PIN is
 # wrong too: it asks once more, and a counter that went up is no failure.
-# No deletion or deletion advice, even when the device already has an identity.
+# Verify files for existing credentials after repeated checks. EOF and a
+# SIGINT with a gated child must stop the check without deletion advice.
 # Built without the popup, so it stays out of the popup's workflow.
 {
   pkgs,
   ageCheck,
+  package,
   testkey,
 }:
 let
@@ -46,6 +48,8 @@ pkgs.testers.runNixOSTest {
     imports = [ common.virtualKeyMachine ];
     environment.systemPackages = [
       check
+      package
+      pkgs.age
       testkey
       user
       common.fakeNotifications
@@ -148,12 +152,42 @@ pkgs.testers.runNixOSTest {
         ]:
             assert line in report, (line, report)
 
+    def proof(operation: str, touches: int = 0) -> str:
+        driver = (f"TOUCH_COUNT={touches} age-check-user ${touchFile} ${unpluggedFile} ${dir}/notifications.press -- "
+                  if touches else "")
+        test = f"export XDG_RUNTIME_DIR=${dir}; {driver}bash -ec {shlex.quote(operation)}"
+        return machine.succeed(f"su - alice -c {shlex.quote(test)}", timeout=60)
+
+    def interrupted_check(mode: str) -> str:
+        status, output = machine.execute(f"su - alice -c {shlex.quote(mode + ' ' + command)} 2>&1", timeout=240)
+        assert status != 0 and "fido2-token -D" not in output and "Delete the test" not in output, output
+        return output
+
     with subtest("a second run must not treat the first identity as disposable"):
+        machine.succeed(
+            "systemd-run --unit proof-agent --uid alice --setenv XDG_RUNTIME_DIR=${dir}"
+            " --setenv SKAGENT_TEST_ANSWER=${pin} ${package}/bin/skagent serve --no-pairing"
+            " --no-touch-notification --askpass /run/current-system/sw/bin/test-askpass"
+        )
+        machine.wait_for_file("${dir}/skagent/default/control.sock")
+        proof('skagent age new > one && skagent age identity "$(cat one)" > one.txt && echo first | age -r "$(cat one)" > one.age', 1)
         assert "fido2-token -D" not in out and "Delete the test" not in out
-        rerun = "EXISTING_IDENTITY=1 " + command
-        status, again = machine.execute(f"su - alice -c {shlex.quote(rerun)} 2>&1", timeout=60)
-        assert status != 0 and "creation not confirmed" in again, again
-        assert "fido2-token -D" not in again and "Delete the test" not in again
+        assert "creation not confirmed" in interrupted_check("EXISTING_IDENTITY=1")
+        assert "first" in proof("age -d -i one.txt one.age", 1)
+
+    with subtest("several credentials survive a refused check and terminal EOF"):
+        proof('skagent age new --another > two && skagent age identity "$(cat two)" > two.txt && echo second | age -r "$(cat two)" > two.age', 2)
+        assert "no identity was created" in interrupted_check("EXISTING_IDENTITY=2")
+        assert "cancelled" in interrupted_check("TERMINAL_EOF=1")
+        assert "first" in proof("age -d -i one.txt one.age", 1)
+        assert "second" in proof("age -d -i two.txt two.age", 1)
+        machine.succeed("systemctl stop proof-agent")
+
+    with subtest("interruption on a fresh virtual key reaps the gated batch and agent"):
+        machine.succeed("systemctl restart testkey")
+        machine.wait_until_succeeds("fido2-token -L | grep -F 'check key' >/dev/null")
+        assert "Press Stop" in interrupted_check("INTERRUPT_GATE=1")
+        machine.wait_until_fails("pgrep -u alice -x 'skagent|gated'", timeout=15)
 
     with subtest("no PIN is in what the check printed, or in the log it keeps"):
         assert "${pin}" not in out, "the PIN is in the check's output"
