@@ -369,10 +369,25 @@ impl Router {
     /// Diagnostics never contest a pending selection or wait behind a PIN
     /// prompt. The locks stay in the worker even if the client hangs up.
     pub async fn reports(&self) -> Result<Vec<crate::devices::Report>> {
-        let devices = self.connected().await?;
-        let queries = devices.into_iter().map(|identity| async move {
-            crate::devices::Report {
-                path: identity.path().to_owned(),
+        use crate::devices::{Observation, Report};
+        let devices = match self.source {
+            DeviceSource::Nowhere => return Ok(Vec::new()),
+            DeviceSource::System => discovered().await?,
+        };
+        let queries = devices.into_iter().map(|device| async move {
+            let path = device.path;
+            let Ok(identity) = device.identity else {
+                return Report {
+                    path,
+                    product: device.make,
+                    observation: Observation::Missing,
+                };
+            };
+            if let Some(make) = device.make {
+                self.serials.note_product(&identity, make);
+            }
+            Report {
+                path,
                 product: self.make_of(&identity),
                 observation: self.inspect(identity).await,
             }
@@ -720,7 +735,11 @@ impl Router {
         mut on_wait: Option<OnWait>,
     ) -> Result<RoutedDevice> {
         let started = Instant::now();
-        let mut waiting_for = None;
+        let mut waiting = PlugWait {
+            key,
+            started,
+            previous: None,
+        };
         loop {
             let read = within_queue_timeout(Arc::clone(&self.access).read_owned()).await?;
             ticket.check()?;
@@ -738,8 +757,7 @@ impl Router {
                         missing,
                         instead,
                         &candidates,
-                        started,
-                        &mut waiting_for,
+                        &mut waiting,
                         on_wait.as_mut(),
                     )
                     .await?;
@@ -823,14 +841,19 @@ impl Router {
         missing: Missing,
         instead: &[CredentialKey],
         candidates: &[DeviceIdentity],
-        started: Instant,
-        waiting_for: &mut Option<Missing>,
+        waiting: &mut PlugWait<'_>,
         on_wait: Option<&mut OnWait>,
     ) -> Result<()> {
+        let started = waiting.started;
+        let waiting_for = &mut waiting.previous;
+        let target = match waiting.key {
+            Some(key) => self.bindings.lock().await.wait_target(key),
+            None => crate::bindings::WaitTarget::Any,
+        };
         let now = Instant::now();
         // Before this request waited: one that stood in line while
         // another's wait ran out.
-        if waiting_for.is_none() && self.ran_out.recently(missing.serial(), now) {
+        if waiting_for.is_none() && self.ran_out.recently(target, now) {
             return Err(ran_out_a_moment_ago(missing.serial()));
         }
         if let Some(gave_way) = self
@@ -840,16 +863,16 @@ impl Router {
             return Err(gave_way);
         }
         if started.elapsed() >= self.plug_in_timeout {
-            self.ran_out.note(missing.serial(), now);
-            let others: Vec<Option<u32>> = {
+            self.ran_out.note(target, now);
+            let others: Vec<_> = {
                 let bindings = self.bindings.lock().await;
                 instead
                     .iter()
-                    .map(|other| bindings.serial_of(other))
+                    .map(|other| bindings.wait_target(other))
                     .collect()
             };
-            for serial in others {
-                self.ran_out.note(serial, now);
+            for other in others {
+                self.ran_out.note(other, now);
             }
             tracing::info!(
                 serial = missing.serial(),
@@ -934,8 +957,9 @@ impl Router {
             return None;
         }
         let candidates = self.candidates(Some(key)).await.ok()?;
+        let target = self.bindings.lock().await.wait_target(key);
         match self.resolve(Some(key), &candidates).await {
-            Resolution::Wait(missing) if self.ran_out.recently(missing.serial(), now) => {
+            Resolution::Wait(missing) if self.ran_out.recently(target, now) => {
                 Some(ran_out_a_moment_ago(missing.serial()))
             }
             _ => None,
@@ -1047,7 +1071,11 @@ impl Router {
     /// Notes what their USB product strings call them.
     async fn connected(&self) -> Result<Vec<DeviceIdentity>> {
         let connected = match self.source {
-            DeviceSource::System => connected().await?,
+            DeviceSource::System => discovered()
+                .await?
+                .into_iter()
+                .map(|device| Ok((device.identity?, device.make)))
+                .collect::<Result<Vec<_>>>()?,
             DeviceSource::Nowhere => Vec::new(),
         };
         Ok(connected
@@ -1080,9 +1108,22 @@ impl Router {
     }
 }
 
-/// The security keys plugged into this machine, with what their USB product
-/// strings call them.
-async fn connected() -> Result<Vec<(DeviceIdentity, Option<String>)>> {
+/// A wait keeps the original deadline even while the other devices change.
+struct PlugWait<'a> {
+    key: Option<&'a CredentialKey>,
+    started: Instant,
+    previous: Option<Missing>,
+}
+
+/// Routing requires a complete identity snapshot. Diagnostics can still
+/// describe other devices if an attachment disappears during enumeration.
+struct Discovered {
+    path: String,
+    make: Option<String>,
+    identity: Result<DeviceIdentity>,
+}
+
+async fn discovered() -> Result<Vec<Discovered>> {
     tokio::task::spawn_blocking(|| {
         let started = Instant::now();
         let devices = hid_devices()?;
@@ -1091,14 +1132,18 @@ async fn connected() -> Result<Vec<(DeviceIdentity, Option<String>)>> {
             duration_ms = crate::logging::millis(started.elapsed()),
             "listed the security keys"
         );
-        devices
+        Ok(devices
             .into_iter()
             .map(|device| {
                 let make = hidraw::make(&device.manufacturer, &device.product)
                     .map(|make| display::plain(&make, MAX_NAME_CHARS));
-                Ok((crate::device::identity_of(&device.path)?, make))
+                Discovered {
+                    identity: crate::device::identity_of(&device.path),
+                    path: device.path,
+                    make,
+                }
             })
-            .collect()
+            .collect())
     })
     .await
     .context("the device listing thread failed")?
@@ -1201,9 +1246,9 @@ fn select_by_touch(
 fn selection_said(for_key: bool, label: &str) -> String {
     if for_key {
         tracing::info!(
-            "touch the key holding the requested credential to select it; signing will need another touch"
+            "touch the key holding the requested credential to select it; the operation needs another touch"
         );
-        format!("The one holding {label}. Signing then needs another touch.")
+        format!("The one holding {label}. Then touch it again to continue.")
     } else if label.is_empty() {
         tracing::info!("touch the security key whose resident SSH credentials you want to load");
         "The one to load resident SSH keys from.".to_owned()

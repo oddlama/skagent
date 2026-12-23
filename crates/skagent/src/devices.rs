@@ -76,7 +76,10 @@ fn yes(value: bool) -> &'static str {
 
 fn describe(out: &mut impl Write, devices: &[Report]) -> std::io::Result<()> {
     if devices.is_empty() {
-        return writeln!(out, "No security key plugged in.");
+        return writeln!(
+            out,
+            "No accessible USB security key found. Check the connection and hidraw permissions."
+        );
     }
     for device in devices {
         writeln!(

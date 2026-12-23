@@ -76,7 +76,7 @@ impl Signer {
         wanted: Option<SecurityKey>,
     ) -> Result<(Option<OnWait>, Vec<CredentialKey>)> {
         let next = self
-            .also_waited_for(job.gives_way_to(), wanted.as_ref())
+            .also_waited_for(job.gives_way_to(), job.credential())
             .await;
         if next.is_empty() {
             let on_wait = self.on_wait(
@@ -106,25 +106,29 @@ impl Signer {
     pub(super) async fn also_waited_for(
         &self,
         next: &[Candidate],
-        wanted: Option<&SecurityKey>,
-    ) -> Vec<(Candidate, SecurityKey)> {
-        let Some(wanted) = wanted.filter(|_| !next.is_empty()) else {
+        wanted: &CredentialKey,
+    ) -> Vec<(Candidate, Option<SecurityKey>)> {
+        use crate::bindings::WaitTarget;
+        if next.is_empty() {
             return Vec::new();
-        };
-        let keys: Vec<CredentialKey> = next.iter().map(|candidate| candidate.key.clone()).collect();
-        let holders = self.holders(&keys).await;
-        let mut kept: Vec<(Candidate, SecurityKey)> = Vec::new();
-        for (candidate, holder) in next.iter().zip(holders) {
-            let Some(holder) = holder else { continue };
-            let seen = same_security_key(&holder, wanted)
-                || kept
-                    .iter()
-                    .any(|(_, other)| same_security_key(&holder, other));
-            if !seen {
-                kept.push((candidate.clone(), holder));
-            }
         }
-        kept
+        let bindings = self.router.bindings().await;
+        let target = bindings.wait_target(wanted);
+        if target == WaitTarget::Any {
+            return Vec::new();
+        }
+        let mut seen = std::collections::HashSet::from([target, WaitTarget::Any]);
+        next.iter()
+            .filter(|candidate| seen.insert(bindings.wait_target(&candidate.key)))
+            .map(|candidate| {
+                let key = &candidate.key;
+                let label = self.seen(
+                    bindings.serial_of(key),
+                    bindings.pairing_of(key).map(|p| p.public_key),
+                );
+                (candidate.clone(), label)
+            })
+            .collect()
     }
 
     /// [`Signer::on_wait`] for a login whose wait takes the security keys of
@@ -135,14 +139,14 @@ impl Signer {
         session: Option<&PopupSession>,
         job: &J,
         wanted: Option<SecurityKey>,
-        next: &[(Candidate, SecurityKey)],
+        next: &[(Candidate, Option<SecurityKey>)],
     ) -> Result<Option<OnWait>> {
         if let Some(session) = session {
             let keys = std::iter::once(job.description().key.clone())
                 .chain(next.iter().map(|(candidate, _)| candidate.popup.clone()))
                 .collect();
             let holders = std::iter::once(wanted)
-                .chain(next.iter().map(|(_, holder)| Some(holder.clone())))
+                .chain(next.iter().map(|(_, holder)| holder.clone()))
                 .collect();
             return Ok(Some(wait_any_in_popup(
                 session,
@@ -312,6 +316,8 @@ impl Signer {
                     };
                     session = self.popup_session(ticket, queued).await?;
                 }
+                let total = self.router.plug_in_timeout;
+                let remaining = total.saturating_sub(started.elapsed());
                 if let Some(session) = session.as_mut() {
                     show_best_effort(
                         session,
@@ -323,12 +329,7 @@ impl Signer {
                             security_keys: names,
                             holders,
                             request: Some(request.clone()),
-                            wait: Some(Wait::of(
-                                self.router.plug_in_timeout,
-                                self.router
-                                    .plug_in_timeout
-                                    .saturating_sub(started.elapsed()),
-                            )),
+                            wait: Some(Wait::of(total, remaining)),
                         },
                     );
                 } else if let Some(notifier) = self.notifier() {
@@ -336,15 +337,11 @@ impl Signer {
                         .iter()
                         .map(|candidate| candidate.label.as_str())
                         .collect();
-                    _notification = Some(
-                        notifier.show_for(
-                            "Plug in a security key",
-                            &format!("One holding {}", labels.join(" or ")),
-                            self.router
-                                .plug_in_timeout
-                                .saturating_sub(started.elapsed()),
-                        ),
-                    );
+                    _notification = Some(notifier.show_for(
+                        "Plug in a security key",
+                        &format!("One holding {}", labels.join(" or ")),
+                        remaining,
+                    ));
                 }
             }
             tokio::select! {
@@ -365,7 +362,7 @@ impl Signer {
             .await
             .into_iter()
             .map(|(identity, plugged)| PluggedIn {
-                device: identity.path().to_owned(),
+                device: identity,
                 serial: plugged.serial,
                 make: plugged.make,
             })
@@ -506,11 +503,6 @@ pub(super) fn wait_any_notified(notifier: Arc<Notifier>, labels: Vec<String>) ->
     })
 }
 
-/// Whether `one` and `other` name the same security key.
-pub(super) fn same_security_key(one: &SecurityKey, other: &SecurityKey) -> bool {
-    one.name == other.name && one.serial == other.serial
-}
-
 /// Shows which security key to plug in, in a desktop notification that
 /// closes once the request stops waiting. `label`: the SSH key's, unless
 /// loading.
@@ -547,6 +539,22 @@ pub(super) fn wait_notified(
         // Replacing the guard closes the previous notification.
         drop(shown.replace(notifier.show_for(&summary, &body, left)));
     })
+}
+
+/// Close a prompt when its particular plug-in disappears, irrespective of
+/// which operation or prompt program asked the question.
+pub(super) async fn while_present<T>(
+    identity: &DeviceIdentity,
+    prompt: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    tokio::select! {
+        biased;
+        gone = unplugged(identity) => {
+            tracing::info!(device = identity.path(), "the security key was unplugged while its PIN was asked for");
+            Err(gone.context("the security key was unplugged while its PIN was asked for"))
+        }
+        answer = Box::pin(prompt) => answer,
+    }
 }
 
 /// Completes once the security key `identity` is unplugged, with why:

@@ -108,8 +108,9 @@ impl Signer {
             }
             let mistake = wrong_pin.then_some(Mistake::wrong(retries));
             let label = format!("{} on {}", creating.what, self.device_name(&routed));
-            let pin = self
-                .pin_to_create(
+            let pin = super::waits::while_present(
+                &routed.identity,
+                self.pin_to_create(
                     ticket,
                     session.as_deref_mut(),
                     key,
@@ -118,8 +119,9 @@ impl Signer {
                     &label,
                     mistake,
                     retries,
-                )
-                .await?;
+                ),
+            )
+            .await?;
             ticket.check()?;
             let (back, pin, outcome) = on_the_key(
                 ticket,

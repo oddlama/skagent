@@ -82,16 +82,18 @@ impl Signer {
             }
             let mistake = wrong_pin.then_some(Mistake::wrong(retries));
             let device_name = self.device_name(&routed);
-            let pin = self
-                .load_pin(
+            let pin = super::waits::while_present(
+                &routed.identity,
+                self.load_pin(
                     ticket,
                     session.as_deref_mut(),
                     &device_name,
                     security_key.clone(),
                     mistake,
                     retries,
-                )
-                .await?;
+                ),
+            )
+            .await?;
             ticket.check()?;
             let (back, pin, outcome) =
                 list_resident(routed, pin, ticket.clone(), self.age_enabled()).await?;

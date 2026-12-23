@@ -132,8 +132,8 @@ enum Asking {
 /// A plugged-in security key, as the log names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluggedIn {
-    /// Its device node, `/dev/hidraw…`.
-    pub device: String,
+    /// The attachment itself, independent of any model learned later.
+    pub device: DeviceIdentity,
     /// Its YubiKey serial, if it reports one.
     pub serial: Option<u32>,
     /// A YubiKey's model, another make's product string.
@@ -1588,15 +1588,7 @@ impl Signer {
                 tokio::select! {
                     biased;
                     () = ticket.revoked() => bail!("PIN prompt cancelled by PIN eviction or key removal"),
-                    // Not after the user typed a PIN for a key that is gone.
-                    gone = unplugged(&running.device) => {
-                        tracing::info!(
-                            device = running.device.path(),
-                            "the security key was unplugged while its PIN was asked for"
-                        );
-                        return Err(gone.context("the security key was unplugged while its PIN was asked for"));
-                    }
-                    source = self.pin_for(job, &running.device, retries, popup) => source?,
+                    source = waits::while_present(&running.device, self.pin_for(job, &running.device, retries, popup)) => source?,
                 }
             }
             (None, None) => PinSource::None,

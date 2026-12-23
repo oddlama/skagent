@@ -505,10 +505,16 @@ async fn watch_plugs(agent: SkAgent) {
             // Learns what a plug-in says about itself, as `plugged_in`
             // would, and tells the log what came and went.
             let now = agent.security_keys().await;
-            for gone in known.iter().filter(|before| !now.contains(before)) {
+            for gone in known
+                .iter()
+                .filter(|before| !now.iter().any(|after| after.device == before.device))
+            {
                 log_plug(gone, "a security key was unplugged");
             }
-            for came in now.iter().filter(|after| !known.contains(after)) {
+            for came in now
+                .iter()
+                .filter(|after| !known.iter().any(|before| before.device == after.device))
+            {
                 log_plug(came, "a security key was plugged in");
             }
             known = now;
@@ -529,7 +535,7 @@ async fn watch_plugs(agent: SkAgent) {
 /// YubiKey. The events a request's log lines are read against.
 fn log_plug(security_key: &crate::signer::PluggedIn, what: &str) {
     tracing::info!(
-        device = %security_key.device,
+        device = security_key.device.path(),
         serial = security_key.serial,
         make = security_key.make.as_deref(),
         "{what}"

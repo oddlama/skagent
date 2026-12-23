@@ -452,6 +452,22 @@ pkgs.testers.runNixOSTest {
         device = machine.succeed("fido2-token -L | grep -F 'desk key' | cut -d: -f1").strip()
         assert "pin retries: 8" in machine.succeed(f"fido2-token -I {device}"), timeline(since)
 
+    with subtest("unplug also closes resident load and key creation prompts"):
+        for operation, screen in [("load", "load-pin"), ("ssh new", "pin"), ("age new", "pin")]:
+            no_popup()
+            unit_name = "gone-" + operation.replace(" ", "-")
+            alice_ok("touch ${dir}/hold-pin")
+            since = mark()
+            machine.succeed(f"systemd-run --unit {unit_name} --uid alice --setenv XDG_RUNTIME_DIR=${dir} ${package}/bin/skagent {operation}")
+            wait_shown(since, screen)
+            unplug("desk")
+            wait_shown(since, "failed")
+            assert sent(since)[-1]["reason"] == "unplugged", sent(since)
+            finished(unit_name, since, success=False)
+            nothing_after(since, "failed")
+            alice_ok("rm ${dir}/hold-pin")
+            plug_in("desk")
+
     with subtest("an unrelated security key plugged in and out during the PIN and the touch changes nothing"):
         alice_ok("touch ${dir}/hold-pin")
         no_popup()

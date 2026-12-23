@@ -163,33 +163,51 @@ impl std::error::Error for NotPluggedIn {}
 /// plugged in.
 pub const RAN_OUT_FOR: Duration = skagent_popup::LONGEST_LINGER;
 
+/// Stable identity of an absent device, independent of how it is named.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WaitTarget {
+    /// A binding known from its pairing credential.
+    Paired([u8; 32]),
+    /// An unpaired device with a serial number.
+    Serial(u32),
+    /// No stable identity, including requests to load any device.
+    Any,
+}
+
+impl From<Option<u32>> for WaitTarget {
+    fn from(serial: Option<u32>) -> Self {
+        serial.map_or(Self::Any, Self::Serial)
+    }
+}
+
 /// The waits for a security key that ran out a moment ago
-/// ([`RAN_OUT_FOR`]), by the YubiKey waited for (`None`: any security key,
-/// or one whose serial isn't known). A request that would wait for the same
+/// ([`RAN_OUT_FOR`]), by binding. A request that would wait for the same
 /// one fails at once instead ([`RanOutAMomentAgo`]): a client tries its next
 /// key right after a refusal (ssh does), and a wait behind the screen that
 /// says it was too late would ask for the security key once the user
 /// plugged it in, for a request they took for over. Time comes in as an
 /// argument.
 #[derive(Debug, Default)]
-pub struct RanOut(Mutex<Vec<(Option<u32>, Instant)>>);
+pub struct RanOut(Mutex<Vec<(WaitTarget, Instant)>>);
 
 impl RanOut {
-    /// A wait for `serial` ran out at `now`.
-    pub fn note(&self, serial: Option<u32>, now: Instant) {
+    /// A wait for `target` ran out at `now`.
+    pub fn note(&self, target: impl Into<WaitTarget>, now: Instant) {
+        let target = target.into();
         let mut ran_out = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        ran_out.retain(|&(other, at)| other != serial && within(at, now));
-        ran_out.push((serial, now));
+        ran_out.retain(|&(other, at)| other != target && within(at, now));
+        ran_out.push((target, now));
     }
 
-    /// Whether a wait for `serial` ran out a moment before `now`.
+    /// Whether a wait for `target` ran out a moment before `now`.
     #[must_use]
-    pub fn recently(&self, serial: Option<u32>, now: Instant) -> bool {
+    pub fn recently(&self, target: impl Into<WaitTarget>, now: Instant) -> bool {
+        let target = target.into();
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
-            .any(|&(other, at)| other == serial && within(at, now))
+            .any(|&(other, at)| other == target && within(at, now))
     }
 
     /// Whether any wait ran out a moment before `now`: nothing else needs
@@ -423,6 +441,15 @@ impl Bindings {
         let remembered = self.entries.values().any(Binding::remembered);
         self.entries.clear();
         self.save(remembered);
+    }
+
+    /// Identity a wait can recognize after the original plug-in is gone.
+    #[must_use]
+    pub fn wait_target(&self, key: &CredentialKey) -> WaitTarget {
+        self.pairing_of(key).map_or_else(
+            || self.serial_of(key).into(),
+            |pairing| WaitTarget::Paired(pairing.public_key),
+        )
     }
 
     /// The serial of the YubiKey `key` is bound to, if it reported one.

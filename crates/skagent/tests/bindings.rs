@@ -39,6 +39,28 @@ fn serial(device: &DeviceIdentity) -> Option<u32> {
         .map(|(_, serial)| serial)
 }
 
+#[test]
+fn serialless_pairings_have_independent_waits() {
+    let mut bindings = Bindings::default();
+    for (key, byte) in [(work(), 1_u8), (personal(), 2)] {
+        bindings.bind(
+            &key,
+            device(u64::from(byte)),
+            None,
+            Some(PairingCredential {
+                id: vec![byte; 32],
+                public_key: [byte; 32],
+            }),
+        );
+    }
+    let now = std::time::Instant::now();
+    let recent = RanOut::default();
+    recent.note(bindings.wait_target(&work()), now);
+    assert!(recent.recently(bindings.wait_target(&work()), now));
+    assert!(!recent.recently(bindings.wait_target(&personal()), now));
+    assert!(!recent.recently(None, now));
+}
+
 fn no_serials(_: &DeviceIdentity) -> Option<u32> {
     None
 }
