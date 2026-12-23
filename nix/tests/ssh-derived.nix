@@ -938,6 +938,23 @@ pkgs.testers.runNixOSTest {
         before = counts()
         logged_in("unlocking.pub")
         assert counts() == (before[0], before[1] + 1) and len(confirmations()) == asked + 1, (before, counts())
+        # Stop on the old ID while the next login updates its notification.
+        shown_last(" unlocking is unlocked | Nothing" + unlocked.split("| {}")[1])
+        machine.succeed("touch ${notificationLog}.stop-on-refresh")
+        quietly("unlocking.pub")
+        retry(lambda _last_try: journal("skagent-notified").count("reason=stopped by the user") >= 2, timeout_seconds=10)
+
+    with subtest("a plug-in notice lasts through the wait and closes on arrival"):
+        machine.succeed("touch ${unpluggedFile}")
+        machine.wait_until_fails("fido2-token -L | grep -F /dev/hidraw >/dev/null")
+        background("skagent load")
+        retry(lambda _last_try: any("Plug in your security key" in line for line in notified()), timeout_seconds=15)
+        notice = next(line.split()[1] for line in reversed(notified()) if "Plug in your security key" in line)
+        expiry = machine.succeed("cat ${notificationLog}.expiry").splitlines()
+        assert any(line.split()[0] == notice and 90000 < int(line.split()[1]) <= 120000 for line in expiry), expiry
+        machine.succeed("rm ${unpluggedFile}")
+        assert finished()[0] == 0
+        retry(lambda _last_try: f"close {notice}" in notified(), timeout_seconds=10)
         stop_agent("skagent-notified")
 
     def ended(unit: str, reason: str, count: int) -> None:

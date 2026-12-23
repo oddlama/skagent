@@ -677,6 +677,12 @@ pkgs.testers.runNixOSTest {
         alice_ok("rm -f ~/msg.sig && SSH_AUTH_SOCK=${socket} ssh-keygen -Y sign -f ~/id_nt.pub -n test ~/msg")
         touches_shown = [state for state in popup_states(mark) if state["name"] == "touch"]
         assert touches_shown and "grant" not in touches_shown[0], touches_shown
+        # Queue Stop on the old ID while the next login refreshes the count.
+        ended = notifications().count("takes a touch again")
+        machine.succeed("touch ${socketDir}/notifications.stop-on-refresh")
+        status, out = login("id_nt")
+        assert status == 0, out
+        retry(lambda _last_try: notifications().count("takes a touch again") > ended, timeout_seconds=10)
         stop_agent("skagent-popup-grant")
 
     with subtest("forwarded = refuse in the configuration refuses forwarded requests"):
