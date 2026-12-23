@@ -10,6 +10,7 @@
 # machine with pcscd: the check, like skagent, only takes `/dev/hidraw*`. The
 # key comes with a wrong PIN behind it (7 tries) and the check's first PIN is
 # wrong too: it asks once more, and a counter that went up is no failure.
+# No deletion or deletion advice, even when the device already has an identity.
 # Built without the popup, so it stays out of the popup's workflow.
 {
   pkgs,
@@ -92,7 +93,7 @@ pkgs.testers.runNixOSTest {
         command = (
             "DBUS_SESSION_BUS_ADDRESS=${notifications.address} SKAGENT_TEST_ANSWER=${pin}"
             " SKAGENT_TEST_ANSWER_ONCE=${dir}/once"
-            " age-check-user ${pin} ${touchFile} ${unpluggedFile} ${dir}/notifications.press --"
+            " age-check-user ${touchFile} ${unpluggedFile} ${dir}/notifications.press --"
             " skagent-age-check --askpass /run/current-system/sw/bin/test-askpass --files 8"
         )
         status, out = machine.execute(f"su - alice -c {shlex.quote(command)} 2>&1", timeout=600)
@@ -136,9 +137,16 @@ pkgs.testers.runNixOSTest {
             # A right PIN set the counter back: that is no failure.
             "ok    [12] the PIN retry counter is no lower than it was (7 before, 8 now)",
             "note  [12] the counter went up: the last PIN the key was given before this check was a wrong one",
-            "ok    [12] the test credential is deleted",
+            "note  [12] the identity remains on the dedicated test key",
         ]:
             assert line in report, (line, report)
+
+    with subtest("a second run must not treat the first identity as disposable"):
+        assert "fido2-token -D" not in out and "Delete the test" not in out
+        rerun = "EXISTING_IDENTITY=1 " + command
+        status, again = machine.execute(f"su - alice -c {shlex.quote(rerun)} 2>&1", timeout=60)
+        assert status != 0 and "creation not confirmed" in again, again
+        assert "fido2-token -D" not in again and "Delete the test" not in again
 
     with subtest("no PIN is in what the check printed, or in the log it keeps"):
         assert "${pin}" not in out, "the PIN is in the check's output"

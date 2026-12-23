@@ -5,10 +5,9 @@
 #   nix run .#age-check
 #
 # It runs an agent of its own on sockets and state in a temporary directory,
-# next to the one you use; yours is never asked anything. On the security
-# key it creates one credential (relying party "skagent:age") and offers to
-# delete it at the end. PINs are typed into skagent's prompt and, for the
-# deletion, into fido2-token; never into this script.
+# next to the one you use; yours is never asked anything. Use a disposable
+# test key. The check never deletes credentials or suggests deleting one:
+# a successful `age new` may have finished an existing identity.
 #
 # Expect to enter the PIN about four times and to touch the key about
 # fifteen times. It takes five to ten minutes.
@@ -151,10 +150,9 @@ esac
 
 bold "skagent age check"
 say "Security key: $(listed | head -n 1)"
-say "This creates one credential (skagent:age) on it and offers to delete it"
-say "at the end. Don't use ssh or sign commits with this key meanwhile: your"
-say "own agent would ask the key at the same time."
-pause "Go on?"
+say "Only use an empty, disposable test key. This check creates an age identity"
+say "and leaves it on the device. Don't use this key for anything else meanwhile."
+pause "Go on?" || die "cancelled"
 
 result "key   firmware $(device_field "$dev" fwversion), versions $(device_field "$dev" 'version strings')"
 result "key   extensions $(device_field "$dev" 'extension strings')"
@@ -174,8 +172,6 @@ export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-$dir} SKAGENT_INSTANCE="check-${dir##*
 sock=$XDG_RUNTIME_DIR/skagent/$SKAGENT_INSTANCE/ssh.sock
 control=$XDG_RUNTIME_DIR/skagent/$SKAGENT_INSTANCE/control.sock
 agent_pid=""
-credential=""
-deleted=no
 
 stop_agent() {
   if [ -n "$agent_pid" ]; then
@@ -206,10 +202,6 @@ start_agent() {
 cleanup() {
   stop_agent
   rmdir "$XDG_RUNTIME_DIR/skagent/$SKAGENT_INSTANCE" 2>/dev/null || true
-  if [ -n "$credential" ] && [ "$deleted" = no ]; then
-    printf '\nThe test credential is still on the key. Delete it with:\n  fido2-token -D -i %s %s\n' \
-      "$credential" "$(device | head -n 1)" >&2
-  fi
   printf 'The agent'"'"'s log (no PINs in it) is kept: %s\n' "$log" >&2
 }
 trap cleanup EXIT
@@ -308,29 +300,24 @@ todo "Enter the PIN, then touch the key each time it blinks."
 started=$(date +%s.%N)
 recipient=
 mistyped=0
-# new_identity ARGUMENTS…: skagent age new, once more after a wrong PIN. Once
+# skagent age new, once more after a wrong PIN. Once
 # for the whole check: three wrong PINs in a row block the key until it is
 # plugged in again.
 new_identity() {
   local wrong
   wrong=$(said 'FIDO_ERR_PIN_INVALID')
-  recipient=$(skagent age new "$@" 2>"$work/new.err")
-  [ -z "$recipient" ] || return 0
+  if recipient=$(skagent age new 2>"$work/new.err"); then
+    [ -n "$recipient" ]
+    return
+  fi
   if [ "$mistyped" = 1 ] || [ "$(said 'FIDO_ERR_PIN_INVALID')" -le "$wrong" ]; then
     return 1
   fi
   mistyped=1
   todo "That PIN was wrong. Enter it once more, then touch the key each time it blinks."
-  recipient=$(skagent age new "$@" 2>"$work/new.err")
-  [ -n "$recipient" ]
+  recipient=$(skagent age new 2>"$work/new.err") && [ -n "$recipient" ]
 }
-held=$(said 'holds an age identity already')
-if ! new_identity && [ "$(said 'holds an age identity already')" -gt "$held" ]; then
-  say "  The key holds an age identity already; adding one more for the check."
-  todo "Enter the PIN again, then touch the key each time it blinks."
-  new_identity --another || true
-fi
-[ -n "$recipient" ] || {
+new_identity || {
   cat "$work/new.err" >&2
   die "no identity was created"
 }
@@ -338,12 +325,7 @@ fi
 result "time  [$step_number] creating took $(awk -v a="$started" -v b="$(date +%s.%N)" 'BEGIN { printf "%.1f", b - a }') s, PIN included"
 is_recipient() { [ "${#1}" = 1959 ] && [ "${1#age1pq1}" != "$1" ]; }
 check "the recipient is a post-quantum age recipient of 1959 characters" is_recipient "$recipient"
-# The fresh state knows this one identity: its credential is the one to
-# delete in the end, as fido2-token names it (base64).
-hex=$(sed -n 's/^credential = "\(.*\)"$/\1/p' "$dir/state/skagent/$SKAGENT_INSTANCE/age.toml" | head -n 1)
-# shellcheck disable=SC2059
-credential=$(printf "$(printf '%s' "$hex" | sed 's/../\\x&/g')" | base64 -w0)
-[ -n "$hex" ] || bad "the agent's state names no credential"
+[ "$(said 'created an age credential;')" -gt 0 ] || die "creation not confirmed; use an empty test key"
 ask "creating" "Did the key want exactly two touches, and did the prompt say it creates an age identity?"
 
 skagent age identity >"$work/id.txt" || die "no identity file"
@@ -565,21 +547,7 @@ if [ "${retries_after:-0}" -gt "${retries_before:-0}" ]; then
   # A right PIN sets the counter back to where it starts.
   result "note  [$step_number] the counter went up: the last PIN the key was given before this check was a wrong one"
 fi
-printf '\033[1;36m ? \033[0m %s [Y/n] ' "Delete the test identity from the key now? fido2-token asks for the PIN."
-read -r answer </dev/tty
-if [ "${answer:-y}" = y ] || [ "${answer:-y}" = Y ]; then
-  if fido2-token -D -i "$credential" "$dev"; then
-    deleted=yes
-    ok "the test credential is deleted"
-    slots_after=$(device_field "$dev" 'remaining rk(s)')
-    result "key   free slots ${slots_after:-unknown} after (${slots_before:-unknown} before)"
-  else
-    bad "deleting the test credential failed"
-  fi
-else
-  deleted=kept
-  result "key   the test credential was kept: fido2-token -D -i $credential $dev"
-fi
+result "note  [$step_number] the identity remains on the dedicated test key"
 
 bold "Results (paste these)"
 say "skagent $(skagent --version 2>/dev/null | cut -d' ' -f2), age $(age --version 2>/dev/null), kernel $(uname -r), prompt ${prompt[0]}"

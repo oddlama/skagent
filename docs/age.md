@@ -860,8 +860,11 @@ break it, watch the test fail, restore.
 
 ## checking with a real key
 
-The VM tests use a virtual key. What only hardware shows is in a guided
-check:
+The VM tests use a virtual key. For a guided hardware check, use **only
+an empty, disposable test key** in a test account, with other keys disconnected.
+Never run this against a key you rely on. The check leaves the identity on the
+key. A successful `age new` can also mean an existing identity was read, so
+neither a successful run nor an interruption warrants deleting any identity.
 
 ```sh
 nix run .#age-check
@@ -876,8 +879,8 @@ touch, a program outside a batch, Stop in the notification, unplugging,
 locking the screen, a request through the ssh-agent socket, and a fresh
 agent that finds the identity with `skagent load`. It checks what it can
 from results and from the agent's log, asks about what only a person sees
-(touches, the prompts' words, the notification), and offers to delete the
-identity at the end. Its last block of lines is the report.
+(touches, the prompts' words, the notification), and prints the report.
+It never deletes credentials or suggests a deletion command.
 
 What to look out for, beyond its own verdicts:
 

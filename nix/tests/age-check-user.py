@@ -2,7 +2,7 @@
 its questions, touches the key as often as it says, unplugs and plugs the
 key, and presses Stop.
 
-usage: age-check-user PIN TOUCH_FILE UNPLUGGED_FILE PRESS_FILE -- COMMAND...
+usage: age-check-user TOUCH_FILE UNPLUGGED_FILE PRESS_FILE -- COMMAND...
 
 A touch is the touch file; the virtual key removes it when it takes one.
 """
@@ -13,8 +13,8 @@ import time
 
 import pexpect
 
-pin, touch_file, unplugged, press = sys.argv[1:5]
-command = sys.argv[6:]
+touch_file, unplugged, press = sys.argv[1:4]
+command = sys.argv[5:]
 
 child = pexpect.spawn(command[0], command[1:], encoding="utf-8", timeout=180)
 child.logfile_read = sys.stdout
@@ -54,6 +54,16 @@ def nothing():
     pass
 
 
+if os.environ.get("EXISTING_IDENTITY"):
+    child.expect_exact("Go on?")
+    child.sendline("")
+    child.expect_exact("touch the key each time it blinks")
+    touch(1)()
+    child.expect(pexpect.EOF)
+    child.close()
+    sys.exit(child.exitstatus if child.exitstatus is not None else 1)
+
+
 # What the check says, and what a person does then. In its order.
 steps = [
     ("Go on?", answer("")),
@@ -86,8 +96,6 @@ steps = [
     ("Did the touch prompt say that an unknown host asks", answer("y")),
     ("Enter the PIN for skagent load", nothing),
     ("Touch the key when it blinks.", touch(1)),
-    ("Delete the test identity", answer("y")),
-    ("Enter PIN for", answer(pin)),
     ("Results (paste these)", nothing),
 ]
 
