@@ -21,7 +21,7 @@ usage: skagent-age-check [--popup PROGRAM | --pinentry PROGRAM | --askpass PROGR
                          [--files N] [--skip-unplug] [--skip-lock] [--skip-stop]
 
 Prompts come from skagent's popup unless you name another program.
---files N       how many files the batch decrypts (default 40)
+--files N       how many files the batch decrypts (5–1000, default 40)
 --skip-unplug   leave out the step that has you unplug the key
 --skip-lock     leave out the step that has you lock the screen
 --skip-stop     leave out the step that has you press Stop in a notification
@@ -82,13 +82,22 @@ fi
 
 # ----------------------------------------------------------------- talking
 
-bold() { printf '\n\033[1m%s\033[0m\n' "$*"; }
+bold() { printf '\n%s%s%s\n' "$strong" "$*" "$reset"; }
 say() { printf '%s\n' "$*"; }
-todo() { printf '\033[1;33m>>>\033[0m %s\n' "$*"; }
+todo() { printf '%s>>>%s %s\n' "$strong" "$reset" "$*"; }
 die() {
   printf 'error: %s\n' "$*" >&2
   exit 1
 }
+
+if ! [[ $files =~ ^[1-9][0-9]{0,3}$ ]] || (( files < 5 || files > 1000 )); then
+  die "--files expects a decimal number from 5 to 1000 without leading zeros"
+fi
+exec 3</dev/tty || die "this check needs a controlling terminal"
+strong='' reset=''
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+  strong=$'\033[1m' reset=$'\033[0m'
+fi
 
 results=()
 failures=0
@@ -122,14 +131,22 @@ check() {
 # What only you can see. The answer goes into the results as it is.
 ask() {
   local name=$1 question=$2 answer
-  printf '\033[1;36m ? \033[0m %s [y/n, or a few words] ' "$question"
-  read -r answer </dev/tty
+  printf ' ? %s [y/n, or a few words] ' "$question"
+  read -r -u 3 answer || die "terminal closed"
   result "saw   [$step_number] $name: ${answer:-no answer}"
 }
 
 pause() {
-  printf '\033[1;36m ? \033[0m %s [Enter] ' "$1"
-  read -r _ </dev/tty
+  printf ' ? %s [Enter] ' "$1"
+  read -r -u 3 _
+}
+
+# Only a timeout means the user may still answer.
+next_second() {
+  local status=0
+  read -r -t 1 -u 3 _ || status=$?
+  if (( status > 128 )); then return 1; fi
+  (( status == 0 )) || die "terminal closed"
 }
 
 # ------------------------------------------------------------ the key's side
@@ -165,13 +182,16 @@ result "key   PIN retries $retries_before, free slots ${slots_before:-unknown} b
 base=${XDG_RUNTIME_DIR:-/tmp}
 dir=$(mktemp -d "$base/skagent-check.XXXXXX") || die "mktemp failed"
 work=$dir/work
-mkdir -p "$work"
+mkdir "$work" || die "cannot create test directory"
+: >"$dir/config.toml" || die "cannot isolate the configuration"
 log=$dir/agent.log
 # Keep the desktop runtime directory: Wayland and the session bus live there.
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-$dir} SKAGENT_INSTANCE="check-${dir##*.}"
 sock=$XDG_RUNTIME_DIR/skagent/$SKAGENT_INSTANCE/ssh.sock
 control=$XDG_RUNTIME_DIR/skagent/$SKAGENT_INSTANCE/control.sock
 agent_pid=""
+gated_pid=""
+untouched=""
 
 stop_agent() {
   if [ -n "$agent_pid" ]; then
@@ -183,7 +203,7 @@ stop_agent() {
 
 # start_agent STATE: an agent that knows nothing but what is in STATE.
 start_agent() {
-  XDG_STATE_HOME=$1 skagent serve \
+  XDG_STATE_HOME=$1 skagent serve --config "$dir/config.toml" \
     --no-pairing --age-forwarding --log skagent=debug "${prompt[@]}" 2>>"$log" &
   agent_pid=$!
   local waited=0
@@ -200,11 +220,22 @@ start_agent() {
 }
 
 cleanup() {
+  local pid
+  for pid in "$gated_pid" "$untouched"; do
+    if [ -n "$pid" ]; then
+      kill "$pid" 2>/dev/null
+      wait "$pid" 2>/dev/null
+    fi
+  done
   stop_agent
+  rm -rf -- "$work" "$dir/state" "$dir/state-fresh" "$dir/config.toml"
   rmdir "$XDG_RUNTIME_DIR/skagent/$SKAGENT_INSTANCE" 2>/dev/null || true
   printf 'The agent'"'"'s log (no PINs in it) is kept: %s\n' "$log" >&2
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 # How often the agent said TEXT so far.
 said() { grep -cF -- "$1" "$log" 2>/dev/null || true; }
@@ -252,22 +283,22 @@ EOF
 chmod +x "$work/decrypt-all" "$work/gated"
 
 # start_gated FILE...: a batch that decrypts the first file (one touch) and
-# waits. Its output goes to gated.out, its exit status to gated.status.
+# waits. timeout owns the child process group, including any age process.
 start_gated() {
-  rm -f "$work/first-done" "$work/go" "$work/gated.out" "$work/gated.status"
+  rm -f "$work/first-done" "$work/go" "$work/gated.out"
   (
     cd "$work" || exit 1
-    skagent batch -- ./gated "$@" >gated.out 2>gated.err
-    echo $? >gated.status
+    exec timeout -k 5s 300s skagent batch -- ./gated "$@" >gated.out 2>gated.err
   ) &
+  gated_pid=$!
   todo "Touch the key when it blinks (enter the PIN first if it asks)."
   local waited=0
   until [ -e "$work/first-done" ]; do
     sleep 0.5
     waited=$((waited + 1))
-    if [ -e "$work/gated.status" ] || [ "$waited" -gt 240 ]; then
+    if ! kill -0 "$gated_pid" 2>/dev/null || [ "$waited" -gt 240 ]; then
       cat "$work/gated.err" >&2
-      return 1
+      die "waiting batch didn't start"
     fi
   done
 }
@@ -275,14 +306,11 @@ start_gated() {
 # finish_gated EXPECTED: lets the batch's command go on, and compares what
 # it printed in the end.
 finish_gated() {
-  touch "$work/go"
-  local waited=0
-  until [ -e "$work/gated.status" ]; do
-    sleep 0.5
-    waited=$((waited + 1))
-    [ "$waited" -gt 360 ] && return 1
-  done
-  [ "$(cat "$work/gated.status")" = 0 ] && [ "$(grep -c '^file-' "$work/gated.out")" = "$1" ]
+  touch "$work/go" || die "cannot release waiting batch"
+  local status=0
+  wait "$gated_pid" || status=$?
+  gated_pid=""
+  [ "$status" = 0 ] && [ "$(grep -c '^file-' "$work/gated.out")" = "$1" ]
 }
 
 step "The agent"
@@ -329,11 +357,13 @@ check "the recipient is a post-quantum age recipient of 1959 characters" is_reci
 ask "creating" "Did the key want exactly two touches, and did the prompt say it creates an age identity?"
 
 skagent age identity >"$work/id.txt" || die "no identity file"
-age-keygen -pq -o "$work/other.key" 2>/dev/null
+age-keygen -pq -o "$work/other.key" 2>/dev/null || die "cannot create the other test identity"
+other=$(age-keygen -y "$work/other.key") || die "cannot read the other test recipient"
 for number in $(seq 1 "$files"); do
   echo "file-$number" | age -r "$recipient" -o "$work/f$number.age" || die "age can't encrypt to the recipient"
 done
-echo "for-someone-else" | age -r "$(age-keygen -y "$work/other.key")" -o "$work/other.age"
+echo "for-someone-else" | age -r "$other" -o "$work/other.age" || die "cannot encrypt the negative test file"
+[ -s "$work/other.age" ] || die "empty negative test file"
 ok "stock age encrypted $files files to the recipient, without the agent"
 
 step "One file, one touch"
@@ -345,10 +375,13 @@ check "with the cached PIN" test "$(said 'using the cached PIN')" -gt "$cached"
 say "Next a file for somebody else. It takes a touch too, and can't be"
 say "decrypted: the popup should end in \"Couldn't decrypt\"."
 todo "Touch the key once more: a file for somebody else."
+misses=$(said 'matched=false')
 if decrypt other.age >/dev/null 2>"$work/err"; then
   bad "a file for another recipient was decrypted"
-else
+elif [ "$(said 'matched=false')" -gt "$misses" ]; then
   ok "a file for another recipient costs a touch and opens nothing"
+else
+  bad "decryption failed without an observed recipient mismatch"
 fi
 ask "one-file" "Did each of the two ask for one touch, without the PIN, to decrypt a file? In the popup: did the first end in \"Decrypted\", the second in \"Couldn't decrypt\"?"
 
@@ -356,7 +389,7 @@ step "No touch, no file"
 say "This measures how long the key waits for a touch."
 todo "Do NOT touch the key. Wait until this step says it is over (up to a minute)."
 before=$(said 'nobody touched the security key in time')
-(decrypt f1.age >"$work/untouched.out" 2>"$work/untouched.err") &
+(cd "$work" && exec age -d -i id.txt f1.age >untouched.out 2>untouched.err) &
 untouched=$!
 if [ "$popup" = yes ]; then
   # Once the key gave up, the popup offers to try again and waits for that.
@@ -369,6 +402,7 @@ if [ "$popup" = yes ]; then
   fi
 fi
 wait "$untouched"
+untouched=""
 if [ -s "$work/untouched.out" ]; then
   bad "a file was decrypted without a touch"
 else
@@ -433,7 +467,7 @@ elif start_gated f1.age f2.age f3.age; then
   todo "Press Stop in the notification."
   todo "If there is no such button, press Enter here to go on without."
   while [ "$(said 'reason=stopped by the user')" = "$stopped" ]; do
-    if read -r -t 1 _ </dev/tty; then break; fi
+    if next_second; then break; fi
   done
   if [ "$(said 'reason=stopped by the user')" -gt "$stopped" ]; then
     ok "Stop ended the batch"
@@ -455,7 +489,7 @@ if [ "$skip_unplug" = yes ]; then
   skipped "unplugging the key during a batch"
 elif start_gated f1.age f2.age; then
   unplugged=$(said 'reason=the security key was unplugged')
-  todo "Unplug the key now. Leave it out until told (up to 20 s)."
+  todo "Unplug the key now. Leave it out until told (up to 60 s)."
   if wait_said 'reason=the security key was unplugged' $((unplugged + 1)) 60; then
     ok "the agent noticed and ended the batch"
   else
@@ -484,7 +518,7 @@ elif start_gated f1.age f2.age; then
   evicted=$(said 'reason=PINs were dropped')
   todo "Lock your screen, and unlock it again. (Enter here goes on without.)"
   while [ "$(said 'reason=PINs were dropped')" = "$evicted" ]; do
-    if read -r -t 1 _ </dev/tty; then break; fi
+    if next_second; then break; fi
   done
   if [ "$(said 'reason=PINs were dropped')" -gt "$evicted" ]; then
     ok "locking ended the batch"

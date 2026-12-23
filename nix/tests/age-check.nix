@@ -89,14 +89,21 @@ pkgs.testers.runNixOSTest {
         # And the first PIN the check is given is wrong, too.
         machine.succeed("install -m 0600 -o alice -g users /dev/null ${dir}/once && echo 000000 > ${dir}/once")
 
+    with subtest("bad file counts and no terminal stop before asking for the key"):
+        for count in ["1", "4", "0", "08", "abc", "1001"]:
+            machine.fail(f"skagent-age-check --askpass false --files {count}")
+        machine.fail("setsid -w skagent-age-check --askpass false --files 5 </dev/null")
+
     with subtest("the check passes against the virtual key, touched exactly as it says"):
+        machine.succeed("printf '[age]\\nenable = false\\n[batch]\\nlifetime = \"0\"\\n' > ${dir}/disabled.toml")
         command = (
-            "DBUS_SESSION_BUS_ADDRESS=${notifications.address} SKAGENT_TEST_ANSWER=${pin}"
+            "NO_COLOR=1 SKAGENT_CONFIG=${dir}/disabled.toml DBUS_SESSION_BUS_ADDRESS=${notifications.address} SKAGENT_TEST_ANSWER=${pin}"
             " SKAGENT_TEST_ANSWER_ONCE=${dir}/once"
             " age-check-user ${touchFile} ${unpluggedFile} ${dir}/notifications.press --"
             " skagent-age-check --askpass /run/current-system/sw/bin/test-askpass --files 8"
         )
         status, out = machine.execute(f"su - alice -c {shlex.quote(command)} 2>&1", timeout=600)
+        assert "\x1b[" not in out, out
         # As a terminal got it: without the carriage returns and the colours.
         out = re.sub(r"\x1b\[[0-9;]*m", "", out.replace("\r", ""))
         print(out)
