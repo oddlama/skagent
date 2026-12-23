@@ -18,24 +18,53 @@
 }:
 let
   lock = builtins.fromTOML (builtins.readFile cargoLock);
-  # Lockfile dependency entries are "name", "name version" or "name version (source)".
-  dependencyName = entry: builtins.head (lib.splitString " " entry);
-  dependenciesOf =
-    crate:
-    lib.concatMap (package: map dependencyName (package.dependencies or [ ])) (
-      builtins.filter (package: package.name == crate) lock.package
-    );
-  closure = lib.genericClosure {
-    startSet = map (crate: { key = crate; }) shippedCrates;
-    operator = item: map (crate: { key = crate; }) (dependenciesOf item.key);
-  };
-  reachable = map (item: item.key) closure;
+  closure = import ./locked-closure.nix { inherit lib; };
+  fixture = closure [
+    {
+      name = "root";
+      version = "1";
+      dependencies = [ "library 2 (registry:a)" ];
+    }
+    {
+      name = "library";
+      version = "1";
+      dependencies = [ "forbidden" ];
+    }
+    {
+      name = "library";
+      version = "2";
+      source = "registry:a";
+    }
+    {
+      name = "library";
+      version = "2";
+      source = "registry:b";
+      dependencies = [ "forbidden" ];
+    }
+    {
+      name = "forbidden";
+      version = "1";
+    }
+  ];
+  fails = root: !(builtins.tryEval (builtins.deepSeq (fixture [ root ]) true)).success;
+  reachable = closure lock.package shippedCrates;
   forbidden = builtins.filter (
     crate:
     builtins.any (prefix: lib.hasPrefix prefix crate) forbiddenPrefixes
     || builtins.elem crate forbiddenNames
   ) reachable;
 in
+assert fails "missing" && fails "library" && fails "library 2";
+assert
+  fixture [ "root" ] == [
+    "root"
+    "library"
+  ];
+assert
+  fixture [ "library 1" ] == [
+    "library"
+    "forbidden"
+  ];
 runCommand name { } (
   if forbidden == [ ] then
     ''

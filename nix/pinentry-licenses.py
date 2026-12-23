@@ -1,4 +1,4 @@
-"""Fails if skagent-pinentry links a crate that isn't permissively licensed.
+"""Fails if skagent-pinentry links a crate outside the license policy.
 
 GPUI is Apache-2.0, but Zed, whose repository it grew out of, holds GPL-3.0
 and AGPL-3.0 crates next to it, and a GPUI update could pull a copyleft crate
@@ -13,7 +13,7 @@ import sys
 
 # Licenses a crate linked into the MIT-licensed popup may carry. MPL-2.0 is
 # file-level copyleft: the crate's own source stays available on crates.io.
-PERMISSIVE = {
+ALLOWED = {
     "0BSD",
     "Apache-2.0",
     "BSD-2-Clause",
@@ -30,7 +30,7 @@ PERMISSIVE = {
 
 
 def permitted(expression: str) -> bool:
-    """Whether an SPDX expression can be satisfied with permissive licenses
+    """Whether an SPDX expression can be satisfied with allowed licenses
     only. The old `/` separator means OR; `WITH` exceptions only add rights."""
     tokens = re.findall(r"\(|\)|[^\s()]+", expression.replace("/", " OR "))
     position = 0
@@ -56,7 +56,7 @@ def permitted(expression: str) -> bool:
         if peek() == "WITH":
             take()
             take()
-        return token in PERMISSIVE
+        return token in ALLOWED
 
     def both() -> bool:
         value = leaf()
@@ -106,11 +106,11 @@ def main() -> int:
         if not allowed:
             refused.append(f"{package['name']} {package['version']}: {license_expression}")
     if refused:
-        print("crates that aren't permissively licensed:", file=sys.stderr)
+        print("crates outside the license policy:", file=sys.stderr)
         for line in refused:
             print(f"  {line}", file=sys.stderr)
         return 1
-    print(f"{len(reachable)} crates, all permissively licensed")
+    print(f"{len(reachable)} crates, all allowed by policy")
     return 0
 
 
