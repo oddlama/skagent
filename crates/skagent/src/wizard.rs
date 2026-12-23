@@ -392,20 +392,24 @@ fn ask_mode() -> Result<Mode> {
 /// the most technical, with a safe default, last. Creating the credential
 /// is for the caller to decide.
 fn ssh_key_questions() -> Result<NewKey> {
+    cliclack::log::remark(
+        "By default, unlocking skips touches only for SSH logins from this machine.\n\
+         The unlock ends on screen lock, sleep or timeout.",
+    )?;
     let policy = ask(cliclack::select("When should it ask for a touch?")
         .item(
             Policy::Touch,
-            "Every signature, except in an approved batch",
+            "For every login or signature, except in an approved batch",
             "",
         )
         .item(
             Policy::Unlocked,
-            "Unlock local logins until expiry, lock or unplug",
+            "Once to unlock logins while the security key stays plugged in",
             "",
         )
         .item(
             Policy::UnlockedDetached,
-            "Unlock local logins until expiry or lock, even unplugged",
+            "Once to unlock logins even after you unplug the security key",
             "",
         ))?;
     let mode = ask_mode()?;

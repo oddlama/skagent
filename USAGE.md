@@ -86,10 +86,13 @@ $ skagent new
 ◇  What do you want to make?
 │  An SSH key
 │
+├  By default, unlocking skips touches only for SSH logins from this machine.
+│  The unlock ends on screen lock, sleep or timeout.
+│
 ◆  When should it ask for a touch?
-│  ● Every signature, except in an approved batch
-│  ○ Unlock local logins until expiry, lock or unplug
-│  ○ Unlock local logins until expiry or lock, even unplugged
+│  ● For every login or signature, except in an approved batch
+│  ○ Once to unlock logins while the security key stays plugged in
+│  ○ Once to unlock logins even after you unplug the security key
 └
 ```
 
