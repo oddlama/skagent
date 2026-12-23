@@ -8,7 +8,7 @@
 # touch, and what the prompt says; with a cached PIN and no popup, nothing
 # kept unless askpass confirmed (a no, and an answer like a PIN, end the
 # request); a batch for two files refusing the third (no touch), with the
-# number in the prompt and the notification; the tool's exit codes; the seed's
+# number in the prompt and the notification; exit codes and direct signals; the seed's
 # `memfd_secret` mapping in `/proc/<agent>/smaps` while a batch runs and gone
 # after (the agent's PINs are in locked memory, so it is the only one); a
 # program outside the batch gets a touch; an orphaned process handed to the
@@ -386,6 +386,9 @@ pkgs.testers.runNixOSTest {
         assert status == 7, (status, out)
         status, out = alice("skagent batch -- sh -c 'kill -TERM $$'")
         assert status == 143, (status, out)
+        for sig, expected in [("INT", 130), ("QUIT", 131)]:
+            status, out = alice(f"skagent batch -- sh -c 'kill -{sig} $PPID; exec sleep 5'")
+            assert status == expected, (sig, status, out)
         status, out = alice("skagent batch -- ./no-such-command")
         assert status == 127 and "can't run ./no-such-command" in out, (status, out)
         status, out = alice("SKAGENT_INSTANCE=absent skagent batch -- touch ~/ran")

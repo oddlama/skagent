@@ -1,5 +1,4 @@
-//! `skagent batch`: runs a command whose age decryptions take one touch
-//! together.
+//! `skagent batch`: runs a command with a batch for its decryptions and signatures.
 //!
 //! The tool asks the agent for a batch on a connection it keeps until the
 //! command is done, and runs the command as its child. The agent takes the
@@ -96,9 +95,22 @@ pub async fn run(
     let mut interrupt = signal(SignalKind::interrupt()).context("installing the SIGINT handler")?;
     let mut quit = signal(SignalKind::quit()).context("installing the SIGQUIT handler")?;
 
-    // Kept until the command is done: the batch lasts as long as it.
-    let batch =
-        client::open_batch(socket, lasting, files, signatures, &shown_command(command)).await?;
+    // A signal sent to the wrapper alone must also cancel a pending open.
+    // Keep signal handling identical on both sides of the spawn.
+    let mut cancelled = async || {
+        tokio::select! {
+            _ = terminate.recv() => Signal::TERM,
+            _ = hangup.recv() => Signal::HUP,
+            _ = interrupt.recv() => Signal::INT,
+            _ = quit.recv() => Signal::QUIT,
+        }
+    };
+    let shown = shown_command(command);
+    let batch = tokio::select! {
+        biased;
+        signal = cancelled() => return Ok(ExitCode::from(exit_code(None, Some(signal.as_raw())))),
+        batch = client::open_batch(socket, lasting, files, signatures, &shown) => batch?,
+    };
     tracing::debug!(
         seconds = batch.lasts().as_secs(),
         "the agent opened a batch"
@@ -140,12 +152,14 @@ pub async fn run(
             break status;
         }
         tokio::select! {
+            biased;
             _ = exits.recv() => {}
-            _ = terminate.recv() => pass_on(command_pid, Signal::TERM),
-            _ = hangup.recv() => pass_on(command_pid, Signal::HUP),
-            // From the terminal, which sent them to the command as well.
-            _ = interrupt.recv() => {}
-            _ = quit.recv() => {}
+            signal = cancelled() => {
+                // The terminal may already have ended the command as part
+                // of a foreground-group signal. Never forward to a reaped PID.
+                if let Some(status) = reap(command_pid)? { break status; }
+                pass_on(command_pid, signal);
+            }
         }
     };
     drop(batch);
