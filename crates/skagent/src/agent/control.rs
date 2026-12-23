@@ -1,11 +1,12 @@
 //! Local control transport. The peer is identified before any command is
 //! dispatched. A batch belongs to this stream, never to the listener.
 
-use super::{AgentSession, Channel, Operation, Outcome, Peer, Program, SkAgent};
+use super::{AgentSession, Channel, SkAgent};
+use crate::peer::{Peer, Program};
 use crate::socket::PeerCheckedListener;
 use crate::{cancel::Hangup, errors, state_files::DurabilityUnknown};
 use anyhow::{Context as _, Result, ensure};
-use skagent_control::{MAX_REQUEST, length};
+use skagent_control::{MAX_REQUEST, Operation, Outcome, length};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::UnixStream;
 use zeroize::Zeroizing;

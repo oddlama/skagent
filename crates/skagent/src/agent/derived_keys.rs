@@ -1,5 +1,22 @@
 //! Derived SSH key creation, unlock and recovery.
-use super::*;
+use super::{AgentSession, DerivedOnLoad, boot_refusal};
+use crate::age::AnswerMismatch;
+use crate::cancel::Hangup;
+use crate::derived::{
+    self,
+    control::RecoveryRefusal,
+    descriptor::{DerivationId, Descriptor},
+    store::{DerivedKey, DerivedKeys},
+};
+use crate::errors;
+use crate::loading::PreparedLoad;
+use crate::peer::Program;
+use crate::signer::{Create, MadeAs, Making, NoCredentialOn};
+use anyhow::{Context as _, Result, ensure};
+use skagent_core::pin_cache::CredentialKey;
+use skagent_core::unlocked::Unlocked;
+use std::sync::{Arc, PoisonError};
+use std::time::Instant;
 
 impl AgentSession {
     /// Answers `SshNew`: derives a new SSH key from a security key

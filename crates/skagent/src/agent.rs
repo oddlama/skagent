@@ -15,77 +15,47 @@
 //!
 //! Local management uses the separate control protocol. The only age operation
 //! available over SSH is explicitly enabled, forwarded file unwrapping.
+mod age_new;
+mod batch;
 mod control;
 mod decrypt;
 mod derived_keys;
 mod inventory;
+mod load;
 mod ssh;
-use skagent_control::{
-    Operation, Outcome,
-    batch::{BatchReply, BatchRequest},
-};
 use ssh::SshSession;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, anyhow, bail, ensure};
-use async_trait::async_trait;
-use skagent_age::wire::{
-    self, ListReply, NewReply, Refusal, UNWRAP_EXTENSION, UnwrapReply, UnwrapRequest,
-};
-use skagent_age::{FileKey, Recipient, RecipientHash};
-use skagent_fido::{AGE_USER_ID_BYTES, AgeCredential};
-use skagent_popup::{Failure, Forwarded, Requester};
+use anyhow::{Context as _, Result, bail, ensure};
 use skagent_secret::SecretBuffer;
 use ssh_agent_lib::agent::{Agent, Session};
 use ssh_agent_lib::error::AgentError;
-use ssh_agent_lib::proto::extension::QueryResponse;
-use ssh_agent_lib::proto::{
-    AddIdentity, AddIdentityConstrained, Extension, Identity, PublicCredential, RemoveIdentity,
-    Response, SignRequest, Unparsed,
-};
-use ssh_agent_lib::ssh_key::Signature;
 use ssh_agent_lib::ssh_key::public::KeyData;
 use tokio::net::UnixStream;
-use tokio::sync::{Mutex, MutexGuard, OwnedMutexGuard};
-use zeroize::Zeroize as _;
+use tokio::sync::{Mutex, MutexGuard};
 
-use crate::age::{AgeIdentities, AgeIdentity, AnswerMismatch, MAX_IDENTITIES, NotChosen};
+use crate::age::AgeIdentities;
 use crate::at_hand::{KeyAtHandReply, KeyAtHandRequest};
-use crate::bindings::Presence;
 use crate::cancel::Hangup;
 use crate::derived;
-use crate::derived::control::RecoveryRefusal;
-use crate::derived::descriptor::{DerivationId, Descriptor};
 use crate::derived::store::{DerivedKey, DerivedKeys};
-use crate::destination::{
-    self, Bound, DestinationConstraint, Purpose, Remote, SESSION_BIND_EXTENSION, SessionBindings,
-};
+use crate::destination::{DestinationConstraint, SESSION_BIND_EXTENSION, SessionBindings};
 use crate::errors;
 use crate::frames::BoundedStream;
-use crate::identities::{
-    AcceptedConstraints, IdentityStore, Origin, SkIdentity, evaluate_constraints,
-};
+use crate::identities::IdentityStore;
 use crate::known_hosts::{self, KnownHosts};
-use crate::listing::{self, Held, Holder};
-use crate::loading::PreparedLoad;
-use crate::peer::{self, Client, OwnPrograms, Peer, Program};
+use crate::peer::{Client, OwnPrograms, Peer, Program};
 use crate::permits::Permits;
-use crate::popup::cancelled_in_popup;
-use crate::signer::{
-    self, BatchOutcome, Candidate, Connection, Create, Derived, LastWord, MadeAs, Making, NewGrant,
-    NoCredentialOn, Offer, SeedForBatch, Signer, Signing, SigningTicket, decryption_purpose,
-};
+use crate::signer::{NewGrant, Signer};
 use crate::socket::PeerCheckedListener;
-use skagent_core::batch::{BatchId, Command, Counted, Member, Membership, Numbers, Served};
-use skagent_core::display::{self, MAX_COMMAND_CHARS};
+use skagent_core::batch::BatchId;
 use skagent_core::offered::Offered;
 use skagent_core::pin_cache::CachePolicy;
 use skagent_core::pin_cache::CredentialKey;
-use skagent_core::unlocked::Unlocked;
 
 /// Asks the agent which extensions it supports.
 const QUERY_EXTENSION: &str = "query";

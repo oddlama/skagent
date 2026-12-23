@@ -1,5 +1,33 @@
 //! OpenSSH sessions and their operations.
-use super::*;
+use super::{
+    AgentSession, QUERY_EXTENSION, SUPPORTED_EXTENSIONS, UNLOCK_DELAY_MAX_STEPS, UNLOCK_DELAY_STEP,
+    asked_for, constraints_of, refuse,
+};
+use crate::bindings::Presence;
+use crate::cancel::Hangup;
+use crate::derived::store::DerivedKey;
+use crate::destination::{self, Bound, Purpose, SESSION_BIND_EXTENSION};
+use crate::identities::{AcceptedConstraints, Origin, SkIdentity, evaluate_constraints};
+use crate::peer::{self, Client};
+use crate::popup::cancelled_in_popup;
+use crate::signer::{self, Candidate, Connection, Signing, SigningTicket};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use async_trait::async_trait;
+use skagent_age::wire::UNWRAP_EXTENSION;
+use skagent_core::pin_cache::CredentialKey;
+use skagent_secret::SecretBuffer;
+use ssh_agent_lib::agent::Session;
+use ssh_agent_lib::error::AgentError;
+use ssh_agent_lib::proto::extension::QueryResponse;
+use ssh_agent_lib::proto::{
+    AddIdentity, AddIdentityConstrained, Extension, Identity, PublicCredential, RemoveIdentity,
+    Response, SignRequest, Unparsed,
+};
+use ssh_agent_lib::ssh_key::Signature;
+use ssh_agent_lib::ssh_key::public::KeyData;
+use std::sync::atomic::Ordering;
+use std::time::Instant;
+use zeroize::Zeroize as _;
 
 impl AgentSession {
     async fn add(&self, identity: AddIdentity, constraints: AcceptedConstraints) -> Result<()> {

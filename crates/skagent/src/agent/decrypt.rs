@@ -1,5 +1,24 @@
 //! Opening a file locally or on a forwarded connection.
-use super::*;
+use super::{AgentSession, asked_for};
+use crate::age::{AgeIdentity, AnswerMismatch, MAX_IDENTITIES, NotChosen};
+use crate::bindings::Presence;
+use crate::cancel::Hangup;
+use crate::destination::Remote;
+use crate::peer::Program;
+use crate::signer::{
+    self, BatchOutcome, Candidate, Derived, LastWord, Offer, SeedForBatch, Signer, SigningTicket,
+    decryption_purpose,
+};
+use anyhow::{Context as _, Result, anyhow, ensure};
+use skagent_age::wire::{Refusal, UNWRAP_EXTENSION, UnwrapReply, UnwrapRequest};
+use skagent_age::{FileKey, Recipient};
+use skagent_core::batch::{Counted, Member, Membership, Served};
+use skagent_core::display::{self, MAX_COMMAND_CHARS};
+use skagent_fido::AgeCredential;
+use skagent_popup::{Failure, Forwarded, Requester};
+use ssh_agent_lib::proto::{Extension, Unparsed};
+use std::sync::Arc;
+use tokio::sync::OwnedMutexGuard;
 
 impl AgentSession {
     /// Answers local `Unwrap`. Only a malformed request is an error;
