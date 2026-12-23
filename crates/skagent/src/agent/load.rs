@@ -6,6 +6,63 @@ use crate::loading::PreparedLoad;
 use anyhow::{Context as _, Result, ensure};
 
 impl AgentSession {
+    /// A local CLI enrollment imports only its own freshly verified key.
+    pub(super) async fn ssh_enroll(&self, details: &[u8]) -> Result<Vec<u8>> {
+        self.control_peer(crate::peer::Program::Agent)?;
+        let application = std::str::from_utf8(details)
+            .context("decoding SSH application")?
+            .parse()?;
+        let ticket = {
+            let (state, _) = self.shared.state_now().await;
+            ensure!(state.lock.is_none(), "the agent is locked");
+            state.identities.check_enrollment_room()?;
+            self.shared.signer.ticket()
+        };
+        let prepared = Hangup::unless_closed(
+            self.hangup.as_ref(),
+            self.shared
+                .signer
+                .prepare_enrollment(application, self.cli_command(), ticket),
+        )
+        .await;
+        let mut enrollment = match prepared {
+            Ok(enrollment) => enrollment,
+            Err(error) if crate::errors::has::<skagent_fido::ApplicationOccupied>(&error) => {
+                return Ok(Vec::new());
+            }
+            Err(error) => return Err(error),
+        };
+        let result = self.commit_enrollment(&mut enrollment.load).await;
+        enrollment.finish(result)
+    }
+
+    async fn commit_enrollment(&self, loaded: &mut PreparedLoad) -> Result<()> {
+        let (mut state, now) = self.shared.state_now().await;
+        ensure!(
+            state.lock.is_none(),
+            "the agent was locked during enrollment"
+        );
+        loaded.ticket.check()?;
+        let [key] = loaded.identities.as_slice() else {
+            anyhow::bail!("expected one new SSH credential")
+        };
+        ensure!(
+            state.identities.find(&key.key_data(), now).is_none(),
+            "the new resident SSH key is already loaded"
+        );
+        let imports = state.identities.resident_imports(&loaded.identities, now)?;
+        let fingerprint = key.fingerprint();
+        self.shared
+            .signer
+            .prime_loaded(loaded, &imports, None, || Ok(()))
+            .await?;
+        state.identities.add_resident(imports).context(
+            "the new resident key is loaded but not saved; `skagent load` can find it again",
+        )?;
+        tracing::info!(%fingerprint, "created and loaded a resident SSH key");
+        Ok(())
+    }
+
     pub(super) async fn load_resident(&self, details: &[u8]) -> Result<Vec<u8>> {
         ensure!(details.is_empty(), "resident loading takes no arguments");
         // Through a forwarded agent, another machine could make a PIN prompt

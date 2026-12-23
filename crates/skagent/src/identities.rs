@@ -442,6 +442,16 @@ impl IdentityStore {
         self.save(changed)
     }
 
+    /// Refuse a new resident credential before asking the user to spend a
+    /// hardware slot if the persistent inventory already has no room.
+    pub(crate) fn check_enrollment_room(&self) -> Result<()> {
+        ensure!(
+            self.remembered.len() < MAX_REMEMBERED_KEYS,
+            "already remembering {MAX_REMEMBERED_KEYS} SSH keys; remove one before enrolling another"
+        );
+        Ok(())
+    }
+
     /// Health of the persistent inventory, independent of the live set.
     #[must_use]
     pub const fn health(&self) -> state_files::Health {

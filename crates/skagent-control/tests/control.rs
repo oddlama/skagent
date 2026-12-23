@@ -42,6 +42,7 @@ fn version_one_wire_numbers_and_load_counts_are_stable() -> Result<()> {
         Operation::AgeList,
         Operation::Unwrap,
         Operation::Devices,
+        Operation::SshEnroll,
     ];
     assert_eq!(Operation::ALL, ops);
     for (number, op) in (1_u8..).zip(ops) {

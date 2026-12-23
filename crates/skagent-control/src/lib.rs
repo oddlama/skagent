@@ -116,6 +116,9 @@ pub enum Operation {
     Unwrap = 11,
     /// Public capabilities of attached authenticators, CLI only.
     Devices = 12,
+    /// Enroll a resident Ed25519 SSH key on the security key. Request: UTF-8
+    /// SSH application. Reply: 32 public bytes, or empty if already occupied.
+    SshEnroll = 13,
 }
 
 /// Administrative outcomes carry no diagnostics from the daemon.
@@ -193,7 +196,7 @@ pub fn length(header: [u8; 4], maximum: usize) -> Result<usize> {
 
 impl Operation {
     /// The complete set of operations of this protocol version.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Status,
         Self::Load,
         Self::Forget,
@@ -206,6 +209,7 @@ impl Operation {
         Self::AgeList,
         Self::Unwrap,
         Self::Devices,
+        Self::SshEnroll,
     ];
 
     /// Builds a request, or a reply if an outcome is present.

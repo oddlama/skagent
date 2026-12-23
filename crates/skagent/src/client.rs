@@ -108,6 +108,36 @@ pub async fn age_new(socket: &Path, another: bool) -> Result<NewReply> {
     NewReply::decode(&details)
 }
 
+/// Enroll a native, resident SSH key and format only its public part. A
+/// credential handle, PIN or private key never crosses this connection.
+///
+/// # Errors
+/// Refuses an occupied application, a failed operation or a malformed reply.
+pub async fn ssh_enroll(
+    socket: &Path,
+    application: &skagent_fido::ResidentApplication,
+) -> Result<String> {
+    use ssh_agent_lib::ssh_key::{
+        PublicKey,
+        public::{Ed25519PublicKey, KeyData, SkEd25519},
+    };
+    let name = application.as_str();
+    let reply = request(socket, Operation::SshEnroll, name.as_bytes().to_vec()).await
+        .context("enrolling a resident SSH key; if creation was interrupted, use `skagent load` on this device before trying again")?;
+    ensure!(
+        !reply.is_empty(),
+        "the security key already holds a credential for {name}; nothing was replaced. Use `skagent load` or choose another application"
+    );
+    let bytes = reply
+        .as_slice()
+        .try_into()
+        .context("expected a 32-byte resident Ed25519 public key")?;
+    let key = SkEd25519::new(Ed25519PublicKey(bytes), name);
+    PublicKey::new(KeyData::SkEd25519(key), name)
+        .to_openssh()
+        .context("encoding the new resident SSH public key")
+}
+
 /// Asks the agent to derive the new SSH key `key` from a security key
 /// (and for a per-host key, this machine's TPM). The agent asks for the
 /// PIN, and the key for a touch (two where it creates the credential).

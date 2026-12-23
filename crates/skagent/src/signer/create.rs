@@ -1,5 +1,5 @@
-//! What creating an age identity or a derived SSH key asks of a security
-//! key, before and while it makes what it makes. Neither has a credential
+//! What creating an age identity, a derived SSH key or a resident SSH key
+//! asks of a security key. None has a credential
 //! to route by yet: the security key is picked like `skagent load` picks
 //! it, unlocked like a load unlocks it (the PIN, asked again in the popup
 //! after a wrong one, checked by a listing that takes no touch and drops

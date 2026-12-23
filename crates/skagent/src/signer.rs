@@ -19,6 +19,7 @@ mod age;
 mod batch;
 mod consent;
 mod create;
+mod enroll;
 mod granted;
 mod indicator;
 mod load;
@@ -695,6 +696,16 @@ impl Signer {
         }
     }
 
+    fn resident_kind() -> skagent_popup::KeyKind {
+        skagent_popup::KeyKind {
+            algorithm: "sk-ssh-ed25519@openssh.com".to_owned(),
+            post_quantum: false,
+            this_machine: false,
+            any_boot: false,
+            touch: None,
+        }
+    }
+
     pub(crate) fn popup_key(&self, identity: &SkIdentity) -> Key {
         let fingerprint = identity.fingerprint();
         let configured = self.config.key(&fingerprint);
@@ -705,14 +716,7 @@ impl Signer {
                 MAX_COMMENT_CHARS,
             ),
             fingerprint,
-            kind: Some(skagent_popup::KeyKind {
-                // The only kind of key on a security key skagent holds.
-                algorithm: "sk-ssh-ed25519@openssh.com".to_owned(),
-                post_quantum: false,
-                this_machine: false,
-                any_boot: false,
-                touch: None,
-            }),
+            kind: Some(Self::resident_kind()),
         }
     }
 

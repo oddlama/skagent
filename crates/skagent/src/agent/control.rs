@@ -139,6 +139,7 @@ impl AgentSession {
             Operation::GitKey => self.key_at_hand(payload).await,
             Operation::Batch => self.open_batch(payload).await,
             Operation::SshNew => self.ssh_new(payload).await,
+            Operation::SshEnroll => Box::pin(self.ssh_enroll(payload)).await,
             Operation::SshRecover => self.ssh_recover(payload).await,
             Operation::SshUnlock => Box::pin(self.ssh_unlock(payload)).await,
             Operation::AgeNew => self.age_new(payload).await,
