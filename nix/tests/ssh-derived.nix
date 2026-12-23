@@ -658,8 +658,8 @@ pkgs.testers.runNixOSTest {
         assert "ssh-ed25519" not in listed()
         # The load: the PIN, no touch; the keys of no other security key.
         before = counts()
-        out = alice_ok("skagent load")
-        assert "Added 2 derived SSH key(s) the configuration names." in out, out
+        out = alice_ok("skagent load --json")
+        assert json.loads(out)["derived_keys"] == 2, out
         assert counts() == (before[0] + 1, before[1]), (before, counts())
         keys = listed()
         assert line in keys and stranger in keys and second.split()[1] not in keys, keys
@@ -698,15 +698,15 @@ pkgs.testers.runNixOSTest {
         start_agent("skagent-configured-again", "--config ${socketDir}/derived.toml")
         assert line in listed() and stranger.split()[1] not in listed()
         before = counts()
-        out = alice_ok("skagent load")
-        assert "Added 1 derived SSH key(s) the configuration names." in out, out
+        out = alice_ok("skagent load --json")
+        assert json.loads(out)["derived_keys"] == 1, out
         assert stranger in listed()
         logged_in("derived.pub")
         assert counts() == (before[0] + 1, before[1] + 1), (before, counts())
         # A configured key the user removed stays removed.
         alice_ok("ssh-add -d ~/derived.pub")
-        out = alice_ok("skagent load")
-        assert "derived SSH key" not in out, out
+        out = alice_ok("skagent load --json")
+        assert json.loads(out)["derived_keys"] == 0, out
         assert line not in listed()
         stop_agent("skagent-configured-again")
         alice_ok(f"mv ~/ssh.toml.known {state}")

@@ -302,6 +302,9 @@ pub struct LoadArgs {
     /// e.g. when loading at login.
     #[arg(long)]
     pub if_connected: bool,
+    /// Report resident, derived and age counts as JSON (null if skipped).
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Arguments of `skagent serve`.

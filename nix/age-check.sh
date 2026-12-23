@@ -550,10 +550,9 @@ say "the identity on the key, and its key is the same as before."
 stop_agent
 start_agent "$dir/state-fresh"
 todo "Enter the PIN for skagent load."
-loaded=$(skagent load 2>&1)
-say "  $loaded" | tr '\n' ' '
-say ""
-found=$(sed -n 's/^Found \([0-9]*\) age identity.*/\1/p' <<<"$loaded")
+loaded=$(skagent load --json) || die "skagent load failed"
+found=$(jq -er '.age_identities | numbers' <<<"$loaded") || die "missing identity count in load result"
+say "  age identities found: $found"
 check "skagent load finds the age identity" test "${found:-0}" -ge 1
 if [ "${found:-0}" -le 1 ]; then
   todo "Touch the key when it blinks."

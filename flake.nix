@@ -191,6 +191,7 @@
                 pkgs.gawk
                 pkgs.gnugrep
                 pkgs.gnused
+                pkgs.jq
                 fidoTools
               ];
               runtimeEnv = lib.optionalAttrs (popup != null) { SKAGENT_CHECK_POPUP = popup; };

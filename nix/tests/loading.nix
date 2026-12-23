@@ -31,6 +31,7 @@ pkgs.testers.runNixOSTest {
     users.users.alice.isNormalUser = true;
   };
   testScript = ''
+    import json
     import re
     import shlex
 
@@ -95,8 +96,8 @@ pkgs.testers.runNixOSTest {
 
     def load(expected: int) -> None:
         asked = prompts()
-        out = alice("XDG_RUNTIME_DIR=${dir} skagent load")
-        assert f"Loaded {expected} resident SSH key(s)." in out, out
+        out = alice("XDG_RUNTIME_DIR=${dir} skagent load --json")
+        assert json.loads(out)["resident_keys"] == expected, out
         assert prompts() == asked + 1, "loading should ask once for the selected device"
 
     def listed() -> list[str]:
@@ -114,7 +115,7 @@ pkgs.testers.runNixOSTest {
         assert touches(key) == touched + 1, "signing must need exactly one touch, not selection again"
 
     def start_load(unit: str) -> None:
-        machine.succeed(f"systemd-run --unit {unit} --uid alice --setenv XDG_RUNTIME_DIR=${dir} ${package}/bin/skagent load")
+        machine.succeed(f"systemd-run --unit {unit} --uid alice --setenv XDG_RUNTIME_DIR=${dir} ${package}/bin/skagent load --json")
 
     def finished(unit: str, success: bool) -> None:
         machine.wait_until_succeeds(f"systemctl show {unit} -p ActiveState --value | grep -E '^(inactive|failed)$' >/dev/null")
@@ -128,7 +129,8 @@ pkgs.testers.runNixOSTest {
         assert prompts() == asked, "asked before selecting the device"
         touch("two")
         finished(unit, True)
-        assert f"Loaded {expected} resident SSH key(s)." in journal(unit)
+        receipts = [json.loads(line) for line in journal(unit).splitlines() if line.startswith("{")]
+        assert [receipt["resident_keys"] for receipt in receipts] == [expected], journal(unit)
         assert prompts() == asked + 1
         # The synchronous test key processes CANCEL only after its 10s touch timeout.
         retry(lambda _last_try: journal("key-one").count('touch requested operation="select"') == journal("key-one").count('touch answered operation="select"'), timeout_seconds=15)

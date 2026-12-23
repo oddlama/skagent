@@ -63,7 +63,10 @@ and paths must match. See [the unit definitions](../nix/home-manager.nix).
   or timed out). Missing firmware and resident-key support are `null`;
   empty lists mean not reported. COSE numbers aren't SSH algorithms. See
   [hardware limits](research/fido-pq.md). `status` doesn't run this query.
-* `load [--if-connected]` discovers resident keys; `forget` keeps the public
+* `load [--if-connected] [--json]` discovers resident SSH keys and age identities
+  and adds matching configured derived SSH keys. JSON reports `resident_keys`,
+  `age_identities` and `derived_keys` (newly added), or `null` when skipped
+  by `--if-connected`. `forget` keeps the public
   inventory but drops PINs, grants, unlocks and batches.
 * `new` is interactive. `ssh new`, `ssh recover`, `ssh unlock`, `age new`
   and `age identity` are the corresponding scriptable operations. `ssh list`

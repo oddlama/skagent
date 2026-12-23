@@ -260,9 +260,9 @@ def exercise(path, manual):
         require(capabilities(path) == profile and inventory()[0] == identity, "test device changed")
         require(retry_count(path) >= before, "retry count changed before the test")
         say("Enter the correct PIN in the agent prompt. Stop on any error.")
-        loaded = agent("load")
+        loaded = json.loads(agent("load", "--json"))
         require(
-            b"Loaded 1 resident SSH key(s)" in loaded
+            loaded["resident_keys"] == 1
             and inventory()[1]["fingerprint"] == native["fingerprint"],
             "resident discovery failed",
         )

@@ -156,8 +156,8 @@ pkgs.testers.runNixOSTest {
         stop_agent(stop)
         alice_ok("rm -rf ~/.local/state/skagent/default")
         start_agent(start, popup=popup)
-        out = alice_ok("skagent load")
-        assert "Found 2 age identity(ies)." in out, out
+        out = alice_ok("skagent load --json")
+        assert json.loads(out)["age_identities"] == 2, out
         if popup:
             # The popup that asked for the load's PIN is gone before the next request.
             retry(lambda _last_try: popup_log()[-1:] == ["exit"], timeout_seconds=10)
@@ -504,12 +504,12 @@ pkgs.testers.runNixOSTest {
         status, out = alice("skagent age list")
         assert status == 0 and "No age identities known" in out, out
         before = (prompts(), touches())
-        out = alice_ok("skagent load")
-        assert "Loaded 0 resident SSH key(s)." in out and "Found 1 age identity(ies)." in out, out
+        out = alice_ok("skagent load --json")
+        assert json.loads(out) == {"resident_keys": 0, "age_identities": 1, "derived_keys": 0}, out
         expect(before, 1, 0, "loading")
         # Known, but its recipient isn't derived on this machine yet.
         status, out = alice("skagent age list")
-        assert status == 0 and "1 more identity(ies)" in out and "age1pq1" not in out, out
+        assert status == 0 and "1 more identity" in out and "age1pq1" not in out, out
 
     with subtest("an identity file that names another key's recipient opens nothing"):
         # The key's identity could be the one named, as far as the agent
@@ -554,7 +554,7 @@ pkgs.testers.runNixOSTest {
         stop_agent("skagent")
         alice_ok("rm -rf ~/.local/state/skagent/default")
         start_agent("skagent")
-        assert "Found 1 age identity(ies)." in alice_ok("skagent load")
+        assert json.loads(alice_ok("skagent load --json"))["age_identities"] == 1
         status, out, taken = touched_as_asked("age -d -i ~/everyone.txt ~/both.age")
         assert (status, out.strip().splitlines()[-1], taken) == (0, "for-both", 2), (out, taken)
         assert alice_ok("skagent age list").strip() == recipient

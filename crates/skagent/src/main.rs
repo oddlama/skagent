@@ -33,6 +33,36 @@ fn main() -> ExitCode {
     }
 }
 
+fn write_load(loaded: client::Loaded, json: bool) -> Result<()> {
+    let mut stdout = io::stdout().lock();
+    if json {
+        let counts = serde_json::json!({"resident_keys": loaded.keys, "age_identities": loaded.age_identities, "derived_keys": loaded.derived_keys});
+        writeln!(stdout, "{counts}")?;
+    } else {
+        let suffix = |count| if count == 1 { "" } else { "s" };
+        writeln!(
+            stdout,
+            "Loaded {} resident SSH key{}.",
+            loaded.keys,
+            suffix(loaded.keys)
+        )?;
+        match loaded.age_identities {
+            0 => {}
+            1 => writeln!(stdout, "Found 1 age identity.")?,
+            count => writeln!(stdout, "Found {count} age identities.")?,
+        }
+        if loaded.derived_keys > 0 {
+            writeln!(
+                stdout,
+                "Added {} derived SSH key{} the configuration names.",
+                loaded.derived_keys,
+                suffix(loaded.derived_keys)
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn run(cli: Cli, color: bool) -> Result<ExitCode> {
     // First, before any secret can enter the process. `skagent age`,
     // `skagent status` and `skagent batch` hold none, and the agent has to be
@@ -92,27 +122,17 @@ fn run(cli: Cli, color: bool) -> Result<ExitCode> {
         Command::Forget => runtime.block_on(client::forget_pins(&socket()?)),
         Command::Load(args) => {
             if args.if_connected && !client::security_key_connected()? {
-                return writeln!(io::stdout(), "No security key connected, nothing to load.")
+                let skipped = if args.json {
+                    "null"
+                } else {
+                    "No security key connected, nothing to load."
+                };
+                return writeln!(io::stdout(), "{skipped}")
                     .context("writing the resident-loading result")
                     .map(|()| ExitCode::SUCCESS);
             }
             let loaded = runtime.block_on(client::load_keys(&socket()?))?;
-            let mut stdout = io::stdout().lock();
-            writeln!(stdout, "Loaded {} resident SSH key(s).", loaded.keys)
-                .context("writing the resident-loading result")?;
-            if loaded.age_identities > 0 {
-                writeln!(stdout, "Found {} age identity(ies).", loaded.age_identities)
-                    .context("writing the resident-loading result")?;
-            }
-            if loaded.derived_keys > 0 {
-                writeln!(
-                    stdout,
-                    "Added {} derived SSH key(s) the configuration names.",
-                    loaded.derived_keys
-                )
-                .context("writing the resident-loading result")?;
-            }
-            Ok(())
+            write_load(loaded, args.json).context("writing the resident-loading result")
         }
         Command::Devices { json } => {
             let devices = runtime.block_on(skagent::devices::list(&socket()?))?;
@@ -390,8 +410,8 @@ fn age(
             if unknown > 0 {
                 writeln!(
                     io::stderr(),
-                    "{unknown} more identity(ies) whose recipient skagent hasn't derived on this \
-                     machine yet: decrypt a file with one, and it is listed."
+                    "{unknown} more {} without a known recipient on this machine. Decrypt a file with one to list it.",
+                    if unknown == 1 { "identity" } else { "identities" }
                 )
                 .context("writing the hints")?;
             }
@@ -424,8 +444,8 @@ fn age(
                 if any && unknown > 0 {
                     writeln!(
                         io::stderr(),
-                        "{unknown} age identity(ies) aren't named: their recipients aren't known \
-                         on this machine until something was decrypted with them."
+                        "Omitted {unknown} age {} without a known recipient on this machine. Decrypt a file with one to include it.",
+                        if unknown == 1 { "identity" } else { "identities" }
                     )
                     .context("writing the hint")?;
                 }
