@@ -55,6 +55,14 @@ proptest! {
     #![proptest_config(config())]
 
     #[test]
+    fn enrollment_names_round_trip_without_normalization(value in prop_oneof![any::<String>(), "ssh:[a-zA-Z0-9._-]{0,80}"]) {
+        if let Ok(name) = value.parse::<skagent_fido::ResidentApplication>() {
+            prop_assert_eq!(name.as_str(), value.as_str());
+            prop_assert!(value.starts_with("ssh:") && value.len() <= 64 && value.is_ascii());
+        }
+    }
+
+    #[test]
     fn device_info_never_panics(data in prop::collection::vec(any::<u8>(), 0..300)) {
         let _info = device_info(&data);
         let _serial = serial_from_device_info(&data);

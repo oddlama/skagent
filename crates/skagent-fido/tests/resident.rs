@@ -3,7 +3,32 @@
 #![forbid(unsafe_code)]
 
 use anyhow::{Result, ensure};
-use skagent_fido::ResidentCredential;
+use skagent_fido::{ResidentApplication, ResidentCredential};
+
+#[test]
+fn enrollment_accepts_only_safe_openssh_application_names() -> Result<()> {
+    for value in [
+        "ssh:",
+        "ssh:work-2.lab_A",
+        &format!("ssh:{}", "a".repeat(60)),
+    ] {
+        ensure!(value.parse::<ResidentApplication>()?.as_str() == value);
+    }
+    for value in [
+        "",
+        "skagent:ssh",
+        "ssh:.",
+        "ssh:..",
+        "ssh:../id",
+        "ssh:work\0bad",
+        "ssh:work\n",
+        "ssh:a b",
+        &format!("ssh:{}", "a".repeat(61)),
+    ] {
+        ensure!(value.parse::<ResidentApplication>().is_err(), "{value:?}");
+    }
+    Ok(())
+}
 
 #[test]
 fn ssh_metadata_preserves_protection_and_hides_handles_in_debug() -> Result<()> {

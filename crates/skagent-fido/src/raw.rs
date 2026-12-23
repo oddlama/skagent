@@ -886,6 +886,30 @@ impl Credential {
         })
     }
 
+    /// Check the attestation when supplied, as OpenSSH does for enrollment.
+    /// This checks the statement, not trust in a particular manufacturer.
+    pub(crate) fn verify_enrollment(&self) -> Result<u8, FidoError> {
+        let raw = self.raw.as_ptr();
+        // SAFETY: the live credential owns the returned certificate, if any.
+        let certificate = unsafe { sys::fido_cred_x5c_ptr(raw) };
+        if certificate.is_null() {
+            // SAFETY: the live credential owns the returned format string.
+            let format = unsafe { sys::fido_cred_fmt(raw) };
+            // SAFETY: libfido2 returned a NUL-terminated string or null.
+            if unsafe { owned_string(format) } != "none" {
+                // SAFETY: the credential contains the completed makeCredential response.
+                check("fido_cred_verify_self", unsafe {
+                    sys::fido_cred_verify_self(raw)
+                })?;
+            }
+        } else {
+            // SAFETY: the completed credential owns its attestation certificate.
+            check("fido_cred_verify", unsafe { sys::fido_cred_verify(raw) })?;
+        }
+        // SAFETY: reads the flags of the live, completed credential.
+        Ok(unsafe { sys::fido_cred_flags(raw) })
+    }
+
     /// The created credential's id.
     pub(crate) fn id(&self) -> Result<Vec<u8>, FidoError> {
         let raw = self.raw.as_ptr();

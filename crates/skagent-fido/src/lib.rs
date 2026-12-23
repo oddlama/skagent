@@ -1,5 +1,6 @@
 //! Safe wrapper over the parts of libfido2 skagent needs: find devices (on
-//! Linux from sysfs, [`hidraw`]), read the PIN retry counter, get one assertion, list resident credentials,
+//! Linux from sysfs, [`hidraw`]), read the PIN retry counter, get one assertion,
+//! list and enroll resident SSH credentials,
 //! create and use skagent's pairing credential, and create age credentials
 //! and derive their secrets.
 //!
@@ -27,7 +28,7 @@ pub use age::{
     DERIVED_SECRET_BYTES, Derivation, check_derivation_flags,
 };
 pub use pairing::{PAIRING_RP_ID, PairingCredential};
-pub use resident::ResidentCredential;
+pub use resident::{ApplicationOccupied, ResidentApplication, ResidentCredential};
 pub use ssh_derived::{SSH_DERIVED_RP_ID, SshCredential};
 
 /// What the relying parties of skagent's own credentials start with
