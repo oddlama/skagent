@@ -1079,11 +1079,15 @@ fn parse_scale(value: &toml::Value) -> Result<u16, String> {
         toml::Value::Integer(factor) => i32::try_from(*factor).ok().map(f64::from),
         _ => None,
     };
-    let percent = factor.and_then(|factor| {
-        SCALE_PERCENT
-            .clone()
-            .find(|percent| (f64::from(*percent) / 100. - factor).abs() < 0.005)
-    });
+    let range = f64::from(*SCALE_PERCENT.start()) / 100. ..=f64::from(*SCALE_PERCENT.end()) / 100.;
+    let percent = factor
+        .filter(|factor| range.contains(factor))
+        .and_then(|factor| {
+            // Compare with each half-percent boundary directly: exact ties round up.
+            SCALE_PERCENT
+                .clone()
+                .find(|percent| factor < (f64::from(*percent) + 0.5) / 100.)
+        });
     percent.ok_or_else(|| {
         format!(
             "{} isn't a size between {} and {} (1 is the design's)",

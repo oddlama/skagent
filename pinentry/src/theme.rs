@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use gpui::{FontFeatures, Hsla, Pixels, Rgba, SharedString, px, rgba};
-use skagent_popup::style::{Appearance, Color, Palette, SCALE_PERCENT, Style};
+use skagent_popup::style::{Appearance, Color, Palette, Rule, SCALE_PERCENT, Style, Token};
 
 /// The design's font for text, bundled with the package.
 pub const DESIGN_FONT: &str = "Inter";
@@ -108,6 +108,8 @@ pub struct Theme {
     pub on_success: Hsla,
     /// `on-warning`.
     pub on_warning: Hsla,
+    /// Ink selected for the actual error fill, not for the accent.
+    pub on_error: Hsla,
     /// `avatar`.
     pub avatar: Hsla,
     /// `avatar-missing`.
@@ -260,6 +262,7 @@ impl Theme {
             on_accent: hsla(palette.on_accent),
             on_success: hsla(palette.on_success),
             on_warning: hsla(palette.on_warning),
+            on_error: hsla(Rule::On(Token::Error).apply(palette)),
             avatar: hsla(palette.avatar),
             avatar_missing: hsla(palette.avatar_missing),
             device: hsla(palette.device),

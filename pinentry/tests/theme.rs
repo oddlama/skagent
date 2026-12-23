@@ -6,6 +6,17 @@ use anyhow::{Result, ensure};
 use gpui::{Hsla, Rgba};
 use skagent_pinentry::theme::{Mode, Shade, Theme};
 
+#[test]
+fn failure_ink_follows_the_error_fill() {
+    use skagent_pinentry::theme::Fonts;
+    use skagent_popup::style::{Color, Style};
+    let mut style = Style::default();
+    style.light.error = Color::rgb(0x00ff_ffff);
+    let theme = Theme::styled(&style, Mode::Light, &Fonts::default());
+    assert_eq!(theme.on_error, theme.text);
+    assert_ne!(theme.on_error, theme.on_accent);
+}
+
 /// Each channel of `color` in 0 to 255.
 fn channels(color: Hsla) -> [f32; 3] {
     let rgb = Rgba::from(color);

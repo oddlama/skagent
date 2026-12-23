@@ -375,6 +375,8 @@ fn scales_are_whole_percents_in_range() -> Result<()> {
     for (text, percent) in [
         ("1", 100),
         ("0.5", 50),
+        ("0.625", 63),
+        ("1.005", 101),
         ("3", 300),
         ("1.1", 110),
         ("1.234", 123),
@@ -385,7 +387,9 @@ fn scales_are_whole_percents_in_range() -> Result<()> {
             "{text}"
         );
     }
-    for text in ["0.4", "3.01", "-1", "\"big\"", "nan", "inf"] {
+    for text in [
+        "0.499", "3.004", "0.4", "3.01", "-1", "\"big\"", "nan", "inf",
+    ] {
         let (style, warnings) = Style::from_table(&table(&format!("[popup]\nscale = {text}"))?);
         ensure!(
             style.scale_percent == 100 && warnings.len() == 1,

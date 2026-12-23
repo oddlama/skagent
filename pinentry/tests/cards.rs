@@ -183,7 +183,7 @@ fn the_receipt_says_the_grant_is_in_place_and_how_to_end_it() -> Result<()> {
     );
     let card = note(&screen)?;
     ensure!(text_of(&card.title) == "Now no touch for logins" && !card.agreed);
-    ensure!(card.foot == ["To end it sooner, unplug Desk 5C NFC or lock the screen."]);
+    ensure!(card.foot == ["To end it sooner, press Stop in skagent’s notification."]);
     // There is a card to read: longer than a plain result.
     ensure!(
         screen

@@ -1535,7 +1535,8 @@ impl Drawn<'_> {
         };
         let ink = match tone {
             Field::Warning => theme.on_warning,
-            Field::Normal | Field::Error => theme.on_accent,
+            Field::Normal => theme.on_accent,
+            Field::Error => theme.on_error,
         };
         // The field says where typing goes: white with the ring while the
         // window has the keyboard; without it in its tone's fill with a
@@ -2674,8 +2675,8 @@ fn device(width: f32, height: f32, yubikey: bool, theme: &Theme) -> impl IntoEle
 fn badge_element(badge: Badge, theme: &Theme, elapsed: Duration) -> impl IntoElement {
     let (fill, ink, icon) = match badge {
         Badge::Done => (theme.success, theme.on_success, Some("icons/done.svg")),
-        Badge::Failed => (theme.error, theme.on_accent, Some("icons/failed.svg")),
-        Badge::Lock => (theme.error, theme.on_accent, Some("icons/lock.svg")),
+        Badge::Failed => (theme.error, theme.on_error, Some("icons/failed.svg")),
+        Badge::Lock => (theme.error, theme.on_error, Some("icons/lock.svg")),
         Badge::Clock => (theme.warning, theme.on_warning, Some("icons/clock.svg")),
         Badge::Replug => (theme.warning, theme.on_warning, Some("icons/replug.svg")),
         Badge::Pencil => (theme.warning, theme.on_warning, Some("icons/pencil.svg")),

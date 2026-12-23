@@ -1622,10 +1622,7 @@ impl<'state> Context<'state> {
                     "Until you lock the screen or unplug the key, {}.",
                     until(lasts, &at)
                 )],
-                vec![format!(
-                    "To end it sooner, unplug {} or lock the screen.",
-                    self.the_key()
-                )],
+                vec![STOP_IN_NOTIFICATION.to_owned()],
             ),
             Granted::Unlock { scope, detached } => {
                 let mut note = Note::granting(
