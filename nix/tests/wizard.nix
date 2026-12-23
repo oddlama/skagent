@@ -10,7 +10,7 @@
 #
 # `skagent new` on a terminal, driven by `pty-keys.py` (pexpect: waits for a
 # question's text, types its keys): nothing asked without a terminal; the
-# first SSH key creating the credential without a question, with the
+# first derived SSH key creating the credential without a question, with the
 # equivalent command and no color with `NO_COLOR`; the next from that
 # credential with one touch; another security key without it named, stopped
 # with nothing made and created only when chosen (the PIN twice); the named
@@ -185,11 +185,12 @@ pkgs.testers.runNixOSTest {
         assert public.split()[1] in alice("cat ~/download/id_ed25519_sk_rk_work*.pub")[1]
         assert touches() == before_touches
 
-    with subtest("the first SSH key creates the credential without a question, with one more touch"):
+    with subtest("the first derived SSH key creates the credential without a question, with one more touch"):
         before = (prompts(), touches())
         status, out = wizard([(what, "\\r"), (when, "\\r"), (kind, "\\r"), (comment, "first\\r")], 2)
         assert status == 0, out
-        assert "The first SSH key made on it takes one more touch" in out, out
+        assert "For all three types, this machine derives the private key in memory" in out, out
+        assert "The first derived SSH key takes one extra touch" in out, out
         # No TPM here: no question about one.
         assert "which you can't open" in out and "Which machines" not in out, out
         assert "The same without questions: skagent ssh new --type mldsa44-ed25519 --create-credential --comment=first" in out, out
@@ -204,7 +205,7 @@ pkgs.testers.runNixOSTest {
         before_touches = touches()
         status, out = wizard([(what, "\\r"), (when, f"{down}\\r"), (kind, f"{down}\\r"), (comment, "\\r")], 1)
         assert status == 0, out
-        assert "The first SSH key made on it" not in out and "has no credential" not in out, out
+        assert "The first derived SSH key" not in out and "has no credential" not in out, out
         assert "The same without questions: skagent ssh new --type mldsa87-p384 --policy unlocked\r\n" in out, out
         assert re.search(r"ssh-mldsa87-p384 AAAA\S+ skagent:v1:portable:unlocked:mldsa87-p384:[0-9a-f]{32}", out), out
         assert touches() == before_touches + 1
@@ -254,7 +255,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed("touch ${unpluggedFile}")
         machine.wait_until_succeeds("! fido2-token -L | grep -F 'test key one'")
         start_key("testkey-two", "test key two")
-        no_credential = "test key two has no credential for SSH keys yet"
+        no_credential = "test key two has no credential for deriving SSH keys yet"
         before = (prompts(), touches())
         status, out = wizard([(what, "\\r"), (when, "\\r"), (kind, "\\r"), (comment, "\\r"), (no_credential, f"{down}\\r")], 0)
         assert status != 0 and "stopped: nothing was made" in out, out
@@ -274,7 +275,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed("systemctl stop testkey-two")
         machine.wait_until_succeeds("! fido2-token -L | grep -F 'test key two'")
         start_key("testkey-three", "test key three")
-        named = "test key three has no credential for SSH keys yet"
+        named = "test key three has no credential for deriving SSH keys yet"
         start_wizard([(what, "\\r"), (when, "\\r"), (kind, "\\r"), (comment, "named\\r"), (named, "\\r")], hold=named)
         machine.wait_for_file("/home/alice/hold.waiting", timeout=60)
         machine.succeed("systemctl stop testkey-three")

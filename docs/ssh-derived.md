@@ -75,6 +75,10 @@ Agreed in the design discussion and its review.
 
 ## which kind for what
 
+`skagent new` offers **hardware-backed** signing (`skagent ssh new --type
+ed25519-sk`) separately from the three derived types. All three, including
+plain `ed25519`, derive and sign in the agent, not on the security key.
+
 | | private key | who enforces the touch | the agent's memory read at the wrong moment gives |
 | --- | --- | --- | --- |
 | `sk-ssh-ed25519` | on the security key | the security key; sshd checks the flag | the PIN |
@@ -688,7 +692,7 @@ other data its touch.
   creating has a form of its own, which agents from before refuse; they
   created the credential unasked, as they did. `skagent new` asks the same
   questions one at a time and creates the credential without asking only
-  for the first SSH key this machine knows; elsewhere it names the
+  for the first derived SSH key this machine knows; elsewhere it names the
   security key and asks. The answer holds for that security key alone: the
   refusal hands out a permit for the plug-in it named (`permits.rs`, ten
   minutes, used once), the wizard's request brings it back, and another

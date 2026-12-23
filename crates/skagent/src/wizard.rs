@@ -242,8 +242,9 @@ fn new_resident(
     named: Option<&str>,
 ) -> Result<()> {
     cliclack::log::remark(
-        "The private key stays on your security key. Each signature needs a touch.\n\
-         This uses one resident slot and requires a PIN. No key will be replaced.",
+        "The private key stays on your security key and uses one resident slot.\n\
+         You need a PIN and, by default, a touch for each signature.\n\
+         Choose an unused name. No key will be replaced.",
     )?;
     let application: String = cliclack::input("Name on the security key (e.g. ssh:work)")
         .default_input("ssh:")
@@ -311,8 +312,8 @@ fn new_ssh_key(
     let first = first_ssh_key(&listing);
     if first {
         cliclack::log::info(
-            "Your security key will blink: touch it each time. The first SSH key made on it \
-             takes one more touch, to create the credential.",
+            "Touch your security key each time it blinks.\n\
+             The first derived SSH key takes one extra touch to set up derivation.",
         )?;
     }
     key.create_credential = first;
@@ -322,8 +323,8 @@ fn new_ssh_key(
         Err(NotMade::NoCredential(missing)) => {
             let named = plain(&missing.security_key, MAX_COMMENT_CHARS);
             let go = ask(cliclack::select(format!(
-                "{named} has no credential for SSH keys yet. The SSH keys skagent knows were \
-                 made with another security key."
+                "{named} has no credential for deriving SSH keys yet.\n\
+                 Your other derived SSH keys were made with another security key."
             ))
             .item(
                 Go::On,
@@ -422,8 +423,8 @@ fn trial_for(algorithm: &str, named: Option<&str>) -> String {
 fn ask_mode() -> Result<Mode> {
     if !skagent_tpm::usable() {
         cliclack::log::remark(
-            "It works on any machine you plug the security key into. A key for this machine \
-             alone takes its TPM (/dev/tpmrm0), which you can't open.",
+            "It works on any machine you plug the security key into.\n\
+             Binding it here needs the TPM (/dev/tpmrm0), which you can't open.",
         )?;
         return Ok(Mode::Portable);
     }
@@ -493,18 +494,19 @@ fn ssh_key_questions() -> Result<NewKey> {
         ))?;
     let mode = ask_mode()?;
     cliclack::log::remark(
-        "All three types below are derived from your security key. This machine signs in memory, not on the security key.",
+        "For all three types, this machine derives the private key in memory\n\
+         and signs with it. Your security key authorizes the derivation.",
     )?;
     let key_type = ask(cliclack::select("Which kind of SSH key?")
         .item(
             KeyType::MlDsa44Ed25519,
             "ssh-mldsa44-ed25519",
-            "recommended: post-quantum, OpenSSH 10.6+ on both ends",
+            "recommended, post-quantum; OpenSSH 10.6+ both ends",
         )
         .item(
             KeyType::MlDsa87P384,
             "ssh-mldsa87-p384",
-            "experimental: larger post-quantum keys, needs newer SSH on both ends",
+            "experimental, post-quantum; not in OpenSSH 10.6",
         )
         .item(
             KeyType::Ed25519,
@@ -540,7 +542,7 @@ fn make_ssh_key(
     match &made {
         Ok(Ok(_)) => waiting.stop("Made the key"),
         Ok(Err(NotMade::NoCredential(_))) => {
-            waiting.stop("The security key has no credential for SSH keys yet");
+            waiting.stop("The security key has no credential for deriving SSH keys yet");
         }
         Ok(Err(NotMade::Boot(_))) => waiting.error("Can't verify the boot state"),
         Err(_) => waiting.error("Failed"),
