@@ -838,9 +838,7 @@ in
         Description = "skagent: ssh-agent for FIDO2 security keys";
         Requires = sockets;
         After = sockets;
-        # Logging out drops the PINs; the next session's first client starts
-        # a fresh agent with that session's display variables (and the
-        # remembered keys).
+        # Logging out drops the PINs. The sockets remain usable headless.
         PartOf = [ "graphical-session.target" ];
       };
       Service = {
@@ -860,11 +858,32 @@ in
       };
     };
 
+    # A client between sessions can activate an agent with the old display.
+    # Refresh only a running service after the compositor imports its environment.
+    # Order the load after this oneshot, not the agent itself: try-restart waits
+    # for the agent, and must not wait on its own unit.
+    systemd.user.services.skagent-refresh = {
+      Unit = {
+        Description = "Refresh skagent's graphical session environment";
+        After = [ "graphical-session.target" ];
+        PartOf = [ "graphical-session.target" ];
+      };
+      Service = {
+        Type = "oneshot";
+        ExecStart = "${pkgs.systemd}/bin/systemctl --user try-restart skagent.service";
+      };
+      Install.WantedBy = [ "graphical-session.target" ];
+    };
+
     systemd.user.services.skagent-load = lib.mkIf cfg.loadAtLogin {
       Unit = {
         Description = "Load the resident SSH keys of a security key into skagent";
-        Requires = [ "skagent-control.socket" ];
+        Requires = [
+          "skagent-control.socket"
+          "skagent-refresh.service"
+        ];
         After = [
+          "skagent-refresh.service"
           "skagent-control.socket"
           "graphical-session.target"
         ];

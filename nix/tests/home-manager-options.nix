@@ -322,7 +322,18 @@ pkgs.runCommand "home-manager-options" { } (
       grep -qx 'sound = "/home/alice/sounds/fox.oga"' ${styledConfig}
       grep -qxF 'player = ["/bin/play", "-q"]' ${keySoundConfig}
       # Without a sound, nothing of PipeWire's.
-      ! grep -q 'player' ${operations}
+      no_player() {
+        if grep -F 'player' "$1" >/dev/null; then
+          return 1
+        else
+          test "$?" -eq 1
+        fi
+      }
+      if no_player ${keySoundConfig}; then
+        echo 'player assertion missed a configured player' >&2
+        exit 1
+      fi
+      no_player ${operations} || { echo 'cannot verify absence of player' >&2; exit 1; }
       grep -qx 'muted-text = "#88c0d0"' ${styledConfig}
       grep -qx 'emoji = "🐢"' ${styledConfig}
       grep -qx 'name = "Desk 5C NFC"' ${styledConfig}

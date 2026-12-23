@@ -253,12 +253,13 @@ pkgs.testers.runNixOSTest {
         assert "ssh:example" in out, out
         assert state("skagent") == "active"
         assert "offering the keys remembered from before" in journal("skagent")
-        # Started outside a session, it would keep that environment.
-        user_ok("systemctl --user stop skagent.service")
+        # Leave it running with the previous display through the next login.
+        between = user_ok("systemctl --user show skagent -p MainPID --value").strip()
 
     with subtest("the next session's prompt gets that session's display"):
         login("wayland-second")
         loaded()
+        assert user_ok("systemctl --user show skagent -p MainPID --value").strip() != between
         assert prompts() == 2, prompts()
         assert pinentry_env().count("start WAYLAND_DISPLAY=wayland-second LISTEN_PID= LISTEN_FDS=") == 1, pinentry_env()
 
