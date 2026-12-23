@@ -565,6 +565,33 @@ async fn the_socket_for_age_requests_speaks_no_ssh_agent_protocol() -> Result<()
 }
 
 #[tokio::test]
+async fn enrollment_requires_the_cli_and_a_valid_ssh_application_before_device_selection()
+-> Result<()> {
+    for (program, payload) in [
+        (TakenFor::Plugin, b"ssh:work".as_slice()),
+        (TakenFor::Stranger, b"ssh:work"),
+        (TakenFor::Agent, b"skagent:ssh"),
+        (TakenFor::Agent, b"ssh:work\0"),
+        (TakenFor::Agent, b"ssh:\xff"),
+    ] {
+        let waiting = Signer::default()
+            .without_security_keys()
+            .with_plug_in_timeout(std::time::Duration::from_secs(60));
+        let agent = Running::start_with(program, &[], waiting).await?;
+        let mut stream = UnixStream::connect(&agent.control).await?;
+        let reply = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            skagent::client::exchange(&mut stream, Operation::SshEnroll, payload),
+        )
+        .await
+        .context("enrollment waited for a device")?;
+        ensure!(reply.is_err());
+        agent.stop().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_ssh_envelope_ends_a_control_connection() -> Result<()> {
     use tokio::io::AsyncWriteExt as _;
     let agent = Running::start(TakenFor::Agent, &[(1, true)]).await?;

@@ -40,6 +40,44 @@ fn cli_definition_is_consistent() {
 }
 
 #[test]
+fn only_the_explicit_sk_type_selects_on_device_signing() -> Result<()> {
+    use skagent::cli::{SshCommand, SshType};
+    use skagent_core::seed::KeyType;
+    for (options, expected) in [
+        (vec![], SshType::Derived(KeyType::Ed25519)),
+        (
+            vec!["--type", "ed25519"],
+            SshType::Derived(KeyType::Ed25519),
+        ),
+        (vec!["--type", "ed25519-sk"], SshType::Resident),
+    ] {
+        let cli = Cli::try_parse_from(["skagent", "ssh", "new"].into_iter().chain(options))?;
+        let Command::Ssh(args) = cli.command else {
+            bail!("not ssh")
+        };
+        let SshCommand::New { key_type, .. } = args.command else {
+            bail!("not ssh new")
+        };
+        ensure!(key_type == expected);
+    }
+    for invalid in ["skagent:age", "skagent:ssh", "ssh:../work"] {
+        ensure!(
+            Cli::try_parse_from([
+                "skagent",
+                "ssh",
+                "new",
+                "--type",
+                "ed25519-sk",
+                "--application",
+                invalid
+            ])
+            .is_err()
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn instance_is_global() -> Result<()> {
     for subcommand in ["load", "forget", "status", "serve"] {
         let cli = Cli::try_parse_from(["skagent", subcommand, "--instance", "desk"])?;

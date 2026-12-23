@@ -1,6 +1,7 @@
 # `skagent new`, the questions on a terminal, end to end: driven through a
 # pseudo-terminal (pty-keys), with the virtual security key and askpass.
-# The first SSH key creates the credential without a question; the next
+# A hardware-backed key signs and reloads with stock OpenSSH. The first
+# derived SSH key creates the derivation credential without a question; the next
 # one comes from it; another security key without it is named, and the
 # credential created there only when that is chosen. An age identity, and
 # another one only when chosen. Stopping makes nothing; colors are the
@@ -143,6 +144,47 @@ pkgs.testers.runNixOSTest {
         status, out = alice("skagent new < /dev/null")
         assert status != 0 and "asks its questions on a terminal" in out, out
 
+    with subtest("a hardware-backed SSH key signs on the device, with no derivation choices"):
+        before = (prompts(), touches())
+        for option in ["--policy unlocked", "--host-secure-boot", "--host-any-boot", "--create-credential", "--comment work"]:
+            status, out = alice(f"skagent ssh new --type ed25519-sk {option}")
+            assert status != 0 and "use --application" in out, out
+        assert alice("skagent ssh new --type ed25519 --application ssh:work")[0] != 0
+        assert (prompts(), touches()) == before
+        status, out = wizard([(what, f"{down}\\r"), ("Name on the security key", "ssh:work\\r")], 1)
+        assert status == 0, (out, journal("skagent"))
+        assert when not in out and kind not in out and "Which machines" not in out, out
+        assert "ssh export" not in out and "verify-required" in out, out
+        assert "skagent ssh new --type ed25519-sk --application ssh:work" in out, out
+        match = re.search(r"sk-ssh-ed25519@openssh.com AAAA\S+ ssh:work", out)
+        assert match, out
+        public = match.group(0)
+        assert (prompts(), touches()) == (before[0] + 1, before[1] + 1)
+        assert public in alice("ssh-add -L")[1]
+        assert any("ssh:work" in line and "cred_protect=3" in line for line in journal("testkey").splitlines())
+        assert "skagent:ssh" not in journal("testkey")
+        assert alice(f"echo {shlex.quote(public)} > ~/hardware.pub; echo alice {shlex.quote(public)} > ~/allowed; echo test > ~/msg")[0] == 0
+        for _ in range(2):
+            machine.succeed("touch ${touchFile}")
+            status, out = alice("rm -f ~/msg.sig && ssh-keygen -Y sign -f ~/hardware.pub -n test ~/msg")
+            assert status == 0, out
+            assert alice("ssh-keygen -Y verify -f ~/allowed -I alice -n test -s ~/msg.sig < ~/msg")[0] == 0
+        assert (prompts(), touches()) == (before[0] + 1, before[1] + 3)
+
+    with subtest("no replacement, and both skagent and stock ssh-keygen can recover the same resident key"):
+        before_touches = touches()
+        status, out = alice("skagent ssh new --type ed25519-sk --application ssh:work")
+        assert status != 0 and "nothing was replaced" in out and touches() == before_touches, out
+        assert alice("ssh-add -d ~/hardware.pub && skagent load")[0] == 0
+        assert public in alice("ssh-add -L")[1]
+        status, out = alice(
+            "mkdir ~/download && cd ~/download && SSH_ASKPASS=test-askpass SSH_ASKPASS_REQUIRE=force"
+            " SKAGENT_TEST_ANSWER=${pin} ssh-keygen -K -N \"\""
+        )
+        assert status == 0, out
+        assert public.split()[1] in alice("cat ~/download/id_ed25519_sk_rk_work*.pub")[1]
+        assert touches() == before_touches
+
     with subtest("the first SSH key creates the credential without a question, with one more touch"):
         before = (prompts(), touches())
         status, out = wizard([(what, "\\r"), (when, "\\r"), (kind, "\\r"), (comment, "first\\r")], 2)
@@ -254,24 +296,25 @@ pkgs.testers.runNixOSTest {
         start_key("testkey-two", "test key two")
 
     with subtest("an age identity, and another one only when chosen"):
-        status, out = wizard([(what, f"{down}\\r")], 2)
+        age_choice = (what, f"{down}{down}\\r")
+        status, out = wizard([age_choice], 2)
         assert status == 0, out
         assert "The same without questions: skagent age new\r\n" in out, out
         assert re.search(r"age1pq1[0-9a-z]+", out), out
         before_touches = touches()
-        status, out = wizard([(what, f"{down}\\r"), ("You already have an age identity.", f"{down}\\r")], 0)
+        status, out = wizard([age_choice, ("You already have an age identity.", f"{down}\\r")], 0)
         assert status != 0 and "stopped: nothing was made" in out, out
         assert touches() == before_touches
 
     with subtest("an identity whose second touch never comes doesn't say that nothing was made"):
         # The first touch creates the credential on the key; the second,
         # which reads the recipient, doesn't come.
-        status, out = wizard([(what, f"{down}\\r"), ("You already have an age identity.", "\\r")], 1)
+        status, out = wizard([age_choice, ("You already have an age identity.", "\\r")], 1)
         assert status != 0, out
         assert "Nothing was made" not in out and "Stopped by the error below." in out, out
         # Asked again, it finishes that identity with one touch: the one
         # it was asked for, which this machine has no recipient for yet.
-        status, out = wizard([(what, f"{down}\\r"), ("You already have an age identity.", "\\r")], 1)
+        status, out = wizard([age_choice, ("You already have an age identity.", "\\r")], 1)
         assert status == 0, out
         assert "the security key already held an identity" in out, out
         assert re.search(r"age1pq1[0-9a-z]+", out), out

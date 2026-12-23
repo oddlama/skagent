@@ -128,7 +128,8 @@ impl cliclack::Theme for Plain {
 /// What to make.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum What {
-    Ssh,
+    Derived,
+    Resident,
     Age,
 }
 
@@ -166,13 +167,19 @@ pub fn run(
     cliclack::intro("skagent new")?;
     let made = match ask(cliclack::select("What do you want to make?")
         .item(
-            What::Ssh,
-            "An SSH key",
-            "to log in to servers and sign git commits",
+            What::Derived,
+            "An SSH key derived and used on this machine",
+            "Ed25519 or post-quantum",
+        )
+        .item(
+            What::Resident,
+            "A hardware-backed SSH key that signs on the security key",
+            "ed25519-sk",
         )
         .item(What::Age, "An age identity", "to decrypt files"))?
     {
-        What::Ssh => new_ssh_key(runtime, socket, named),
+        What::Derived => new_ssh_key(runtime, socket, named),
+        What::Resident => new_resident(runtime, socket, named),
         What::Age => new_age_identity(runtime, socket, named),
     };
     if let Err(error) = &made {
@@ -228,7 +235,70 @@ fn stopped(error: io::Error) -> anyhow::Error {
     }
 }
 
-/// Asks for an SSH key, makes it, and prints its line.
+/// Enroll a resident key without asking questions that only apply to derivation.
+fn new_resident(
+    runtime: &tokio::runtime::Runtime,
+    socket: &Path,
+    named: Option<&str>,
+) -> Result<()> {
+    cliclack::log::remark(
+        "The private key stays on your security key. Each signature needs a touch.\n\
+         This uses one resident slot and requires a PIN. No key will be replaced.",
+    )?;
+    let application: String = cliclack::input("Name on the security key (e.g. ssh:work)")
+        .default_input("ssh:")
+        .validate(|value: &String| {
+            value
+                .parse::<skagent_fido::ResidentApplication>()
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        })
+        .interact()
+        .map_err(stopped)?;
+    let application: skagent_fido::ResidentApplication = application.parse()?;
+    let waiting = cliclack::spinner();
+    waiting.start(BLINKS);
+    let made = runtime.block_on(crate::client::ssh_enroll(socket, &application));
+    match &made {
+        Ok(_) => waiting.stop("Made and loaded the hardware-backed SSH key"),
+        Err(_) => waiting.error("Enrollment failed"),
+    }
+    let line = made?;
+    cliclack::log::remark(format!(
+        "The same without questions: {} ssh new --type ed25519-sk --application {}",
+        client_command(named),
+        application.as_str()
+    ))?;
+    cliclack::log::remark(resident_advice(named))?;
+    cliclack::outro(resident_trial(named))?;
+    write_resident(&line, named)
+}
+
+/// How to enroll a resident key and find it again without a stub file.
+#[must_use]
+pub fn resident_advice(named: Option<&str>) -> String {
+    format!(
+        "Register just this public line. In authorized_keys, prefix it with verify-required to require PIN verification. \
+         The private key stays on the security key. Use `{} load` on another machine and keep an independent backup login.",
+        client_command(named)
+    )
+}
+
+/// Write the one public key, with recovery instructions on a failed output.
+///
+/// # Errors
+/// Returns the error writing stdout. Enrollment has already succeeded.
+pub fn write_resident(line: &str, named: Option<&str>) -> Result<()> {
+    let name = named.unwrap_or("default");
+    writeln!(io::stdout(), "{line}").with_context(|| {
+        format!(
+            "the resident SSH key was created and loaded but its public line couldn't be written; \
+         find it with `SSH_AUTH_SOCK=\"$XDG_RUNTIME_DIR/skagent/{name}/ssh.sock\" ssh-add -L`"
+        )
+    })
+}
+
+/// Asks for a derived SSH key, makes it, and prints its line.
 fn new_ssh_key(
     runtime: &tokio::runtime::Runtime,
     socket: &Path,
@@ -328,13 +398,22 @@ pub fn age_trial(named: Option<&str>) -> String {
 /// Test a new SSH identity in a fresh connection, without fallback to passwords.
 #[must_use]
 pub fn trial(kind: KeyType, named: Option<&str>) -> String {
+    trial_for(kind.ssh_name(), named)
+}
+
+/// Test the enrolled key without falling back to a host-derived key.
+#[must_use]
+pub fn resident_trial(named: Option<&str>) -> String {
+    trial_for("sk-ssh-ed25519@openssh.com", named)
+}
+
+fn trial_for(algorithm: &str, named: Option<&str>) -> String {
     let name = named.unwrap_or("default");
     format!(
         "Save the line as key.pub. Test in another terminal and check the accepted fingerprint: \
         ssh -v -S none -o IdentityAgent=\"$XDG_RUNTIME_DIR/skagent/{name}/ssh.sock\" \
         -o IdentitiesOnly=yes -o PreferredAuthentications=publickey \
-        -o PubkeyAcceptedAlgorithms={} -i key.pub user@host",
-        kind.ssh_name()
+        -o PubkeyAcceptedAlgorithms={algorithm} -i key.pub user@host"
     )
 }
 
@@ -414,7 +493,7 @@ fn ssh_key_questions() -> Result<NewKey> {
         ))?;
     let mode = ask_mode()?;
     cliclack::log::remark(
-        "The security key authorizes derivation. Both signing and any approved unlock happen in agent memory. For on-device signing use `skagent load` with a resident ed25519-sk key.",
+        "All three types below are derived from your security key. This machine signs in memory, not on the security key.",
     )?;
     let key_type = ask(cliclack::select("Which kind of SSH key?")
         .item(
@@ -430,7 +509,7 @@ fn ssh_key_questions() -> Result<NewKey> {
         .item(
             KeyType::Ed25519,
             "ssh-ed25519",
-            "compatibility only; not post-quantum",
+            "widely supported; not post-quantum",
         ))?;
     let comment: String = cliclack::input("A name for it, to recognize it in lists")
         .placeholder("work laptop")

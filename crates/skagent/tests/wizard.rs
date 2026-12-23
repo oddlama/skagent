@@ -111,7 +111,8 @@ fn the_command_without_questions_makes_the_same_key() -> Result<()> {
             };
             let SshCommand::New {
                 comment,
-                key_type,
+                key_type: skagent::cli::SshType::Derived(key_type),
+                application: None,
                 policy,
                 host_secure_boot,
                 host_any_boot,
@@ -133,7 +134,7 @@ fn the_command_without_questions_makes_the_same_key() -> Result<()> {
                         (true, true) => bail!("{command}: both"),
                     },
                     key_type,
-                    policy,
+                    policy: policy.unwrap_or(Policy::Touch),
                     comment,
                     create_credential,
                     permit: None,

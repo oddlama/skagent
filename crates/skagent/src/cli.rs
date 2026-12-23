@@ -68,8 +68,8 @@ pub enum Command {
     /// are encrypted to an identity's recipient with stock age, and decrypted
     /// through `age-plugin-skagent`, which asks the running agent.
     Age(AgeArgs),
-    /// SSH keys derived from a security key: post-quantum composites or
-    /// compatibility Ed25519. The agent signs in memory, not on the token.
+    /// SSH keys: resident ed25519-sk for on-device signing, or Ed25519
+    /// and post-quantum keys derived and used on this machine.
     Ssh(SshArgs),
     /// Run a command whose age decryptions and SSH signatures take one
     /// touch for each key: the first file its processes decrypt through
@@ -164,32 +164,47 @@ pub struct SshArgs {
     pub command: SshCommand,
 }
 
+/// How a new SSH key is made. Only host-derived algorithms have a seed
+/// or a recovery descriptor in the agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SshType {
+    /// A resident, PIN-protected credential that signs on the security key.
+    Resident,
+    /// A key derived from the security key that signs in the agent.
+    Derived(skagent_core::seed::KeyType),
+}
+
 /// `skagent ssh` subcommands.
 #[derive(Debug, Subcommand)]
 pub enum SshCommand {
-    /// Derive a new SSH key from a security key and print its public key
-    /// line, for `authorized_keys`. Portable unless one of the two host
-    /// options is named. The agent asks for the PIN and the security key
-    /// needs a touch. Keep the complete line, including its comment.
+    /// Create an SSH key and print its public line. With --type ed25519-sk
+    /// the security key stores the private key and signs on-device. All other
+    /// types are derived and used on this machine: keep the complete line
+    /// for recovery. The agent asks for the PIN and the key needs a touch.
     New {
-        /// A comment of yours, after the descriptor.
+        /// A comment after a derived key's descriptor. For ed25519-sk use --application.
         #[arg(long)]
         comment: Option<String>,
 
+        /// `ed25519-sk` (resident, verify-required, on-device), or derived:
         /// `mldsa44-ed25519` (recommended, OpenSSH 10.6+), `mldsa87-p384`
-        /// (experimental, needs newer client and server support), or
-        /// `ed25519` (compatibility default for scripts). No automatic fallback.
+        /// (experimental), `ed25519` (default). No automatic fallback.
         #[arg(long = "type", value_name = "TYPE", default_value = "ed25519", value_parser = parse_key_type)]
-        key_type: skagent_core::seed::KeyType,
+        key_type: SshType,
 
-        /// What the key may do, which is part of the key: `touch` (a touch
+        /// Only for ed25519-sk: an unused application on this security key,
+        /// e.g. ssh:work. Default: ssh:. Never replaces a credential.
+        #[arg(long, value_name = "ssh:NAME")]
+        application: Option<skagent_fido::ResidentApplication>,
+
+        /// Derived keys only. Part of the key: `touch` (default, a touch
         /// for every signature), `unlocked` (the first use unlocks it, and
         /// it signs logins without a touch until the unlock ends: its time,
         /// a lock, sleep, `skagent forget`, or the security key unplugged)
         /// or `unlocked-detached` (the same, but not ended when the
         /// security key is unplugged).
-        #[arg(long, default_value = "touch", value_parser = parse_policy)]
-        policy: crate::derived::descriptor::Policy,
+        #[arg(long, value_parser = parse_policy)]
+        policy: Option<crate::derived::descriptor::Policy>,
 
         /// Require this TPM and today's Secure Boot measurements (PCR 7).
         /// Another OS may match. Secure Boot updates or a TPM clear can
@@ -433,15 +448,18 @@ pub fn parse_policy(text: &str) -> Result<crate::derived::descriptor::Policy, St
     })
 }
 
-/// Parses a derived key's `--type`.
+/// Parses `ssh new --type` without treating a resident credential as a seed.
 ///
 /// # Errors
 ///
 /// Returns the types there are for anything else.
-pub fn parse_key_type(text: &str) -> Result<skagent_core::seed::KeyType, String> {
-    text.parse().map_err(|_unknown| {
+pub fn parse_key_type(text: &str) -> Result<SshType, String> {
+    if text == "ed25519-sk" {
+        return Ok(SshType::Resident);
+    }
+    text.parse().map(SshType::Derived).map_err(|_unknown| {
         format!(
-            "{text:?} is no type of a derived key; there are {}",
+            "{text:?} is no SSH key type; there are ed25519-sk and {}",
             skagent_core::seed::KeyType::ALL
                 .map(skagent_core::seed::KeyType::label)
                 .join(", ")

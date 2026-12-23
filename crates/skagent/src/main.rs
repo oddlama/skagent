@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context as _, Result, bail};
 use clap::Parser as _;
-use skagent::cli::{AgeCommand, CheckConfigArgs, Cli, Command, SshCommand, StatusArgs};
+use skagent::cli::{AgeCommand, CheckConfigArgs, Cli, Command, SshCommand, SshType, StatusArgs};
 use skagent::config::Config;
 use skagent::serve::Activated;
 use skagent::{batch_tool, client, git_signing, hardening, listing, logging, output, serve};
@@ -204,6 +204,48 @@ fn status(
     Ok(())
 }
 
+fn derive_new(
+    runtime: &tokio::runtime::Runtime,
+    instance: &skagent_control::Instance,
+    key: &skagent::derived::control::NewKey,
+) -> Result<()> {
+    if let Some(warning) = key.mode.creation_warning() {
+        writeln!(io::stderr(), "{} {warning}", output::warning_label())
+            .context("writing the per-host warning")?;
+    }
+    let line = match runtime.block_on(client::ssh_new(&control_socket(instance)?, key))? {
+        Ok(line) => line,
+        Err(skagent::derived::control::NotMade::Boot(reason)) => bail!(
+            "{reason}. Nothing was made: --host-secure-boot requires verified Secure Boot \
+             and a measured PCR. Check the firmware settings and access to EFI variables."
+        ),
+        Err(skagent::derived::control::NotMade::NoCredential(missing)) => bail!(
+            "{} holds no credential SSH keys are derived from, so nothing was made. \
+             To create one on this security key, repeat the same command with \
+             `--create-credential` added. This takes one extra touch.",
+            skagent_core::display::plain(
+                &missing.security_key,
+                skagent_core::display::MAX_COMMENT_CHARS
+            )
+        ),
+    };
+    let named = skagent::wizard::selected(instance);
+    writeln!(io::stdout(), "{line}").with_context(|| {
+        format!(
+            "key created but could not write the public line; run `{} ssh list`",
+            skagent::wizard::client_command(named)
+        )
+    })?;
+    writeln!(
+        io::stderr(),
+        "{}\n{}\n{}",
+        skagent::wizard::enrollment(named),
+        key.mode.backup_advice(),
+        skagent::wizard::trial(key.key_type, named)
+    )
+    .context("writing the hints")
+}
+
 /// `skagent ssh`: what the user needs on stdout, hints on stderr.
 fn ssh(
     runtime: &tokio::runtime::Runtime,
@@ -213,60 +255,65 @@ fn ssh(
     match command {
         SshCommand::New {
             comment,
-            key_type,
+            key_type: SshType::Resident,
+            application,
             policy,
             host_secure_boot,
             host_any_boot,
             create_credential,
         } => {
+            if comment.is_some()
+                || policy.is_some()
+                || host_secure_boot
+                || host_any_boot
+                || create_credential
+            {
+                bail!(
+                    "--type ed25519-sk signs on the security key; use --application ssh:NAME, not --comment, --policy, --host-* or --create-credential"
+                );
+            }
+            let application = application.map_or_else(|| "ssh:".parse(), Ok)?;
+            let named = skagent::wizard::selected(instance);
+            let line =
+                runtime.block_on(client::ssh_enroll(&control_socket(instance)?, &application))?;
+            skagent::wizard::write_resident(&line, named)?;
+            writeln!(
+                io::stderr(),
+                "{}\n{}",
+                skagent::wizard::resident_advice(named),
+                skagent::wizard::resident_trial(named)
+            )
+            .context("writing the resident SSH key hints")
+        }
+        SshCommand::New {
+            comment,
+            key_type: SshType::Derived(key_type),
+            application,
+            policy,
+            host_secure_boot,
+            host_any_boot,
+            create_credential,
+        } => {
+            if application.is_some() {
+                bail!("--application requires --type ed25519-sk");
+            }
             let mode = match (host_secure_boot, host_any_boot) {
                 (true, _) => skagent::derived::descriptor::Mode::Host,
                 (false, true) => skagent::derived::descriptor::Mode::HostAnyBoot,
                 (false, false) => skagent::derived::descriptor::Mode::Portable,
             };
-            if let Some(warning) = mode.creation_warning() {
-                writeln!(io::stderr(), "{} {warning}", output::warning_label())
-                    .context("writing the per-host warning")?;
-            }
-            let key = skagent::derived::control::NewKey {
-                mode,
-                key_type,
-                policy,
-                comment,
-                create_credential,
-                permit: None,
-            };
-            let line = match runtime.block_on(client::ssh_new(&control_socket(instance)?, &key))? {
-                Ok(line) => line,
-                Err(skagent::derived::control::NotMade::Boot(reason)) => bail!(
-                    "{reason}. Nothing was made: --host-secure-boot requires verified Secure Boot \
-                     and a measured PCR. Check the firmware settings and access to EFI variables."
-                ),
-                Err(skagent::derived::control::NotMade::NoCredential(missing)) => bail!(
-                    "{} holds no credential SSH keys are derived from, so nothing was made. \
-                     To create one on this security key, repeat the same command with \
-                     `--create-credential` added. This takes one extra touch.",
-                    skagent_core::display::plain(
-                        &missing.security_key,
-                        skagent_core::display::MAX_COMMENT_CHARS
-                    )
-                ),
-            };
-            let named = skagent::wizard::selected(instance);
-            writeln!(io::stdout(), "{line}").with_context(|| {
-                format!(
-                    "key created but could not write the public line; run `{} ssh list`",
-                    skagent::wizard::client_command(named)
-                )
-            })?;
-            writeln!(
-                io::stderr(),
-                "{}\n{}\n{}",
-                skagent::wizard::enrollment(named),
-                mode.backup_advice(),
-                skagent::wizard::trial(key_type, named)
+            derive_new(
+                runtime,
+                instance,
+                &skagent::derived::control::NewKey {
+                    mode,
+                    key_type,
+                    policy: policy.unwrap_or(skagent::derived::descriptor::Policy::Touch),
+                    comment,
+                    create_credential,
+                    permit: None,
+                },
             )
-            .context("writing the hints")
         }
         SshCommand::CheckHost => check_host(instance),
         SshCommand::List { removed } => ssh_list(runtime, instance, removed),
