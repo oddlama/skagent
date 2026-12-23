@@ -395,7 +395,13 @@ pkgs.testers.runNixOSTest {
         status, out = alice("skagent batch -- sh -c 'kill -TERM $$'")
         assert status == 143, (status, out)
         for sig, expected in [("INT", 130), ("QUIT", 131)]:
-            status, out = alice(f"skagent batch -- sh -c 'kill -{sig} $PPID; exec sleep 5'")
+            # A shell can ignore QUIT and lose the reply before exec. Set
+            # the disposition in the receiving process before it signals.
+            receiver = (
+                f"import os, signal, time; sig = signal.SIG{sig}; "
+                "signal.signal(sig, signal.SIG_DFL); os.kill(os.getppid(), sig); time.sleep(5)"
+            )
+            status, out = alice(f"skagent batch -- ${pkgs.python3}/bin/python3 -c {shlex.quote(receiver)}")
             assert status == expected, (sig, status, out)
         status, out = alice("skagent batch -- ./no-such-command")
         assert status == 127 and "can't run ./no-such-command" in out, (status, out)
