@@ -85,6 +85,11 @@ and paths must match. See [the unit definitions](../nix/home-manager.nix).
 * `batch [--for TIME] [--files N] [--signatures N] -- COMMAND ...` grants
   nothing by itself. Each first use must still be approved. A counted
   operation past its limit is refused, not silently retried with another touch.
+  INT, QUIT, TERM or HUP while opening cancels the batch before launch. Once
+  running, the wrapper passes these signals to the command if it hasn't
+  exited. A terminal normally signals the whole foreground group directly.
+  The wrapper can't distinguish that from a signal addressed to it alone:
+  programs that catch signals should tolerate a repeated delivery.
 
 ## Configuration
 
