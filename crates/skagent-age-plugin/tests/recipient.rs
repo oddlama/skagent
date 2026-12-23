@@ -67,6 +67,35 @@ fn a_file_key_is_wrapped_for_the_recipient_the_identity_names() -> Result<()> {
 }
 
 #[test]
+fn only_emit_as_many_stanzas_as_we_can_read() -> Result<()> {
+    let (_, recipient) = support::identity(1)?;
+    let name = Identity::Named(recipient);
+    for count in [64, 65] {
+        let mut client = (0..count)
+            .map(|_| add_identity(&name))
+            .collect::<Result<Vec<_>>>()?;
+        client.extend([wrap(b"YELLOW SUBMARINE"), done()]);
+        client.extend((0..count).map(|_| ok()));
+        let written = run(&client)?;
+        let tags = written
+            .iter()
+            .map(|message| message.tag.as_str())
+            .collect::<Vec<_>>();
+        if count == 64 {
+            ensure!(
+                tags.iter()
+                    .filter(|tag| **tag == "recipient-stanza")
+                    .count()
+                    == 64
+            );
+        } else {
+            ensure!(tags == ["error", "done"]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn labels_are_only_sent_to_a_client_that_asked() -> Result<()> {
     let (_, recipient) = support::identity(1)?;
     let client = [

@@ -140,6 +140,9 @@ ordered rules, rather than synthesizing a comma-separated policy.
    test both, then re-encrypt old files before retiring a device. Full identity
    lines fit up to 33 recipients. `--short` supports up to 256 but is for
    decryption only. Use `age -r` with the full recipients for encryption.
+   Separately, both skagent plugins refuse files with **more than 64 native
+   post-quantum recipient stanzas**. Count all recipients of that type in a
+   file, not just those in one identity line.
 5. Shut down the writer before restoring state. The agent accepts only its
    current file version. Invalid or unreadable files are preserved. On a
    directory-sync failure after replacing `ssh.toml` the new file is visible

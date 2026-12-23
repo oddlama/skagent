@@ -99,6 +99,14 @@ pub fn run(
             }
         }
     }
+    let limit = skagent_age::wire::MAX_STANZAS;
+    if recipients.len() > limit {
+        failed = true;
+        error(
+            &["internal"],
+            &format!("skagent can decrypt at most {limit} native post-quantum stanzas per file"),
+        )?;
+    }
     let mut file_keys = Vec::new();
     for file_key in collected.file_keys {
         match file_key {

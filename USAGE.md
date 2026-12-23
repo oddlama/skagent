@@ -915,7 +915,8 @@ Every file takes one touch, and the PIN if it isn't cached.
   `skagent age identity --any > ~/keys.txt`. age then uses the key at hand,
   and asks for either if neither is. `--short` names the keys by hashes, a
   line of about 80 characters instead of 4000; such a line decrypts but
-  doesn't encrypt, so encrypt to the recipients with `-r`. With
+  doesn't encrypt, so encrypt to the recipients with `-r`. Use at most 64
+  post-quantum recipient stanzas per file, including backup recipients. With
   agenix-rekey, make the full line your one master identity
   ([`docs/age.md`](docs/age.md)).
 - **How it works:** the security key keeps a secret that never leaves it.

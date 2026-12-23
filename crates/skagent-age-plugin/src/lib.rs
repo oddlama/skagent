@@ -69,7 +69,7 @@ fn run(state_machine: &str) -> Result<()> {
     let mut output = io::stdout().lock();
     match state_machine {
         "identity-v1" => {
-            let mut agent = agent::Agent::from_environment()?;
+            let mut agent = agent::FromEnvironment;
             // The age client holds the other end of standard input. Once it
             // is gone, nobody waits for a file key.
             identity::run(&mut input, &mut output, &mut agent, || {

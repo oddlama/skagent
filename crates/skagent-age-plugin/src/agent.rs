@@ -113,6 +113,20 @@ pub fn socket_path(
     )
 }
 
+/// Resolve the route only for files with a stanza we actually handle.
+/// A classic file can then fall through to a later identity without an agent.
+pub(crate) struct FromEnvironment;
+
+impl Unwrap for FromEnvironment {
+    fn unwrap(
+        &mut self,
+        request: &UnwrapRequest,
+        waiting: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<UnwrapReply> {
+        Agent::from_environment()?.unwrap(request, waiting)
+    }
+}
+
 /// The agent behind a socket.
 #[derive(Debug)]
 pub struct Agent {

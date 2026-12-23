@@ -22,7 +22,8 @@
 # (`ageWrapper` around rage) shown to come from the script above the wrapper.
 # An answer the virtual key changed after signing it (`--tamper-file`),
 # refused by the signature and, without the credential's key, by the
-# recipient, with no PIN cached.
+# recipient, with no PIN cached. An unrelated classic file can be read with
+# a plugin identity first, with no agent in the environment.
 {
   pkgs,
   package,
@@ -271,6 +272,10 @@ pkgs.testers.runNixOSTest {
         alice_ok("echo for-both-by-rage | rage -e -i ~/id.txt -r $(age-keygen -y ~/native.key) -o ~/rekey.age")
         assert alice_ok("age -d -i ~/native.key ~/rekey.age").strip() == "for-both-by-rage"
         alice_ok("age-keygen -o ~/classic.key 2>/dev/null")
+        alice_ok("echo classic | age -r $(age-keygen -y ~/classic.key) -o ~/classic.age")
+        for client in ("age", "rage"):
+            no_agent = "env -u SKAGENT_INSTANCE -u XDG_RUNTIME_DIR -u SSH_AUTH_SOCK"
+            assert alice_ok(f"{no_agent} {client} -d -i ~/id.txt -i ~/classic.key ~/classic.age").strip() == "classic"
         status, out = alice("echo no | age -e -i ~/id.txt -r $(age-keygen -y ~/classic.key) -o ~/mixed.age")
         assert status != 0 and "can't mix post-quantum and classic" in out, out
         status, out = alice("echo no | rage -e -i ~/id.txt -r $(age-keygen -y ~/classic.key) -o ~/mixed.age")
@@ -358,7 +363,7 @@ pkgs.testers.runNixOSTest {
         status, out = decrypt("age", "~/other.age")
         assert status != 0 and "for-someone-else" not in out, out
         expect(before, 0, 1, "a file for another recipient")
-        assert "matched=false" in journal("skagent")
+        assert any("no matching stanza" in line and "matched=false" in line for line in journal("skagent").splitlines())
 
     with subtest("stanzas of two files in one request give one file key, for one touch"):
         # What a client would send that wanted two files for one touch: the
