@@ -516,6 +516,7 @@ be done ("Couldn't log in to **github.com**").
 | new identity | Create **a new age identity** | `[skagent age new]` as run |
 | finishing an identity (`create` with `finish`) | Finish **the age identity** Desk 5C NFC holds | "It was made before. This touch reads its recipient." |
 | new derived SSH key (`create-ssh-key`) | Create **a new SSH key** | `[skagent ssh new] --comment='work laptop'`, as run |
+| new resident SSH key (`create-ssh-key`, `On-device ssh:work` with the sk algorithm) | Create **a new SSH key** | `[skagent ssh new] --type ed25519-sk --application ssh:work`, as run |
 | unlocking (`unlock`) | Unlock **work laptop** | `[skagent ssh unlock] 'work laptop'`, as run |
 | loading keys | Load keys from **Desk 5C NFC** | "into skagent" |
 | anything else | Sign *an unknown request* | "skagent can't tell what this signature is for" |

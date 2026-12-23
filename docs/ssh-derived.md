@@ -246,9 +246,10 @@ One per security key:
   confirming touches;
 - a random 16-byte user id, so creating one never replaces one.
 
-`skagent ssh new` creates it when the security key has none, saying so in the
-prompt (one more touch); nothing else creates one, and there is never a
-second. No command deletes it (`ykman fido credentials delete` does).
+`skagent ssh new --create-credential` creates it when the security key has
+none, saying so in the prompt (one more touch). `--type ed25519-sk` neither
+creates nor uses this credential: each such key has its own `ssh:` application.
+No skagent command deletes it (`ykman fido credentials delete` does).
 Deleting it, resetting the FIDO application or blocking the PIN loses every
 derived key; nothing is lost but access, and the servers get new keys. Its
 public key is remembered from its creation.
