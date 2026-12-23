@@ -626,7 +626,7 @@ pkgs.testers.runNixOSTest {
         closed()
 
     with subtest("Escape closes previews, also with a simulated queue or an optional step"):
-        for preview in ["pair", "pair-unnamed", "queue", "pin"]:
+        for preview in ["pair", "pair-unnamed", "queue", "pin-via-hops-details", "pin"]:
             unit_name = "preview-" + preview
             ordinary = " --ordinary-window" if preview == "pin" else ""
             machine.succeed(
@@ -635,12 +635,22 @@ pkgs.testers.runNixOSTest {
                 f" ${pinentry}/bin/skagent-pinentry --renderer cpu --preview {preview}{ordinary}"
             )
             wait_for(lambda: "shown seq=1" in journal(unit_name))
-            if ordinary:
-                assert "opening an ordinary window" in journal(unit_name), journal(unit_name)
-                wait_for(lambda: "has the keyboard" in journal(unit_name))
+            if preview == "pin-via-hops-details":
+                settle()
+                screenshot("details-top")
+                # Sway maps button5 to a downward scroll. At the end the
+                # final row must sit above the fade, not underneath it.
+                scroll = "; ".join(["seat seat0 cursor set 245 200"] + ["seat seat0 cursor press button5"] * 20)
+                on_display(f"${pkgs.sway-unwrapped}/bin/swaymsg -s ${runtime}/sway-ipc.*.sock {shlex.quote(scroll)}")
+                settle()
+                screenshot("details-bottom")
+            # wtype supplies the only keyboard on this seat.
             type_keys("-k Escape")
             closed()
             finished(unit_name)
+            if ordinary:
+                assert "opening an ordinary window" in journal(unit_name), journal(unit_name)
+                assert "has the keyboard" in journal(unit_name), journal(unit_name)
 
     with subtest("GPU-required preview returns failure without a GPU"):
         status, diagnostic = alice(
