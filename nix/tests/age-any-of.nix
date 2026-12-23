@@ -295,11 +295,11 @@ pkgs.testers.runNixOSTest {
             if key == "backup":
                 unplug(key)
                 plug_in(other)
-                assert "Found 1 age identity" in alice_ok(f"{prefix} skagent load")
+                assert json.loads(alice_ok(f"{prefix} skagent load --json"))["age_identities"] == 1
                 unplug(other)
                 plug_in(key)
             before = touches(key)
-            assert "Found 1 age identity" in alice_ok(f"{prefix} skagent load")
+            assert json.loads(alice_ok(f"{prefix} skagent load --json"))["age_identities"] == 1
             assert not alice_ok(f"{prefix} skagent age list 2>/dev/null").strip()
             assert touches(key) == before
             status, out, given = touched_as_asked(f"{prefix} age -d -i ~/{key}.txt -o ~/{unit}.out ~/both.age")

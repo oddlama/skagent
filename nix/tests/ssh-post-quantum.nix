@@ -474,7 +474,7 @@ pkgs.testers.runNixOSTest {
             status, out = touching(restore, 1)
             assert status != 0 and "derives another key than the line's" in journal("skagent-fresh"), out
             assert "ssh-mldsa87-p384" not in listed()
-            assert "Added 1 derived SSH key" in alice_ok("skagent load")
+            assert json.loads(alice_ok("skagent load --json"))["derived_keys"] == 1
             restored = restored_keys()
             assert set(restored) == {spare} and restored[spare]["unchecked"]
             spare_touches = journal("spare").count("touch requested")
