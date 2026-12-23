@@ -32,16 +32,9 @@ async fn direct_and_group_signals_end_a_running_command() -> Result<()> {
         ] {
             let mut child = Command::new(env!("CARGO_BIN_EXE_skagent"))
                 .env("XDG_RUNTIME_DIR", root.path())
-                .args([
-                    "batch",
-                    "--instance",
-                    "test",
-                    "--",
-                    "sh",
-                    "-c",
-                    "printf x; exec sleep 15",
-                ])
+                .args(["batch", "--instance", "test", "--", "cat"])
                 .process_group(0)
+                .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
                 .kill_on_drop(true)
                 .spawn()?;
@@ -51,6 +44,11 @@ async fn direct_and_group_signals_end_a_running_command() -> Result<()> {
                 ensure!(length <= skagent_control::MAX_REQUEST);
                 stream.read_exact(&mut vec![0; length]).await?;
                 stream.write_all(&frame).await?;
+                // The actual command must have exec'd and be reading before
+                // signalling. Keep stdin alive across wait(), which would
+                // otherwise close it and give the command an ordinary EOF.
+                let mut input = child.stdin.take().context("missing input")?;
+                input.write_all(b"x\n").await?;
                 ensure!(
                     child
                         .stdout
@@ -74,7 +72,7 @@ async fn direct_and_group_signals_end_a_running_command() -> Result<()> {
                 anyhow::Ok(())
             })
             .await
-            .context("waiting for command cancellation")??;
+            .with_context(|| format!("waiting for {signal:?} cancellation, group: {group}"))??;
         }
     }
     Ok(())
