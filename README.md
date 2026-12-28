@@ -5,7 +5,7 @@ Use a resident SSH key without keeping a stub file, or derive post-quantum
 SSH keys for different services and machines. The popup tells you who's
 asking, what you'll sign or decrypt, and what else a touch would allow.
 
-![Light and dark skagent prompts for loading keys, approving a signature, waiting for a key and starting a decryption batch](https://github.com/user-attachments/assets/e3f2f7d2-4904-4641-b579-dbdb10b00c0a)
+![Light and dark skagent prompts for loading keys, approving a signature, waiting for a key and starting a decryption batch](https://github.com/user-attachments/assets/743fb518-faf0-4171-a93f-45123a11852e)
 
 [Installation](USAGE.md#-installation) · [User guide](USAGE.md) · [Reference](docs/reference.md) · [Recovery](docs/reference.md#recovery-checklist) · [Security](#security)
 
