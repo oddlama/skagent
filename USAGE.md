@@ -103,7 +103,17 @@ Only derived keys have unlock, machine and algorithm choices:
 └
 ```
 
-It ends with the key's line for `authorized_keys` (or the identity's
+**Portable doesn't mean discoverable.** Your security key holds a shared
+credential, not the random ID of each derived key. Save the complete public
+line as `key.pub`, including its `skagent:` comment. On another machine,
+use the same security key and `skagent ssh recover "$(cat key.pub)"`.
+
+With read/write access to `/dev/tpmrm0`, the wizard also offers
+[per-host keys](#a-key-for-this-machine) that need this machine's TPM.
+If skagent can verify Secure Boot is on, you can also require the current
+Secure Boot measurements. Run `skagent ssh check-host` to check both.
+
+The wizard ends with the key's line for `authorized_keys` (or the identity's
 recipient), where it goes and how to try it, and the command that makes the
 same without questions, for scripts and next time. Your first derived SSH key
 creates the credential such keys come from on the security key; after that,

@@ -27,7 +27,8 @@
 # a portable one going on, the key back after `tpm2_pcrreset`; an agent
 # without the override makes no `host` key with missing EFI data, and `skagent
 # new` (driven by `pty-keys`) warns and goes back for both modes (a synthetic
-# EFI variable for the wizard only). `skagent ssh check-host` reads local
+# EFI variable for the wizard only), explains denied access when the device
+# exists, and names the hardware needed for recovery. `skagent ssh check-host` reads local
 # observations and compares `ssh.toml` without the agent.
 {
   pkgs,
@@ -238,6 +239,7 @@ pkgs.testers.runNixOSTest {
         status, out = touching(here, "skagent ssh new --host-secure-boot --create-credential --comment here", 2)
         assert status == 0 and out.startswith("warning: This key needs this TPM"), out
         assert "complete public key line" in out and "second authorized machine" in out, out
+        assert "this TPM and the same Secure Boot state" in out and "recover elsewhere" not in out, out
         line = next(printed for printed in out.splitlines() if re.fullmatch(rf"{host_touch} here", printed))
         assert counts(here) == (before[0] + 1, before[1] + 2), (before, counts(here))
         alice_ok(here, f"echo {shlex.quote(line)} > ~/host.pub")
@@ -383,8 +385,10 @@ pkgs.testers.runNixOSTest {
         keys = " ".join(shlex.quote(part) for answer in answers for part in answer)
         status, out = touching(here, f"pty-keys {keys} -- skagent new", 1)
         assert status == 0, out
-        assert "can't verify Secure Boot" in out and "Only this machine, however it boots" in out, out
-        assert "Only this machine, in its current Secure Boot state" not in out, out
+        assert "can't verify Secure Boot" in out and "Only this machine: TPM in any boot state" in out, out
+        assert "Only this machine: TPM and current Secure Boot state" not in out, out
+        assert "Portable: any machine with this security key and the saved public key line" in out, out
+        assert "Recovery needs this security key and this TPM, in any boot state" in out, out
         # Warned each time it was chosen, the first time gone back from.
         assert out.count("This key isn't bound to this machine's Secure Boot state") == 2, out
         assert "--host-any-boot" in out and "second authorized machine" in out, out
@@ -407,7 +411,8 @@ pkgs.testers.runNixOSTest {
             f" /run/current-system/sw/bin/pty-keys {keys.replace('wizard-any-boot', 'wizard-bound')}"
             " -- /run/current-system/sw/bin/skagent new"
         )
-        assert "Only this machine, in its current Secure Boot state" in out, out
+        assert "Only this machine: TPM and current Secure Boot state" in out, out
+        assert "this TPM and the same Secure Boot state" in out, out
         assert out.count("This key needs this TPM") == 2 and "permanently" in out, out
         assert "--host-secure-boot" in out and "second authorized machine" in out, out
         assert re.search(rf"{host_touch} wizard-bound", alice_ok(here, "skagent ssh list")), out
@@ -430,6 +435,12 @@ pkgs.testers.runNixOSTest {
     with subtest("without access to the TPM no per-host key is made, before the PIN is asked"):
         here.succeed("chmod 0600 /dev/tpmrm0")
         before = counts(here)
+        cancel = [*answers[:2], ("Which kind of SSH key?", "\\x03")]
+        keys = " ".join(shlex.quote(part) for answer in cancel for part in answer)
+        status, out = alice(here, f"pty-keys {keys} -- skagent new")
+        assert status != 0 and "Nothing was made" in out and "Which machines" not in out, out
+        assert "read/write access to /dev/tpmrm0. Permission denied" in out, out
+        assert "tss group" in out and "skagent ssh check-host" in out, out
         status, out = alice(here, "skagent ssh new --host-secure-boot")
         assert status != 0 and "refused; its log says why" in out, out
         assert counts(here) == before, (before, counts(here))

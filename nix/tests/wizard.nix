@@ -11,6 +11,7 @@
 # `skagent new` on a terminal, driven by `pty-keys.py` (pexpect: waits for a
 # question's text, types its keys): nothing asked without a terminal; the
 # first derived SSH key creating the credential without a question, with the
+# missing TPM explained, the public line needed on another machine, the
 # equivalent command and no color with `NO_COLOR`; the next from that
 # credential with one touch; another security key without it named, stopped
 # with nothing made and created only when chosen (the PIN twice); the named
@@ -155,6 +156,7 @@ pkgs.testers.runNixOSTest {
         assert status == 0, (out, journal("skagent"))
         assert when not in out and kind not in out and "Which machines" not in out, out
         assert "ssh export" not in out and "verify-required" in out, out
+        assert "skagent load" in out and "not discoverable" not in out, out
         assert "skagent ssh new --type ed25519-sk --application ssh:work" in out, out
         match = re.search(r"sk-ssh-ed25519@openssh.com AAAA\S+ ssh:work", out)
         assert match, out
@@ -191,8 +193,11 @@ pkgs.testers.runNixOSTest {
         assert status == 0, out
         assert "For all three types, this machine derives the private key in memory" in out, out
         assert "The first derived SSH key takes one extra touch" in out, out
-        # No TPM here: no question about one.
-        assert "which you can't open" in out and "Which machines" not in out, out
+        assert "a shared credential, not a list of derived keys" in out, out
+        assert "Portable: any machine with this security key and the saved public key line" in out, out
+        assert "No device found at /dev/tpmrm0" in out and "Which machines" not in out, out
+        assert "skagent ssh check-host" in out and "Permission denied" not in out, out
+        assert "Portable, not discoverable" in out and 'skagent ssh recover "$(cat key.pub)"' in out, out
         assert "The same without questions: skagent ssh new --type mldsa44-ed25519 --create-credential --comment=first" in out, out
         assert "ssh-copy-id" in out and "ssh export" in out and "PubkeyAcceptedAlgorithms=ssh-mldsa44-ed25519" in out, out
         line = re.search(r"ssh-mldsa44-ed25519 AAAA\S+ skagent:v1:portable:touch:mldsa44-ed25519:[0-9a-f]{32} first", out)
@@ -223,7 +228,9 @@ pkgs.testers.runNixOSTest {
         assert named, out
         command = named.group(1)
         assert command == "skagent ssh new --instance default --type ed25519 --comment=-prod", command
+        assert "skagent --instance default ssh check-host" in out, out
         assert "skagent --instance default ssh export backup.json" in out, out
+        assert 'skagent --instance default ssh recover "$(cat key.pub)"' in out, out
         assert "skagent/default/ssh.sock" in out, out
         status, saved = alice("SKAGENT_INSTANCE=absent skagent --instance default ssh export backup.json")
         assert status == 0 and "-prod" in alice("cat backup.json")[1], saved
@@ -235,6 +242,7 @@ pkgs.testers.runNixOSTest {
         machine.wait_for_file("/home/alice/job.status", timeout=60)
         again = machine.succeed("cat /home/alice/job.out")
         assert machine.succeed("cat /home/alice/job.status").strip() == "0", again
+        assert "Portable, not discoverable" in again and 'skagent --instance default ssh recover "$(cat key.pub)"' in again, again
         assert re.search(r"ssh-ed25519 AAAA\S+ skagent:v1:portable:touch:[0-9a-f]{32} -prod", again), again
 
     with subtest("a key whose line can't be written says that it was made"):

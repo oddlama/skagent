@@ -179,8 +179,10 @@ pub enum SshType {
 pub enum SshCommand {
     /// Create an SSH key and print its public line. With --type ed25519-sk
     /// the security key stores the private key and signs on-device. All other
-    /// types are derived and used on this machine: keep the complete line
-    /// for recovery. The agent asks for the PIN and the key needs a touch.
+    /// types are derived and used on this machine. The security key can't
+    /// list derived keys. Keep the complete public line, including the
+    /// skagent: comment, for recovery. The agent asks for the PIN and the
+    /// key needs a touch.
     New {
         /// A comment after a derived key's descriptor. For ed25519-sk use --application.
         #[arg(long)]

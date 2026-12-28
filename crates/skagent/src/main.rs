@@ -239,7 +239,7 @@ fn derive_new(
     writeln!(
         io::stderr(),
         "{}\n{}\n{}",
-        skagent::wizard::enrollment(named),
+        skagent::wizard::enrollment(key.mode, named),
         key.mode.backup_advice(),
         skagent::wizard::trial(key.key_type, named)
     )

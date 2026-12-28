@@ -9,7 +9,9 @@ use skagent::cli::{Cli, Command, SshCommand};
 use skagent::derived::control::NewKey;
 use skagent::derived::descriptor::{Mode, Policy};
 use skagent::listing::{AgeIdentity, DerivedKey, Keys, Listing, SecurityKey};
-use skagent::wizard::{age_command, first_ssh_key, knows_age_identity, shell_word, ssh_command};
+use skagent::wizard::{
+    age_command, enrollment, first_ssh_key, knows_age_identity, shell_word, ssh_command,
+};
 use skagent_core::seed::KeyType;
 
 fn derived() -> DerivedKey {
@@ -69,6 +71,22 @@ fn per_host_choices_are_named_and_exclusive() -> Result<()> {
         ])
         .is_err()
     );
+    Ok(())
+}
+
+/// A saved line recovers a portable key elsewhere, never a per-host one.
+#[test]
+fn recovery_advice_names_the_inputs_and_the_instance() -> Result<()> {
+    for mode in Mode::ALL {
+        let advice = enrollment(mode, Some("work"));
+        ensure!(advice.contains("complete public key line as key.pub"));
+        ensure!(advice.contains("skagent: comment holds a random ID"));
+        ensure!(advice.contains(r#"skagent --instance work ssh recover "$(cat key.pub)""#));
+        ensure!(advice.contains("skagent --instance work ssh export backup.json"));
+        ensure!(advice.contains("recover elsewhere") == (mode == Mode::Portable));
+        ensure!(advice.contains("this TPM") == mode.per_host());
+        ensure!(advice.contains("same Secure Boot state") == (mode == Mode::Host));
+    }
     Ok(())
 }
 

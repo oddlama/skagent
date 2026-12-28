@@ -305,7 +305,7 @@ fn new_ssh_key(
     socket: &Path,
     named: Option<&str>,
 ) -> Result<()> {
-    let mut key = ssh_key_questions()?;
+    let mut key = ssh_key_questions(named)?;
     let listing = runtime
         .block_on(crate::client::list(socket))
         .context("asking the agent which keys it knows")?;
@@ -351,7 +351,7 @@ fn new_ssh_key(
         "The same without questions: {}",
         ssh_command(&key, named)
     ))?;
-    cliclack::log::remark(enrollment(named))?;
+    cliclack::log::remark(enrollment(key.mode, named))?;
     cliclack::log::remark(key.mode.backup_advice())?;
     cliclack::outro(trial(key.key_type, named))?;
     writeln!(io::stdout(), "{line}").with_context(|| format!(
@@ -375,14 +375,23 @@ pub fn client_command(named: Option<&str>) -> String {
     command
 }
 
-/// How to enroll a single key without unintentionally authorizing weaker ones.
+/// What to register and what it takes to recover this derived key.
 #[must_use]
-pub fn enrollment(named: Option<&str>) -> String {
+pub fn enrollment(mode: Mode, named: Option<&str>) -> String {
     let client = client_command(named);
+    let recover = match mode {
+        Mode::Portable => {
+            "Portable, not discoverable. To recover elsewhere with this security key:"
+        }
+        Mode::Host => "Recovery needs this security key, this TPM and the same Secure Boot state:",
+        Mode::HostAnyBoot => "Recovery needs this security key and this TPM, in any boot state:",
+    };
     format!(
-        "Register just this line. Bare `ssh-copy-id` can install all keys from `ssh-add -L`. \
-    Save the complete public key line with its recovery comment off-host. \
-    `{client} ssh export backup.json` saves all derived lines for `{client} ssh recover`."
+        "Register just this key. Bare `ssh-copy-id` can copy all of `ssh-add -L`.\n\
+         Save the complete public key line as key.pub and keep a copy off-host.\n\
+         The skagent: comment holds a random ID that the security key doesn't store.\n\
+         {recover}\n  {client} ssh recover \"$(cat key.pub)\"\n\
+         Back up all derived public lines: `{client} ssh export backup.json`"
     )
 }
 
@@ -405,13 +414,16 @@ pub fn trial(kind: KeyType, named: Option<&str>) -> String {
 /// Test the enrolled key without falling back to a host-derived key.
 #[must_use]
 pub fn resident_trial(named: Option<&str>) -> String {
-    trial_for("sk-ssh-ed25519@openssh.com", named)
+    format!(
+        "Save the line as key.pub. {}",
+        trial_for("sk-ssh-ed25519@openssh.com", named)
+    )
 }
 
 fn trial_for(algorithm: &str, named: Option<&str>) -> String {
     let name = named.unwrap_or("default");
     format!(
-        "Save the line as key.pub. Test in another terminal and check the accepted fingerprint: \
+        "Test in another terminal and check the accepted fingerprint: \
         ssh -v -S none -o IdentityAgent=\"$XDG_RUNTIME_DIR/skagent/{name}/ssh.sock\" \
         -o IdentitiesOnly=yes -o PreferredAuthentications=publickey \
         -o PubkeyAcceptedAlgorithms={algorithm} -i key.pub user@host"
@@ -420,39 +432,49 @@ fn trial_for(algorithm: &str, named: Option<&str>) -> String {
 
 /// Portable comes first. A per-host key always takes a separate choice of
 /// boot policy and a chance to reconsider its cost before creation.
-fn ask_mode() -> Result<Mode> {
-    if !skagent_tpm::usable() {
-        cliclack::log::remark(
-            "It works on any machine you plug the security key into.\n\
-             Binding it here needs the TPM (/dev/tpmrm0), which you can't open.",
-        )?;
+fn ask_mode(named: Option<&str>) -> Result<Mode> {
+    const PORTABLE: &str =
+        "Portable: any machine with this security key and the saved public key line";
+    if let Err(error) = skagent_tpm::device_access() {
+        let device = skagent_tpm::DEFAULT_DEVICE;
+        let reason = match error.kind() {
+            io::ErrorKind::NotFound => {
+                format!("Per-host keys need a TPM. No device found at {device}.")
+            }
+            io::ErrorKind::PermissionDenied => format!(
+                "Per-host keys need read/write access to {device}. Permission denied.\n\
+                 On NixOS, check security.tpm2.enable and membership in the tss group."
+            ),
+            _ => format!("Can't check TPM access for per-host keys at {device}: {error}"),
+        };
+        cliclack::log::remark(format!(
+            "{PORTABLE}\n{reason}\nCheck TPM access and Secure Boot: `{} ssh check-host`",
+            client_command(named)
+        ))?;
         return Ok(Mode::Portable);
     }
     let secure_boot = skagent_tpm::secure_boot().require_enabled();
     if let Err(reason) = secure_boot {
         cliclack::log::remark(format!(
-            "{reason}. A key bound to the current Secure Boot state isn't available."
+            "{reason}.\nA key bound to the current Secure Boot state isn't available."
         ))?;
     }
     loop {
-        let question = cliclack::select("Which machines can use it?").item(
-            Mode::Portable,
-            "Any machine you plug the security key into",
-            "",
-        );
+        let question =
+            cliclack::select("Which machines can use it?").item(Mode::Portable, PORTABLE, "");
         let question = if secure_boot.is_ok() {
             question.item(
                 Mode::Host,
-                "Only this machine, in its current Secure Boot state",
-                "a Secure Boot update can cost you access",
+                "Only this machine: TPM and current Secure Boot state",
+                "updates risk lockout",
             )
         } else {
             question
         };
         let mode = ask(question.item(
             Mode::HostAnyBoot,
-            "Only this machine, however it boots",
-            "another operating system can use its TPM too",
+            "Only this machine: TPM in any boot state",
+            "another OS can use it too",
         ))?;
         let Some(warning) = mode.creation_warning() else {
             return Ok(mode);
@@ -471,7 +493,7 @@ fn ask_mode() -> Result<Mode> {
 /// machines, its type, its name. What changes daily use most comes first;
 /// the most technical, with a safe default, last. Creating the credential
 /// is for the caller to decide.
-fn ssh_key_questions() -> Result<NewKey> {
+fn ssh_key_questions(named: Option<&str>) -> Result<NewKey> {
     cliclack::log::remark(
         "By default, unlocking skips touches only for SSH logins from this machine.\n\
          The unlock ends on screen lock, sleep or timeout.",
@@ -492,7 +514,10 @@ fn ssh_key_questions() -> Result<NewKey> {
             "Once to unlock logins even after you unplug the security key",
             "",
         ))?;
-    let mode = ask_mode()?;
+    cliclack::log::remark(
+        "Your security key stores a shared credential, not a list of derived keys.",
+    )?;
+    let mode = ask_mode(named)?;
     cliclack::log::remark(
         "For all three types, this machine derives the private key in memory\n\
          and signs with it. Your security key authorizes the derivation.",

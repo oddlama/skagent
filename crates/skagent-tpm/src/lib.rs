@@ -705,22 +705,33 @@ pub fn ensure_debug_off() -> Result<()> {
     Ok(())
 }
 
-/// Whether this process may open the TPM at [`DEFAULT_DEVICE`]: whether
-/// there is one, and the user is allowed to. For offering per-host keys;
-/// asking the TPM still checks everything again.
+/// Whether this process may open the TPM at [`DEFAULT_DEVICE`].
 #[must_use]
 pub fn usable() -> bool {
-    check_access(Path::new(DEFAULT_DEVICE)).is_ok()
+    device_access().is_ok()
+}
+
+/// Check permissions without opening the TPM. Asking it checks again.
+///
+/// # Errors
+/// Returns the OS error so the wizard can distinguish a missing device
+/// from a user without permission to use it.
+pub fn device_access() -> std::io::Result<()> {
+    read_write_access(Path::new(DEFAULT_DEVICE))
+}
+
+fn read_write_access(path: &Path) -> std::io::Result<()> {
+    rustix::fs::access(
+        path,
+        rustix::fs::Access::READ_OK | rustix::fs::Access::WRITE_OK,
+    )
+    .map_err(Into::into)
 }
 
 /// Fails with what the user can do if `path` can't be opened for reading
 /// and writing.
 fn check_access(path: &Path) -> Result<()> {
-    rustix::fs::access(
-        path,
-        rustix::fs::Access::READ_OK | rustix::fs::Access::WRITE_OK,
-    )
-    .with_context(|| {
+    read_write_access(path).with_context(|| {
         format!(
             "can't open the TPM at {} (it has to exist, and the user be allowed to open it: \
                  on NixOS, security.tpm2.enable and the tss group)",
