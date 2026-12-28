@@ -75,6 +75,7 @@ pkgs.testers.runNixOSTest {
     import shlex
     import time
 
+    ${common.events}
     def alice(command: str) -> tuple[int, str]:
         return machine.execute(f"su - alice -c {shlex.quote('export ${environment}; ' + command)} 2>&1")
 
@@ -110,8 +111,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed(f"su - alice -c {shlex.quote(script)} >/dev/null 2>&1 &")
 
     def finished() -> tuple[int, str]:
-        machine.wait_for_file("/home/alice/status")
-        status = int(machine.succeed("cat /home/alice/status").strip())
+        status = read_status(machine, "/home/alice/status")
         return status, machine.succeed("cat /home/alice/out")
 
     def touching(command: str, count: int) -> tuple[int, str]:
@@ -119,7 +119,7 @@ pkgs.testers.runNixOSTest {
         background(command)
         for _ in range(count):
             touch()
-            machine.wait_until_fails("test -e ${touchFile}", timeout=30)
+            wait_touch(machine, "${touchFile}")
         return finished()
 
     def decrypt(client: str, file: str, identity: str = "-i ~/id.txt") -> tuple[int, str]:
@@ -170,7 +170,7 @@ pkgs.testers.runNixOSTest {
         while machine.execute("test -e /home/alice/status")[0] != 0:
             if touches() - before > given:
                 touch()
-                machine.wait_until_fails("test -e ${touchFile}", timeout=30)
+                wait_touch(machine, "${touchFile}")
                 given += 1
         status, out = finished()
         return status, out, given

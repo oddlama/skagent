@@ -132,6 +132,7 @@ pkgs.testers.runNixOSTest {
     import shlex
     from collections.abc import Callable
 
+    ${common.events}
     def alice(command: str) -> tuple[int, str]:
         return machine.execute(f"su - alice -c {shlex.quote('export ${environment}; ' + command)} 2>&1")
 
@@ -164,7 +165,7 @@ pkgs.testers.runNixOSTest {
         """Touches the key `count` times, each once it took the one before."""
         for _ in range(count):
             touch()
-            machine.wait_until_fails("test -e ${touchFile}", timeout=30)
+            wait_touch(machine, "${touchFile}")
 
     def background(command: str) -> None:
         """Runs `command` as alice without waiting: its output goes to ~/out, its exit status to ~/status."""
@@ -173,8 +174,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed(f"su - alice -c {shlex.quote(script)} >/dev/null 2>&1 &")
 
     def finished() -> tuple[int, str]:
-        machine.wait_for_file("/home/alice/status")
-        status = int(machine.succeed("cat /home/alice/status").strip())
+        status = read_status(machine, "/home/alice/status")
         return status, machine.succeed("cat /home/alice/out")
 
     def decrypted(out: str) -> list[str]:

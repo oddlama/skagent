@@ -91,6 +91,7 @@ pkgs.testers.runNixOSTest {
     import re
     import shlex
 
+    ${common.events}
     def alice(command: str) -> tuple[int, str]:
         return machine.execute(f"su - alice -c {shlex.quote('export ${environment}; ' + command)} 2>&1")
 
@@ -122,7 +123,7 @@ pkgs.testers.runNixOSTest {
     def touched() -> None:
         """Touches the key once it asks, and waits until it took the touch."""
         touch()
-        machine.wait_until_fails("test -e ${touchFile}", timeout=30)
+        wait_touch(machine, "${touchFile}")
 
     def background(command: str) -> None:
         """Runs `command` as alice without waiting: its output goes to ~/job.out, its exit status to ~/job.status."""
@@ -131,8 +132,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed(f"su - alice -c {shlex.quote(script)} >/dev/null 2>&1 &")
 
     def finished() -> tuple[int, str]:
-        machine.wait_for_file("/home/alice/job.status")
-        status = int(machine.succeed("cat /home/alice/job.status").strip())
+        status = read_status(machine, "/home/alice/job.status")
         return status, machine.succeed("cat /home/alice/job.out")
 
     def touching(command: str, count: int) -> tuple[int, str]:

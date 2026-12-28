@@ -16,6 +16,7 @@ status is the command's.
 import codecs
 import os
 import sys
+import termios
 import time
 
 import pexpect
@@ -43,8 +44,13 @@ for text, keys in zip(pairs[0::2], pairs[1::2]):
             if os.path.exists(hold_file):
                 break
             time.sleep(0.1)
-    # Until the command reads keys in raw mode.
-    time.sleep(0.5)
+    # The question is drawn before console switches the tty to raw mode.
+    # Wait for the switch itself; an early Ctrl-C kills the wizard instead.
+    deadline = time.monotonic() + child.timeout
+    while termios.tcgetattr(child.child_fd)[3] & termios.ICANON:
+        if time.monotonic() >= deadline:
+            sys.exit(f"terminal not in raw mode after {text}")
+        time.sleep(0.01)
     child.send(codecs.decode(keys, "unicode_escape"))
 child.expect(pexpect.EOF)
 child.close()

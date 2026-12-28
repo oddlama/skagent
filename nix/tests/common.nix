@@ -1,6 +1,19 @@
 # Helpers shared by the VM tests.
 { pkgs }:
 {
+  # The driver's wait_for_file/retry checks once per second. These two
+  # handshakes happen dozens of times per suite. Wait inside the guest in
+  # one round trip, preserving the deadlines and waiting for a written exit
+  # code, not just the shell having opened its output file. Insert after
+  # the test script's imports (including shlex).
+  events = ''
+    def wait_touch(vm: BaseMachine, path: str) -> None:
+        vm.succeed(f"""timeout 30 sh -c 'while test -e "$1"; do sleep 0.05; done' sh {shlex.quote(path)}""")
+
+    def read_status(vm: BaseMachine, path: str, seconds: int = 900) -> int:
+        return int(vm.succeed(f"""timeout {seconds} sh -c 'until test -s "$1"; do sleep 0.05; done; cat "$1"' sh {shlex.quote(path)}"""))
+  '';
+
   # Writes OpenSSH sk stub key files without a device.
   makeSkStub = pkgs.writers.writePython3Bin "make-sk-stub" { } (builtins.readFile ./make-sk-stub.py);
 

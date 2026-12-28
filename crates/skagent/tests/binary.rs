@@ -11,6 +11,37 @@ use anyhow::{Context as _, Result, bail, ensure};
 /// How long a refusing `skagent serve` may take to exit.
 const EXIT_WITHIN: Duration = Duration::from_secs(10);
 
+/// Invalid combinations must fail before looking for a socket. A missing
+/// agent isn't a successful negative test: check the diagnostic as well.
+#[test]
+fn enrollment_options_are_rejected_before_contacting_the_agent() -> Result<()> {
+    for (kind, option, diagnostic) in [
+        ("ed25519-sk", "--policy unlocked", "use --application"),
+        ("ed25519-sk", "--host-secure-boot", "use --application"),
+        ("ed25519-sk", "--host-any-boot", "use --application"),
+        ("ed25519-sk", "--create-credential", "use --application"),
+        ("ed25519-sk", "--comment work", "use --application"),
+        (
+            "ed25519",
+            "--application ssh:work",
+            "--application requires",
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_skagent"))
+            .env_clear()
+            .args(["ssh", "new", "--type", kind])
+            .args(option.split_ascii_whitespace())
+            .output()
+            .context("testing ssh new options")?;
+        let message = String::from_utf8_lossy(&output.stderr);
+        ensure!(
+            !output.status.success() && output.stdout.is_empty() && message.contains(diagnostic),
+            "{kind} {option}: {message}"
+        );
+    }
+    Ok(())
+}
+
 /// libfido2 writes every message to and from the security key to stderr
 /// while `FIDO_DEBUG` is set, past the log redaction: the agent won't start.
 #[test]

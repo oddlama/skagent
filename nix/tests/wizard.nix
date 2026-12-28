@@ -67,6 +67,7 @@ pkgs.testers.runNixOSTest {
     import re
     import shlex
 
+    ${common.events}
     def alice(command: str) -> tuple[int, str]:
         return machine.execute(f"su - alice -c {shlex.quote('export ${environment}; ' + command)} 2>&1")
 
@@ -87,7 +88,7 @@ pkgs.testers.runNixOSTest {
     def touched() -> None:
         """Touches the key once it asks, and waits until it took the touch."""
         machine.succeed("touch ${touchFile}")
-        machine.wait_until_fails("test -e ${touchFile}", timeout=30)
+        wait_touch(machine, "${touchFile}")
 
     def start_wizard(answers: list[tuple[str, str]], color: bool = False, hold: str = "", command: str = "skagent new") -> None:
         """Starts `command`, skagent new, on a terminal of its own, typing each answer once its text shows; the answer to `hold` waits for ~/hold."""
@@ -103,8 +104,7 @@ pkgs.testers.runNixOSTest {
         start_wizard(answers, color)
         for _ in range(count):
             touched()
-        machine.wait_for_file("/home/alice/job.status", timeout=120)
-        return int(machine.succeed("cat /home/alice/job.status").strip()), machine.succeed("cat /home/alice/job.out")
+        return read_status(machine, "/home/alice/job.status", 120), machine.succeed("cat /home/alice/job.out")
 
     def start_key(unit: str, name: str, *extra: str) -> None:
         machine.succeed(
@@ -147,10 +147,10 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a hardware-backed SSH key signs on the device, with no derivation choices"):
         before = (prompts(), touches())
-        for option in ["--policy unlocked", "--host-secure-boot", "--host-any-boot", "--create-credential", "--comment work"]:
-            status, out = alice(f"skagent ssh new --type ed25519-sk {option}")
-            assert status != 0 and "use --application" in out, out
-        assert alice("skagent ssh new --type ed25519 --application ssh:work")[0] != 0
+        # The full option matrix is in tests/binary.rs. Here verify that a
+        # refusal with a running agent reaches neither prompt nor hardware.
+        status, out = alice("skagent ssh new --type ed25519-sk --create-credential")
+        assert status != 0 and "use --application" in out, out
         assert (prompts(), touches()) == before
         status, out = wizard([(what, f"{down}\\r"), ("Name on the security key", "ssh:work\\r")], 1)
         assert status == 0, (out, journal("skagent"))
@@ -221,9 +221,9 @@ pkgs.testers.runNixOSTest {
             command="sh -c 'SKAGENT_INSTANCE=absent skagent new --instance default'",
         )
         touched()
-        machine.wait_for_file("/home/alice/job.status", timeout=60)
+        status = read_status(machine, "/home/alice/job.status", 60)
         out = machine.succeed("cat /home/alice/job.out")
-        assert machine.succeed("cat /home/alice/job.status").strip() == "0", out
+        assert status == 0, out
         named = re.search(r"The same without questions: (.*?)\r?\n", out)
         assert named, out
         command = named.group(1)
@@ -239,9 +239,9 @@ pkgs.testers.runNixOSTest {
         script = f"export ${environment} SKAGENT_INSTANCE=absent; {command} > ~/job.out 2>&1; echo $? > ~/job.status"
         machine.succeed(f"su - alice -c {shlex.quote(script)} >/dev/null 2>&1 &")
         touched()
-        machine.wait_for_file("/home/alice/job.status", timeout=60)
+        status = read_status(machine, "/home/alice/job.status", 60)
         again = machine.succeed("cat /home/alice/job.out")
-        assert machine.succeed("cat /home/alice/job.status").strip() == "0", again
+        assert status == 0, again
         assert "Portable, not discoverable" in again and 'skagent --instance default ssh recover "$(cat key.pub)"' in again, again
         assert re.search(r"ssh-ed25519 AAAA\S+ skagent:v1:portable:touch:[0-9a-f]{32} -prod", again), again
 
@@ -251,8 +251,7 @@ pkgs.testers.runNixOSTest {
             command="sh -c 'skagent new > /dev/full'",
         )
         touched()
-        machine.wait_for_file("/home/alice/job.status", timeout=60)
-        status = int(machine.succeed("cat /home/alice/job.status").strip())
+        status = read_status(machine, "/home/alice/job.status", 60)
         out = machine.succeed("cat /home/alice/job.out")
         assert status != 0, out
         assert "the key was made, and skagent knows it" in out and "skagent ssh list" in out, out
@@ -291,8 +290,7 @@ pkgs.testers.runNixOSTest {
         start_key("testkey-four", "test key four")
         prompted = prompts()
         machine.succeed("touch /home/alice/hold")
-        machine.wait_for_file("/home/alice/job.status", timeout=60)
-        status = int(machine.succeed("cat /home/alice/job.status").strip())
+        status = read_status(machine, "/home/alice/job.status", 60)
         out = machine.succeed("cat /home/alice/job.out")
         assert status != 0, out
         assert "test key four isn't the security key that was named" in journal("skagent"), journal("skagent")
