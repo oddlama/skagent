@@ -726,6 +726,8 @@ README_ROWS = [
     [("dark", "wrong-key"), ("dark", "loaded-3"), ("styled", "catppuccin-mocha"), ("styled", "terminal")],
 ]
 
+readme_shots = {shot for row in README_ROWS for shot in row}
+
 # Between the popups of the README's picture, in the pixels of the shots.
 GAP = 48
 
@@ -867,6 +869,8 @@ with subtest("every state, light and dark"):
     for theme in ["light", "dark"]:
         machine.succeed(f"install -d -o alice -g users {SHOTS}/raw-{theme} {SHOTS}/matrix/{theme}")
         for name, state, waiting, typed in VARIANTS:
+            if README_ONLY and (theme, name) not in readme_shots:
+                continue
             raw = f"{SHOTS}/raw-{theme}/{name}.png"
             final = f"{SHOTS}/matrix/{theme}/{name}.png"
             if has_card(state):
@@ -878,18 +882,21 @@ with subtest("every state, light and dark"):
 with subtest("styled: a configuration each, as --preview shows it"):
     machine.succeed(f"install -d -o alice -g users {SHOTS}/raw-styled {SHOTS}/styled")
     for name, config, theme, screen in STYLED:
+        if README_ONLY and ("styled", name) not in readme_shots:
+            continue
         raw = f"{SHOTS}/raw-styled/{name}.png"
         shoot(raw, f"{PINENTRY} --preview {screen} --theme {theme} --config {THEMES[config]}")
         cut_out(raw, f"{SHOTS}/styled/{name}.png")
 
 with subtest("the sheets and the README's picture"):
     machine.succeed(f"install -d {SHOTS}/readme")
-    for theme in ["light", "dark"]:
-        files = " ".join(f"{SHOTS}/matrix/{theme}/{name}.png" for name, _, _, _ in VARIANTS)
-        machine.succeed(
-            f"magick montage -background '{PAGE[theme]}' -fill '{INK[theme]}' -font {LABEL_FONT} -pointsize 20"
-            f" -label '%t' {files} -tile 8x -gravity north -geometry 360x720+20+14 -strip {SHOTS}/matrix/sheet-{theme}.png"
-        )
+    if not README_ONLY:
+        for theme in ["light", "dark"]:
+            files = " ".join(f"{SHOTS}/matrix/{theme}/{name}.png" for name, _, _, _ in VARIANTS)
+            machine.succeed(
+                f"magick montage -background '{PAGE[theme]}' -fill '{INK[theme]}' -font {LABEL_FONT} -pointsize 20"
+                f" -label '%t' {files} -tile 8x -gravity north -geometry 360x720+20+14 -strip {SHOTS}/matrix/sheet-{theme}.png"
+            )
     rows = " ".join(
         "'(' "
         + " ".join(

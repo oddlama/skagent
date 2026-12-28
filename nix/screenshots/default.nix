@@ -4,12 +4,14 @@
 # light popups above four dark ones, presets and styles.
 #
 #   nix build .#screenshots
+#   nix build .#readme     # only the eight pictures used in the README
 #
 # The popups are cut out: what shows around their corners is transparent.
 {
   pkgs,
   lib,
   pinentry,
+  readmeOnly ? false,
 }:
 let
   # 500 × 1000 logical pixels at twice the size: the 360 × 400 px popup
@@ -27,7 +29,7 @@ let
   ) (builtins.readDir ./themes);
 in
 pkgs.testers.runNixOSTest {
-  name = "skagent-screenshots";
+  name = if readmeOnly then "skagent-readme" else "skagent-screenshots";
 
   nodes.machine = {
     environment.systemPackages = [
@@ -53,6 +55,7 @@ pkgs.testers.runNixOSTest {
   };
 
   testScript = ''
+    README_ONLY = ${if readmeOnly then "True" else "False"}
     PINENTRY = "${lib.getExe pinentry}"
     SWAY = "${pkgs.sway-unwrapped}/bin/sway"
     SWAY_CONFIG = "${swayConfig}"

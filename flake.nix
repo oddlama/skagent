@@ -70,7 +70,10 @@
           # `nci.outputs`, and a project called `skagent` would collide with the
           # `skagent` crate.
           projectName = "workspace";
-          crateOutputs = lib.filterAttrs (name: _: name != projectName) config.nci.outputs;
+          cargo = import ./nix/cargo.nix {
+            inherit pkgs lib;
+            outputs = lib.filterAttrs (name: _: name != projectName) config.nci.outputs;
+          };
 
           # skagent opens `/dev/hidraw*` devices only and finds them in sysfs
           # itself: libfido2's PC/SC transport would only pull pcsclite into
@@ -172,31 +175,40 @@
             pkgs.wayland
           ];
 
-          # The guided check against a real security key, asking with
-          # `popup` unless told otherwise. Without one (the VM test, which
-          # shouldn't have to build the popup) a prompt has to be named.
-          # `fidoTools`: libfido2's command line tools, which the VM test
-          # replaces to see what a machine with pcscd sees.
-          ageCheck =
-            {
-              popup ? null,
-              fidoTools ? pkgs.libfido2,
-            }:
-            pkgs.writeShellApplication {
-              name = "skagent-age-check";
-              runtimeInputs = [
-                config.packages.default
-                pkgs.age
-                pkgs.coreutils
-                pkgs.gawk
-                pkgs.gnugrep
-                pkgs.gnused
-                pkgs.jq
-                fidoTools
-              ];
-              runtimeEnv = lib.optionalAttrs (popup != null) { SKAGENT_CHECK_POPUP = popup; };
-              text = builtins.readFile ./nix/age-check.sh;
+          toolsFor = package: import ./nix/check-tools.nix { inherit pkgs package libfido2; };
+          standaloneFor =
+            crate:
+            pkgs.runCommand "age-plugin-skagent-standalone-${crate.version}"
+              {
+                meta = {
+                  description = "age-plugin-skagent for systems without the agent: asks the security key itself";
+                  license = lib.licenses.mit;
+                  mainProgram = "age-plugin-skagent";
+                  platforms = lib.platforms.linux;
+                };
+              }
+              ''
+                install -Dm755 ${crate}/bin/skagent-age-standalone $out/bin/age-plugin-skagent
+              '';
+          vms =
+            let
+              package = lib.addMetaAttrs { mainProgram = "skagent"; } (cargo.binaries "skagent");
+              tools = toolsFor package;
+            in
+            import ./nix/tests {
+              inherit pkgs package;
+              inherit (config.packages) pinentry;
+              testkey = cargo.binaries "skagent-testkey";
+              standalone = standaloneFor (cargo.binaries "skagent-age-standalone");
+              inherit (tools) ageCheck;
+              check = tools.fido-check;
+              homeManager = inputs.home-manager.nixosModules.home-manager;
+              skagentModule = {
+                imports = [ inputs.self.homeModules.default ];
+                services.skagent.package = package;
+              };
             };
+          sshAdd = lib.getExe' pkgs.openssh "ssh-add";
         in
         {
           nci = {
@@ -214,6 +226,7 @@
               drvConfig = {
                 env = {
                   RUSTFLAGS = "-D warnings";
+                  SKAGENT_TEST_SSH_ADD = sshAdd;
                   # A real pinentry for tests/pinentry_tty.rs.
                   SKAGENT_TEST_PINENTRY_TTY = lib.getExe' pkgs.pinentry-tty "pinentry-tty";
                   # A TPM 2.0 simulator for skagent-tpm's tests.
@@ -236,31 +249,16 @@
           packages = {
             default = lib.addMetaAttrs {
               mainProgram = "skagent";
-            } config.nci.outputs.skagent.packages.release;
+            } (cargo.tested "skagent");
             # age-plugin-skagent for systems without the agent (an initrd, a
             # rescue system): it asks the security key itself. Not installed
             # with the agent, whose own plugin has the same name: age finds a
             # plugin by the name in the identity.
-            age-plugin-skagent-standalone =
-              let
-                crate = config.nci.outputs.skagent-age-standalone.packages.release;
-              in
-              pkgs.runCommand "age-plugin-skagent-standalone-${crate.version}"
-                {
-                  meta = {
-                    description = "age-plugin-skagent for systems without the agent: asks the security key itself";
-                    license = lib.licenses.mit;
-                    mainProgram = "age-plugin-skagent";
-                    platforms = lib.platforms.linux;
-                  };
-                }
-                ''
-                  install -Dm755 ${crate}/bin/skagent-age-standalone $out/bin/age-plugin-skagent
-                '';
+            age-plugin-skagent-standalone = standaloneFor (cargo.tested "skagent-age-standalone");
             # Test-only virtual security key (links AGPL-3.0 soft-fido2).
             testkey = lib.addMetaAttrs {
               mainProgram = "skagent-testkey";
-            } config.nci.outputs.skagent-testkey.packages.release;
+            } (cargo.tested "skagent-testkey");
             # The popup (`--popup`), built with the agent's toolchain.
             pinentry =
               let
@@ -274,15 +272,14 @@
               };
             # A guided check of age identities and batches against a real
             # security key: `nix run .#age-check`.
-            age-check = ageCheck { popup = lib.getExe config.packages.pinentry; };
-            fido-check = pkgs.writeShellApplication {
-              name = "skagent-fido-check";
-              runtimeInputs = [
-                config.packages.default
-                libfido2
-                pkgs.openssh
-              ];
-              text = ''exec ${lib.getExe pkgs.python3} -I ${./nix/fido-check.py} "$@"'';
+            age-check = (toolsFor config.packages.default).ageCheck {
+              popup = lib.getExe config.packages.pinentry;
+            };
+            inherit (toolsFor config.packages.default) fido-check;
+            readme = import ./nix/screenshots {
+              inherit pkgs lib;
+              inherit (config.packages) pinentry;
+              readmeOnly = true;
             };
             # Pictures of the popup's every state, drawn by the popup in a VM.
             screenshots = import ./nix/screenshots {
@@ -294,145 +291,17 @@
           # Every crate contributes its test suite and its clippy run. The VM
           # tests drive the release binary with stock OpenSSH tools.
           checks =
-            lib.mapAttrs' (name: output: lib.nameValuePair "tests-${name}" output.check) crateOutputs
-            // lib.mapAttrs' (name: output: lib.nameValuePair "clippy-${name}" output.clippy) crateOutputs
+            cargo.checks
+            // vms
             // {
               # The popup's own workspace; its tests run in the package build.
               clippy-pinentry = config.packages.pinentry.clippy;
               licenses-pinentry = config.packages.pinentry.licenses;
               tests-pinentry = config.packages.pinentry;
-              vm-age = import ./nix/tests/age.nix {
-                inherit pkgs;
-                package = config.packages.default;
-                testkey = config.packages.testkey;
-              };
-              vm-age-standalone = import ./nix/tests/age-standalone.nix {
-                inherit pkgs;
-                package = config.packages.default;
-                standalone = config.packages.age-plugin-skagent-standalone;
-                testkey = config.packages.testkey;
-              };
-              vm-age-any-of = import ./nix/tests/age-any-of.nix {
-                inherit pkgs;
-                package = config.packages.default;
-                testkey = config.packages.testkey;
-              };
-              vm-age-check = import ./nix/tests/age-check.nix {
-                inherit pkgs ageCheck;
-                package = config.packages.default;
-                testkey = config.packages.testkey;
-              };
-              vm-age-forwarding = import ./nix/tests/age-forwarding.nix {
-                inherit pkgs;
-                package = config.packages.default;
-                testkey = config.packages.testkey;
-              };
-              vm-agent = import ./nix/tests/agent.nix {
-                inherit pkgs;
-                package = config.packages.default;
-              };
-              vm-batch = import ./nix/tests/batch.nix {
-                inherit pkgs;
-                package = config.packages.default;
-                testkey = config.packages.testkey;
-              };
-              vm-pinentry = import ./nix/tests/pinentry.nix {
-                inherit pkgs;
-                package = config.packages.default;
-                inherit (config.packages) pinentry testkey;
-              };
-              vm-popup = import ./nix/tests/popup.nix {
-                inherit pkgs;
-                package = config.packages.default;
-                testkey = config.packages.testkey;
-              };
-              vm-plugging = import ./nix/tests/plugging.nix {
-                inherit pkgs;
-                package = config.packages.default;
-                testkey = config.packages.testkey;
-              };
-              vm-git-signing = import ./nix/tests/git-signing.nix {
-                inherit pkgs;
-                package = config.packages.default;
-                testkey = config.packages.testkey;
-              };
-              vm-signing = import ./nix/tests/signing.nix {
-                inherit pkgs;
-                package = config.packages.default;
-                testkey = config.packages.testkey;
-              };
-              vm-ssh-derived = import ./nix/tests/ssh-derived.nix {
-                inherit pkgs;
-                package = config.packages.default;
-                testkey = config.packages.testkey;
-              };
-              vm-ssh-post-quantum = import ./nix/tests/ssh-post-quantum.nix {
-                inherit pkgs;
-                package = config.packages.default;
-                testkey = config.packages.testkey;
-              };
-              vm-ssh-mldsa87 = import ./nix/tests/ssh-post-quantum.nix {
-                inherit pkgs;
-                package = config.packages.default;
-                testkey = config.packages.testkey;
-                next = true;
-              };
-              vm-ssh-per-host = import ./nix/tests/ssh-per-host.nix {
-                inherit pkgs;
-                package = config.packages.default;
-                testkey = config.packages.testkey;
-              };
-              vm-wizard = import ./nix/tests/wizard.nix {
-                inherit pkgs;
-                package = config.packages.default;
-                testkey = config.packages.testkey;
-              };
-              vm-ssh-batch = import ./nix/tests/ssh-batch.nix {
-                inherit pkgs;
-                package = config.packages.default;
-                testkey = config.packages.testkey;
-              };
-              vm-ssh-batch-mldsa87 = import ./nix/tests/ssh-batch.nix {
-                inherit pkgs;
-                package = config.packages.default;
-                testkey = config.packages.testkey;
-                next = true;
-              };
-              vm-destinations = import ./nix/tests/destinations.nix {
-                inherit pkgs;
-                package = config.packages.default;
-                testkey = config.packages.testkey;
-              };
               home-manager-options = import ./nix/tests/home-manager-options.nix {
                 inherit lib pkgs;
                 inherit (inputs.home-manager.lib) homeManagerConfiguration;
                 skagentModule = inputs.self.homeModules.default;
-              };
-              vm-home-manager = import ./nix/tests/home-manager.nix {
-                inherit pkgs;
-                inherit (config.packages) testkey;
-                homeManager = inputs.home-manager.nixosModules.home-manager;
-                skagentModule = inputs.self.homeModules.default;
-              };
-              vm-loading = import ./nix/tests/loading.nix {
-                inherit pkgs;
-                package = config.packages.default;
-                testkey = config.packages.testkey;
-              };
-              vm-multiple-keys = import ./nix/tests/multiple-keys.nix {
-                inherit pkgs;
-                package = config.packages.default;
-                testkey = config.packages.testkey;
-              };
-              vm-fido-check = import ./nix/tests/fido-check.nix {
-                inherit pkgs;
-                package = config.packages.default;
-                check = config.packages.fido-check;
-                testkey = config.packages.testkey;
-              };
-              vm-testkey = import ./nix/tests/testkey.nix {
-                inherit pkgs;
-                testkey = config.packages.testkey;
               };
               license-boundary = pkgs.callPackage ./nix/license-boundary.nix {
                 cargoLock = ./Cargo.lock;
@@ -535,6 +404,7 @@
                   }
                   ''
                     actionlint -no-color ${./.github/workflows}/*.yml
+                    shellcheck ${./dev}
                     touch $out
                   '';
               plugin-libraries = pkgs.callPackage ./nix/plugin-libraries.nix {
@@ -546,6 +416,7 @@
           devshells.default = {
             packages = [
               config.treefmt.build.wrapper
+              pkgs.jq # ./dev vm reads Cargo's executable paths
               # ssh-add / ssh-keygen to poke at a running agent
               pkgs.openssh
               libfido2
@@ -557,6 +428,15 @@
             # skagent-pinentry's own workspace in pinentry/.
             ++ map lib.getDev pinentryLibraries;
             env = [
+              {
+                name = "SKAGENT_TEST_SSH_ADD";
+                value = sshAdd;
+              }
+              {
+                # Keep backtrace locations without linking full DWARF into every test binary.
+                name = "CARGO_PROFILE_DEV_DEBUG";
+                value = "line-tables-only";
+              }
               {
                 # Some of GPUI's -sys crates link by name, without pkg-config.
                 name = "LIBRARY_PATH";
