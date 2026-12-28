@@ -4,6 +4,13 @@ Context for anyone (human or agent) changing this repo.
 
 skagent is an ssh-agent for FIDO2 `sk-ssh-ed25519@openssh.com` keys created with `verify-required`. It caches the FIDO2 PIN for a bounded time, while the authenticator still requires a touch for every signature, unless the user granted a `no-touch-required` key's logins to go without one. Read `docs/design.md` before changing behavior. `docs/research/` holds the source-level findings the design is based on.
 
+## Start here: test at the cheapest useful layer
+
+- **Iterate in one `nix develop` / direnv shell.** Use incremental `cargo test -p <crate> --test <suite> [filter]`, then targeted Clippy. `./dev smoke` runs the CLI, wizard and real `ssh-add` locally without touching a device. Don't start with `nix build`, a VM, all Cargo targets or `nix flake check`.
+- Write the failing case in Rust first. Keep matrices of options, messages, state transitions and malformed inputs there. A VM tests a system boundary, not every branch behind it. Extend an existing suite only for what the host test cannot prove. Never trade away an assertion, an adversarial case or a real hardware boundary for speed.
+- For a guest-only behavior, use `./dev vm wizard` (substitute the relevant suite). This runs the same NixOS test with incremental binaries. At the end run `./dev release-vm wizard` for changed boundaries. Use the full `./dev ci` gate for CI, releases and broad changes, **not each edit or commit**. Report exactly what ran. Docs-only changes don't need a VM.
+- See [docs/development.md](docs/development.md) for the selection guide, cache boundaries and how to keep them fast. For just the README image run `./dev readme`, not all the screenshots.
+
 ## layout
 
 - `flake.nix`: flake-parts, numtide devshell, treefmt-nix, nci (nix-cargo-integration). The nci project is called `workspace` so it doesn't collide with the `skagent` crate in `nci.outputs`.
@@ -35,19 +42,21 @@ skagent is an ssh-agent for FIDO2 `sk-ssh-ed25519@openssh.com` keys created with
 ## commands
 
 ```sh
-nix develop              # or direnv (`.envrc`)
-cargo build / cargo test / cargo clippy --all-targets
-nix fmt                  # treefmt: nixfmt, deadnix, statix, taplo, rustfmt
-nix flake check -L       # treefmt, per-crate tests + clippy, VM tests
-nix build                # release binary
-(cd pinentry && cargo build)  # the popup, in its own workspace
+nix develop                                      # or direnv (`.envrc`)
+cargo test --locked -p skagent --test wizard     # change crate and suite as appropriate
+cargo clippy --locked -p skagent --all-targets
+(cd pinentry && cargo test --locked)             # popup workspace only
+nix fmt                                          # treefmt
+./dev vm ssh-batch ssh-batch-mldsa87              # only when working on this integration
+./dev release-vm ssh-batch ssh-batch-mldsa87      # once at the end
+./dev ci                                         # full native nix flake check -L
 ```
 
 - In the devshell, run the popup with `LD_LIBRARY_PATH=$SKAGENT_PINENTRY_LIBRARY_PATH` (GPUI loads the Vulkan loader, EGL and the Wayland client at runtime). nci's `CARGO_BUILD_TARGET` applies there too, so it lands in `pinentry/target/<triple>/debug/`.
 
 - nci sets `CARGO_BUILD_TARGET`, so binaries land in `target/<triple>/debug/`. Use `cargo run -- ...`.
 - `RUSTFLAGS=-D warnings` is set for the nix builds **and** exported into the devshell. Warnings are errors everywhere, including clippy pedantic warnings in the clippy check.
-- No pre-commit hooks. They don't play well with jj, which is also used on this repo. Run `nix fmt` and `nix flake check` yourself before committing.
+- No pre-commit hooks. They don't play well with jj. Run `nix fmt` and the relevant tests before committing. Don't invalidate the shared Cargo cache by changing flags, cleaning it or using a new target directory per command.
 
 ## rules
 
@@ -60,7 +69,7 @@ nix build                # release binary
 - Parameters are flat or a named struct for values that belong together (`Signing`, `Unlocking`, `KeptForBatch`), never a destructured tuple: `(a, b): (A, B)` hides what a call site passes, and it hid a lint (`needless_pass_by_value`) too. Where a function needs more than clippy's seven and no struct fits, say so: `#[expect(clippy::too_many_arguments, reason = "…")]`.
 - Argument parsing: `clap` with derive.
 - Tests live in separate files (`crates/<crate>/tests/*.rs`), never in inline `#[cfg(test)]` modules. Logic that needs tests is exposed through the library crate.
-- End-to-end behavior is tested in NixOS VMs (`nix/tests/`) in addition to the Rust tests. Anything that touches sockets, permissions, process state or OpenSSH interop needs a VM test.
+- Test same-user sockets and process behavior locally where possible (`tests/support`, `tests/openssh.rs`). Keep VM coverage for actual cross-user permissions, systemd/logind, uhid/hidraw, forwarding, sshd, compositor and boot interactions. Explain any new VM's unique requirement at the top and register it in `nix/tests/default.nix` for both runners.
 - `unsafe` is denied workspace-wide (`deny`, so it can be lifted per module). Only `skagent-secret/src/mapping.rs` (raw mappings), `skagent-fido/src/raw.rs` (libfido2 FFI) and `skagent-fds/src/{activation,children,peer}.rs` (adopting descriptors, a pre-exec hook, a socket option rustix lacks) allow it, with `#[allow(unsafe_code)]` on their `mod` item, never at a crate root. Every block holds one unsafe operation with its own `// SAFETY:` comment (clippy's `multiple_unsafe_ops_per_block` and `undocumented_unsafe_blocks` deny the rest) and stays behind a safe API. All other crate roots carry `#![forbid(unsafe_code)]`.
 - `skagent new` (`wizard.rs`): every choice is a vertical list, a yes or no too; never `cliclack::confirm`, which puts its answers side by side. It never asks for a secret: the PIN goes through the agent's prompt. It says that nothing was made only where that is known (`Stopped`: a question before any request, or after the agent made nothing); once a security key was asked, a credential may exist, and an error says what it knows. A new color in its theme keeps to the rule below; `vm-wizard` checks the codes it writes.
 - Terminal output must respect the user's terminal colors: use the `colored` crate with the basic ANSI colors only (no truecolor/256-color, no backgrounds), honor `NO_COLOR`, and disable color when the stream isn't a terminal. Don't over-color. Use color to highlight what matters, consistently: red = error, yellow = warning, green = ready (a security key plugged in, a PIN cached), dimmed = idle or merely there, bold = the value the user has to act on; status output is laid out like systemd's (`skagent status`: underlined section headings, labels right-aligned to one column, tree glyphs for several values).
@@ -69,7 +78,7 @@ nix build                # release binary
 
 Each VM test (`nix/tests/*.nix`, `checks.vm-*`) says at its top what it covers, in full, and what to keep in mind when changing it: read that before adding to one. The index below is what each one is about.
 
-- `crates/skagent/tests/*.rs`: Rust tests, which also run inside every nix package build (a failing test fails `nix build`). `tests/pinentry_tty.rs` runs the real pinentry-tty on a pseudo-terminal; `SKAGENT_TEST_PINENTRY_TTY` names it, set by the devshell and the nix builds, and the test fails without it. They build their agents with `support::agent()` or `Signer::default().without_security_keys()`, so a security key plugged into the machine running them is never reached: the nix sandbox has none, a desktop may.
+- `crates/skagent/tests/*.rs`: the `tests-skagent` check also gates `nix build`; release VMs use the same binaries without depending on the test sources (`nix/cargo.nix`). `tests/openssh.rs` uses the devshell's `SKAGENT_TEST_SSH_ADD` against a private agent. `tests/pinentry_tty.rs` runs the real pinentry-tty on a pseudo-terminal; `SKAGENT_TEST_PINENTRY_TTY` names it, set by the devshell and the nix builds, and the test fails without it. They build their agents with `support::agent()` or `Signer::default().without_security_keys()`, so a security key plugged into the machine running them is never reached: the nix sandbox has none, a desktop may.
 - `checks.vm-agent` (`nix/tests/agent.nix`): the release binary as a transient unit, driven by stock `ssh-add`: keys remembered across restarts, lock, removal.
 - `checks.vm-ssh-derived` (`nix/tests/ssh-derived.nix`): derived SSH keys: making, signing, recovering and removing them, unlocked keys and every way an unlock ends, against sshd and `ssh-keygen -Y verify`.
 - `checks.vm-ssh-post-quantum` (`nix/tests/ssh-post-quantum.nix`): `ssh-mldsa44-ed25519` keys against stock OpenSSH with only a post-quantum host key. `checks.vm-ssh-mldsa87` runs it with the test-only upstream SSH snapshot, an `ssh-mldsa87-p384` host and both composite user keys, including migration and recovery from `ssh export`.
@@ -99,7 +108,7 @@ Each VM test (`nix/tests/*.nix`, `checks.vm-*`) says at its top what it covers, 
 - `checks.advisories`: `cargo audit` of both lockfiles against the RustSec advisories pinned in `flake.lock` (input `advisory-db`, offline, so the result changes with an update of that input and not with the date: `nix flake update advisory-db`). Fails on a known vulnerability; unmaintained and unsound crates are reported only.
 - `checks.docs` (and `clippy-pinentry` for the popup): `cargo doc` of every crate with `-D warnings`, so no doc link is broken or leads to an item `cargo doc` doesn't show. Link to a private item with plain backticks.
 - `checks.msrv`: `cargo check --workspace --all-targets` with the toolchain the workspace's `rust-version` names (rust-overlay and crane, as nci pins them). Clippy's `incompatible_msrv` only knows the standard library's APIs; this builds the language and the dependencies too. Raise `rust-version` when it fails, after making sure a dependency can't be held back instead.
-- VM test scripts: the driver runs shell commands with `pipefail` and type-checks/lints the Python. Wait with `retry(fn, timeout_seconds=...)` in Python instead of `cmd | grep -q` in shell, and don't shadow driver globals (`log`, `machine`, ...).
+- VM test scripts: the driver runs shell commands with `pipefail` and type-checks/lints the Python. Use `common.events` for repeated touch and exit-code handshakes; otherwise wait with `retry(fn, timeout_seconds=...)` in Python instead of `cmd | grep -q` in shell. Never shorten real timeouts to speed up tests. Don't shadow driver globals (`log`, `machine`, ...).
 - When adding a safety property, check that a test fails without it. Break the code, watch the test fail, restore. The log redaction is covered twice: the rule by `tests/logging.rs`, the wiring by the VM test.
 
 ## known ssh-agent-lib behavior

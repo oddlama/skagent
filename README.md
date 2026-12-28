@@ -153,14 +153,16 @@ Contributions are welcome! Please read [`AGENTS.md`](AGENTS.md)
 before changing behavior. It has the rules this code base follows, and
 [`docs/design.md`](docs/design.md) explains the reasoning behind them.
 
+Start in `nix develop` or use direnv. Keep the edit loop in Cargo:
+
 ```sh
-nix develop
-nix fmt
-cargo test --workspace
-cargo clippy --workspace --all-targets
-(cd pinentry && cargo test && cargo clippy --all-targets)
-nix flake check -L  # includes the NixOS VM tests against OpenSSH
+cargo test -p skagent --test wizard   # one suite, incremental
+./dev smoke                           # local CLI and OpenSSH, no hardware or VM
+./dev vm wizard                       # only if needed: one VM, Cargo binaries
 ```
+
+See [development and testing](docs/development.md) for choosing tests,
+rendering just the README, and the full release gate (`nix flake check -L`).
 
 ## 🤖 LLM-ware
 
