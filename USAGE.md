@@ -1,6 +1,6 @@
 # Using skagent
 
-[Choosing keys](README.md#choosing-an-ssh-key) · [Installation](#-installation) · [Usage](#-usage) · [Migration](#migrate-one-service-at-a-time) · [Security](README.md#security) · [Reference](docs/reference.md) · [Recovery](docs/reference.md#recovery-checklist)
+[Choosing keys](README.md#-choosing-an-ssh-key) · [Installation](#-installation) · [Usage](#-usage) · [Migration](#migrate-one-service-at-a-time) · [Security](README.md#-security) · [Reference](docs/reference.md) · [Recovery](docs/reference.md#recovery-checklist)
 
 ## 📦 Installation
 
@@ -759,7 +759,7 @@ ssh-mldsa44-ed25519 AAAAE3Nz… skagent:v1:portable:touch:mldsa44-ed25519:3f9c�
 ```
 
 `--type mldsa87-p384` is an experimental second composite. Both ends need
-specific support. See [the compatibility notes](README.md#choosing-an-ssh-key).
+specific support. See [the compatibility notes](README.md#-choosing-an-ssh-key).
 Use `skagent ssh export backup.json` for a public recovery inventory; it
 includes removed keys and isn't an enrollment list.
 
