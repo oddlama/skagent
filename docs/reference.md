@@ -179,7 +179,7 @@ skagent ssh recover "$(cat key.pub)"
 skagent ssh list
 ```
 
-[Test the login](../README.md#migrate-one-service-at-a-time) with just this
+[Test the login](../USAGE.md#migrate-one-service-at-a-time) with just this
 key and check the accepted fingerprint. A known removal can be undone from
 local state without deriving, so listing alone is no test. Decrypt a real
 file with each backup age recipient, with only its authenticator connected.

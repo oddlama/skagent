@@ -1,6 +1,6 @@
 # Using skagent
 
-[Choosing keys and migrating](README.md#choosing-an-ssh-key) · [Installation](#-installation) · [Usage](#-usage) · [Security](README.md#security) · [Reference](docs/reference.md) · [Recovery](docs/reference.md#recovery-checklist)
+[Choosing keys](README.md#choosing-an-ssh-key) · [Installation](#-installation) · [Usage](#-usage) · [Migration](#migrate-one-service-at-a-time) · [Security](README.md#security) · [Reference](docs/reference.md) · [Recovery](docs/reference.md#recovery-checklist)
 
 ## 📦 Installation
 
@@ -168,6 +168,36 @@ it for these keys. With several security keys connected, touch the one to load.
   holds, in `~/.local/state/skagent/default/keys.toml`. Keys added with a lifetime
   (`ssh-add -t`), with destinations (`ssh-add -h`) or through a forwarded agent
   aren't remembered.
+
+### Migrate one service at a time
+
+1. Check what the service actually accepts. `ssh -Q key` only tells you what
+   your local client supports. Your login key, the server's host key and the
+   key exchange algorithm are three separate choices.
+2. Keep a working session open. Save the new public line as `laptop.pub`. For
+   a derived key, keep a trusted copy off-host, including the `skagent:` comment.
+   Install just that line through the service's key settings or append it to
+   `authorized_keys` through your existing login. Some versions of `ssh-copy-id`
+   require a matching private file, which derived keys don't have. Don't install
+   the whole output of `ssh-add -L`.
+3. In another terminal, try a new connection without reusing a session or
+   falling back to a password. Substitute your key type and host. Check that
+   the fingerprint on the `Server accepts key` line matches `ssh-keygen`:
+
+   ```sh
+   ssh-keygen -lf laptop.pub
+   ssh -v -S none -o IdentityAgent="$SSH_AUTH_SOCK" -o IdentitiesOnly=yes \
+     -o PreferredAuthentications=publickey \
+     -o PubkeyAcceptedAlgorithms=ssh-mldsa44-ed25519 -i laptop.pub user@host
+   ```
+
+4. Test Git and service-specific paths separately. Test another way in with
+   equivalent restrictions, independent of both the first security key and
+   the TPM. See the [recovery checklist](docs/reference.md#recovery-checklist).
+5. Retire the old authorization **at the service**, then verify both that
+   the old login fails and that the new one still works. A weaker key that's
+   still authorized is still a way in. `ssh-add -d` and `skagent forget`
+   don't revoke remote access.
 
 ### What the agent holds
 
@@ -450,7 +480,7 @@ use Page Up, Page Down, Home and End to scroll without a mouse.
 
 The popup follows your desktop's light or dark setting (it asks the desktop
 portal; without one, set `appearance`). Both are presets you can restyle:
-colours, fonts and size. The right half of the picture at the top shows four
+colours, fonts and size. The right half of the [README picture](README.md) shows four
 styles: Catppuccin Latte and Mocha, Solarized Light, and one that is nobody's
 palette. Their settings are in
 [`nix/screenshots/themes`](nix/screenshots/themes).
