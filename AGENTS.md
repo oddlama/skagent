@@ -6,10 +6,10 @@ skagent is an ssh-agent for FIDO2 `sk-ssh-ed25519@openssh.com` keys created with
 
 ## Start here: test at the cheapest useful layer
 
-- **Iterate in one `nix develop` / direnv shell.** Use incremental `cargo test -p <crate> --test <suite> [filter]`, then targeted Clippy. `./dev smoke` runs the CLI, wizard and real `ssh-add` locally without touching a device. Don't start with `nix build`, a VM, all Cargo targets or `nix flake check`.
+- **Iterate in one `nix develop` / direnv shell.** Use incremental `cargo test -p <crate> --test <suite> [filter]`, then targeted Clippy. The devshell's `smoke` command runs the CLI, wizard and real `ssh-add` locally without touching a device. Don't start with `nix build`, a VM, all Cargo targets or `nix flake check`.
 - Write the failing case in Rust first. Keep matrices of options, messages, state transitions and malformed inputs there. A VM tests a system boundary, not every branch behind it. Extend an existing suite only for what the host test cannot prove. Never trade away an assertion, an adversarial case or a real hardware boundary for speed.
-- For a guest-only behavior, use `./dev vm wizard` (substitute the relevant suite). This runs the same NixOS test with incremental binaries. At the end run `./dev release-vm wizard` for changed boundaries. Use the full `./dev ci` gate for CI, releases and broad changes, **not each edit or commit**. Report exactly what ran. Docs-only changes don't need a VM.
-- See [docs/development.md](docs/development.md) for the selection guide, cache boundaries and how to keep them fast. For just the README image run `./dev readme`, not all the screenshots.
+- For a guest-only behavior, use `vm wizard` (substitute the relevant suite). This runs the same NixOS test with incremental binaries. At the end run `release-vm wizard` for changed boundaries. Use the full `nix flake check -L` gate for CI, releases and broad changes, **not each edit or commit**. Report exactly what ran. Docs-only changes don't need a VM.
+- See [docs/development.md](docs/development.md) for the selection guide, cache boundaries and how to keep them fast. For just the README image run `nix build .#readme`, not all the screenshots.
 
 ## layout
 
@@ -43,13 +43,15 @@ skagent is an ssh-agent for FIDO2 `sk-ssh-ed25519@openssh.com` keys created with
 
 ```sh
 nix develop                                      # or direnv (`.envrc`)
+menu                                             # list devshell commands
+smoke                                            # or nix develop -c smoke from outside the shell
 cargo test --locked -p skagent --test wizard     # change crate and suite as appropriate
 cargo clippy --locked -p skagent --all-targets
 (cd pinentry && cargo test --locked)             # popup workspace only
 nix fmt                                          # treefmt
-./dev vm ssh-batch ssh-batch-mldsa87              # only when working on this integration
-./dev release-vm ssh-batch ssh-batch-mldsa87      # once at the end
-./dev ci                                         # full native nix flake check -L
+vm ssh-batch ssh-batch-mldsa87                   # only when working on this integration
+release-vm ssh-batch ssh-batch-mldsa87           # once at the end
+nix flake check -L                               # full native checks
 ```
 
 - In the devshell, run the popup with `LD_LIBRARY_PATH=$SKAGENT_PINENTRY_LIBRARY_PATH` (GPUI loads the Vulkan loader, EGL and the Wayland client at runtime). nci's `CARGO_BUILD_TARGET` applies there too, so it lands in `pinentry/target/<triple>/debug/`.
