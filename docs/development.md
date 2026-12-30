@@ -1,9 +1,10 @@
 # Development and testing
 
 Use the smallest test that can fail for the change. The normal loop is one
-Cargo test in a warm devshell, not a flake check. `nix develop` once, or
-`direnv allow`. From outside the shell `./dev smoke` and `./dev vm` enter it
-for you. Reload direnv after changing the shell.
+Cargo test in a warm devshell, not a flake check. Run `nix develop` or
+`direnv allow` at the repository root, then `menu` to list the commands.
+For a single run from outside the shell, use `nix develop -c smoke` or
+`nix develop -c vm wizard`. Reload direnv after changing the shell.
 
 ## Pick the loop
 
@@ -15,7 +16,7 @@ for you. Reload direnv after changing the shell.
 | age derivation | `cargo test -p skagent-age --test vectors --test seed` | Real age/rage, plugin discovery and FIDO (`age`) |
 | TPM | `cargo test -p skagent-tpm` (swtpm) | Two machines, boot policy, denied device access (`ssh-per-host`) |
 | Popup | `cargo test -p skagent-popup` or `(cd pinentry && cargo test)` | Agent interaction (`popup`), real compositor and renderer (`pinentry`) |
-| Docs, README URL | Check the link and `git diff --check` | None. `./dev readme` only when a new render is needed. |
+| Docs, README URL | Check the link and `git diff --check` | None. `nix build .#readme` only when a new render is needed. |
 
 Use a test name after `--test SUITE` for one case. A name without `--test`
 can still link every integration test. Run `cargo clippy --locked -p CRATE
@@ -24,7 +25,7 @@ Use `cargo test --locked --workspace` for cross-crate changes; the popup has
 its own workspace. Don't run competing Cargo commands on the same target
 directory: they wait on the same lock.
 
-`./dev smoke` exercises the CLI, configuration, wizard and stock `ssh-add`.
+`smoke` exercises the CLI, configuration, wizard and stock `ssh-add`.
 The OpenSSH test runs an in-process agent on a private temporary socket with
 security keys and logind disabled. It adds, constrains and removes a synthetic
 stub across restarts. It never uses the session's SSH agent. Keep that
@@ -34,9 +35,9 @@ someone's physical key, PIN, state, SSH socket or bus as a fixture.
 ## When a guest is necessary
 
 ```sh
-./dev vm wizard                     # build debug binaries, run one real VM
-./dev vm ssh-batch ssh-batch-mldsa87 # several checks, same Cargo build
-./dev release-vm wizard             # pinned release binaries, once at the end
+vm wizard                      # build debug binaries, run one real VM
+vm ssh-batch ssh-batch-mldsa87 # several checks, same Cargo build
+release-vm wizard              # pinned release binaries, once at the end
 ```
 
 Both paths require KVM or a capable Nix builder. They print store paths and
@@ -49,7 +50,7 @@ another boot. Use `common.events` for touch-file consumption and written exit
 codes. Wait for observable readiness instead of a fixed delay. Don't shorten
 real timeouts, drop negative cases or bypass checks to improve timings.
 
-`./dev vm` builds the agent and its adjacent plugin, virtual key and, when
+`vm` builds the agent and its adjacent plugin, virtual key and, when
 needed, standalone plugin with the locked devshell Cargo. It strips debug
 sections from temporary copies, not `target/`. Only those executables go
 into the Nix store. This is a local development build, **not** a release or
@@ -58,14 +59,15 @@ pinned Nix package. The dev runner and release checks use the same test
 scripts, fixtures and assertions. A repeat with identical inputs can be a
 Nix cache hit. For timing-sensitive behavior, confirm with `release-vm`.
 
-For the README, `./dev readme` writes `result-readme/readme/skagent-popup.png`
-using just the eight entries in `README_ROWS`. Use `nix build .#screenshots
--o result-screenshots` when reviewing the full matrix of popup states.
+For the README, `nix build .#readme` writes `result/readme/skagent-popup.png`
+using just the eight entries in `README_ROWS`. Pass `-o result-readme` to
+keep an existing `result` link. Use `nix build .#screenshots -o result-screenshots`
+when reviewing the full matrix of popup states.
 
 ## Release gate and cache boundaries
 
-`./dev ci` is `nix flake check -L` for the native system. Run it at the end
-of broad changes or before release, not for each commit. CI still checks
+Run `nix flake check -L` on the native system at the end of broad changes
+or before release, not for each commit. CI still checks
 all suites with release binaries; `nix flake check --no-build --all-systems`
 checks evaluation only. Never substitute dev artifacts in `checks`. Report
 which checks ran and which didn't.

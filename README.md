@@ -429,10 +429,11 @@ For the details, have a look at the [threat model](docs/design.md#threat-model),
 
 ## ❤️ Contributing
 
-Contributions are welcome! For a first look, enter the devshell with `nix develop`
-and run `./dev smoke`. This tests the CLI and stock `ssh-add` without a VM or a
-physical security key. See [AGENTS.md](AGENTS.md) and the [development guide](docs/development.md)
-for the rest, including how to run individual VM tests.
+Contributions are welcome! Enter the devshell with `nix develop` and run `menu`
+to see the available commands. `smoke` tests the CLI and stock `ssh-add` without
+a VM or a physical security key. See [AGENTS.md](AGENTS.md) and the
+[development guide](docs/development.md) for the rest, including how to run
+individual VM tests.
 
 ## 🤖 LLM-ware
 

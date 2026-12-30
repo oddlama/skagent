@@ -1,5 +1,5 @@
-# Only ./dev uses this impure entry point. Never feed local artifacts into
-# flake checks or shipped packages. Import individual binaries, not target/.
+# Only the devshell's vm command uses this impure entry point. Import just
+# the binaries, not target/. Never use them in flake checks or shipped packages.
 { bins }:
 let
   flake = builtins.getFlake ("git+file://" + toString ../.);

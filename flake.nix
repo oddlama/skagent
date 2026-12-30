@@ -208,6 +208,11 @@
                 services.skagent.package = package;
               };
             };
+          vmCommand = name: help: {
+            inherit name help;
+            category = "tests";
+            command = ''exec bash ${./nix/dev-vm.sh} ${name} ${pkgs.stdenv.hostPlatform.system} "$@"'';
+          };
           sshAdd = lib.getExe' pkgs.openssh "ssh-add";
         in
         {
@@ -404,7 +409,7 @@
                   }
                   ''
                     actionlint -no-color ${./.github/workflows}/*.yml
-                    shellcheck ${./dev}
+                    shellcheck ${./nix/dev-vm.sh}
                     touch $out
                   '';
               plugin-libraries = pkgs.callPackage ./nix/plugin-libraries.nix {
@@ -414,9 +419,27 @@
             };
 
           devshells.default = {
+            commands = [
+              {
+                name = "smoke";
+                category = "tests";
+                help = "Test the CLI, wizard and OpenSSH without a VM or security key";
+                command = ''
+                  cd "$PRJ_ROOT"
+                  if (( $# )); then
+                    echo 'Usage: smoke' >&2
+                    exit 2
+                  fi
+                  exec cargo test --locked -p skagent \
+                    --test binary --test cli --test operations --test openssh --test wizard
+                '';
+              }
+              (vmCommand "vm" "Run NixOS tests with incremental Cargo binaries, e.g. vm agent wizard")
+              (vmCommand "release-vm" "Run NixOS tests with release binaries, e.g. release-vm wizard")
+            ];
             packages = [
               config.treefmt.build.wrapper
-              pkgs.jq # ./dev vm reads Cargo's executable paths
+              pkgs.jq # vm reads Cargo's executable paths
               # ssh-add / ssh-keygen to poke at a running agent
               pkgs.openssh
               libfido2
